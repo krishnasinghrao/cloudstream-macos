@@ -194,7 +194,9 @@ fun <T> throwAbleToResource(
         }
 
         is CancellationException -> {
-            throw throwable
+            throwable.cause?.let {
+                throwAbleToResource(it)
+            } ?: safeFail(throwable)
         }
 
         else -> platformThrowAbleToResource(throwable)
@@ -209,7 +211,12 @@ suspend fun <T> safeApiCall(
         try {
             Resource.Success(work.invoke())
         } catch (ce: CancellationException) {
-            throw ce
+            // Only the caller's own cancellation propagates. A cancellation from inside
+            // the call, such as an inner withTimeout expiring, is a failure of this call
+            // (as upstream), so the other branches of an amap keep running.
+            if (!currentCoroutineContext().isActive) throw ce
+            logError(ce)
+            throwAbleToResource(ce)
         } catch (throwable: Throwable) {
             logError(throwable)
             throwAbleToResource(throwable)

@@ -152,7 +152,7 @@ is the fixing session's to explain.
 |---|---|---|---|---|---|---|
 | LIB-01 | `getPacked` regex cuts packed scripts short | High | Reproduced | 1 | – | Fixed (tests) |
 | LIB-02 | JW Player `addMarks` corrupts already-quoted keys | High | Reproduced | 1 | – | Fixed (tests) |
-| LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Open |
+| LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Fixed (tests) |
 | PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Open |
 | PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Likely | 2 | yes | Open |
 | PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Open |
@@ -319,6 +319,18 @@ time, so a fix here repairs them all.
   - an `amap` of three branches, one of which times out inside `safeApiCall`;
     the other two must still deliver;
   - cancelling the caller still propagates.
+- **Fix:** `throwAbleToResource` maps a `CancellationException` as upstream
+  again (through its cause, else `safeFail`). `safeApiCall` rethrows a
+  `CancellationException` only when the calling coroutine is no longer
+  active, checked inside `ioWork`'s `withContext` (a child of the caller).
+  So caller cancellation still propagates, which was F-library-06's intent,
+  while an inner `withTimeout` or a cancelled `Deferred` it awaited becomes a
+  `Resource.Failure`, as upstream. `launchSafe` keeps `f12d5a7`'s rethrow: it
+  never swallows real cancellation, and for a launched job the only
+  difference from upstream is one log line. `library.api` unchanged. Tests:
+  `SafeApiCallTest`: an `amap` of three branches, one timing out, returns two
+  successes and one failure; cancelling the caller cancels the call and the
+  code after it never runs; a timeout maps to `Resource.Failure`.
 
 ---
 
