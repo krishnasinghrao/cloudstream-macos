@@ -555,6 +555,8 @@ final class PlayerViewModel {
         resumeAt: Double?,
     ) async {
         resolution = Resolution(generation: generation, details: details, episode: episode, label: label, resumeAt: resumeAt)
+        resolutionStreaming = true
+        defer { if generation == playGeneration { resolutionStreaming = false } }
         // The link that would be ranked first anyway starts at once instead
         // of after the grace period that collects alternatives.
         let remembered = preferences.rememberPlaybackPerTitle
@@ -1217,10 +1219,15 @@ final class PlayerViewModel {
 
     private func cancelResolution() {
         resolution = nil
+        resolutionStreaming = false
         resolutionTask?.cancel()
         resolutionTask = nil
         graceTask?.cancel()
         graceTask = nil
+        linksRefreshTask?.cancel()
+        linksRefreshTask = nil
+        pauseRefreshTask?.cancel()
+        pauseRefreshTask = nil
     }
 
     /// Applies the persisted subtitle style once the mpv view is live.
@@ -1287,17 +1294,28 @@ final class PlayerViewModel {
         // one already given up on must not advance a second mirror.
         guard phase == .ready || phase == .loading, let session else { return }
         if isLive { recoverLive(reason: "stream_error"); return }
+        // The reload of a stream that broke off failed too (PLAY-02): its
+        // address has likely expired, so fresh links come before other mirrors.
+        if let reload = prematureReload, reload.load == loadRequestCounter, canRefreshLinks {
+            prematureReload = nil
+            refreshLinks(reason: "premature_eof")
+            return
+        }
         let next = session.selectedLinkIndex + 1
         if session.links.indices.contains(next) {
             showNotice("That mirror failed — trying \(Self.mirrorName(session.links[next])) (\(next + 1) of \(session.links.count)).")
             failover(to: next)
+        } else if !resolutionStreaming, canRefreshLinks {
+            refreshLinks(reason: "all_failed")
         } else {
             // Links may still be arriving from the provider.
             fail("All \(session.links.count) mirrors failed — try another episode or provider", awaitingCandidate: resolution?.started == true)
         }
     }
 
-    /// The error card's Retry: the same source again, from where it stopped.
+    /// The error card's Retry: fresh links from the provider where it can
+    /// give them (the user's Retry always asks once more), else the same
+    /// source again, from where it stopped.
     func retryPlayback() {
         if let target = transitionTargetEpisode {
             playEpisode(target)
@@ -1307,8 +1325,118 @@ final class PlayerViewModel {
         if isLive {
             recoveryBudget.reset()
             recoverLive(reason: "user_retry")
+        } else if refreshableData != nil, !resolutionStreaming {
+            refreshLinks(reason: "retry")
         } else {
             failover(to: session.selectedLinkIndex)
+        }
+    }
+
+    // MARK: - Fresh links (PLAY-03)
+
+    /// One fresh resolution's budget, within the engine's 45 s maximum.
+    static let linksRefreshBudgetMs = 30_000
+    /// The progressive resolution is still delivering links.
+    @ObservationIgnored private var resolutionStreaming = false
+    @ObservationIgnored private var linksRefreshTask: Task<Void, Never>?
+    /// Where the last fresh resolution resumed. One automatic refresh per
+    /// failure, and another only after 60 s of playback past that point.
+    @ObservationIgnored private var lastLinksRefresh: (generation: Int, position: Double)?
+
+    /// What the provider resolves this title from; nil for live streams,
+    /// local files and extras (trailers resolve through extractors).
+    private var refreshableData: String? {
+        guard !isLive, let session, session.localResource == nil, session.persistsProgress,
+              let data = session.episode?.data ?? session.details.movieData, !data.isEmpty else { return nil }
+        return data
+    }
+
+    private var canRefreshLinks: Bool {
+        guard refreshableData != nil else { return false }
+        guard let last = lastLinksRefresh, last.generation == playGeneration else { return true }
+        return elapsed >= last.position + 60
+    }
+
+    /// Fresh links first, then the untried mirrors they did not replace; the
+    /// links already tried keep their places.
+    private func withFreshLinks(_ fresh: [StreamLinkDto], in links: [StreamLinkDto], after current: Int) -> [StreamLinkDto] {
+        let split = min(current + 1, links.count)
+        let ranked = LinkRanker.rank(fresh, preferences.sourcePreferences, remembered: titlePrefs?.rememberedSource)
+        return Array(links[..<split]) + ranked + links[split...].filter { !ranked.contains($0) }
+    }
+
+    /// Signed addresses expire: after a pause or a slow start every mirror of
+    /// the session can be dead although the title plays when reopened. Asks
+    /// the provider for fresh links, puts them first among the untried
+    /// mirrors and resumes where playback stopped.
+    private func refreshLinks(reason: String) {
+        guard let session, let data = refreshableData else { return }
+        let generation = playGeneration
+        let load = loadRequestCounter
+        let position = elapsed
+        let mirrors = session.links.count
+        lastLinksRefresh = (generation: generation, position: position)
+        phase = .resolving
+        error = nil
+        isBuffering = false
+        loadDeadlineTask?.cancel()
+        resetStallTracking()
+        releaseVerifier()
+        releaseRelay()
+        // The dead file's late events must not fail the fresh link.
+        videoView?.suspendFileEvents()
+        showNotice("Getting fresh links…")
+        let refresh = freshLinks
+        linksRefreshTask?.cancel()
+        linksRefreshTask = Task { [weak self] in
+            let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
+            guard !Task.isCancelled, let self, self.playGeneration == generation, self.loadRequestCounter == load,
+                  let current = self.session else { return }
+            self.linksRefreshTask = nil
+            let fresh = (response?.links ?? []).filter { (try? MediaResourcePolicy.validate($0)) != nil }
+            DaemonLog.client("player.links_refreshed", fields: ["reason": reason, "outcome": fresh.isEmpty ? "none" : "ok",
+                                                                "links": String(fresh.count)])
+            guard !fresh.isEmpty else {
+                self.fail("All \(mirrors) mirrors failed — try another episode or provider")
+                return
+            }
+            self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+            self.failover(to: current.selectedLinkIndex + 1, startAt: position)
+        }
+    }
+
+    /// Paused this long, a signed address may have expired.
+    @ObservationIgnored var pauseRefreshDelay: Duration = .seconds(600)
+    @ObservationIgnored private var pauseRefreshTask: Task<Void, Never>?
+
+    /// After `pauseRefreshDelay` paused, fetches fresh links in the
+    /// background and puts them first among the untried mirrors, so a link
+    /// that expired during the pause fails over straight to a fresh one.
+    /// Nothing reloads behind the pause. A link kept alive by an extractor
+    /// verifier needs none.
+    private func schedulePauseRefresh() {
+        pauseRefreshTask?.cancel()
+        pauseRefreshTask = nil
+        guard let session, let data = refreshableData, activeLink?.extractorData?.isEmpty ?? true else { return }
+        let generation = playGeneration
+        let load = loadRequestCounter
+        let (delay, refresh) = (pauseRefreshDelay, freshLinks)
+        pauseRefreshTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let model = self, model.playGeneration == generation, model.loadRequestCounter == load,
+                  !model.isPlaying else { return }
+            let position = model.elapsed
+            let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
+            guard !Task.isCancelled, model.playGeneration == generation, model.loadRequestCounter == load,
+                  let current = model.session else { return }
+            model.pauseRefreshTask = nil
+            let fresh = (response?.links ?? []).filter { (try? MediaResourcePolicy.validate($0)) != nil }
+            DaemonLog.client("player.links_refreshed", fields: ["reason": "pause", "outcome": fresh.isEmpty ? "none" : "ok",
+                                                                "links": String(fresh.count)])
+            guard !fresh.isEmpty else { return }
+            model.session?.links = model.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+            // These are the fresh links a failure soon after resuming walks to.
+            model.lastLinksRefresh = (generation: generation, position: position)
         }
     }
 
@@ -1363,10 +1491,15 @@ final class PlayerViewModel {
                 DaemonLog.client("player.premature_eof", fields: fields)
                 return false
             }
-            // Broke off again soon after: the next step of a failing source.
+            // Broke off again soon after: its address has likely expired, so
+            // fresh links (PLAY-03) come before the other mirrors.
             fields["outcome"] = "failed_again"
             DaemonLog.client("player.premature_eof", fields: fields)
-            handlePlaybackError()
+            if canRefreshLinks {
+                refreshLinks(reason: "premature_eof")
+            } else {
+                handlePlaybackError()
+            }
             return true
         }
         fields["outcome"] = "reload"
@@ -1828,6 +1961,12 @@ final class PlayerViewModel {
         }
         defer { if resumesRecovery { recoverLive(reason: "user_resume") } }
         isPlaying = play
+        if play {
+            pauseRefreshTask?.cancel()
+            pauseRefreshTask = nil
+        } else {
+            schedulePauseRefresh()
+        }
         videoView?.setPlaying(play)
         updateNowPlaying()
         if play {

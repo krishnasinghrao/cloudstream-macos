@@ -320,6 +320,137 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(unknown.phase, .resolving)
     }
 
+    // MARK: PLAY-03: fresh links when the session's links have expired
+
+    private func freshLink(_ name: String) -> StreamLinkDto {
+        StreamLinkDto(url: "https://cdn/fresh-\(name).mp4", name: name, source: "fresh", quality: 1080, type: "video")
+    }
+
+    func testWhenEveryMirrorFailsFreshLinksPlayWhereItStopped() async {
+        let (vm, _) = start()
+        defer { vm.close() }
+        var requests: [String] = []
+        vm.freshLinks = { provider, data, budget in
+            requests.append(data)
+            XCTAssertGreaterThan(budget, 0)
+            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
+        }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 300, duration: 1440)
+        vm.handlePlaybackError() // the only mirror failed
+        XCTAssertEqual(vm.phase, .resolving)
+        XCTAssertNil(vm.error)
+        XCTAssertTrue(vm.notice?.contains("fresh links") == true, vm.notice ?? "no notice")
+        await settle { vm.phase == .loading }
+        XCTAssertEqual(requests, [episode(1).data])
+        XCTAssertEqual(vm.activeLink?.url, freshLink("1").url)
+        XCTAssertEqual(vm.loadRequest?.startAt, 300)
+        XCTAssertEqual(vm.session?.links.count, 2, "the failed link keeps its place before the fresh one")
+    }
+
+    func testARefreshThatFindsNothingShowsTheError() async {
+        let (vm, _) = start()
+        defer { vm.close() }
+        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        vm.handlePlaybackRestart()
+        vm.handlePlaybackError()
+        await settle { vm.phase == .failed }
+        XCTAssertEqual(vm.error?.contains("All 1 mirrors failed"), true, vm.error ?? "no error")
+    }
+
+    func testOneAutomaticRefreshPerFailureAndRetryAsksAgain() async {
+        let (vm, _) = start()
+        defer { vm.close() }
+        var refreshes = 0
+        vm.freshLinks = { provider, _, _ in
+            refreshes += 1
+            return LinksResponseDto(provider: provider, links: [self.freshLink(String(refreshes))], subtitles: [])
+        }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 300, duration: 1440)
+        vm.handlePlaybackError()
+        await settle { vm.phase == .loading }
+        XCTAssertEqual(refreshes, 1)
+        // The fresh link fails too, 20 s later: the same failure, no second refresh.
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 320, duration: 1440)
+        vm.handlePlaybackError()
+        XCTAssertEqual(vm.phase, .failed)
+        XCTAssertEqual(refreshes, 1)
+        // The user's Retry asks once more.
+        vm.retryPlayback()
+        await settle { vm.phase == .loading }
+        XCTAssertEqual(refreshes, 2)
+        // A minute of playback later, a failure is a new one.
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 400, duration: 1440)
+        vm.handlePlaybackError()
+        await settle { vm.phase == .loading && refreshes == 3 }
+    }
+
+    func testAFailedReloadAfterAPrematureEndGetsFreshLinksBeforeOtherMirrors() async {
+        let vm = PlayerViewModel()
+        let fake = FakeTransport()
+        defer { vm.close() }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")])
+        vm.videoView = fake
+        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: []) }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 600, duration: 1440)
+        vm.handleEndOfFile() // reloads a at 600
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+        vm.handlePlaybackError() // the reload cannot load: its address expired
+        await settle { vm.phase == .loading && vm.activeLink?.url == self.freshLink("1").url }
+        XCTAssertEqual(vm.loadRequest?.startAt, 600)
+        XCTAssertEqual(vm.session?.links.last?.name, "b", "the other mirror stays, after the fresh one")
+    }
+
+    func testALongPauseFetchesFreshLinksWithoutReloading() async {
+        let (vm, _) = start()
+        defer { vm.close() }
+        vm.pauseRefreshDelay = .milliseconds(50)
+        var refreshes = 0
+        vm.freshLinks = { provider, _, _ in
+            refreshes += 1
+            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
+        }
+        vm.handlePlaybackRestart()
+        let playing = vm.loadRequest?.id
+        vm.setPlaying(false)
+        await settle { vm.session?.links.count == 2 }
+        XCTAssertEqual(refreshes, 1)
+        XCTAssertEqual(vm.session?.links.last?.url, freshLink("1").url, "first among the untried mirrors")
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the current link stays")
+        XCTAssertEqual(vm.loadRequest?.id, playing, "nothing reloads behind the pause")
+        XCTAssertEqual(vm.phase, .ready)
+    }
+
+    func testABriefPauseOrAKeptAliveLinkFetchesNothing() async {
+        var refreshes = 0
+        let (brief, _) = start()
+        defer { brief.close() }
+        brief.pauseRefreshDelay = .milliseconds(100)
+        brief.freshLinks = { provider, _, _ in refreshes += 1; return LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        brief.handlePlaybackRestart()
+        brief.setPlaying(false)
+        brief.setPlaying(true)
+
+        let kept = PlayerViewModel()
+        let fake = FakeTransport()
+        defer { kept.close() }
+        kept.startVerifier = { _, _ in "job" }
+        kept.stopVerifier = { _ in }
+        kept.pauseRefreshDelay = .milliseconds(50)
+        kept.freshLinks = { provider, _, _ in refreshes += 1; return LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        kept.playResolved(details: series(), episode: episode(1), links: [link("a", verifier: "extractor-data")])
+        kept.videoView = fake
+        kept.handlePlaybackRestart()
+        kept.setPlaying(false)
+
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(refreshes, 0, "resumed in time; a verifier keeps the other link alive")
+    }
+
     func testBufferingWhileLoadingIsNotAStallAndFailoverIsAnnounced() {
         let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .zero, window: .seconds(60), long: .seconds(60)))
         defer { vm.close() }

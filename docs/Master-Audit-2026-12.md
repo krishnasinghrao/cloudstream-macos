@@ -155,7 +155,7 @@ is the fixing session's to explain.
 | LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Fixed (tests) |
 | PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Fixed (needs Mac) |
 | PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Reproduced | 2 | yes | Fixed (needs Mac) |
-| PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Open |
+| PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Fixed (needs Mac) |
 | PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Open |
 | ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Open |
 | ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Confirmed | 2 | – | Open |
@@ -481,6 +481,26 @@ time, so a fix here repairs them all.
   - a refresh that returns nothing → error card;
   - Retry triggers a refresh;
   - there is never more than one refresh per failure episode.
+- **Fix:** when the last mirror fails, once the progressive resolution has
+  finished delivering links, the player asks the provider for fresh links
+  (`refresh: true`, 30 s budget) and shows "Getting fresh links…". The fresh
+  links are ranked and put first among the untried mirrors; the links
+  already tried keep their places. Playback resumes at the position, and a
+  refresh that finds nothing shows the error card as before. The same path
+  follows a failed PLAY-02 reload, before any other mirror. Automatic
+  refreshes are bounded to one per failure, and allowed again after 60 s of
+  playback past that point. Retry is the user's action, so it always asks
+  once more. After 10 minutes paused, a link without an extractor keep-alive
+  gets fresh links in the background, placed first among the untried
+  mirrors. Nothing reloads behind the pause or on Play: a link that is still
+  valid keeps its buffer, and one that expired fails over straight to a
+  fresh link. Live streams, local files and trailers are unchanged. Log
+  (OBS-01): `player.links_refreshed` with reason (`all_failed`,
+  `premature_eof`, `retry`, `pause`), outcome and link count. Tests in
+  `PlayerFeatureTests`: all mirrors fail then fresh links play at the
+  position, a refresh that finds nothing, one automatic refresh per failure
+  with Retry asking again, a failed reload after a premature end, a long
+  pause, and a brief pause or a kept-alive link. Not compiled or run here.
 
 #### PLAY-06: URLs with spaces, brackets or stray `%` are rejected
 
