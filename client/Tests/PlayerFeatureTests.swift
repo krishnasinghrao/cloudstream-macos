@@ -253,6 +253,73 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(PlayerViewModel.stallFailoverIndex(in: links, after: 2))
     }
 
+    // MARK: PLAY-02: a stream that breaks off mid-file is not the end
+
+    func testAnEndFarFromTheDurationIsPremature() {
+        XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 576, duration: 1440))
+        XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 1409, duration: 1440))
+        XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 1411, duration: 1440), "within the last 30 s")
+        XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 7000, duration: 7200), "within the last 3 %")
+        XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 6900, duration: 7200))
+        XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 100, duration: 0), "unknown duration")
+    }
+
+    func testAStreamThatBreaksOffMidFileIsReloadedWhereItStopped() {
+        let (vm, _) = start()
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 576, duration: 1440)
+        let before = vm.loadRequest?.id ?? 0
+        vm.handleEndOfFile()
+        XCTAssertEqual(vm.phase, .loading, "reloaded, neither advanced nor closed")
+        XCTAssertGreaterThan(vm.loadRequest?.id ?? 0, before)
+        XCTAssertEqual(vm.loadRequest?.startAt, 576)
+        XCTAssertEqual(vm.session?.episode?.data, episode(1).data)
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the same link first")
+        XCTAssertTrue(vm.notice?.contains("stopped early") == true, vm.notice ?? "no notice")
+    }
+
+    func testAReloadThatGetsNoFurtherMeansTheFileEndsThere() {
+        let (vm, _) = start()
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 576, duration: 1440)
+        vm.handleEndOfFile()
+        vm.handlePlaybackRestart() // the reload plays…
+        vm.handleProgress(elapsed: 577, duration: 1440)
+        vm.handleEndOfFile() // …and ends at once
+        XCTAssertEqual(vm.phase, .resolving, "treated as the real end: the next episode starts")
+    }
+
+    func testAReloadThatBreaksOffAgainMovesToTheNextMirror() {
+        let (vm, _) = startWithMirrors()
+        defer { vm.close() }
+        vm.handleProgress(elapsed: 600, duration: 1440)
+        vm.handleEndOfFile()
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 630, duration: 1440)
+        vm.handleEndOfFile()
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
+        XCTAssertEqual(vm.loadRequest?.startAt, 630)
+    }
+
+    func testTheRealEndAndAnUnknownDurationAdvanceAsBefore() {
+        let (nearEnd, _) = start()
+        defer { nearEnd.close() }
+        nearEnd.handlePlaybackRestart()
+        nearEnd.handleProgress(elapsed: 1420, duration: 1440)
+        nearEnd.handleEndOfFile()
+        XCTAssertEqual(nearEnd.phase, .resolving)
+
+        let (unknown, _) = start()
+        defer { unknown.close() }
+        unknown.handlePlaybackRestart()
+        unknown.handleProgress(elapsed: 100, duration: 0)
+        unknown.handleEndOfFile()
+        XCTAssertEqual(unknown.phase, .resolving)
+    }
+
     func testBufferingWhileLoadingIsNotAStallAndFailoverIsAnnounced() {
         let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .zero, window: .seconds(60), long: .seconds(60)))
         defer { vm.close() }

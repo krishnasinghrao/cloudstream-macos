@@ -1323,6 +1323,7 @@ final class PlayerViewModel {
     func handleEndOfFile() {
         guard let session, phase == .ready else { return }
         if isLive { handleLiveEndOfFile(); return }
+        if Self.isPrematureEnd(elapsed: elapsed, duration: duration), reloadAfterPrematureEnd() { return }
         if sleepTimer == .endOfEpisode {
             sleepTimer = nil
             close()
@@ -1334,6 +1335,46 @@ final class PlayerViewModel {
         } else {
             close()
         }
+    }
+
+    /// mpv reports a stream it can no longer read (an expired address, a
+    /// connection that stays broken after FFmpeg's reconnects) as the end of
+    /// the file. Short of the real end, that is an interruption (PLAY-02).
+    static func isPrematureEnd(elapsed: Double, duration: Double) -> Bool {
+        guard duration > 0, duration.isFinite, elapsed.isFinite else { return false }
+        return elapsed < duration - max(30, 0.03 * duration)
+    }
+
+    /// The reload issued after a premature end, and where it resumed.
+    @ObservationIgnored private var prematureReload: (load: Int, position: Double)?
+
+    /// Reloads the same link where it stopped, once per interruption. Returns
+    /// false when the end should be treated as the real one: the reload
+    /// reached no further, so the file ends here (its duration was wrong).
+    /// A reload that cannot load fails like any mirror (`handlePlaybackError`).
+    private func reloadAfterPrematureEnd() -> Bool {
+        guard let session else { return false }
+        let position = elapsed
+        var fields = ["position": String(Int(position)), "duration": String(Int(duration))]
+        if let reload = prematureReload, reload.load == loadRequestCounter, position < reload.position + 60 {
+            prematureReload = nil
+            if position <= reload.position + 5 {
+                fields["outcome"] = "ends_here"
+                DaemonLog.client("player.premature_eof", fields: fields)
+                return false
+            }
+            // Broke off again soon after: the next step of a failing source.
+            fields["outcome"] = "failed_again"
+            DaemonLog.client("player.premature_eof", fields: fields)
+            handlePlaybackError()
+            return true
+        }
+        fields["outcome"] = "reload"
+        DaemonLog.client("player.premature_eof", fields: fields)
+        showNotice("The stream stopped early — reconnecting.")
+        guard failover(to: session.selectedLinkIndex, startAt: position) else { return true }
+        prematureReload = (load: loadRequestCounter, position: position)
+        return true
     }
 
     // MARK: - Engine projection (read-only inputs from mpv)

@@ -154,7 +154,7 @@ is the fixing session's to explain.
 | LIB-02 | JW Player `addMarks` corrupts already-quoted keys | High | Reproduced | 1 | – | Fixed (tests) |
 | LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Fixed (tests) |
 | PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Fixed (needs Mac) |
-| PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Likely | 2 | yes | Open |
+| PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Reproduced | 2 | yes | Fixed (needs Mac) |
 | PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Open |
 | PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Open |
 | ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Open |
@@ -427,6 +427,32 @@ time, so a fix here repairs them all.
 - **Verify first on the Mac:** start a progressive MP4 through a local server
   that closes the connection mid-file; confirm mpv reports `eof-reached`.
   Record the result here.
+- **Reproduced (fix session, Linux):** mpv 0.37 with FFmpeg 6.1 (the app
+  bundles mpv 0.41), using the app's options (`keep-open=always`, the cache
+  settings and the `stream-lavf-o` reconnect options). A 120 s MP4 served by
+  a local server with Range support, which closed the connection at 40 %
+  (byte 2,904,547 of 7,261,368):
+  - retries answered 403 (an expired signed URL): `eof-reached=true` at
+    `time-pos` 47.04 of 120.02 s, no `end-file` error;
+  - retries closed without a response: the same, at 47.04 s;
+  - retries served normally (control): FFmpeg reconnected and `eof-reached`
+    came at 119.96 s.
+
+  A reload whose URL answers 403 ends with `end-file reason=error` ("loading
+  failed"), which the app already handles as a failed mirror. Still to
+  confirm on the Mac with mpv 0.41.
+- **Fix:** `handleEndOfFile` treats an end more than `max(30 s, 3 %)` before a
+  known duration as an interruption. It reloads the same link at the
+  position, once per interruption. If that reload breaks off again within
+  60 s, the normal failure path follows (`handlePlaybackError`: the next
+  mirror; PLAY-03 adds fresh links). If the reload gets no further than 5 s,
+  the file really ends there (its duration was wrong), so the end is treated
+  as real, as before. An unknown duration and the last 30 s behave as
+  before. Log (OBS-01): `player.premature_eof` with position, duration and
+  outcome (`reload`, `failed_again`, `ends_here`). Tests in
+  `PlayerFeatureTests`: the threshold, a reload at 40 %, a reload that gets
+  no further, a reload that breaks off again, and the real end or an unknown
+  duration advancing as before. Not compiled or run here.
 
 #### PLAY-03: expired links are retried as-is; no fresh resolution for VOD
 
