@@ -122,7 +122,8 @@ internal class WorkerHandle(
                     WorkerPool.release(slot)
                     if (exited.outOfMemory) WorkerPool.raiseHeap(record.id)
                     if (!expected && !retired) WorkerPool.recordCrash(record.id, reason)
-                }).also { started = it }
+                },
+                onRecycleDue = { WorkerPool.recycleIfIdle(this) }).also { started = it }
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
             val request = InitRequest(record, artifact.canonicalPath, reuseTranslation || record.jarHashes.isNotEmpty(),
                 NetworkSetup.current, ProviderOverrides.workerConfig(record.id), egress = WorkerEgressProxy.active.settings)
@@ -390,6 +391,24 @@ internal object WorkerPool {
     fun releaseCall(slot: Reservation) {
         synchronized(poolLock) { slot.calls-- }
         capacityChanged.update { it + 1 }
+        if (slot.client?.recycleRequested == true) recycleIfIdle(slot.handle)
+    }
+
+    /** Running, with no call admitted, waiting or still running in the worker (abandoned calls included). */
+    private fun isIdle(slot: Reservation) =
+        slot.state == State.RUNNING && slot.calls == 0 && slot.handle.awaitingOrActiveCalls == 0 && slot.client?.activeCalls == 0
+
+    /**
+     * A worker marked for recycling (callers left too many calls running in
+     * it, ENG-01) stops as soon as it is idle: a planned stop, never a kill,
+     * so it is not counted against the extension.
+     */
+    fun recycleIfIdle(handle: WorkerHandle) {
+        val slot = synchronized(poolLock) {
+            reservations[handle]?.takeIf { isIdle(it) && it.client?.recycleRequested == true }?.also { it.state = State.STOPPING }
+        } ?: return
+        DaemonLog.info("worker.recycled", mapOf("installation" to handle.installationId, "reason" to "abandoned_calls"))
+        slot.handle.stop()
     }
 
     private fun snapshot(): List<Reservation> = synchronized(poolLock) { reservations.values.toList() }
@@ -410,8 +429,7 @@ internal object WorkerPool {
     fun runningCount(): Int = snapshot().count { it.client?.alive == true }
 
     internal fun reapIdle(now: Long = System.currentTimeMillis()) {
-        fun idle(it: Reservation) =
-            it.state == State.RUNNING && it.calls == 0 && it.handle.awaitingOrActiveCalls == 0 && it.client?.activeCalls == 0
+        fun idle(it: Reservation) = isIdle(it)
         // Measured outside the pool lock: a process probe may take a moment.
         val candidates = synchronized(poolLock) { reservations.values.filter(::idle).map { it to it.client?.pid } }
         val oversized = candidates.mapNotNull { (slot, pid) ->
@@ -419,7 +437,9 @@ internal object WorkerPool {
             if (bytes > maxIdleResidentBytes) slot to bytes else null
         }.toMap()
         val victims = synchronized(poolLock) {
-            reservations.values.filter { idle(it) && (now - (it.client?.lastUsed ?: now) > idleStopMs || it in oversized) }
+            reservations.values.filter {
+                idle(it) && (now - (it.client?.lastUsed ?: now) > idleStopMs || it in oversized || it.client?.recycleRequested == true)
+            }
                 .onEach { it.state = State.STOPPING }
         }
         victims.forEach {

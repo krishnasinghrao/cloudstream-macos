@@ -157,7 +157,7 @@ is the fixing session's to explain.
 | PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Reproduced | 2 | yes | Fixed (needs Mac) |
 | PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Fixed (needs Mac) |
 | PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Fixed (tests) |
-| ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Open |
+| ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Fixed (tests) |
 | ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Confirmed | 2 | – | Open |
 | PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Open |
 | PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Open |
@@ -597,6 +597,27 @@ time, so a fix here repairs them all.
   - a deadline overrun still kills and counts.
 
   The existing fixtures `HostileApi` and `LoopExtractor` can drive this.
+- **Fix (decision D9):** `WorkerClient` treats a caller's cancellation
+  apart from a deadline. It sends `cancel` and releases the caller at once,
+  but schedules no kill. The call stays pending, so it counts as busy for
+  `reapIdle` and eviction until it ends; its events are dropped and its
+  answer discarded. Its own deadline still runs, so an extension that ignores
+  cancellation *and* overruns its budget is killed and counted as before.
+  More than four abandoned calls mark the worker for recycling; the pool
+  stops it, under its lock, once it is idle (`WorkerPool.recycleIfIdle`, from
+  the last call's end, a released call slot or `reapIdle`). That is a planned
+  stop, never counted as a crash. Calls the caller left cannot ask for
+  solves or page loads. `docs/Security.md` updated. Tests: the new
+  `WorkerCancellationTest`, with a real threaded fake worker that ignores
+  `cancel`:
+  - a cancelled call is left to finish while a concurrent call runs past
+    the old 3 s grace;
+  - deadline overruns still kill and count, with or without the caller;
+  - four abandoned calls are tolerated and the fifth marks the worker;
+  - the pool recycles it with no `worker.killed` and no `worker.crashed`.
+
+  With the old cancellation line restored, every one of these fails with the
+  production message "A call ignored cancellation (cancelled)".
 
 #### ENG-06: lock-order inversion between publish/detach and provider lookup
 
@@ -1182,6 +1203,7 @@ told otherwise, and records the choice here.
 **Choices used by the fixing session:**
 
 - D1: the default, in PLAY-01. Live streams keep ADR-0022's policy.
+- D9: the default, in ENG-01 (no kill on caller cancellation; more than four abandoned calls recycle the worker once idle).
 
 ---
 
