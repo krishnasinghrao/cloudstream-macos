@@ -575,7 +575,10 @@ object ProviderExecutor {
             trailers = response.trailers
                 .filter { it.extractorUrl.startsWith("http", ignoreCase = true) }
                 .take(MAX_TRAILERS)
-                .map { TrailerDto(url = URLSanitizer.sanitizeStream(it.extractorUrl), referer = it.referer, raw = it.raw, headers = it.headers) }
+                .map {
+                    TrailerDto(url = URLSanitizer.sanitizeStream(MediaResourcePolicy.normalizedURL(it.extractorUrl)),
+                        referer = it.referer, raw = it.raw, headers = it.headers)
+                }
                 .ifEmpty { null },
             showStatus = (response as? EpisodeResponse)?.showStatus?.name,
             nextAiring = (response as? EpisodeResponse)?.nextAiring?.let {

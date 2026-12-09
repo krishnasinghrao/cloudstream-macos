@@ -582,10 +582,18 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     private fun clean(subtitle: SubtitleDto) = cleanSubtitle(subtitle)
 
     companion object {
-        /** Reject before cleanup: trimming cannot grant a malformed URL authority. */
+        /**
+         * Reject before cleanup: trimming cannot grant a malformed URL authority.
+         * URLs are normalised first (PLAY-06), which encodes characters in their
+         * path, query and fragment and never touches scheme or host.
+         */
         fun cleanLink(raw: StreamLinkDto): StreamLinkDto {
-            val link = raw.copy(headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(raw.headers),
-                audioTracks = raw.audioTracks.map { it.copy(headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(it.headers)) })
+            val normalize = com.lagradost.macos.MediaResourcePolicy::normalizedURL
+            val link = raw.copy(url = normalize(raw.url), playlist = raw.playlist.map(normalize),
+                headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(raw.headers),
+                audioTracks = raw.audioTracks.map {
+                    it.copy(url = normalize(it.url), headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(it.headers))
+                })
             com.lagradost.macos.MediaResourcePolicy.link(link)
             return link.copy(
                 url = URLSanitizer.sanitizeStream(link.url),
@@ -595,8 +603,9 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         }
 
         fun cleanSubtitle(subtitle: SubtitleDto): SubtitleDto {
-            com.lagradost.macos.MediaResourcePolicy.remoteURL(subtitle.url, "subtitle.url")
-            return subtitle.copy(url = URLSanitizer.sanitizeStream(subtitle.url))
+            val url = com.lagradost.macos.MediaResourcePolicy.normalizedURL(subtitle.url)
+            com.lagradost.macos.MediaResourcePolicy.remoteURL(url, "subtitle.url")
+            return subtitle.copy(url = URLSanitizer.sanitizeStream(url))
         }
 
         const val MAX_RESULTS = 500

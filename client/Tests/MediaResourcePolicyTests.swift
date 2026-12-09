@@ -28,6 +28,25 @@ final class MediaResourcePolicyTests: XCTestCase {
         }
     }
 
+    /// PLAY-06: the engine percent-encodes file names with spaces, brackets and
+    /// the like (`MediaResourcePolicy.normalizedURL`, the same table). What it
+    /// hands on must pass this boundary unchanged; the boundary itself still
+    /// never repairs a URL (the rejections above).
+    func testURLsTheEngineNormalisedPassTheNativeBoundaryUnchanged() throws {
+        for url in [
+            "https://files.example/%5BGroup%5D%20Show%20-%2001%20(1080p).mkv",
+            "https://files.example/Movie%20Name%202024.mp4",
+            "https://files.example/a%7Cb%7Bc%7D%5Ed%60e%22f%3Cg%3Eh.mp4",
+            "https://files.example/dir/file.mp4?q=a%5Cb",
+            "https://files.example/%C3%9Cn%C3%AF%20%E6%97%A5%E6%9C%AC.mp4",
+            "https://files.example/100%25.mp4?p=50%25",
+            "https://files.example/v.mp4?name=a%20b&tag=%5Bx%5D#t=1%202",
+            "https://[2001:db8::1]:8443/a%20b.mp4",
+        ] {
+            XCTAssertEqual(try PlaybackResource.remote(url).url, url, url)
+        }
+    }
+
     func testHeaderValidationRejectsWholeRequestAndPreservesScopedCredentials() throws {
         let valid = ["Cookie": "login=1; clearance=2", "Authorization": "Bearer fixture", "Referer": "https://provider.example/",
             "User-Agent": "Fixture/1", "X-Comma": "a, b"]

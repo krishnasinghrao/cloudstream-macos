@@ -156,7 +156,7 @@ is the fixing session's to explain.
 | PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Fixed (needs Mac) |
 | PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Reproduced | 2 | yes | Fixed (needs Mac) |
 | PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Fixed (needs Mac) |
-| PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Open |
+| PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Fixed (tests) |
 | ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Open |
 | ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Confirmed | 2 | – | Open |
 | PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Open |
@@ -534,6 +534,34 @@ time, so a fix here repairs them all.
     already-encoded input (idempotent), and a signed query with `%2F`
     preserved byte-for-byte.
   - Swift: the same table in `MediaResourcePolicyTests`.
+- **Fix:** `MediaResourcePolicy.normalizedURL` in the engine runs at intake,
+  before validation: `RemoteProvider.cleanLink` (URL, playlist segments,
+  audio tracks; `LinkIntake.convert` and worker results both pass there),
+  `cleanSubtitle`, and trailer URLs. In the path, query and fragment it
+  encodes space, `` " < > ^ ` { | } [ ] `` and non-ASCII (UTF-8), and turns a `%`
+  that starts no escape into `%25`. A path's `\` becomes `/`, because that
+  is how OkHttp and browsers read it, so the request matches Android's; in a
+  query it is encoded. Surrounding whitespace is trimmed, as OkHttp does.
+  The scheme and authority are never touched. Valid escapes, delimiters and
+  query byte order are kept, so the signed-query fixture is unchanged, and
+  the function is idempotent. `remoteURL` stays strict, so control
+  characters, other schemes, user-info and empty hosts are still refused,
+  and SEC-04 (`URLSanitizer`) runs after it as before.
+  **Client:** no normaliser was added there. Every remote URL the player
+  gets comes through the engine's intake (provider links, subtitles,
+  trailers), and the rest are generated locally (relay addresses, local
+  files). The client's last boundary deliberately never repairs a URL (its
+  comment and tests say so), so it stays as it is. A Swift test pins the
+  contract instead: the engine's normalised outputs pass
+  `PlaybackResource.remote` unchanged.
+  Tests: `MediaResourcePolicyTest` (the table checked against OkHttp's
+  parsing of the raw spelling: the same host, path segments, query values
+  and fragment; idempotence; signed bytes kept; nothing the policy refuses
+  becomes acceptable; links, segments, audio tracks and subtitles);
+  `LinkPipelineTest` (a bracketed file name and its subtitle are emitted, not
+  skipped). The three new policy tests fail with the normaliser disabled.
+  Swift: `MediaResourcePolicyTests`, not run. On the Mac: a link with `[ ]`
+  in its name plays (§8, phase 2).
 
 #### ENG-01: cancelled calls kill the worker; kills count towards quarantine
 
