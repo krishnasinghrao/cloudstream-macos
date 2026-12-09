@@ -158,7 +158,7 @@ is the fixing session's to explain.
 | PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Fixed (needs Mac) |
 | PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Fixed (tests) |
 | ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Fixed (tests) |
-| ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Confirmed | 2 | – | Open |
+| ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Reproduced | 2 | – | Fixed (tests) |
 | PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Open |
 | PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Open |
 | ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Open |
@@ -641,6 +641,20 @@ time, so a fix here repairs them all.
 - **Tests:** a concurrency test with lookups for unmapped names running in a
   loop while publishing and detaching in a loop; it must finish within a
   timeout.
+- **Reproduced (fix session):** `ProviderRegistryLockTest` runs four
+  threads looking up unmapped names while another publishes and detaches
+  2,000 times. On the old code the JVM reported `lookup-1`, `lookup-4` and
+  `publisher` deadlocked within a minute.
+- **Fix:** `getApiFromNameNull` reads `apiMap` under `apisLock`, releases it,
+  then searches `allProviders` under that list's own lock, so the two are
+  never held together. The rollback in `PluginBridge.publish` restores
+  `apis` and `apiMap` through `APIHolder.restorePluginMappings`, which takes
+  `apisLock`. That helper is new and marked `@InternalAPI`: the ABI dump
+  excludes it, `library.api` is unchanged, and an extension cannot call it
+  without an explicit opt-in. The lock order is written at `apisLock` and at
+  `publish`. A lookup racing a publish now sees either state, as with any
+  read outside the lifecycle lock. The test passes, and `:library:test` and
+  `checkKotlinAbi` pass.
 
 ---
 

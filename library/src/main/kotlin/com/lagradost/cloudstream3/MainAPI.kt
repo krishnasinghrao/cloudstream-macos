@@ -115,6 +115,13 @@ object APIHolder {
         get() = unixTimeMS / 1000L
 
     val allProviders = atomicListOf<MainAPI>()
+
+    /**
+     * Guards [apis] and [apiMap]. Lock order: `allProviders` (then the host's
+     * `extractorApis`) before this one, as the host takes them when it
+     * publishes or removes an extension; never `allProviders` while holding
+     * this lock.
+     */
     private val apisLock = SynchronizedObject()
 
     fun initAll() {
@@ -158,10 +165,23 @@ object APIHolder {
 
     fun getApiFromNameNull(apiName: String?): MainAPI? {
         if (apiName == null) return null
-        return synchronized(apisLock) {
+        // Never hold apisLock while taking allProviders' lock (see apisLock).
+        val mapped = synchronized(apisLock) {
             initMap()
             apiMap?.get(apiName)?.let { apis.getOrNull(it) }
-                ?: allProviders.withLock { allProviders.firstOrNull { it.name == apiName } }
+        }
+        return mapped ?: allProviders.withLock { allProviders.firstOrNull { it.name == apiName } }
+    }
+
+    /**
+     * Host only: restores [apis] and [apiMap] together under their lock, for
+     * the rollback of a registration that failed half-way.
+     */
+    @InternalAPI
+    fun restorePluginMappings(apis: AtomicList<MainAPI>, apiMap: Map<String, Int>?) {
+        synchronized(apisLock) {
+            this.apis = apis
+            this.apiMap = apiMap
         }
     }
 

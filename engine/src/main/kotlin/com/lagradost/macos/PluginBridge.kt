@@ -255,7 +255,11 @@ object PluginBridge {
     }
 
     /** Publishes only host registry state; no plugin callback runs here.
-     * Restores every registry if legacy mapping code throws. */
+     * Restores every registry if legacy mapping code throws.
+     * Lock order (ENG-06): `APIHolder.allProviders`, then `extractorApis`, then
+     * the library's API-map lock (inside `addPluginMapping`/`removePluginMapping`);
+     * the library never takes them the other way round. */
+    @OptIn(com.lagradost.cloudstream3.InternalAPI::class)
     internal fun publish(candidate: LoadedPlugin): LoadedPlugin? = ExtensionLifecycle.locked {
         APIHolder.allProviders.withLock {
             extractorApis.withLock {
@@ -277,7 +281,7 @@ object PluginBridge {
                 } catch (failure: Throwable) {
                     APIHolder.allProviders.clear(); APIHolder.allProviders.addAll(providersBefore)
                     extractorApis.clear(); extractorApis.addAll(extractorsBefore)
-                    APIHolder.apis = mappingsBefore; APIHolder.apiMap = mapBefore
+                    APIHolder.restorePluginMappings(mappingsBefore, mapBefore)
                     if (old != null) loaded[candidate.installationId] = old else loaded.remove(candidate.installationId)
                     (candidate.providers + candidate.extractors).forEach { owners.remove(it) }
                     old?.let { previous -> (previous.providers + previous.extractors).forEach { owners[it] = previous } }
