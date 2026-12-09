@@ -894,7 +894,10 @@ fun getQualityFromName(qualityName: String?): Int {
     }?.value ?: match.toIntOrNull() ?: Qualities.Unknown.value
 }
 
-private val packedRegex = Regex("""eval\(function\(p,a,c,k,e,.*?\)\)""")
+// Upstream's pattern; keep it greedy. The packer's own decoder contains
+// `e(parseInt(c/a)))`, so a lazy `.*?\)\)` stops there and cuts off the
+// `}('…'.split('|'),…))` tail that JsUnpacker needs.
+private val packedRegex = Regex("""eval\(function\(p,a,c,k,e,.*\)\)""")
 fun getPacked(string: String): String? {
     return packedRegex.find(string)?.value
 }

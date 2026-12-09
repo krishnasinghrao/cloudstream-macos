@@ -150,7 +150,7 @@ is the fixing session's to explain.
 
 | ID | Title | Sev. | Conf. | Phase | Mac | Status |
 |---|---|---|---|---|---|---|
-| LIB-01 | `getPacked` regex cuts packed scripts short | High | Reproduced | 1 | – | Open |
+| LIB-01 | `getPacked` regex cuts packed scripts short | High | Reproduced | 1 | – | Fixed (tests) |
 | LIB-02 | JW Player `addMarks` corrupts already-quoted keys | High | Reproduced | 1 | – | Open |
 | LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Open |
 | PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Open |
@@ -244,6 +244,18 @@ time, so a fix here repairs them all.
 
   Assert that `getAndUnpack` output contains the unpacked payload.
 - **Done when:** tests pass, and `library/api/library.api` is unchanged.
+- **Fix:** restored upstream's pattern exactly, `eval\(function\(p,a,c,k,e,.*\)\)`,
+  with a comment saying why it must stay greedy. `.` does not cross line
+  breaks, so the greedy match ends at the last `))` on the packer's own line,
+  not later in the page; `JsUnpacker` anchors on the `.split('|')` tail and
+  ignores anything after it. The anchored, line-spanning pattern was not
+  adopted: it changes what `getPacked` returns compared with upstream (and
+  what `getAndUnpack` returns for pages upstream leaves packed), which the
+  library rules allow only with the maintainer's approval. A packer that is
+  itself broken across lines is therefore still not unpacked, as upstream.
+  Tests: `PackedScriptTest`, on real packer output (checked by evaluating it
+  in a JavaScript engine): a one-line page, a later `))` on the same line, a
+  multi-line page, and a page with no packed script. `library.api` unchanged.
 
 #### LIB-02: JW Player `addMarks` corrupts already-quoted keys
 
