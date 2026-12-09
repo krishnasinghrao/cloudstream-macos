@@ -101,6 +101,18 @@ env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS ./gradlew --offline :library:test :lib
 
 The Swift client (`make test-client`) needs macOS and was not run.
 
+**Baseline (fix session, 9 December 2026).** Re-measured before any code
+change, on `claude/zen-rubin-ghtt6v` (`7ee0434` plus the audit documents),
+Gradle 9.8.0 with the JDK 17 toolchain:
+
+| Run | Library | ABI check | Engine |
+|---|---|---|---|
+| Online, with the container's Java options | 543 tests, 0 failures | passes | 490 tests, 2 failures (`StateCrashConsistencyTest`, `SystemTrustTest`: the Java-options failures above), 15 skipped |
+| Clean offline form above, `--rerun-tasks` | 543 tests, 0 failures | passes | 490 tests, 0 failures, 15 skipped (the same 15 macOS-only tests) |
+
+No other test failed or was skipped. Any later difference from the clean row
+is the fixing session's to explain.
+
 ---
 
 ## 1. What the user experiences, and why
