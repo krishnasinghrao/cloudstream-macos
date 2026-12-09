@@ -45,6 +45,10 @@ struct MpvPlayerView: NSViewRepresentable {
                 player.handleBuffering(value.boolValue ?? false)
             case "cache-buffering-state":
                 player.handleBufferingProgress(value.int64Value ?? 0)
+            case "cache-speed":
+                if let rate = value.doubleValue { player.handleCacheSpeed(rate) }
+            case "video-bitrate", "audio-bitrate":
+                if let rate = value.doubleValue { player.handleBitrate(name, rate) }
             case "volume":
                 if let volume = value.doubleValue, volume != player.volume {
                     player.volume = volume

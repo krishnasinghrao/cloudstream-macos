@@ -356,7 +356,10 @@ final class MetalVideoView: NSView {
         setOption(mpv, "demuxer-max-bytes", "128MiB")
         setOption(mpv, "demuxer-max-back-bytes", "32MiB")
         setOption(mpv, "demuxer-readahead-secs", "30")
-        setOption(mpv, "cache-pause-wait", "1")
+        // After an underrun, resume with 4 s buffered (PLAY-01, decision D1):
+        // with 1 s, a connection slower than the stream produced many short
+        // stalls instead of one refill.
+        setOption(mpv, "cache-pause-wait", "4")
         setOption(mpv, "network-timeout", "20")
         // Bounded range requests (`request_size`) instead of one open-ended
         // GET: CDNs such as googlevideo throttle open-ended downloads to
@@ -839,6 +842,12 @@ final class MetalVideoView: NSView {
             ("demuxer-cache-state", MPV_FORMAT_NODE),
             ("track-list", MPV_FORMAT_NODE),
             ("chapter-list", MPV_FORMAT_NODE),
+            // Download rate (bytes/s) against the stream's bitrate (bits/s):
+            // the stall policy's test for starvation (PLAY-01). mpv converts
+            // integer properties to double.
+            ("cache-speed", MPV_FORMAT_DOUBLE),
+            ("video-bitrate", MPV_FORMAT_DOUBLE),
+            ("audio-bitrate", MPV_FORMAT_DOUBLE),
         ]
         for (name, format) in properties {
             mpv_observe_property(mpv, 0, name, format)

@@ -43,17 +43,21 @@ final class FakeTransport: PlayerTransport {
 final class PlayerFeatureTests: XCTestCase {
     private var savedCountdown = 10
     private var savedContinuous = true
+    private var savedStallAction = StallAction.ask
 
     override func setUp() async throws {
         savedCountdown = UserPreferences.shared.nextEpisodeCountdown
         savedContinuous = UserPreferences.shared.continuousPlayback
+        savedStallAction = UserPreferences.shared.stallAction
         UserPreferences.shared.nextEpisodeCountdown = 10
         UserPreferences.shared.continuousPlayback = true
+        UserPreferences.shared.stallAction = .switchAutomatically
     }
 
     override func tearDown() async throws {
         UserPreferences.shared.nextEpisodeCountdown = savedCountdown
         UserPreferences.shared.continuousPlayback = savedContinuous
+        UserPreferences.shared.stallAction = savedStallAction
     }
 
     private func episode(_ n: Int) -> EpisodeDto {
@@ -121,30 +125,137 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(fake.queued.isEmpty)
     }
 
-    func testRepeatedStallsSwitchToTheNextMirrorAndSayWhy() {
-        let (vm, _) = startWithMirrors()
+    /// PLAY-01: on-demand video leaves a source only when it starves.
+    private func startStarving(_ policy: PlayerViewModel.StarvationPolicy) -> (PlayerViewModel, FakeTransport) {
+        let (vm, fake) = startWithMirrors()
+        vm.isOnline = { true }
+        vm.starvationPolicy = policy
+        return (vm, fake)
+    }
+
+    func testShortStallsDoNotSwitchButSustainedStarvationDoes() async throws {
+        let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .milliseconds(600), window: .seconds(60), long: .seconds(60)))
         defer { vm.close() }
-        vm.stallPolicy = .init(minimum: .zero, long: .seconds(60), count: 3, window: .seconds(60))
-        for _ in 0..<2 { vm.handleBuffering(true); vm.handleBuffering(false) }
-        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "two stalls are tolerated")
-        vm.handleBuffering(true); vm.handleBuffering(false)
-        XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
-        XCTAssertTrue(vm.notice?.contains("keeps stalling") == true, vm.notice ?? "no notice")
+        for _ in 0..<3 {
+            vm.handleBuffering(true)
+            try await Task.sleep(for: .milliseconds(40))
+            vm.handleBuffering(false)
+        }
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "three short stalls are not starvation")
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "stalled past the total within the window")
+        XCTAssertTrue(vm.notice?.contains("kept buffering") == true, vm.notice ?? "no notice")
     }
 
     func testOneLongStallSwitchesMirror() async throws {
-        let (vm, _) = startWithMirrors()
+        let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100)))
         defer { vm.close() }
-        vm.stallPolicy = .init(minimum: .zero, long: .milliseconds(100), count: 3, window: .seconds(60))
         vm.handleBuffering(true)
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
     }
 
-    func testBufferingWhileLoadingIsNotAStallAndFailoverIsAnnounced() {
-        let (vm, _) = startWithMirrors()
+    func testBufferingRightAfterASeekIsNotStarvation() async throws {
+        let (vm, _) = startStarving(.init(settle: .milliseconds(300), starvedTotal: .milliseconds(100), window: .seconds(60), long: .seconds(60)))
         defer { vm.close() }
-        vm.stallPolicy = .init(minimum: .zero, long: .seconds(60), count: 1, window: .seconds(60))
+        try await Task.sleep(for: .milliseconds(400)) // the load's settle time is over
+        vm.seek(to: 300)
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(200))
+        vm.handleBuffering(false)
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the underrun after a seek does not count")
+        try await Task.sleep(for: .milliseconds(400))
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "the same stall away from the seek does")
+    }
+
+    func testStarvationDoesNotSwitchOfflineOrWhileTheStreamKeepsUp() async throws {
+        let policy = PlayerViewModel.StarvationPolicy(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100))
+        let (offline, _) = startStarving(policy)
+        defer { offline.close() }
+        offline.isOnline = { false }
+        offline.handleBuffering(true)
+
+        let (keepingUp, _) = startStarving(policy)
+        defer { keepingUp.close() }
+        keepingUp.handleBitrate("video-bitrate", 4_000_000)
+        keepingUp.handleBitrate("audio-bitrate", 128_000)
+        keepingUp.handleCacheSpeed(1_000_000) // 8 Mbit/s for a 4.1 Mbit/s stream
+        keepingUp.handleBuffering(true)
+
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(offline.session?.selectedLinkIndex, 0, "offline, every source would starve")
+        XCTAssertEqual(keepingUp.session?.selectedLinkIndex, 0, "the download outpaces the stream: it catches up")
+    }
+
+    func testDoNothingNeverSwitches() async throws {
+        UserPreferences.shared.stallAction = .never
+        let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100)))
+        defer { vm.close() }
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+        XCTAssertNil(vm.stallPrompt)
+    }
+
+    func testAskSwitchesOnlyWhenTheUserAgrees() async throws {
+        UserPreferences.shared.stallAction = .ask
+        let policy = PlayerViewModel.StarvationPolicy(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100))
+        let (kept, _) = startStarving(policy)
+        defer { kept.close() }
+        kept.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(kept.session?.selectedLinkIndex, 0, "asked, not switched")
+        XCTAssertEqual(kept.stallPrompt?.mirror, 1)
+        XCTAssertEqual(kept.stallPrompt?.name, "b 720p")
+        kept.keepStallSource()
+        XCTAssertNil(kept.stallPrompt)
+        kept.handleBuffering(false)
+        kept.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(kept.stallPrompt, "a kept source is not asked about again")
+        XCTAssertEqual(kept.session?.selectedLinkIndex, 0)
+
+        let (switched, _) = startStarving(policy)
+        defer { switched.close() }
+        switched.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNotNil(switched.stallPrompt)
+        switched.acceptStallSwitch()
+        XCTAssertNil(switched.stallPrompt)
+        XCTAssertEqual(switched.session?.selectedLinkIndex, 1)
+    }
+
+    func testAfterTwoStarvedSourcesTheConnectionIsBlamed() async throws {
+        let vm = PlayerViewModel()
+        let fake = FakeTransport()
+        defer { vm.close() }
+        vm.playResolved(details: series(), episode: episode(1), links: ["a", "b", "c", "d"].map { link($0) }, persistsProgress: false)
+        vm.videoView = fake
+        vm.isOnline = { true }
+        vm.starvationPolicy = .init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(80))
+        for expected in [1, 2, 2] {
+            vm.handlePlaybackRestart()
+            vm.handleBuffering(true)
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(vm.session?.selectedLinkIndex, expected)
+        }
+        XCTAssertTrue(vm.notice?.contains("connection") == true, vm.notice ?? "no notice")
+    }
+
+    func testAStarvedSourceIsLeftForAnotherHostWhenThereIsOne() {
+        func hostLink(_ url: String) -> StreamLinkDto { StreamLinkDto(url: url, name: url, source: "s", quality: 1080, type: "video") }
+        let links = [hostLink("https://one.example/a"), hostLink("https://one.example/b"), hostLink("https://two.example/c")]
+        XCTAssertEqual(PlayerViewModel.stallFailoverIndex(in: links, after: 0), 2)
+        XCTAssertEqual(PlayerViewModel.stallFailoverIndex(in: Array(links.prefix(2)), after: 0), 1, "else simply the next one")
+        XCTAssertNil(PlayerViewModel.stallFailoverIndex(in: links, after: 2))
+    }
+
+    func testBufferingWhileLoadingIsNotAStallAndFailoverIsAnnounced() {
+        let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .zero, window: .seconds(60), long: .seconds(60)))
+        defer { vm.close() }
         vm.handlePlaybackError() // mirror A failed
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
         XCTAssertTrue(vm.notice?.contains("trying b 720p") == true, vm.notice ?? "no notice")

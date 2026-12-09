@@ -153,7 +153,7 @@ is the fixing session's to explain.
 | LIB-01 | `getPacked` regex cuts packed scripts short | High | Reproduced | 1 | – | Fixed (tests) |
 | LIB-02 | JW Player `addMarks` corrupts already-quoted keys | High | Reproduced | 1 | – | Fixed (tests) |
 | LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Fixed (tests) |
-| PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Open |
+| PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Fixed (needs Mac) |
 | PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Likely | 2 | yes | Open |
 | PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Open |
 | PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Open |
@@ -381,6 +381,26 @@ time, so a fix here repairs them all.
   - "Ask" surfaces the prompt and switches only on accept.
 - **Done when:** on the Mac, a 4K stream on a throttled link (Network Link
   Conditioner) buffers but stays on its source unless starved for 30 s.
+- **Fix:** on-demand video switches only on starvation (`StarvationPolicy`,
+  decision D1): 30 s stalled within 120 s, or one 25 s stall, counting
+  nothing within 10 s of a load, seek or resume, and only while the
+  `cache-speed` average of the last 10 s, in bits, is below `video-bitrate` +
+  `audio-bitrate` (an unknown rate counts as slower). It never switches
+  offline, while paused, or once two sources of the same play request have
+  starved; it then says once that the connection looks too slow. The next
+  source is the first untried one on another host, else the next one.
+  Settings ▸ Playback ▸ "When a source keeps buffering": Ask (default; a
+  non-blocking card with Switch and Keep, up for 30 s, and Keep is final for
+  that load), Switch Automatically, Do Nothing; the setting is backed up with
+  the others. `cache-pause-wait` is 4 s. Live streams keep ADR-0022's policy
+  (one 12 s stall or three of 1 s within 90 s reconnect), unchanged. Logs
+  (OBS-01): `player.stall_failover`, `player.stall_prompt` and
+  `player.stall_held` (why: offline, network, keeping_up, setting, kept,
+  no_mirror), each with reason, stalled seconds and cache speed. Tests in
+  `PlayerFeatureTests`: short stalls against sustained starvation, one long
+  stall, buffering right after a seek, offline and a download that keeps up,
+  Do Nothing, Ask with Keep and with Switch, two starved sources, the host
+  preference, buffering while loading. Not compiled or run here.
 
 #### PLAY-02: a stream that drops mid-file is treated as the episode's end
 
@@ -1084,6 +1104,10 @@ told otherwise, and records the choice here.
 | D8 | Worker HTTP cache (PERF-04) | Each worker gets the configured size in its own home; "In use" sums them |
 | D9 | Cancellation policy (ENG-01) | No kill on caller cancellation; at most 4 abandoned calls per worker, then recycle when idle |
 | D10 | Intel build and macOS 14 (GH-17) | Out of scope until the maintainer decides; see GH-17 |
+
+**Choices used by the fixing session:**
+
+- D1: the default, in PLAY-01. Live streams keep ADR-0022's policy.
 
 ---
 

@@ -130,6 +130,11 @@ final class UserPreferences {
         didSet { defaults.set(playbackMaxQuality, forKey: "playbackMaxQuality") }
     }
 
+    /// What playback does when a source keeps buffering (PLAY-01).
+    var stallAction: StallAction {
+        didSet { defaults.set(stallAction.rawValue, forKey: "stallAction") }
+    }
+
     /// Preferred sources (normalised keys), most preferred first.
     var sourcePriority: [String] {
         didSet { defaults.set(sourcePriority, forKey: "sourcePriority") }
@@ -271,6 +276,7 @@ final class UserPreferences {
         self.showScrubPreviews = defaults.object(forKey: "showScrubPreviews") as? Bool ?? true
         self.lastVolume = min(100, max(0, defaults.object(forKey: "lastVolume") as? Double ?? 100))
         self.playbackMaxQuality = defaults.integer(forKey: "playbackMaxQuality")
+        self.stallAction = StallAction(rawValue: defaults.string(forKey: "stallAction") ?? "") ?? .ask
         self.sourcePriority = defaults.stringArray(forKey: "sourcePriority") ?? []
         self.avoidedSources = defaults.stringArray(forKey: "avoidedSources") ?? []
         self.knownSources = defaults.stringArray(forKey: "knownSources") ?? []
@@ -387,6 +393,7 @@ final class UserPreferences {
         if let v = bool("rememberPlaybackPerTitle") { rememberPlaybackPerTitle = v }
         if let v = bool("showScrubPreviews") { showScrubPreviews = v }
         if let v = int("playbackMaxQuality"), v >= 0 { playbackMaxQuality = v }
+        if let v = string("stallAction").flatMap(StallAction.init(rawValue:)) { stallAction = v }
         if let v = strings("sourcePriority") { sourcePriority = v.map(LinkRanker.sourceKey) }
         if let v = strings("avoidedSources") { avoidedSources = v.map(LinkRanker.sourceKey) }
         if let v = strings("knownSources") { noteSources(v) }
@@ -482,6 +489,24 @@ enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
         case .ask: return "Ask Every Time"
         case .alwaysResume: return "Always Resume"
         case .alwaysStartOver: return "Always Start Over"
+        }
+    }
+}
+
+/// Settings ▸ Playback ▸ "When a source keeps buffering" (PLAY-01).
+enum StallAction: String, CaseIterable, Identifiable, Sendable {
+    /// A non-blocking question in the player: switch, or keep this source.
+    case ask
+    case switchAutomatically
+    case never
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ask: return "Ask"
+        case .switchAutomatically: return "Switch Automatically"
+        case .never: return "Do Nothing"
         }
     }
 }

@@ -70,10 +70,15 @@ struct PlaybackSettingsView: View {
                         Button("Edit…") { showSourceEditor = true }
                     }
                 }
+                Picker("When a source keeps buffering", selection: $preferences.stallAction) {
+                    ForEach(StallAction.allCases) { action in
+                        Text(action.label).tag(action)
+                    }
+                }
             } header: {
                 Text("Sources")
             } footer: {
-                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order.")
+                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order. A source keeps buffering when playback waits 30 seconds within two minutes, or 25 seconds at once, while the stream downloads slower than it plays.")
                     .foregroundStyle(.secondary)
             }
 

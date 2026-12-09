@@ -38,6 +38,7 @@ enum BackupPreferencePolicy {
         result["seekStepSeconds"] = .number(Double.leastNonzeroMagnitude...300)
         result["manualSkipSeconds"] = .number(Double.leastNonzeroMagnitude...600)
         result["resumeBehavior"] = .choice(["ask", "alwaysResume", "alwaysStartOver"])
+        result["stallAction"] = .choice(Set(StallAction.allCases.map(\.rawValue)))
         return result
     }()
 

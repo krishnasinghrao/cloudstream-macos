@@ -856,6 +856,7 @@ final class PlayerViewModel {
         isBuffering = false
         bufferingPercent = nil
         resetStallTracking()
+        noteDisruption()
         armLoadDeadline(for: loadRequestCounter)
         // The keep-alive belongs to this link only: a mirror switch or a new
         // episode replaces it. Trailers and local files have none.
@@ -1353,10 +1354,11 @@ final class PlayerViewModel {
             recordLiveVisitIfNeeded()
         }
         seekTarget = nil
+        noteDisruption()
     }
 
     func handleEnginePause(_ paused: Bool) {
-        if paused { liveHealth.interrupt() }
+        if paused { liveHealth.interrupt() } else { noteDisruption() }
         let playing = !paused
         guard isPlaying != playing else { return }
         isPlaying = playing
@@ -1421,8 +1423,9 @@ final class PlayerViewModel {
 
     // MARK: - Stalls (section 7: switch mirrors on repeated stalls, not only failures)
 
-    /// One stall of `long`, or `count` stalls of at least `minimum` within
-    /// `window`, moves playback to the next mirror.
+    /// Live streams (ADR-0022): one stall of `long`, or `count` stalls of at
+    /// least `minimum` within `window`, reconnects the stream. On-demand video
+    /// uses `StarvationPolicy` instead.
     struct StallPolicy {
         var minimum: Duration = .seconds(1)
         var long: Duration = .seconds(12)
@@ -1435,6 +1438,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var longStallTask: Task<Void, Never>?
 
     private func trackStall(_ buffering: Bool) {
+        guard isLive else { trackStarvation(buffering); return }
         // Buffering while loading or after a seek is expected, not a stall.
         guard phase == .ready, seekTarget == nil else { stallStartedAt = nil; longStallTask?.cancel(); return }
         if buffering {
@@ -1444,7 +1448,7 @@ final class PlayerViewModel {
             longStallTask = Task { [weak self] in
                 try? await Task.sleep(for: self?.stallPolicy.long ?? .seconds(12))
                 guard !Task.isCancelled, let self, self.isBuffering, self.stallStartedAt != nil else { return }
-                self.switchMirrorForStalls("This mirror stopped loading")
+                self.reconnectStalledLive()
             }
         } else if let started = stallStartedAt {
             stallStartedAt = nil
@@ -1452,20 +1456,15 @@ final class PlayerViewModel {
             let now = ContinuousClock.now
             guard now - started >= stallPolicy.minimum else { return }
             recentStalls = recentStalls.filter { now - $0 < stallPolicy.window } + [now]
-            if recentStalls.count >= stallPolicy.count { switchMirrorForStalls("This mirror keeps stalling") }
+            if recentStalls.count >= stallPolicy.count { reconnectStalledLive() }
         }
     }
 
-    private func switchMirrorForStalls(_ reason: String) {
+    /// A live stream that stopped delivering is reconnected at its live
+    /// position; another mirror is only one of the things that tries.
+    private func reconnectStalledLive() {
         resetStallTracking()
-        // A live stream that stopped delivering is reconnected at its live
-        // position; another mirror is only one of the things that tries.
-        if isLive { recoverLive(reason: "stall"); return }
-        guard let session, hasNextMirror else { return }
-        let next = session.selectedLinkIndex + 1
-        DaemonLog.client("player.stall_failover", fields: ["mirror": String(next + 1)])
-        showNotice("\(reason) — switched to \(Self.mirrorName(session.links[next])).")
-        failover(to: next)
+        recoverLive(reason: "stall")
     }
 
     private func resetStallTracking() {
@@ -1473,6 +1472,272 @@ final class PlayerViewModel {
         stallStartedAt = nil
         longStallTask?.cancel()
         longStallTask = nil
+        starvedSpans = []
+        starvationCheckTask?.cancel()
+        starvationCheckTask = nil
+        inputRates = []
+        videoBitrate = 0
+        audioBitrate = 0
+        dismissStallPrompt()
+    }
+
+    // MARK: - Starvation (PLAY-01: on-demand video changes source only when it starves)
+
+    /// A source is left only when playback starved: stalled for `starvedTotal`
+    /// within `window`, or for `long` at once, while the stream downloaded
+    /// slower than it plays. Buffering within `settle` of a load, seek or
+    /// resume is expected and not counted. Decision D1.
+    struct StarvationPolicy {
+        var settle: Duration = .seconds(10)
+        var starvedTotal: Duration = .seconds(30)
+        var window: Duration = .seconds(120)
+        var long: Duration = .seconds(25)
+    }
+
+    /// A switch waiting for the user's answer ("When a source keeps buffering" = Ask).
+    struct StallPrompt: Equatable {
+        let mirror: Int
+        let name: String
+        /// The load the question is about; a later load makes it moot.
+        let load: Int
+        /// Log fields of the decision (no URLs or titles).
+        let fields: [String: String]
+    }
+
+    private(set) var stallPrompt: StallPrompt?
+    @ObservationIgnored var starvationPolicy = StarvationPolicy()
+    /// How long an unanswered question stays up.
+    @ObservationIgnored var stallPromptLifetime: Duration = .seconds(30)
+    @ObservationIgnored private var stallPromptTask: Task<Void, Never>?
+    /// Counted parts of the current file's ended stalls, oldest first.
+    @ObservationIgnored private var starvedSpans: [(start: ContinuousClock.Instant, end: ContinuousClock.Instant)] = []
+    @ObservationIgnored private var starvationCheckTask: Task<Void, Never>?
+    /// The latest load, seek or resume.
+    @ObservationIgnored private var lastDisruption: ContinuousClock.Instant?
+    /// Sources this play request left because they starved. After two, the
+    /// connection is the bottleneck, not the source.
+    @ObservationIgnored private var starvedSources: (generation: Int, count: Int) = (0, 0)
+    /// The load the user chose to keep through its buffering.
+    @ObservationIgnored private var keptThroughStalls: Int?
+    /// mpv `cache-speed` samples (bytes/s) of the last 10 seconds.
+    @ObservationIgnored private var inputRates: [(at: ContinuousClock.Instant, bytesPerSecond: Double)] = []
+    /// mpv `video-bitrate` / `audio-bitrate` (bits/s) of the current file.
+    @ObservationIgnored private var videoBitrate: Double = 0
+    @ObservationIgnored private var audioBitrate: Double = 0
+
+    func handleCacheSpeed(_ bytesPerSecond: Double) {
+        guard bytesPerSecond.isFinite, bytesPerSecond >= 0 else { return }
+        let now = ContinuousClock.now
+        inputRates.removeAll { now - $0.at > .seconds(10) }
+        if inputRates.count >= 64 { inputRates.removeFirst() }
+        inputRates.append((at: now, bytesPerSecond: bytesPerSecond))
+    }
+
+    func handleBitrate(_ name: String, _ bitsPerSecond: Double) {
+        guard bitsPerSecond.isFinite, bitsPerSecond >= 0 else { return }
+        if name == "video-bitrate" { videoBitrate = bitsPerSecond } else { audioBitrate = bitsPerSecond }
+    }
+
+    private var averageInputRate: Double {
+        inputRates.isEmpty ? 0 : inputRates.reduce(0) { $0 + $1.bytesPerSecond } / Double(inputRates.count)
+    }
+
+    /// The stream downloads slower than it plays. Unknown counts as slower:
+    /// then the stalled time alone decides.
+    private var inputSlowerThanBitrate: Bool {
+        let bitrate = videoBitrate + audioBitrate
+        guard bitrate > 0, !inputRates.isEmpty else { return true }
+        return averageInputRate * 8 < bitrate
+    }
+
+    /// A load, seek or resume: buffering right after one is expected.
+    private func noteDisruption() {
+        lastDisruption = .now
+        // A stall in progress now counts from the end of the new settle time.
+        if stallStartedAt != nil, !isLive { scheduleStarvationCheck() }
+    }
+
+    /// Where a stall starts counting: never within `settle` of a disruption.
+    private func countedStart(_ start: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        guard let lastDisruption else { return start }
+        return max(start, lastDisruption + starvationPolicy.settle)
+    }
+
+    private func trackStarvation(_ buffering: Bool) {
+        // Buffering while a file loads is for the load deadline to judge.
+        guard phase == .ready else {
+            stallStartedAt = nil
+            starvationCheckTask?.cancel()
+            return
+        }
+        if buffering {
+            guard stallStartedAt == nil else { return }
+            stallStartedAt = .now
+            scheduleStarvationCheck()
+        } else if let started = stallStartedAt {
+            stallStartedAt = nil
+            starvationCheckTask?.cancel()
+            let now = ContinuousClock.now
+            let start = countedStart(started)
+            if now > start { starvedSpans.append((start: start, end: now)) }
+            starvedSpans.removeAll { now - $0.end > starvationPolicy.window }
+            evaluateStarvation(now: now)
+        }
+    }
+
+    /// Stalled time within the window (the stall in progress included), and
+    /// how long the stall in progress has counted.
+    private func starvation(now: ContinuousClock.Instant) -> (total: Duration, current: Duration) {
+        let from = now - starvationPolicy.window
+        var total = Duration.zero
+        for span in starvedSpans where span.end > from {
+            total += span.end - max(span.start, from)
+        }
+        var current = Duration.zero
+        if let started = stallStartedAt {
+            let start = countedStart(started)
+            if now > start {
+                current = now - start
+                total += now - max(start, from)
+            }
+        }
+        return (total, current)
+    }
+
+    /// Re-checks a stall in progress when it could first reach a limit.
+    private func scheduleStarvationCheck() {
+        starvationCheckTask?.cancel()
+        starvationCheckTask = Task { [weak self] in
+            while let wait = self?.nextStarvationCheck() {
+                try? await Task.sleep(for: wait)
+                if Task.isCancelled { return }
+            }
+        }
+    }
+
+    /// Time until the stall in progress could reach a limit; nil when no stall
+    /// is in progress or it has reached one (it is then evaluated).
+    private func nextStarvationCheck() -> Duration? {
+        guard stallStartedAt != nil else { return nil }
+        let now = ContinuousClock.now
+        let (total, current) = starvation(now: now)
+        let wait = min(starvationPolicy.long - current, starvationPolicy.starvedTotal - total)
+        guard wait <= .zero else { return wait }
+        evaluateStarvation(now: now)
+        return nil
+    }
+
+    private func evaluateStarvation(now: ContinuousClock.Instant) {
+        // A paused player is not starving; resuming starts a new settle time.
+        guard phase == .ready, isPlaying, !isLive, stallPrompt == nil, let session else { return }
+        let (total, current) = starvation(now: now)
+        let reason: String
+        if current >= starvationPolicy.long {
+            reason = "long_stall"
+        } else if total >= starvationPolicy.starvedTotal {
+            reason = "starved"
+        } else {
+            return
+        }
+        let fields = ["reason": reason, "stalledSeconds": String(Int(total / .seconds(1))),
+                      "cacheSpeed": String(Int(averageInputRate))]
+        // Whatever is decided, the next decision needs as much starvation again.
+        starvedSpans = []
+        if stallStartedAt != nil {
+            stallStartedAt = now
+            scheduleStarvationCheck()
+        }
+        // Waiting, but the data arrives as fast as it plays: it catches up.
+        if !inputSlowerThanBitrate {
+            holdSource("keeping_up", fields)
+            return
+        }
+        if !isOnline() {
+            holdSource("offline", fields)
+            return
+        }
+        if starvedSources.generation == playGeneration, starvedSources.count >= 2 {
+            // The last two sources starved too: the connection is the bottleneck.
+            if starvedSources.count == 2 {
+                starvedSources.count += 1 // said once per play request
+                showNotice("Your connection looks too slow for this stream — staying on this source.")
+            }
+            holdSource("network", fields)
+            return
+        }
+        guard let target = Self.stallFailoverIndex(in: session.links, after: session.selectedLinkIndex) else {
+            holdSource("no_mirror", fields)
+            return
+        }
+        switch preferences.stallAction {
+        case .never:
+            holdSource("setting", fields)
+        case .ask:
+            guard keptThroughStalls != loadRequestCounter else { return }
+            askToSwitch(StallPrompt(mirror: target, name: Self.mirrorName(session.links[target]),
+                                    load: loadRequestCounter, fields: fields))
+        case .switchAutomatically:
+            switchForStarvation(to: target, fields: fields)
+        }
+    }
+
+    private func holdSource(_ why: String, _ fields: [String: String]) {
+        DaemonLog.client("player.stall_held", fields: fields.merging(["why": why]) { $1 })
+    }
+
+    private func askToSwitch(_ prompt: StallPrompt) {
+        stallPrompt = prompt
+        DaemonLog.client("player.stall_prompt", fields: prompt.fields)
+        stallPromptTask?.cancel()
+        let lifetime = stallPromptLifetime
+        stallPromptTask = Task { [weak self] in
+            try? await Task.sleep(for: lifetime)
+            guard !Task.isCancelled, let self, self.stallPrompt != nil else { return }
+            self.stallPrompt = nil
+            // Unanswered: a stall still in progress is judged again later.
+            if self.stallStartedAt != nil { self.scheduleStarvationCheck() }
+        }
+    }
+
+    /// The question's Switch.
+    func acceptStallSwitch() {
+        guard let prompt = stallPrompt else { return }
+        dismissStallPrompt()
+        guard prompt.load == loadRequestCounter, phase == .ready else { return }
+        switchForStarvation(to: prompt.mirror, fields: prompt.fields.merging(["answer": "switch"]) { $1 })
+    }
+
+    /// The question's Keep: this source stays, and is not asked about again.
+    func keepStallSource() {
+        guard let prompt = stallPrompt else { return }
+        dismissStallPrompt()
+        keptThroughStalls = prompt.load
+        holdSource("kept", prompt.fields)
+    }
+
+    private func dismissStallPrompt() {
+        stallPromptTask?.cancel()
+        stallPromptTask = nil
+        if stallPrompt != nil { stallPrompt = nil }
+    }
+
+    private func switchForStarvation(to mirror: Int, fields: [String: String]) {
+        guard let session, session.links.indices.contains(mirror) else { return }
+        if starvedSources.generation != playGeneration { starvedSources = (playGeneration, 0) }
+        starvedSources.count += 1
+        DaemonLog.client("player.stall_failover", fields: fields.merging(["mirror": String(mirror + 1)]) { $1 })
+        showNotice("This source kept buffering — switched to \(Self.mirrorName(session.links[mirror])).")
+        failover(to: mirror)
+    }
+
+    /// The mirror to leave a starved source for: the first untried one on
+    /// another host (the same host is likely as slow), else the next one.
+    static func stallFailoverIndex(in links: [StreamLinkDto], after current: Int) -> Int? {
+        let next = current + 1
+        guard links.indices.contains(current), links.indices.contains(next) else { return nil }
+        func host(_ index: Int) -> String? { URL(string: links[index].url)?.host(percentEncoded: false)?.lowercased() }
+        let starvedHost = host(current)
+        return (next..<links.count).first { host($0) != starvedHost } ?? next
     }
 
     static func mirrorName(_ link: StreamLinkDto) -> String {
@@ -1563,6 +1828,7 @@ final class PlayerViewModel {
         }
         seekTarget = seconds
         clock.elapsed = seconds
+        noteDisruption()
         videoView?.seek(to: seconds)
         updateNowPlaying()
     }
