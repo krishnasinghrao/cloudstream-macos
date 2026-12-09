@@ -151,7 +151,7 @@ is the fixing session's to explain.
 | ID | Title | Sev. | Conf. | Phase | Mac | Status |
 |---|---|---|---|---|---|---|
 | LIB-01 | `getPacked` regex cuts packed scripts short | High | Reproduced | 1 | – | Fixed (tests) |
-| LIB-02 | JW Player `addMarks` corrupts already-quoted keys | High | Reproduced | 1 | – | Open |
+| LIB-02 | JW Player `addMarks` corrupts already-quoted keys | High | Reproduced | 1 | – | Fixed (tests) |
 | LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Open |
 | PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Open |
 | PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Likely | 2 | yes | Open |
@@ -283,6 +283,16 @@ time, so a fix here repairs them all.
   4. a value containing `file:`.
 
   Also a mixed object. Parse each result as JSON.
+- **Fix:** `addMarks` now matches string literals first and keeps them as
+  they are, and quotes a listed key only when it is bare and in key position
+  (after `{`, `,` or whitespace, before optional spaces and `:`). Quoted keys,
+  URLs containing `/file/` and values containing `file:` are untouched; any
+  array that upstream's version turned into valid JSON still parses. The
+  lookbehind suggested above, on its own, would still rewrite a value such as
+  `"a file: b"`. `addMarks` is private; `library.api` unchanged. Tests:
+  `JwPlayerHelperTest`: bare keys, quoted keys, a key name inside a URL, a key
+  and colon inside a value, and mixed keys with uneven spacing, checking both
+  the links and the subtitles.
 
 #### LIB-03: `safeApiCall` rethrows timeouts and aborts the whole `loadLinks`
 
