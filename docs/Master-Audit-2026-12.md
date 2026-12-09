@@ -1,0 +1,1196 @@
+# CloudStream for macOS: master audit (December 2026)
+
+The single list of everything known to be wrong, missing or unverified in
+CloudStream for macOS as of release 1.1.1 (`7ee0434`). It merges and
+supersedes, for planning:
+
+- [Audit-2026-12-09.md](Audit-2026-12-09.md): streaming reliability, speed,
+  caching, data and the maintainer's diagnostics export.
+- [Adversarial-Audit-2026-12.md](Adversarial-Audit-2026-12.md): 14 defects,
+  12 of them from the remediation commit `f12d5a7`.
+- The GitHub issues and pull requests, and the open items in
+  [Remaining-Work.md](Remaining-Work.md).
+
+Those documents keep the long-form evidence; this one holds the register, the
+fix for each item, how to test it and the order to do the work.
+[Master-Audit-Fix-Prompt.md](Master-Audit-Fix-Prompt.md) is the prompt for
+the session that fixes them.
+
+Third-party extensions are named by alias (Extension A, B…), as elsewhere in
+`docs/`. Extractors bundled in `library/` are named, as they are part of this
+repository.
+
+---
+
+## 0. How to use this document
+
+**IDs.** `AREA-NN`, stable for good. A fix commit names the IDs it closes.
+Appendix B maps the earlier IDs (P1, E3, A-01…) to these.
+
+| Area | Covers |
+|---|---|
+| LIB | The extension API in `library/` (what extensions call) |
+| PLAY | The player and playback policy in `client/` |
+| ENG | The engine and extension workers in `engine/` |
+| DATA | Library, backups, profiles and preferences |
+| APP | App lifecycle and windows |
+| PERF | Caching and perceived speed |
+| OBS | Logging and diagnostics |
+| PROC | Process and documentation |
+| GH | GitHub issues and pull requests |
+| RW | Items from `Remaining-Work.md` that need the maintainer |
+
+**Severity.**
+
+| Level | Meaning |
+|---|---|
+| Critical | Data loss, or the app unusable |
+| High | A core flow fails or is badly degraded for many users |
+| Medium | A real defect with a workaround or narrower reach |
+| Low | Edge cases, polish |
+
+**Confidence.**
+
+| Level | Meaning |
+|---|---|
+| Reproduced | Run against real input |
+| Confirmed | Read in the code, and seen in the logs or a deterministic consequence of the code |
+| Likely | Read in the code, but depends on runtime behaviour (mpv, FFmpeg, macOS) that must be reproduced before or with the fix |
+| Unverified | Needs a Mac to check |
+
+**Status.** Starts as `Open`. The fixing session sets one of:
+
+| Status | Meaning |
+|---|---|
+| `Fixed (tests)` | Covered by tests that ran |
+| `Fixed (needs Mac)` | Swift change, not yet built or run on macOS |
+| `Verified` | The maintainer confirmed it on the built app |
+| `Not reproducible` | With the reason |
+| `Won't fix` | With the reason |
+| `Deferred` | With the reason |
+
+**Line numbers** refer to `7ee0434`. Re-locate them before editing; the code
+may have moved.
+
+---
+
+## 0.1 Test baseline at `7ee0434` (Linux cloud container, 9 December 2026)
+
+Measured in the `cloudstream-macos` cloud environment (JDK 17; Maven hosts
+`dl.google.com` and `jitpack.io` allowed).
+
+| Suite | Result |
+|---|---|
+| `:library:test` | 543 tests, 0 failures |
+| `:library:checkKotlinAbi` | passes |
+| `:engine:test` | 490 tests, 15 skipped (macOS-only: `WorkerIsolationTest` ×7, `LocalMediaLinksTest` ×2, `RepositoryServiceTest` ×2, `AndroidDescriptorConformanceTest`, `AndroidSchedulingTest`, `FullFsyncTest`, `ResourceTableTest`), 0 failures |
+
+Two engine tests fail **only because of the container's Java options**, and
+pass without them:
+
+- `StateCrashConsistencyTest`: the child JVM prints a "Picked up
+  JAVA_TOOL_OPTIONS" banner before its "ready" line.
+- `SystemTrustTest` ("a server signed by a supplied anchor…"): the
+  container's proxy options reset the local TLS connection.
+
+Clean run, once a first online run has downloaded the dependencies:
+
+```
+env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS ./gradlew --offline :library:test :library:checkKotlinAbi :engine:test --console=plain
+```
+
+The Swift client (`make test-client`) needs macOS and was not run.
+
+---
+
+## 1. What the user experiences, and why
+
+| Symptom | Main causes |
+|---|---|
+| Links that work elsewhere fail to load, or fewer links are found | LIB-01, LIB-02, LIB-03 (library regressions since 1.1.1); PLAY-06 (URLs with spaces or brackets dropped); ENG-01 (cancelled calls kill the extension) |
+| Loading errors out, or "All mirrors failed" | PLAY-03 (expired links never refreshed); PLAY-01 (needless switching to worse mirrors); PLAY-07 |
+| A small buffer switches the source | PLAY-01 (3 stalls of 1 s in 90 s, `cache-pause-wait=1`, post-seek buffering counted) |
+| The next episode errors out or loads slowly | PLAY-04 (prefetched links expire before use); PLAY-05 + ENG-01 (prefetch cancelled, worker killed); ENG-02 (worker cold start every time); PLAY-02 (a mid-file drop treated as the end) |
+| Posters reload at every launch; Home and the info page are slow | PERF-01, PERF-02, PERF-03, PERF-04; ENG-02, ENG-03 |
+| Extensions get disabled by themselves | ENG-01 (cancellation kills count as crashes, then quarantine); ENG-06 (deadlock at worker start) |
+| Backups don't happen | DATA-01 (every automatic backup fails) |
+| The source priority list is full of old entries | DATA-05 |
+| The Home page fails (issue #16); some providers always fail | ENG-04, ENG-05, ENG-13 |
+
+---
+
+## 2. Evidence base
+
+- **Code:** the whole repository at `7ee0434`, read path by path across the
+  client, engine and library.
+- **Diagnostics export** (maintainer's Mac, engine log 13 Nov – 9 Dec 2026, app
+  log 8 – 9 Dec): summarised in Appendix A.
+- **GitHub:** issues #10, #16, #17; pull requests #13, #14, #15, #18; releases
+  v1.0.0 – v1.1.1; `Development` equals `main`.
+- **December adversarial audit:** each finding re-checked against the code.
+  A-01 and A-02 were reproduced with its script.
+- **Not done:** no build or run of the macOS app (the audits ran in Linux
+  containers). Every Swift finding is from reading the code.
+
+---
+
+## 3. Issue register
+
+| ID | Title | Sev. | Conf. | Phase | Mac | Status |
+|---|---|---|---|---|---|---|
+| LIB-01 | `getPacked` regex cuts packed scripts short | High | Reproduced | 1 | – | Open |
+| LIB-02 | JW Player `addMarks` corrupts already-quoted keys | High | Reproduced | 1 | – | Open |
+| LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Open |
+| PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Open |
+| PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Likely | 2 | yes | Open |
+| PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Open |
+| PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Open |
+| ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Open |
+| ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Confirmed | 2 | – | Open |
+| PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Open |
+| PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Open |
+| ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Open |
+| ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Open |
+| ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Open |
+| ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Open |
+| ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Open |
+| DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Open |
+| DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Open |
+| DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Open |
+| APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Open |
+| APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Open |
+| DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Open |
+| DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Open |
+| PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Open |
+| PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Open |
+| PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Open |
+| PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Open |
+| PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Open |
+| LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Open |
+| LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Open |
+| ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Open |
+| ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Open |
+| ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Open |
+| ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Open |
+| ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Open |
+| ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Open |
+| PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Open |
+| PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Open |
+| PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Open |
+| PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Open |
+| APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Open |
+| OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Open |
+| PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
+| PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
+| GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Open |
+| GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
+| GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
+
+Phases are explained in section 5. **Mac** means the fix is Swift, or its
+effect can only be confirmed on the built app.
+
+---
+
+## 4. Issues in detail
+
+### Phase 1: library regressions (the extension API)
+
+These three were introduced by `f12d5a7` and directly cause "no links" for
+bundled and third-party extensions alike. Third-party extensions call
+`loadExtractor`, `getAndUnpack` and `safeApiCall` from this library at run
+time, so a fix here repairs them all.
+
+#### LIB-01: `getPacked` cuts every standard packed script short
+
+- **High · Reproduced · Was:** A-01.
+- **Where:** `library/src/main/kotlin/com/lagradost/cloudstream3/utils/ExtractorApi.kt:897`.
+  `f12d5a7` changed `eval\(function\(p,a,c,k,e,.*\)\)` to `.*?\)\)`.
+- **Problem:** packer output contains `e(parseInt(c/a)))` in its own body, so
+  the lazy match stops there. `JsUnpacker.unpack` needs the
+  `}('…',a,c,'…'.split('|')` tail (`JsUnpacker.kt:28`) and returns null.
+  `getAndUnpack` then returns the page still packed.
+- **Impact:** 17 bundled extractors use `getPacked`/`getAndUnpack`:
+
+  > Gdriveplayer, VidMoxy, Jeniusplay, StreamoUpload, Zplayer, Mp4Upload,
+  > Hxfile, Filegram, Fastream, VidHidePro, Streamplay, Vido, Acefile,
+  > MixDrop, Filesim, StreamWishExtractor (and its subclasses),
+  > RapidVidExtractor.
+
+  Many third-party extensions call the same functions.
+- **Fix:** match the packer through its tail, e.g.
+  `eval\(function\(p,a,c,k,e,[rd]?\)[\s\S]*?\.split\('\|'\)[^)]*\)\)`.
+  Use `[\s\S]` or `DOT_MATCHES_ALL` so multi-line packed scripts work.
+  Alternatively restore the old greedy pattern exactly, and add a comment
+  saying why it must not be made lazy. Keep the function's signature and its
+  null return for no match.
+- **Tests:** in `library/src/test/…`:
+  - a real one-line packer sample;
+  - a sample followed by a second `))` later on the page (greedy-overreach
+    case);
+  - a multi-line sample;
+  - no packed script returns null.
+
+  Assert that `getAndUnpack` output contains the unpacked payload.
+- **Done when:** tests pass, and `library/api/library.api` is unchanged.
+
+#### LIB-02: JW Player `addMarks` corrupts already-quoted keys
+
+- **High · Reproduced · Was:** A-02.
+- **Where:** `library/…/extractors/helper/JWPlayerHelper.kt:150-154`.
+- **Problem:** `\b"?$str"?\s*:` can't match at the opening quote, so
+  `"file":` becomes `""file":`. The previous version (`"?$str"?` everywhere)
+  also rewrote matches inside values, e.g. URLs containing `/file/`.
+- **Impact:** `tryParseJson` fails for pages that already use quoted keys:
+  - sources fall back to a bare `.m3u8` scan, losing labels and non-HLS files;
+  - subtitles are always lost.
+
+  Users: the 16 extractors that call `JwPlayerHelper.extractStreamLinks`
+  or `canParseJwScript`: Fastream, Filegram, Filemoon, Filesim, GamoVideo,
+  Hxfile, JWPlayer, Jeniusplay, LuluStream, StreamWishExtractor (and its
+  subclasses), StreamoUpload, Supervideo, Up4Stream, VidHidePro, Vidmoly and
+  Vtbe.
+- **Fix:** quote only bare keys in key position, e.g.
+  `(?<=[{,\s])$str(?=\s*:)` → `"$str"`. Leave already-quoted keys and any
+  occurrence inside a string value untouched.
+- **Tests:** four cases:
+  1. unquoted keys;
+  2. quoted keys;
+  3. a URL value containing `file`;
+  4. a value containing `file:`.
+
+  Also a mixed object. Parse each result as JSON.
+
+#### LIB-03: `safeApiCall` rethrows timeouts and aborts the whole `loadLinks`
+
+- **High · Confirmed · Was:** A-08 (raised from Medium: a direct cause of lost
+  links).
+- **Where:** `library/…/mvvm/ArchComponentExt.kt`. `throwAbleToResource` has
+  `is CancellationException -> throw throwable` (around `:196`), and
+  `safeApiCall` catches and rethrows `CancellationException` (around `:211`).
+  Both were added by `f12d5a7`.
+- **Problem:** `withTimeout` inside `safeApiCall` throws
+  `TimeoutCancellationException`, a `CancellationException`. Upstream mapped
+  it to `Resource.Failure`; here it escapes. In
+  `amap { safeApiCall { withTimeout(…) { … } } }`, `awaitAll` rethrows it, the
+  `coroutineScope` cancels the sibling branches, and `loadLinks` fails as
+  `timeout`.
+- **Impact:** one slow mirror's local timeout drops every link not yet
+  streamed.
+- **Fix:** rethrow only real cancellation of the *calling* coroutine:
+  `if (throwable is CancellationException && throwable !is TimeoutCancellationException) throw throwable`,
+  or check `currentCoroutineContext().isActive`. Map a
+  `TimeoutCancellationException` to `Resource.Failure` as upstream does. Keep
+  the `launchSafe` change only if it doesn't swallow real cancellation.
+- **Tests:**
+  - an `amap` of three branches, one of which times out inside `safeApiCall`;
+    the other two must still deliver;
+  - cancelling the caller still propagates.
+
+---
+
+### Phase 2: playback reliability
+
+#### PLAY-01: the stall policy switches mirrors on small buffers
+
+- **High · Confirmed · Was:** P1.
+- **Where:**
+  - `client/Sources/ViewModels/PlayerViewModel.swift:1426` (`StallPolicy`:
+    `minimum` 1 s, `long` 12 s, `count` 3, `window` 90 s), `:1437`
+    (`trackStall`), `:1459` (`switchMirrorForStalls`);
+  - `client/Sources/UI/Player/MetalVideoView.swift:359`
+    (`cache-pause-wait=1`).
+- **Problem:**
+  - mpv resumes after 1 s of buffer, so a slow connection produces many short
+    stalls, and three in 90 s switch the mirror.
+  - A single 12 s stall also switches.
+  - `seekTarget` is cleared when `time-pos` reaches the target or at
+    playback-restart, so an underrun right after a user seek counts as a
+    stall.
+  - A switch discards the buffer (up to 128 MiB), always moves down the list
+    and never returns.
+  - The policy can't tell a bad mirror from a slow network.
+  - There is no setting.
+- **Fix:**
+  1. Set `cache-pause-wait` to 4 s (D1).
+  2. Ignore buffering within 10 s after any load, seek or user resume.
+  3. Decide on starvation, not counts: switch only when the cumulative stalled
+     time exceeds 30 s within 120 s, or one stall exceeds 25 s, **and** the
+     demuxer cache's input rate (`raw-input-rate` in mpv's `demuxer-cache-state`,
+     or the `cache-speed` property)
+     stays below the stream's bitrate (`video-bitrate` + `audio-bitrate`).
+  4. Don't switch while offline (`ConnectivityMonitor`), or when the last two
+     sources also starved (the network is the bottleneck).
+  5. Add Settings ▸ Playback ▸ "When a source keeps buffering": Ask (default),
+     Switch automatically, Do nothing. "Ask" shows a non-blocking pill: "This
+     source is slow — Switch to <name>?" with Switch / Keep.
+  6. Prefer a mirror on a different host when switching.
+  7. Log `player.stall_failover` with reason, stalled seconds and cache speed
+     (OBS-01).
+- **Tests:** extend `PlayerFeatureTests` (it already drives `stallPolicy`):
+  - post-seek buffering never switches;
+  - three 1 s stalls don't switch;
+  - sustained starvation does;
+  - offline does not;
+  - "Do nothing" never switches;
+  - "Ask" surfaces the prompt and switches only on accept.
+- **Done when:** on the Mac, a 4K stream on a throttled link (Network Link
+  Conditioner) buffers but stays on its source unless starved for 30 s.
+
+#### PLAY-02: a stream that drops mid-file is treated as the episode's end
+
+- **High · Likely · Was:** P4.
+- **Where:** `PlayerViewModel.swift:1322` (`handleEndOfFile`), and
+  `MetalVideoView.swift:327` (`keep-open=always`) with `reportEndOfFile`.
+- **Problem:** mpv reports a stream it can no longer read (expired signed URL,
+  connection reset after FFmpeg's reconnects, an HLS playlist that stops) as
+  `eof-reached`. `handleEndOfFile` has no position check for on-demand video,
+  so it auto-advances to the next episode or closes the window. Live streams
+  already distinguish this (`handleLiveEndOfFile`).
+- **Fix:** if `duration > 0` and
+  `elapsed < duration − max(30 s, 0.03 × duration)`, treat the EOF as an
+  interruption, not the end:
+  1. reload the same link at `elapsed`, once;
+  2. if that fails, go to PLAY-03's fresh-link path;
+  3. then fail over.
+
+  Log `player.premature_eof`. Unknown duration keeps today's behaviour.
+- **Tests:**
+  - EOF at 40 % reloads at the position, doesn't advance or close;
+  - EOF within the last 30 s advances as before;
+  - EOF with unknown duration behaves as today.
+- **Verify first on the Mac:** start a progressive MP4 through a local server
+  that closes the connection mid-file; confirm mpv reports `eof-reached`.
+  Record the result here.
+
+#### PLAY-03: expired links are retried as-is; no fresh resolution for VOD
+
+- **High · Confirmed · Was:** P5.
+- **Where:** `PlayerViewModel.swift:1300` (`retryPlayback` reloads
+  `selectedLinkIndex`) and `:1284` (`handlePlaybackError` walks the session's
+  original links). Only live recovery calls `freshLinks` with
+  `refresh: true` (`:140`, `:2453`).
+- **Problem:** signed URLs expire. After a pause or a slow start, every mirror
+  in the session may be dead, so the app shows "All N mirrors failed" for a
+  title that plays when reopened. In the worst case this takes
+  N × (45 s load deadline) before the error.
+- **Fix:**
+  - On the first "all mirrors failed", and on Retry: call
+    `links(provider, data, refresh: true, budgetMs:)` once per failure
+    episode, re-rank, replace the untried mirrors and resume at `elapsed`.
+    Show "Getting fresh links…".
+  - When resuming after a pause longer than 10 minutes, refresh in the
+    background before the user presses Play, if the link carries no extractor
+    keep-alive.
+  - Bound it: one refresh per failure episode, reset after 60 s of healthy
+    playback.
+- **Tests:**
+  - all mirrors fail → one refresh → plays the fresh link at the same
+    position;
+  - a refresh that returns nothing → error card;
+  - Retry triggers a refresh;
+  - there is never more than one refresh per failure episode.
+
+#### PLAY-06: URLs with spaces, brackets or stray `%` are rejected
+
+- **High · Confirmed · Was:** P6.
+- **Where:**
+  - engine `engine/src/main/kotlin/com/lagradost/macos/MediaResourcePolicy.kt:15`:
+    rejects whitespace, and anything strict `java.net.URI` refuses, e.g.
+    `[ ] | { } ^ "` in the path;
+  - client `client/Sources/Services/Playback/MediaResourcePolicy.swift:39-58`:
+    rejects `value <= 32`, and `%` not followed by two hex digits.
+  - Also applied to subtitles, audio tracks and playlist segments.
+- **Problem:** direct file hosts serve names like
+  `…/[Group] Show - 01 (1080p).mkv`. Android plays them (OkHttp and ExoPlayer
+  percent-encode). Here the link is skipped as `invalid`.
+- **Fix:**
+  - Add a single normaliser, used by both the engine (before
+    `MediaResourcePolicy.link`, in `LinkIntake.convert` and `cleanSubtitle`)
+    and the client (before `remoteURL`). It percent-encodes characters illegal
+    in their component: space → `%20`, and `[ ] | { } ^ " < > \` and
+    non-ASCII → UTF-8 percent-encoding in path, query and fragment. A `%` not
+    followed by two hex digits becomes `%25`.
+  - Leave valid `%XX` sequences, the query's byte order, and all reserved
+    delimiters untouched, so signatures still match.
+  - Keep rejecting control characters, user-info, non-http(s) schemes and
+    empty hosts.
+  - Mirror OkHttp's `HttpUrl` canonicalisation (the engine can use
+    `toHttpUrlOrNull()` as a reference in tests).
+  - Run the normaliser before `URLSanitizer` (SEC-04 stays in force).
+- **Tests:**
+  - Kotlin: table tests with spaces, brackets, pipes, unicode, `100%`,
+    already-encoded input (idempotent), and a signed query with `%2F`
+    preserved byte-for-byte.
+  - Swift: the same table in `MediaResourcePolicyTests`.
+
+#### ENG-01: cancelled calls kill the worker; kills count towards quarantine
+
+- **High · Confirmed · Was:** P3 (engine part).
+- **Where:**
+  - `engine/…/worker/WorkerClient.kt:156` (`abandon`: kill after
+    `CANCEL_GRACE_MS` = 3 s, `:388`) and `:353` (`handleExit`:
+    `killReason != null` ⇒ not expected);
+  - `worker/WorkerRuntime.kt:124` (`recordCrash`), `:256`
+    (`CRASH_BUDGET = 3` per hour, then quarantine).
+- **Evidence:** 3× `worker.killed "A call ignored cancellation (cancelled)"`
+  and 11 `worker_terminated` failures in the log.
+- **Problem:** a client cancellation (closing the player while it resolves,
+  changing episode, leaving a slow search, PLAY-05) kills the whole worker if
+  the extension doesn't stop within 3 s. Every other call on it then fails,
+  and the kill counts as a crash. Three in an hour quarantines the extension.
+- **Fix:**
+  1. Distinguish *caller cancelled* from *deadline passed*. On caller
+     cancellation, send `CANCEL` and stop waiting, but don't kill. Let the call
+     finish in the background and discard its result.
+  2. Cap abandoned-but-running calls per worker (e.g. 4). Past the cap, mark
+     the worker for recycling once its other calls finish; never kill mid-call
+     for this.
+  3. Kill only on deadline expiry plus grace, as today.
+  4. Never `recordCrash` for a kill whose reason is cancellation, or for a
+     planned recycle.
+  5. An abandoned call still counts as busy for `reapIdle` and eviction until
+     it ends.
+- **Tests (engine):**
+  - a fixture call that ignores cancellation: the caller is released at once,
+    the worker survives, a concurrent call on the same worker succeeds, and
+    the crash count stays 0;
+  - a deadline overrun still kills and counts.
+
+  The existing fixtures `HostileApi` and `LoopExtractor` can drive this.
+
+#### ENG-06: lock-order inversion between publish/detach and provider lookup
+
+- **Medium · Confirmed · Was:** A-03.
+- **Where:**
+  - `engine/…/PluginBridge.kt:259-299`: `publish` and `detach` take
+    `allProviders` → `extractorApis` → `apisLock`, through
+    `addPluginMapping`/`removePluginMapping`;
+  - `library/…/MainAPI.kt:136-166`: `getApiFromNameNull` takes `apisLock` →
+    `allProviders.withLock`.
+  - Also: the rollback at `PluginBridge.kt:280` writes `APIHolder.apis` and
+    `apiMap` without `apisLock`.
+- **Impact:** a deadlock during install, update, uninstall or worker start.
+  In a worker this ends as a 60 s start timeout, counted as a crash (see
+  ENG-01).
+- **Fix:**
+  - In `getApiFromNameNull`, read `apiMap` under `apisLock`, release it, then
+    search `allProviders` under its own lock. Never hold both.
+  - Do the rollback writes under `apisLock`.
+  - Write the lock order down at the lock declarations.
+- **Tests:** a concurrency test with lookups for unmapped names running in a
+  loop while publishing and detaching in a loop; it must finish within a
+  timeout.
+
+---
+
+### Phase 3: fast, reliable episode changes
+
+#### PLAY-04: the next-episode prefetch expires before it is used
+
+- **Medium · Confirmed · Was:** P2.
+- **Where:** `PlayerViewModel.swift:298` (`prefetchThreshold = 0.8`), `:2036`
+  (`preloadLeadTime = 60`), `:2038` (`preparedEpisodeLifetime = 180 s`),
+  `:2008` (prefetch), `:2055` (queue); and the engine link cache TTL of 3 min
+  (`ProviderExecutor.kt:340`).
+- **Problem:** the gap between prefetch and use is 0.2·D − 60 s. That exceeds
+  the 180 s lifetime for any runtime over 20 minutes, so the preload and the
+  prepared start almost never happen.
+- **Fix:** start the prefetch at `max(0.8·D, D − 150 s)` (and at the Up Next
+  or credits start if earlier). If the prepared links are older than their
+  lifetime when needed, resolve again in the background at the 60 s mark.
+  Keep the lifetime at 180 s; signed URLs expire.
+- **Tests:**
+  - for D = 24 min and D = 45 min, the prepared links are within their
+    lifetime at the queue time and at the end;
+  - seeking back out of the window still cancels.
+
+#### PLAY-05: playing an episode cancels its own in-flight prefetch
+
+- **Medium · Confirmed · Was:** P3 (client part).
+- **Where:** `PlayerViewModel.swift:380`: `play()` cancels `prefetchTask`
+  unconditionally.
+- **Problem:** if the prefetch for episode N+1 is still running when N+1
+  starts, the prefetch is cancelled, which can kill the worker (ENG-01), and
+  an identical second resolution starts.
+- **Fix:** keep the prefetch's `(provider, detailsURL, data)`. When `play()`
+  targets the same episode, await the in-flight prefetch, with the usual
+  "Finding streams…" UI, instead of cancelling it. Fall back to normal
+  resolution if it fails. ENG-07 covers the engine side.
+- **Tests:** starting the prefetched episode mid-prefetch issues no second
+  links request and plays the prefetched links.
+
+#### ENG-02: workers recycled above 256 MB, i.e. after almost every use
+
+- **High · Confirmed · Was:** E1.
+- **Where:** `engine/…/worker/WorkerRuntime.kt:243`
+  (`DEFAULT_MAX_IDLE_RESIDENT_BYTES` = 256 MB) and `:412` (`reapIdle`, every
+  60 s).
+- **Evidence:**
+  - 49 `worker.recycled` events, all between 256 and 357 MB resident.
+  - The playback extension's worker was recycled 8 times in 80 minutes, three
+    times within 10–43 s of a `player.first_frame`.
+  - First frames took 4.5–15.3 s.
+- **Problem:** a JVM worker that did any work sits at 260–360 MB resident, so
+  it is stopped a minute after going idle. The next call pays a JVM start plus
+  extension init, and in-memory extension state is lost.
+- **Fix:**
+  1. Raise the threshold to 512 MB (D4). Better: have the worker report its
+     used heap after each call and recycle on heap, not RSS.
+  2. Add a pin API: `POST /workers/pin {provider}` / `unpin`, or a lease tied
+     to the player's verifier and relay lifetime. The player pins the
+     current title's provider while a session is open; a pinned worker is
+     never recycled or idle-stopped.
+  3. Don't recycle within 2 minutes of the last call.
+- **Tests (engine):**
+  - an idle worker under the new threshold survives `reapIdle`;
+  - a pinned worker survives past `idleStopMs`;
+  - unpinning restores normal reaping.
+
+#### ENG-07: no de-duplication of identical in-flight link requests
+
+- **Medium · Confirmed · Was:** P3 (engine part).
+- **Where:** `engine/…/ProviderExecutor.kt:431` (`loadLinksStreaming`). The
+  cache only serves *completed* results.
+- **Fix:** single-flight per `(providerId, data, refresh=false)`. A second
+  request for the same key attaches to the running resolution: it replays the
+  links and subtitles emitted so far, then follows live. Cancelling one
+  subscriber doesn't cancel the shared work while another subscriber remains.
+- **Tests:** two concurrent streaming requests for the same data run the
+  extension once and both receive every link; cancelling one leaves the other
+  intact.
+
+---
+
+### Phase 4: network clarity
+
+#### ENG-04: DNS fallback undoes DoH; filtering resolvers block providers
+
+- **Medium · Confirmed · Was:** E3.
+- **Where:**
+  - `engine/…/network/DohProviders.kt:70` (`FallbackDns`: any
+    `UnknownHostException` → `Dns.SYSTEM`);
+  - the Settings footer in `client/Sources/UI/Settings/NetworkSettingsView.swift`.
+- **Evidence:**
+  - 104 `network.doh_fallback` events.
+  - AdGuard (a filtering resolver) was in use for 29 launches.
+  - Issue #16 shows the same pattern with CIRA Canadian Shield.
+- **Fix:**
+  - Fall back to the system resolver only on DoH *transport* failure
+    (connect, timeout, TLS, HTTP error from the resolver). Not on NXDOMAIN,
+    and not on an empty or blocked answer (`0.0.0.0`, `::`).
+  - Mark filtering resolvers (AdGuard, CIRA Shield, Quad9 with blocking,
+    Cloudflare for Families) in the picker: "may block streaming sites".
+  - Update the footer text accordingly.
+- **Tests:** `FallbackDns` with a fake primary that throws NXDOMAIN-style vs
+  IO-style failures; only the latter falls back.
+
+#### ENG-05: DNS failures reported as "no data"; dead providers retried forever
+
+- **Low · Confirmed · Was:** E4.
+- **Evidence:** Extension B's domain returns NXDOMAIN; that produced 68
+  details failures classified `provider_no_data`, and 74
+  `worker.egress_refused reason=unresolved`.
+- **Fix:**
+  - When a call's egress was refused as `unresolved` during that call, report
+    failure code `dns_unresolved` ("This site's address couldn't be found.
+    The site may be down or blocked by your DNS."), whatever the extension
+    returned.
+  - Back off background callers (episode checker, release-year hydrator) per
+    provider after repeated DNS failures: 1 h, then 6 h, then 24 h.
+- **Tests:**
+  - engine: a call during which egress reports `unresolved` returns
+    `dns_unresolved`;
+  - client: the back-off schedule.
+
+#### ENG-13: TLS handshake failures on some provider hosts (investigate)
+
+- **Medium · Confirmed symptom, cause unknown.**
+- **Evidence:** 45 `tls_failure / SSLHandshakeException` (Extension A's
+  details and search hosts, Extension C), under system DNS and Cloudflare DoH
+  alike.
+- **Work:**
+  1. Log the `SSLHandshakeException` cause class and alert description, never
+     URLs.
+  2. Compare with Android on the same network (maintainer). If Android works,
+     compare the enabled protocols, cipher suites and ALPN of the engine's
+     OkHttp client (the 1.1.0 "TLS parity" change) with Android's. If Android
+     fails too, it is network blocking (SNI): surface `network_blocked` with
+     advice.
+- **Done when:** the cause is recorded here and either fixed or surfaced
+  clearly.
+
+#### GH-16: issue #16, Home fails with "provider could not connect"
+
+- The reporter runs 1.0.0 (IPC v6, no in-app updater) and switched DNS to
+  `canadianshield` just before.
+- **Response (maintainer):** install 1.1.1 by hand; set DNS to Cloudflare or
+  System.
+- **Code:** ENG-04, ENG-05, PERF-02. The promised "more resilient Home" is
+  PERF-02 plus per-provider error states. A draft reply is in the fix
+  prompt's deliverables.
+
+---
+
+### Phase 5: data safety, lifecycle and housekeeping
+
+#### DATA-01: every automatic backup fails
+
+- **High · Confirmed · Was:** A1.
+- **Evidence:** `backup.auto_failed: "The backup file is damaged: Invalid local
+  download in portable backup."` at every launch and hourly.
+- **Where:**
+  - export `client/Sources/Services/LibraryStore.swift:2206-2260`: items and
+    page entries are filtered by `mediaType != "Download"`; episodes and
+    playback rows only by membership in the set of *current* Download items
+    (`:2209`, `:2230`, `:2237`, `:2251`);
+  - validation `client/Sources/Services/Backup/BackupDocument.swift:247, 284,
+    291, 322`: rejects any row whose ID starts with `local-download-v2:`.
+- **Problem:** rows left behind by a deleted download, or an item with a
+  `local-download-v2:` ID but another `mediaType`, are exported and then fail
+  validation, and the whole backup is refused.
+- **Fix:**
+  1. In all four export filters, also exclude
+     `LibraryIdentity.downloadID(from: id) != nil` (and the same for
+     `itemID`).
+  2. When a download is deleted, delete its `EpisodeProgress`,
+     `TitlePlaybackPrefs` and `LibraryPageEntry` rows.
+  3. Run a one-time cleanup of existing orphans at launch.
+  4. Notify the user once if automatic backup fails three times in a row.
+     It is silent today.
+- **Tests:**
+  - delete a download, then back up → succeeds and contains no
+    `local-download-v2:` rows;
+  - an orphaned progress row is excluded;
+  - a mismatched item is excluded.
+
+#### DATA-02: legacy backup merge matches titles by display name
+
+- **Medium · Confirmed · Was:** A-05.
+- **Where:** `LibraryStore.swift:2408-2441` (`existingByProviderAndURL` keeps
+  the last title per name and URL; the guard at `:2441` lets every
+  `remote-v2:` row through).
+- **Fix:** index as `[key: [StoredMediaItem]]`. Use a match only when exactly
+  one candidate exists; otherwise leave the entry unresolved or raise
+  `identityConflict`. Restore the original guard. This follows
+  `docs/Architecture.md`'s single-candidate rule.
+- **Tests:**
+  - two providers sharing a display name and URL → no arbitrary merge;
+  - exactly one match → merged.
+
+#### DATA-03: the Keychain fail-closed state is persisted
+
+- **Medium · Confirmed · Was:** A-06.
+- **Where:** `client/Sources/Services/ProfileStore.swift:26-42` (init sets
+  `requiresUnlock` on every non-default profile when `.inaccessible`) and
+  `:121` (`persist()` writes those flags to the plist *and* the Keychain).
+- **Fix:** keep the fail-closed requirement in a separate in-memory set used
+  only for enforcement. `persist()` writes only flags the user set. Don't
+  write lock records while the status is unknown.
+- **Tests:** an inaccessible status at launch, then `add()`, then a relaunch
+  with an accessible status restores the original flags.
+
+#### APP-01: quit/uninstall hangs when the engine can't be stopped
+
+- **Medium · Confirmed · Was:** A-07.
+- **Where:** `client/Sources/App/DaemonSupervisor.swift:221-228`. The early
+  return never runs `stopCompletions`.
+- **Fix:** drain and invoke `stopCompletions` on that path (after setting the
+  error state), as the `!wantsEngine` branch does.
+- **Tests:** a supervisor test with an injected `terminateAndWait` returning
+  false: `stop(completion:)` completes.
+
+#### APP-02: a failed engine connection never re-verifies
+
+- **Low · Confirmed · Was:** A-12.
+- **Where:**
+  - `client/Sources/App/EngineConnection.swift:82-86` (`fail()` clears the
+    endpoint);
+  - `client/Sources/ViewModels/AppState.swift:275-303` (fixed 120 s restore
+    deadline);
+  - verification only reruns on a new supervisor snapshot.
+- **Fix:** while the supervisor still reports `.ready` with the same
+  endpoint, re-verify with back-off after `fail()`. Derive the restore
+  deadline from the engine's reported restore progress (or N × per-extension
+  budget).
+- **Tests:** after `fail()` with a healthy engine, the connection becomes
+  usable again without a restart.
+
+#### DATA-05: the source priority list never forgets
+
+- **Medium · Confirmed · Was:** A3.
+- **Where:**
+  - `client/Sources/Services/UserPreferences.swift:145` (`knownSources`),
+    `:191` (`noteSources`, append-only, cap 200, never refreshed);
+  - `client/Sources/ViewModels/PlayerViewModel.swift:708` (notes every
+    session's sources: trailers, local files, empty-source name fallbacks);
+  - `client/Sources/UI/Settings/PlaybackSettingsView.swift:115`
+    (`SourcePriorityEditor`: move only, "Reset" removes nothing).
+  - Other places where old names persist: `sourcePriority`, `avoidedSources`,
+    backups (`UserPreferences.swift:390`), and per-title remembered mirrors
+    (`TitlePlaybackPrefs.source`, which outrank the global order and have no
+    reset).
+- **Fix:**
+  1. Store each source as `KnownSource {key, displayName, lastSeen,
+     providerIDs}` (JSON in defaults). Migrate the old list with
+     `lastSeen = migration date` and no providers.
+  2. Note sources only for real provider sessions (`persistsProgress`, not
+     local); skip an empty `source` unless the name is short and has no
+     file-like pattern. Refresh `lastSeen` and the providers on every use.
+     The cap evicts the oldest `lastSeen`.
+  3. In the editor, show "from <extensions> · last used <date>". Add a
+     **Remove** action (row menu and ⌫); removing also drops the key from
+     Preferred and Avoided.
+  4. Add **Clean Up…**: a sheet listing what goes (sources whose extensions
+     are all uninstalled; Default sources unused for 90 days). Preferred and
+     Avoided rows are listed with checkboxes, never removed silently.
+  5. On uninstall or repository removal, prune that extension's
+     Default-bucket sources. Ranked ones get "not offered by any installed
+     extension".
+  6. Add "Forget remembered sources" (all titles) next to "Remember settings
+     per title". Backups merge the new structure; old backups map as in
+     step 1.
+- **Tests:**
+  - noting skips trailers and local files;
+  - Remove drops from all buckets;
+  - Clean Up selects exactly the expected set;
+  - uninstall prunes Default only;
+  - the migration keeps existing rankings.
+
+#### DATA-04: 214 library titles with no resolvable provider
+
+- **Medium · Confirmed · Was:** A2.
+- **Evidence:** `library.identity_unresolved count=214` at every launch.
+- **Fix:** a Library banner "214 titles need a source". It opens a bulk
+  matcher: for each title, candidate providers by name and URL host, with
+  "Search other providers", "Keep as is" and "Remove". Use the existing
+  identity migration APIs; never auto-pick among several candidates
+  (DATA-02's rule).
+- **Tests:** UI tests where feasible; unit tests for the candidate list.
+
+---
+
+### Phase 6: speed and caching
+
+The caches work as written, but they are tuned for the 160 MB idle budget
+(`docs/Rules.md` §3), and almost nothing the user sees survives a relaunch.
+Decision D3 records the trade-off.
+
+#### PERF-01: the artwork cache
+
+- **High · Confirmed · Was:** C1.
+- **Where:** `client/Sources/UI/Components/PosterImage.swift`:
+  - `:132` `maxDiskBytes` 200 MB of originals;
+  - `:139` 6 concurrent loads, `:149` 24 MP decode budget;
+  - `:168` trim to 48 MB on `didResignActive`;
+  - `:271` every request awaits `prepareGeometryIndex()`, which reads up to
+    20,000 records.
+- **Fix:**
+  1. Write the thumbnail rendition (640 px, HEIC or JPEG q≈0.8) to disk beside
+     the original. Serve cards from it with no downsampling. The original is
+     kept for `.full` only.
+  2. Default disk cap 1 GB, configurable (PERF-05). Prune least recently used
+     as today.
+  3. Deactivation trims to 128 MB (D3). Real memory pressure
+     (`DispatchSource.makeMemoryPressureSource`) trims to 48 MB.
+  4. Serve memory and disk hits without waiting for the geometry index.
+  5. Raise disk-read concurrency to 12; thumbnails are small.
+- **Tests:**
+  - a cached thumbnail serves without the original;
+  - the cap and LRU are honoured;
+  - deactivation keeps 128 MB;
+  - memory pressure trims.
+
+  Measure on the Mac: time to fill the first Home screen from disk on
+  relaunch, before and after.
+
+#### PERF-02: Home is never persisted
+
+- **Medium · Confirmed · Was:** C2.
+- **Where:** `client/Sources/ViewModels/DiscoverStore.swift` (memory only);
+  `engine/…/ProviderExecutor.kt:167` (`loadHome`, no cache).
+- **Fix:**
+  - Persist page 1 of each provider's Home (JSON in Application Support,
+    newest 20 providers) and render it immediately with "Updated <time> ago".
+  - Revalidate in the background and merge.
+  - At launch, start (warm) the Home provider's worker.
+  - Per-shelf error states instead of a full-page failure (GH-16).
+- **Tests:** a stored Home renders before the network answers; a failed
+  refresh keeps the stored page with a non-blocking notice.
+
+#### PERF-03: info pages cached for minutes, in memory only
+
+- **Medium · Confirmed · Was:** C3.
+- **Where:**
+  - client `DetailsCache` (`client/Sources/ViewModels/AppState.swift:564`,
+    `limit = 12`, memory);
+  - engine details cache (`ProviderExecutor.kt:243`: 10 min, 50 entries,
+    memory, lost at every launch).
+- **Fix:**
+  - Persist `DetailsDto` for viewed and library titles on disk (LRU, 500
+    titles or 200 MB, 7 days). Show it at once, marked stale, and revalidate
+    in the background.
+  - For library titles with nothing stored, show the library's own title,
+    poster and backdrop while loading.
+  - ⌘R still forces a fresh load. Respect the existing generation rules for
+    engine and extension changes.
+- **Tests:** a stored page renders immediately and is replaced on
+  revalidation; a provider change marks it stale.
+
+#### PERF-04: the "HTTP Cache" setting is forced off in every worker
+
+- **Medium · Confirmed · Was:** C4.
+- **Where:** `engine/…/worker/WorkerMain.kt:148` and `:187`
+  (`httpCacheMb = 0`). Every provider request runs in a worker.
+- **Fix:** give each worker an OkHttp cache directory inside its sandboxed
+  home, sized from the setting. Clear clears all of them. "In use" sums them.
+  Check the sandbox profile allows it (ADR-0015, ADR-0016) without widening
+  anything else.
+- **Tests:** a worker started with a 50 MB setting has an OkHttp cache of that
+  size in its home; Clear empties it.
+
+#### PERF-05: no Settings ▸ Storage page
+
+- **Medium · Confirmed.**
+- **Fix:** a Storage pane listing size, limit (picker) and Clear for each of:
+  Artwork (PERF-01), Saved pages (PERF-02, PERF-03), Extension HTTP cache
+  (PERF-04). Downloads and the library are listed read-only with their sizes.
+  Move "Clear Cache" here and leave a link in General.
+
+---
+
+### Phase 7: API parity, robustness and the rest
+
+#### LIB-04: `AesHelper.cryptoAESHandler` encrypt mode changed meaning
+
+- **Medium · Confirmed · Was:** A-04.
+- **Where:** `library/…/extractors/helper/AesHelper.kt:32-51`.
+- **Fix:** restore upstream encrypt semantics exactly: parse `{ct, iv, s}`,
+  derive the key and IV from `pass` and `s`, encrypt `ct`, return base64. Add
+  any "produce CryptoJS JSON" behaviour as a new function.
+- **Tests:** known-answer vectors produced with CryptoJS.
+
+#### LIB-05: HLS AES IV parsing
+
+- **Low · Confirmed · Was:** A-10.
+- **Where:** `library/…/utils/M3u8Helper.kt:76-77`, `:91-100`, `:334-343`.
+- **Fix:** capture `IV=(0[xX][0-9a-fA-F]+)` and left-pad to 16 bytes. The
+  default IV is `EXT-X-MEDIA-SEQUENCE + index` (RFC 8216 §5.2).
+- **Tests:** an IV followed by `KEYFORMAT`; a short IV; a media sequence of 5.
+
+#### ENG-11: `android.net.Uri` stub and line breaks
+
+- **Low · Confirmed · Was:** A-09.
+- **Where:** `engine/src/main/kotlin/android/net/Uri.kt:27`.
+- **Fix:** match only the scheme prefix, or use `DOT_MATCHES_ALL`.
+- **Tests:** `\n` and `\r\n` suffixes in the stub conformance tests.
+
+#### ENG-12: SOCKS egress tunnel and half-close
+
+- **Low · Likely · Was:** A-11.
+- **Where:** `engine/…/worker/WorkerEgressProxy.kt:107-114`.
+- **Fix:** on upload EOF, `shutdownOutput` the remote and let the download
+  direction finish (bounded by `idleTimeoutMs`). Close both sockets on an
+  error, an idle timeout, or once both directions are done.
+- **Tests:** a client that half-closes still receives the full response;
+  the idle tunnel still closes.
+
+#### ENG-03: search fan-out starts up to 12 worker JVMs
+
+- **Medium · Confirmed · Was:** E2.
+- **Evidence:** `worker.cap_exceeded` 81×, `worker.evicted` 375×,
+  `worker.capacity_refused` 1×. Each worker uses about 300 MB.
+- **Fix:**
+  - Bound concurrent worker starts per fan-out (search, connectivity test) to
+    4 (D5). Results keep streaming as each provider answers.
+  - Order providers by recent use.
+  - Already-running workers are used first.
+- **Tests:** a fan-out over 13 providers never reserves more than
+  `maxRunning`.
+
+#### ENG-08, ENG-09, ENG-10: small engine items
+
+- **ENG-08** (`RateLimiter.kt:41`): give `/media/relay`, `/media/inspect` and
+  `/links/verify/*` their own bucket, separate from `/links`. Test: exhausting
+  `links` doesn't refuse relay registration.
+- **ENG-09** (`WorkerRuntime.kt`, `processResidentBytes`): replace the
+  per-worker `/bin/ps` spawn with heap reports from the workers (ENG-02), or a
+  single `ps` call covering all PIDs.
+- **ENG-10:**
+  - Add an SLF4J no-op provider.
+  - Drop `jdk.incubator.foreign` from the launch flags if nothing needs it.
+    Verify the self-test; the flag may be required by a dependency.
+
+#### PLAY-07: the unseekable-resume failover skips good sources
+
+- **Low · Likely · Was:** P7.
+- **Where:** `PlayerViewModel.swift:1371` (`handleSeekable`).
+- **Fix:** don't fail over on `seekable=false` alone. Let the per-file
+  `start=` resume run; fail over only if the seek's reply reports an error
+  (already received in `handleCommandReply`) or playback starts at 0 while a
+  resume was requested.
+- **Tests:** `seekable=false` with a successful start doesn't switch.
+
+#### PLAY-08: the 1.5 s grace delays most starts
+
+- **Low · Confirmed · Was:** P7.
+- **Where:** `PlayerViewModel.swift:294` and `:583`.
+- **Fix:**
+  - Start at once on the first link at or below the quality cap from a
+    non-avoided source.
+  - If a link that ranks higher arrives within 3 s, before the first frame,
+    switch to it silently.
+  - Keep the remembered-source fast path.
+
+#### PLAY-10: cookie-carrying links always go through the relay
+
+- **Medium · Unverified · Was:** P7; `Remaining-Work.md` §7.
+- **Where:** `engine/…/LinkIntake.kt:111-118` (adds the engine's cookies to
+  every link) and `PlayerViewModel.swift` (`loadPlan` → `credentialedStream`
+  → relay).
+- **Work:**
+  - The maintainer confirms playback and seeking on 2–3 extensions whose
+    links carry cookies; check `relay.manifest_refused` and
+    `relay.upstream_failed`.
+  - If the relay is the bottleneck, consider attaching only cookies the
+    stream host set itself, not Cloudflare clearance for unrelated paths.
+    Never weaken the credential rules (Security M2).
+
+#### PLAY-11: player teardown makes blocking mpv calls on the main thread
+
+- **Low · Confirmed · Was:** A-14.
+- **Where:** `MetalVideoView.swift:1624-1625`.
+- **Fix:** `mpv_set_property_async`, or an async `stop` command, before
+  clearing the wakeup callback.
+
+#### APP-03: the `onOpenURL` guard may drop deep links
+
+- **Low · Unverified · Was:** A-13.
+- **Where:** `client/Sources/UI/Navigation/RootView.swift:198-203`.
+- **Fix (after reproducing on the Mac):** route through
+  `WindowSessionRegistry.shared.routedSession`, or add
+  `.handlesExternalEvents(preferring: ["*"], allowing: ["*"])`.
+
+#### PROC-01: review the rest of `f12d5a7`
+
+- `f12d5a7` touched 75 files, and 12 of its changes introduced defects.
+- Review every hunk not covered above, library first (it is the extension
+  API). For each, compare with upstream CloudStream behaviour.
+- Record new findings in this document as new IDs.
+
+---
+
+### Phase 8: observability and records
+
+#### OBS-01: player decisions are not logged
+
+- **Medium · Confirmed.** The app log has 13 lines in two days, and no failover
+  or stall events.
+- **Fix:** add `DaemonLog.client` events, with no URLs, headers or titles:
+  - `player.mirror_failed {mirror, reason}`, where the reason comes from
+    mpv's last error or the HTTP status;
+  - `player.stall_failover {reason, stalledSeconds, cacheSpeed}`;
+  - `player.premature_eof {position, duration}`;
+  - `player.links_refreshed {outcome}`;
+  - `player.prefetch {outcome}`;
+  - `worker.pinned` / `worker.unpinned`.
+
+  Check `DiagnosticsExport` includes them.
+
+#### PROC-02: correct the "68 / 68 remediated" sign-off
+
+- Add a note to `qa-audit/00-audit-summary.md` pointing to this document and
+  the adversarial audit. Don't rewrite history.
+
+---
+
+## 5. Phases and order
+
+| Phase | Items | Builds/tests possible in Linux | Mac checkpoint after |
+|---|---|---|---|
+| 1 | LIB-01, LIB-02, LIB-03 | Yes (`:library:test`) | No (but a quick play test is welcome) |
+| 2 | PLAY-01, PLAY-02, PLAY-03, PLAY-06, ENG-01, ENG-06 | Engine and library yes; Swift no | **Yes** |
+| 3 | PLAY-04, PLAY-05, ENG-02, ENG-07 | Partly | **Yes** |
+| 4 | ENG-04, ENG-05, ENG-13, GH-16 | Engine yes | Yes, if Swift was touched |
+| 5 | DATA-01, DATA-02, DATA-03, APP-01, APP-02, DATA-05, DATA-04 | No (Swift) | **Yes** |
+| 6 | PERF-01 … PERF-05 | Engine part only | **Yes** |
+| 7 | LIB-04, LIB-05, ENG-11, ENG-12, ENG-03, ENG-08…10, PLAY-07, PLAY-08, PLAY-10, PLAY-11, APP-03, PROC-01 | Mostly | **Yes** |
+| 8 | OBS-01 (land alongside 2–3 where practical), PROC-02 | – | – |
+
+OBS-01's player events belong with the Phase 2 and 3 changes they describe;
+land them together.
+
+---
+
+## 6. Decisions for the maintainer
+
+Each has a recommended default. The fixing session uses the default unless
+told otherwise, and records the choice here.
+
+| # | Decision | Recommended default |
+|---|---|---|
+| D1 | Buffering policy default and thresholds (PLAY-01) | "Ask"; `cache-pause-wait` 4 s; switch on 30 s stalled within 120 s or one 25 s stall, with low cache input rate |
+| D2 | Artwork disk cache default and options (PERF-01) | 1 GB; options 500 MB / 1 GB / 2 GB / 5 GB |
+| D3 | Memory policy vs the 160 MB idle budget (`Rules.md` §3) | Trim to 128 MB on deactivate and 48 MB on memory pressure. Fast disk thumbnails make reloads cheap. Update `Rules.md` to say artwork counts against the budget only after memory pressure. |
+| D4 | Worker recycle threshold and pinning (ENG-02) | 512 MB resident (or heap-based); pin the playback provider while the player is open |
+| D5 | Fan-out worker concurrency (ENG-03) | 4 |
+| D6 | DNS fallback (ENG-04) | Transport failures only; label filtering resolvers |
+| D7 | Saved page sizes (PERF-02, PERF-03) | Home: page 1 of the newest 20 providers; details: 500 titles / 200 MB / 7 days |
+| D8 | Worker HTTP cache (PERF-04) | Each worker gets the configured size in its own home; "In use" sums them |
+| D9 | Cancellation policy (ENG-01) | No kill on caller cancellation; at most 4 abandoned calls per worker, then recycle when idle |
+| D10 | Intel build and macOS 14 (GH-17) | Out of scope until the maintainer decides; see GH-17 |
+
+---
+
+## 7. Needs the maintainer (not code)
+
+- **GH-16:** reply (draft from the fix session), and ask the reporter to try
+  1.1.1 with Cloudflare DNS.
+- **GH-17:** decide on Intel support. Intel hardware isn't needed to *build*
+  (GitHub's Intel macOS runners can build the x86_64 media stack, JRE and DMG
+  and run the self-test), but the reporter runs macOS 14 and the app targets
+  macOS 15.
+- **GH-DEPS:** review and merge #13 (dex-tools 2.4.39), #14 (ktor-http 3.6.1),
+  #15 (gson 2.15.0) and #18 (action-gh-release 3.0.5).
+- **Remaining-Work.md, still open:**
+  - §3: copy the portable build to the other Mac.
+  - §7: live channel acceptance; cookie-relay playback (PLAY-10); one real
+    Delete CloudStream run.
+  - §8: RT-15, RT-11, RT-02/03/05/09/10 as needed.
+  - §10: M0 catalog baseline, M4 W3, M5 X1, M6 U4 (Instruments trace).
+  - The `qa-ui-checklist.md` pass.
+- **Your own settings now:** switch DNS from AdGuard to Cloudflare. Check
+  `du -sh ~/Library/Caches/CloudStreamMac/images`: about 200 MB means the cap
+  is churning.
+
+---
+
+## 8. Verification on the Mac, per phase
+
+After each Mac checkpoint, run:
+
+1. `make build` and `make test` (or the Xcode equivalents in `CONTRIBUTING.md`).
+2. The standing rule in `Remaining-Work.md`: search, open a title and play on
+   2–3 extensions you use. Then check `~/Library/Logs/CloudStreamMac/daemon-stdout.log`
+   for `worker.killed`, `worker.crashed` and `daemon.recovery`.
+3. The phase's own checks:
+
+| Phase | Checks |
+|---|---|
+| 1 | Titles on MixDrop, Mp4Upload and StreamWish-family hosts list links again |
+| 2 | A throttled 4K stream stays on its source; closing the player mid-resolution doesn't produce `worker.killed`; a link with `[ ]` in its name plays; Retry after a long pause gets fresh links |
+| 3 | Episode end → next episode first frame in under 1 s when preloaded, under 4 s otherwise; no `worker.recycled` for the playing provider during a session |
+| 5 | An automatic backup succeeds (Settings ▸ Backups); the source editor's Remove and Clean Up work; profiles keep their locks across a keychain lock/unlock |
+| 6 | Relaunch: Home and cached posters appear with no visible reload; a library title's info page shows at once |
+
+Targets (record before and after in this document):
+
+| Metric | Target |
+|---|---|
+| First frame (`player.first_frame`) | 2–4 s typical |
+| Episode change (preloaded) | Under 1 s |
+| Relaunch to a filled Home | Under 1 s from disk |
+
+---
+
+## Appendix A: diagnostics export summary (9 December 2026)
+
+App 1.1.1, engine 1.2.0, macOS 27.2.1; 13 extensions installed.
+
+**Engine log** (13 Nov – 9 Dec, 82 launches):
+
+| Event | Count | Note |
+|---|---|---|
+| `worker.started` | 989 | |
+| `worker.idle_stop` | 509 | |
+| `worker.evicted` | 375 | |
+| `worker.cap_exceeded` | 81 | up to 11 reservations |
+| `worker.recycled` | 49 | all 256–357 MB |
+| `worker.killed` / `worker.crashed` | 3 / 3 | all "A call ignored cancellation" |
+| `worker.capacity_refused` | 1 | |
+| `provider.operation_failed` | 158 | breakdown below |
+| `network.doh_fallback` | 104 | 56 NXDOMAIN and 22 SERVFAIL for Extension B's domain; 22 for Extension A's API hosts |
+| `worker.egress_refused` (unresolved) | 74 | |
+| `solve.parked` | 153 | |
+
+`provider.operation_failed` by cause:
+
+| Cause | Count |
+|---|---|
+| `details/provider_no_data` | 68, all Extension B (dead domain) |
+| `details/tls_failure` | 45 |
+| `search/tls_failure` | 11 |
+| `details/worker_terminated` | 10 |
+| `details/provider_failure` | 8 |
+| `details/network_timeout` | 6 |
+| `search/provider_failure` | 6 |
+| Other | 4 |
+
+DNS setting by launch: Cloudflare 52, AdGuard 29, System 1.
+
+**App log** (8 – 9 Dec):
+
+| Event | Detail |
+|---|---|
+| `backup.auto_failed` | 5×: "Invalid local download in portable backup" |
+| `library.identity_unresolved` | count 214, at each launch |
+| `player.first_frame` (ms) | 10,606 · 5,176 · 15,345 · 4,505 · 5,915 · 12,935 |
+
+**Engine errors log:** `jdk.incubator.foreign` warning and SLF4J
+"no providers" at each launch. Exit status 143 on a normal quit.
+
+## Appendix B: ID cross-reference
+
+| Earlier ID | Master ID |
+|---|---|
+| P1 | PLAY-01 |
+| P2 | PLAY-04 |
+| P3 | PLAY-05, ENG-01, ENG-07 |
+| P4 | PLAY-02 |
+| P5 | PLAY-03 |
+| P6 | PLAY-06 |
+| P7 | PLAY-07, PLAY-08, PLAY-10, OBS-01 |
+| E1 | ENG-02 |
+| E2 | ENG-03 |
+| E3 | ENG-04, ENG-13 |
+| E4 | ENG-05 |
+| E5 | ENG-08, ENG-09, ENG-10 |
+| A1 | DATA-01 |
+| A2 | DATA-04 |
+| A3 | DATA-05 |
+| A4 | §8 targets |
+| C1 | PERF-01 |
+| C2 | PERF-02 |
+| C3 | PERF-03 |
+| C4 | PERF-04 |
+| C5 | PERF-05, D3 |
+| A-01 | LIB-01 |
+| A-02 | LIB-02 |
+| A-03 | ENG-06 |
+| A-04 | LIB-04 |
+| A-05 | DATA-02 |
+| A-06 | DATA-03 |
+| A-07 | APP-01 |
+| A-08 | LIB-03 |
+| A-09 | ENG-11 |
+| A-10 | LIB-05 |
+| A-11 | ENG-12 |
+| A-12 | APP-02 |
+| A-13 | APP-03 |
+| A-14 | PLAY-11 |
+
+## Appendix C: checked and found correct
+
+From the adversarial audit §4; no action needed:
+
+- `FFmpegJob` force-kill.
+- Pausing a download during link resolution.
+- The `persistProgress` profile guard.
+- `ProviderCredentialStore` loop exit.
+- Media relay access control, IDs, private-address checks, redirects and
+  expiry.
+- The `SolveBridge`/`PendingSignal` split.
+- The updater's atomic swap.
+- `AtomicFiles`.
+- The `DownloadService.upsertRecord` failure path.
+- Progress-fraction guards.
+- Uninstaller path allow-listing.
