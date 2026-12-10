@@ -257,8 +257,10 @@ final class PlayerFeatureTests: XCTestCase {
 
     func testAnEndFarFromTheDurationIsPremature() {
         XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 576, duration: 1440))
-        XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 1409, duration: 1440))
-        XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 1411, duration: 1440), "within the last 30 s")
+        XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 1390, duration: 1440))
+        XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 1400, duration: 1440), "within the last 3 % (43.2 s)")
+        XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 565, duration: 600))
+        XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 575, duration: 600), "within the last 30 s, more than 3 %")
         XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 7000, duration: 7200), "within the last 3 %")
         XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 6900, duration: 7200))
         XCTAssertFalse(PlayerViewModel.isPrematureEnd(elapsed: 100, duration: 0), "unknown duration")

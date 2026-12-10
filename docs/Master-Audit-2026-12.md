@@ -113,6 +113,16 @@ Gradle 9.8.0 with the JDK 17 toolchain:
 No other test failed or was skipped. Any later difference from the clean row
 is the fixing session's to explain.
 
+**Phase 2 checkpoint (CI, 10 December 2026).** Workflow run 48485368767 on
+`7fc7a21`: the engine job and the live-repositories job passed. The client
+job built under Swift 6 with complete strict concurrency, passed its isolated
+harnesses, and ran 731 XCTests: 53 skipped, 1 failure. The failure was in a
+test, not the code: `testAnEndFarFromTheDurationIsPremature` expected 1,409 s
+of a 1,440 s episode to be premature, but 3 % of 1,440 s is 43.2 s, more than
+the 30 s floor, so 1,409 s is a real end. The commit that adds this note
+corrects the test values and checks each branch of the rule. The client job
+has not run again since, and the manual §8 checks still need a Mac.
+
 ---
 
 ## 1. What the user experiences, and why
