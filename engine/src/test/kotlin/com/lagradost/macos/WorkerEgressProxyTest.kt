@@ -125,6 +125,42 @@ class WorkerEgressProxyTest {
         }.apply { isDaemon = true }.start()
     }
 
+    @Test fun `a client that hangs up mid-handshake raises nothing and frees its slot`() {
+        // ENG-15: an EOF during the greeting escaped serve() as an uncaught
+        // exception on a "worker-egress" thread (daemon-stderr.log).
+        val uncaught = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            if (thread.name == "worker-egress") uncaught += error else previous?.uncaughtException(thread, error)
+        }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, maxConnections = 1)
+        try {
+            val settings = proxy.settings
+            // Greeting cut short, then credentials cut short.
+            Socket(settings.host, settings.port).use { it.getOutputStream().write(byteArrayOf(5)); it.getOutputStream().flush() }
+            Socket(settings.host, settings.port).use { socket ->
+                socket.soTimeout = 5_000
+                socket.getOutputStream().write(byteArrayOf(5, 1, 2)); socket.getOutputStream().flush()
+                socket.getInputStream().readNBytes(2)
+                socket.getOutputStream().write(byteArrayOf(1)); socket.getOutputStream().flush()
+            }
+            // The only slot is free again, and a full exchange still works.
+            var reply = -1 to ""
+            val deadline = System.currentTimeMillis() + 5_000
+            while (System.currentTimeMillis() < deadline) {
+                reply = runCatching { socks(settings, "origin.example", null, echo.localPort) }.getOrDefault(-1 to "")
+                if (reply.first == 0) break
+                Thread.sleep(50)
+            }
+            assertEquals(0 to "hello-from-origin", reply)
+            Thread.sleep(200)
+            assertEquals(emptyList(), uncaught.map { it::class.simpleName }, "no uncaught exception on the proxy's threads")
+        } finally {
+            proxy.close()
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+        }
+    }
+
     @Test fun `an idle tunnel to a silent upstream is closed and frees its slot`() {
         // Accepts, then neither sends nor closes: a peer that vanished without a FIN.
         val silent = origin { Thread.sleep(30_000) }

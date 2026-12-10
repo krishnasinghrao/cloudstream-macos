@@ -71,7 +71,9 @@ internal class WorkerEgressProxy(
                 continue
             }
             pool.execute {
-                try { serve(client) } finally { slots.release() }
+                // A worker that hangs up mid-handshake or mid-tunnel is routine:
+                // the socket is closed by serve(); nothing to report.
+                try { serve(client) } catch (_: IOException) { } finally { slots.release() }
             }
         }
     }

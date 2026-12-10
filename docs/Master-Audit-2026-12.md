@@ -255,6 +255,7 @@ checklist still need a Mac.
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-14 | Relayed playlists refuse IPv6-literal hosts since bracket escaping | Low | Reproduced | 7 | – | Fixed (tests) |
+| ENG-15 | Egress proxy lets a worker's mid-handshake hang-up escape as an uncaught exception | Low | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Not reproducible |
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Awaits maintainer (Mac) |
@@ -314,6 +315,7 @@ and final ones after this log).
 | ENG-12 | `f8af067` | Fixed (tests) |
 | ENG-13 | `bd0015c` | Step 1 done (tests); cause needs maintainer |
 | ENG-14 | `a1844f9` | Fixed (tests) |
+| ENG-15 | (this commit; Mac session) | Fixed (tests) |
 | DATA-01 | `85bed60` | Fixed (needs Mac) |
 | DATA-02 | `2655140` | Fixed (needs Mac) |
 | DATA-03 | `3c0aee9` | Fixed (needs Mac) |
@@ -1872,6 +1874,23 @@ Decision D3 records the trade-off.
   are mapped and on every redirect. Test: `MediaRelayTest`, a master
   playlist naming an IPv6 variant whose segments are `seg[1].ts` and an
   absolute IPv6 URL (failed before: the master answered 415).
+
+#### ENG-15: the egress proxy's threads die on a worker hang-up
+
+- **Low · Reproduced (Mac session, 11 December 2026).**
+- **Where:** `engine/…/worker/WorkerEgressProxy.kt`, `acceptLoop`.
+- **Problem:** a worker that closes its connection during the SOCKS
+  greeting or authentication makes `readUnsignedByte` throw
+  `EOFException`. `serve` let it escape, so it ended the pool thread as an
+  uncaught exception: a stack trace in `daemon-stderr.log` each time (12 in
+  the maintainer's log, 8 – 10 December) and a new thread for the next
+  connection. The slot was released and the socket closed, so nothing
+  leaked.
+- **Fix (done):** the pool task catches `IOException` from `serve`; the
+  socket is already closed by `serve`'s `use`. Test:
+  `WorkerEgressProxyTest` "a client that hangs up mid-handshake raises
+  nothing and frees its slot" (failed before: two uncaught
+  `EOFException`s).
 
 #### PROC-01: review the rest of `f12d5a7`
 
