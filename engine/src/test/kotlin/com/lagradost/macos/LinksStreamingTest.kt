@@ -155,7 +155,10 @@ class LinksStreamingTest {
         )
 
         assertEquals(listOf("fast", "slow"), arrivals.map { it.first })
-        assertTrue(arrivals[0].second < 200, "first link must be emitted immediately, not after the slow extractor")
+        // Measured between the two links, not from the start: one-time class
+        // loading in a fresh JVM lands before the first link (PROC-03).
+        val gap = arrivals[1].second - arrivals[0].second
+        assertTrue(gap >= 250, "first link must be emitted before the slow extractor's 300 ms, not with it (gap $gap ms)")
         assertTrue(arrivals[1].second >= 250, "second link arrives after its extractor delay")
         assertEquals(listOf(1080, 480), response.links.map { it.quality }, "complete response is quality-sorted")
     }

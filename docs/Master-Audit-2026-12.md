@@ -243,7 +243,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Open |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
-| PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Open |
+| PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (needs Mac) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
@@ -1696,6 +1696,11 @@ Decision D3 records the trade-off.
   tests warm the JVM and it passes.
 - **Fix (proposed):** warm the path with one untimed call before measuring,
   or measure the gap between the two links rather than from the start.
+- **Fix:** reproduced again: run alone, it failed 4 of 6 times. The test now
+  checks the gap between the two links (at least 250 ms, the slow
+  extractor's delay), which still fails if links are held back and sent
+  together, instead of the first link's time from the start. Run alone 8
+  times: 8 passes. Test-only change.
 
 #### PROC-04: two engine lifecycle tests time a Python fixture's start
 
