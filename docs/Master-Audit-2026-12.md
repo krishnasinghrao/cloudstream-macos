@@ -227,7 +227,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Fixed (tests) |
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
-| LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Open |
+| LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Open |
 | ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Open |
 | ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Open |
@@ -1482,6 +1482,16 @@ Decision D3 records the trade-off.
   derive the key and IV from `pass` and `s`, encrypt `ct`, return base64. Add
   any "produce CryptoJS JSON" behaviour as a new function.
 - **Tests:** known-answer vectors produced with CryptoJS.
+- **Fix:** confirmed: since `f12d5a7` encrypt ignored `{ct, iv, s}`, made
+  a random salt, encrypted the whole `data` string and returned new JSON,
+  so an extension that encrypts a token got JSON with a different
+  ciphertext on every call. Encrypt is back to the 1.0.0 (upstream) code:
+  parse the JSON (null if it isn't), derive the key and IV from `pass` and
+  `s`, encrypt `ct`, return base64. Decrypt is unchanged. No "produce
+  CryptoJS JSON" function was added: nothing in this repository needs one,
+  and it would add public API. `library.api` is unchanged. `AesHelperTest`:
+  CryptoJS 4.2.0 known-answer vectors for encrypt and decrypt, a round
+  trip, the padding-name overload, and non-JSON input.
 
 #### LIB-05: HLS AES IV parsing
 

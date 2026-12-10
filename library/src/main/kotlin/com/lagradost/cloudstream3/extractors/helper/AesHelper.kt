@@ -5,12 +5,10 @@ import com.lagradost.cloudstream3.Prerelease
 import com.lagradost.cloudstream3.base64DecodeArray
 import com.lagradost.cloudstream3.base64Encode
 import com.lagradost.cloudstream3.utils.AppUtils
-import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import dev.whyoleg.cryptography.CryptographyProvider
 import dev.whyoleg.cryptography.DelicateCryptographyApi
 import dev.whyoleg.cryptography.algorithms.AES
 import dev.whyoleg.cryptography.algorithms.MD5
-import dev.whyoleg.cryptography.random.CryptographyRandom
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -30,24 +28,20 @@ object AesHelper {
         padding: Boolean = true,
     ): String? {
         if (encrypt) {
-            val salt = CryptographyRandom.nextBytes(8)
+            // Upstream meaning (LIB-04): `data` is CryptoJS JSON; encrypt its
+            // `ct` with the key and IV derived from `pass` and `s`, and
+            // return the ciphertext as base64.
+            val parse = AppUtils.tryParseJson<AesData>(data) ?: return null
             val (key, iv) = generateKeyAndIv(
                 password = pass,
-                salt = salt,
-                keyLength = 32,
-                ivLength = 16,
-                saltLength = salt.size,
+                salt = parse.s.hexToByteArray(),
+                ivLength = parse.iv.length / 2,
+                saltLength = parse.s.length / 2,
             ) ?: return null
 
             val aesKey = aesCbc.keyDecoder().decodeFromByteArray(AES.Key.Format.RAW, key)
             val cipher = aesKey.cipher(padding = padding)
-            val cipherBytes = cipher.encryptWithIv(iv, data.encodeToByteArray())
-            val aesData = AesData(
-                ct = base64Encode(cipherBytes),
-                iv = iv.joinToString("") { "%02x".format(it) },
-                s = salt.joinToString("") { "%02x".format(it) },
-            )
-            return aesData.toJson()
+            return base64Encode(cipher.encryptWithIv(iv, parse.ct.encodeToByteArray()))
         }
 
         // Decryption: check for AesData JSON payload first
