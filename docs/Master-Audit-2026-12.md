@@ -226,7 +226,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Fixed (tests) |
-| PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Open |
+| PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Open |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Open |
 | ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Open |
@@ -1454,6 +1454,21 @@ Decision D3 records the trade-off.
   Artwork (PERF-01), Saved pages (PERF-02, PERF-03), Extension HTTP cache
   (PERF-04). Downloads and the library are listed read-only with their sizes.
   Move "Clear Cache" here and leave a link in General.
+- **Fix:** confirmed: the only control was General ▸ Clear Cache (one
+  total, one button) and the HTTP cache lived in Network. Settings now has a
+  Storage tab. Caches: Artwork (size, a limit picker with 500 MB, 1 GB,
+  2 GB and 5 GB (D2), remembered per Mac and applied at once by pruning
+  least recently used first, and Clear); Saved pages (size, the D7 limits
+  in its help, and Clear for Home and info pages); Extension HTTP cache
+  (size, the per-extension limit picker and Clear, moved from Network,
+  whose Apply now keeps the size set here); Clear All for everything,
+  including the URL cache. Your data, read-only: Downloads (the recorded
+  downloads with their partial files and subtitles) and Library and
+  history (every profile's store files). General ▸ Maintenance keeps a
+  "Manage Storage…" button that opens the tab. XCTests in
+  `BoundedResourceTests`: a new artwork limit prunes at once and is
+  remembered, and only an offered limit is used; download and library
+  sizes count only their own files.
 
 ---
 
@@ -1678,7 +1693,7 @@ told otherwise, and records the choice here.
 - D1: the default, in PLAY-01. Live streams keep ADR-0022's policy.
 - D9: the default, in ENG-01 (no kill on caller cancellation; more than four abandoned calls recycle the worker once idle).
 - D4: the default, in ENG-02 (512 MB resident, not heap-based; the player pins its provider while it is open).
-- D2: the default, in PERF-01 (1 GB; the picker with 500 MB, 1 GB, 2 GB and 5 GB comes with PERF-05).
+- D2: the default, in PERF-01 (1 GB), and its options, in PERF-05 (Settings ▸ Storage offers 500 MB, 1 GB, 2 GB and 5 GB).
 - D3: the default, in PERF-01 (128 MB on deactivation, 48 MB on memory pressure; `Rules.md` §3 says so).
 - D7: the default for Home, in PERF-02 (page 1 of the newest 20 providers, at most 16 MB), and for info pages, in PERF-03 (500 titles, 200 MB, 7 days).
 - D8: the default, in PERF-04 (each worker keeps the configured size in its own home; In use sums them).

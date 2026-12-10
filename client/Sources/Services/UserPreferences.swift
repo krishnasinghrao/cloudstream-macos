@@ -407,6 +407,9 @@ final class UserPreferences {
         self.showMenuBarExtra = defaults.object(forKey: "showMenuBarExtra") as? Bool ?? true
         self.showDockBadge = defaults.object(forKey: "showDockBadge") as? Bool ?? true
         self.lockAfterMinutes = max(0, defaults.object(forKey: "lockAfterMinutes") as? Int ?? 15)
+        let artworkLimit = (defaults.object(forKey: "artworkCacheLimitBytes") as? NSNumber)?.int64Value
+        self.artworkCacheLimitBytes = artworkLimit.flatMap { ImageCache.diskLimitOptions.contains($0) ? $0 : nil }
+            ?? ImageCache.defaultMaxDiskBytes
         self.notifyNewEpisodes = defaults.object(forKey: "notifyNewEpisodes") as? Bool ?? true
         self.showDiscoverOnHome = defaults.object(forKey: "showDiscoverOnHome") as? Bool ?? true
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
@@ -556,6 +559,12 @@ final class UserPreferences {
             // The app lock also keeps library titles out of Spotlight (L4).
             if oldValue != requireUnlock { spotlightPreferenceChanged?() }
         }
+    }
+
+    /// Artwork disk cache limit, one of `ImageCache.diskLimitOptions`
+    /// (Settings ▸ Storage, PERF-05, D2). Not part of backups: it is this Mac's.
+    var artworkCacheLimitBytes: Int64 {
+        didSet { defaults.set(artworkCacheLimitBytes, forKey: "artworkCacheLimitBytes") }
     }
 
     /// Re-lock after the app was in the background this long; 0 = only on

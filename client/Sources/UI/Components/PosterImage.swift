@@ -113,7 +113,7 @@ final class ImageMemoryBox: @unchecked Sendable {
 /// actor; only the in-flight bookkeeping is main-actor state.
 @MainActor
 final class ImageCache {
-    static let shared = ImageCache()
+    static let shared = ImageCache(maxDiskBytes: UserPreferences.shared.artworkCacheLimitBytes)
 
     let memory = ImageMemoryBox()
     private final class GeometryBox: NSObject {
@@ -140,6 +140,8 @@ final class ImageCache {
     nonisolated static let defaultMaxDiskBytes: Int64 = 1_000_000_000
     /// Disk cache ceiling, enforced least-recently-used first on launch and while running.
     private(set) var maxDiskBytes: Int64
+    /// The limits Settings ▸ Storage offers (decision D2).
+    nonisolated static let diskLimitOptions: [Int64] = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000]
     /// Bytes written between runtime prunes; keeps directory scans rare.
     nonisolated static let pruneIntervalBytes: Int64 = 20_000_000
 
@@ -165,6 +167,14 @@ final class ImageCache {
     nonisolated private let maxResponseBytes: Int
 
     nonisolated private static let bytesSincePrune = Mutex<Int64>(0)
+
+    /// Settings ▸ Storage (PERF-05): a new limit applies at once.
+    func setMaxDiskBytes(_ limit: Int64) async {
+        guard limit > 0, limit != maxDiskBytes else { return }
+        maxDiskBytes = limit
+        let dir = disk
+        await Task.detached(priority: .utility) { Self.pruneDisk(at: dir, limit: limit) }.value
+    }
 
     /// - Parameter directory: tests pass a private cache directory.
     init(directory: URL? = nil, session: URLSession = BoundedHTTPResource.session, maxResponseBytes: Int = BoundedHTTPResource.imageBytes,

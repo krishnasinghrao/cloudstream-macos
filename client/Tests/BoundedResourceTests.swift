@@ -275,6 +275,50 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(try names(), ["artwork-layout.json", "c.img"])
     }
 
+    /// PERF-05, D2: Settings ▸ Storage changes the artwork limit at once and remembers it.
+    @MainActor
+    func testANewArtworkLimitPrunesAtOnceAndIsRemembered() async throws {
+        let cache = ImageCache(directory: directory, maxDiskBytes: 10_000)
+        let now = Date()
+        for (name, hoursAgo) in [("a.img", 2.0), ("b.thumb", 1.0)] {
+            let file = directory.appendingPathComponent(name)
+            try Data(repeating: 1, count: 600).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3600 * hoursAgo)], ofItemAtPath: file.path)
+        }
+        await cache.setMaxDiskBytes(800)
+        XCTAssertEqual(cache.maxDiskBytes, 800)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("a.img").path), "least recently used first")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("b.thumb").path))
+
+        XCTAssertEqual(ImageCache.diskLimitOptions, [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000])
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults("cs-artwork-limit-\(UUID().uuidString)"))
+        XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, ImageCache.defaultMaxDiskBytes)
+        let preferences = UserPreferences(defaults: suite)
+        preferences.artworkCacheLimitBytes = 2_000_000_000
+        XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, 2_000_000_000)
+        suite.set(Int64(3_000_000_000), forKey: "artworkCacheLimitBytes")
+        XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, ImageCache.defaultMaxDiskBytes, "only an offered limit is used")
+    }
+
+    /// PERF-05: the Storage pane lists downloads and every profile's library, read-only.
+    func testStorageSizesCountDownloadsAndLibraryStoresOnly() throws {
+        let video = directory.appendingPathComponent("Episode 1.mp4")
+        try Data(repeating: 1, count: 1_000).write(to: video)
+        try Data(repeating: 1, count: 100).write(to: video.appendingPathExtension("part"))
+        try Data(repeating: 1, count: 5_000).write(to: directory.appendingPathComponent("Unrelated.mov"))
+        XCTAssertEqual(AppCaches.downloadFilesBytes(for: [video, directory.appendingPathComponent("Missing.mp4")]), 1_100)
+
+        let support = directory.appendingPathComponent("support", isDirectory: true)
+        let hidden = support.appendingPathComponent(".CloudStreamMac_SUPPORT", isDirectory: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        for (name, bytes) in [("CloudStreamMac.store", 300), ("CloudStreamMac.store-wal", 20),
+                              ("CloudStreamMac-Profile-00000000-0000-0000-0000-000000000001.store", 40),
+                              (".CloudStreamMac_SUPPORT/blob", 5), ("Other.store", 7_000), ("CloudStream", 9_000)] {
+            try Data(repeating: 1, count: bytes).write(to: support.appendingPathComponent(name))
+        }
+        XCTAssertEqual(AppCaches.libraryStoreBytes(in: support), 365)
+    }
+
     /// PERF-01, D3: the background keeps 128 MB of artwork; memory pressure
     /// trims to 48 MB, oldest first.
     @MainActor

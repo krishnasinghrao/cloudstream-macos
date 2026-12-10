@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// Settings ▸ Network (Offline-Features-Plan Phase 3): DNS-over-HTTPS
-/// resolver, HTTP cache and retries — all applied inside the daemon, where
-/// every provider request is made — plus a per-provider reachability test.
+/// resolver and retries — all applied inside the daemon, where every
+/// provider request is made — plus a per-provider reachability test. The
+/// HTTP cache is in Settings ▸ Storage (PERF-05).
 struct NetworkSettingsView: View {
     @Environment(AppState.self) private var appState
 
@@ -16,13 +17,10 @@ struct NetworkSettingsView: View {
     @State private var testResults: [ConnectivityResultDto] = []
     @State private var testError: String?
 
-    private static let cacheSizes = [0, 25, 50, 100, 200, 500]
-
     var body: some View {
         Form {
             if let draft {
                 resolverSection(draft)
-                cacheSection(draft)
                 testSection
             } else if let loadError {
                 Section {
@@ -99,26 +97,6 @@ struct NetworkSettingsView: View {
         }
     }
 
-    private func cacheSection(_ draft: NetworkSettingsDto) -> some View {
-        Section("HTTP Cache") {
-            Picker("Cache size", selection: binding(\.httpCacheMb)) {
-                ForEach(Self.cacheSizes, id: \.self) { size in
-                    Text(size == 0 ? "Off" : "\(size) MB").tag(size)
-                }
-            }
-            LabeledContent("In use") {
-                HStack(spacing: 10) {
-                    Text(Int64(saved?.cacheSizeBytes ?? 0).formatted(.byteCount(style: .file)))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Button("Clear") { Task { await clearCache() } }
-                        .disabled((saved?.cacheSizeBytes ?? 0) == 0)
-                }
-            }
-            .help("Cached provider pages and API responses. Each extension keeps its own cache up to this size. Sites decide what may be cached.")
-        }
-    }
-
     private var testSection: some View {
         Section {
             LabeledContent("Provider sites") {
@@ -181,7 +159,6 @@ struct NetworkSettingsView: View {
     private var hasChanges: Bool {
         guard let saved, let current = effectiveDraft else { return false }
         return current.dns != saved.dns
-            || current.httpCacheMb != saved.httpCacheMb
             || current.retryOnNetworkError != saved.retryOnNetworkError
             || current.githubMirror != saved.githubMirror
             || (current.dns == "custom" && current.customDohUrl != saved.customDohUrl)
@@ -238,10 +215,12 @@ struct NetworkSettingsView: View {
     }
 
     private func save() async {
-        guard let request = effectiveDraft, isDraftValid else { return }
+        guard var request = effectiveDraft, isDraftValid else { return }
         isSaving = true
         defer { isSaving = false }
         do {
+            // The HTTP cache size is set in Storage (PERF-05): keep the current one.
+            request.httpCacheMb = try await DaemonClient.shared.networkSettings().httpCacheMb
             let applied = try await DaemonClient.shared.updateNetworkSettings(request)
             saved = applied
             draft = applied
@@ -250,14 +229,6 @@ struct NetworkSettingsView: View {
             testResults = []
         } catch {
             saveError = error.localizedDescription
-        }
-    }
-
-    private func clearCache() async {
-        do {
-            saved = try await DaemonClient.shared.clearHTTPCache()
-        } catch {
-            appState.presentError("Couldn't clear the HTTP cache: \(error.localizedDescription)")
         }
     }
 

@@ -91,7 +91,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Toggle/uninstall/sync failures surface as an error banner (test: stop engine, toggle).
 - [ ] Uninstall / remove repository ask for confirmation.
 - [ ] Sync shows a spinner while running.
-- [ ] Settings ▸ Clear Cache clears disk *and* memory cache (posters reload).
+- [ ] Settings ▸ Storage ▸ Clear All clears disk *and* memory cache (posters reload); each cache's own Clear empties only that cache and its size drops to zero.
 
 ## Watch history & playback (Offline-Features Phases 1, 4, 5)
 

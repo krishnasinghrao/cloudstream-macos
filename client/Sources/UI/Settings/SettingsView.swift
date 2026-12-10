@@ -13,6 +13,7 @@ struct SettingsView: View {
         case subtitles
         case downloads
         case network
+        case storage
         case diagnostics
         case advanced
 
@@ -26,6 +27,7 @@ struct SettingsView: View {
             case .subtitles: return "Subtitles"
             case .downloads: return "Downloads"
             case .network: return "Network"
+            case .storage: return "Storage"
             case .diagnostics: return "Diagnostics"
             case .advanced: return "Advanced"
             }
@@ -39,6 +41,7 @@ struct SettingsView: View {
             case .subtitles: return "captions.bubble"
             case .downloads: return "arrow.down.circle"
             case .network: return "network"
+            case .storage: return "internaldrive"
             case .diagnostics: return "stethoscope"
             case .advanced: return "slider.horizontal.3"
             }
@@ -47,8 +50,6 @@ struct SettingsView: View {
 
     @State private var selectedTab: SettingsTab = .general
     @State private var showFolderPicker = false
-    @State private var cacheClearedAt: Date?
-    @State private var cacheBytes: Int64?
     @State private var showProfileManager = false
     @State private var showDeleteCloudStream = false
 
@@ -77,6 +78,10 @@ struct SettingsView: View {
             NetworkSettingsView()
                 .tabItem { Label(SettingsTab.network.title, systemImage: SettingsTab.network.icon) }
                 .tag(SettingsTab.network)
+
+            StorageSettingsView()
+                .tabItem { Label(SettingsTab.storage.title, systemImage: SettingsTab.storage.icon) }
+                .tag(SettingsTab.storage)
 
             DiagnosticsView()
                 .tabItem { Label(SettingsTab.diagnostics.title, systemImage: SettingsTab.diagnostics.icon) }
@@ -228,21 +233,11 @@ struct SettingsView: View {
             }
 
             Section("Maintenance") {
-                LabeledContent("Cache") {
-                    HStack(spacing: 10) {
-                        if let cacheBytes {
-                            Text(cacheBytes.formatted(.byteCount(style: .file)))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        Button(cacheClearedAt == nil ? "Clear Cache" : "Cleared") {
-                            Task { await clearCaches() }
-                        }
-                        .disabled(cacheClearedAt != nil || cacheBytes == 0)
-                    }
+                // Clear Cache moved to Storage, with each cache's size and limit (PERF-05).
+                LabeledContent("Caches") {
+                    Button("Manage Storage…") { selectedTab = .storage }
                 }
-                .help("Clears cached posters, artwork, saved pages and network responses. Downloads, the library and extensions are kept.")
-                .task { cacheBytes = await AppCaches.diskUsageBytes() }
+                .help("Sizes, limits and Clear for each cache, and the sizes of downloads and the library.")
             }
 
             Section {
@@ -257,14 +252,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    private func clearCaches() async {
-        AppCaches.clearAll()
-        cacheClearedAt = Date()
-        cacheBytes = await AppCaches.diskUsageBytes()
-        try? await Task.sleep(for: .seconds(2))
-        cacheClearedAt = nil
     }
 
     // MARK: - Library
@@ -435,5 +422,167 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Settings ▸ Storage (PERF-05): each cache's size, limit and Clear, and the
+/// sizes of what is kept (downloads, the library). Caches are rebuilt as
+/// you browse; clearing one never touches downloads, the library or
+/// extensions.
+struct StorageSettingsView: View {
+    @Environment(AppState.self) private var appState
+
+    @State private var artworkBytes: Int64?
+    @State private var savedPagesBytes: Int64?
+    @State private var network: NetworkSettingsDto?
+    @State private var networkError: String?
+    @State private var downloadsBytes: Int64?
+    @State private var libraryBytes: Int64?
+    @State private var clearedAll = false
+
+    /// Per extension, as Settings ▸ Network offered it.
+    static let httpCacheSizes = [0, 25, 50, 100, 200, 500]
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Artwork") {
+                    HStack(spacing: 10) {
+                        size(artworkBytes)
+                        Picker("Limit", selection: artworkLimit) {
+                            ForEach(ImageCache.diskLimitOptions, id: \.self) { limit in
+                                Text(limit.formatted(.byteCount(style: .file))).tag(limit)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .help("Older artwork is removed first once the cache reaches this size.")
+                        Button("Clear") { AppCaches.clearArtwork(); Task { await refresh() } }
+                            .disabled(artworkBytes == 0)
+                    }
+                }
+                .help("Posters and backdrops, with card-sized copies.")
+
+                LabeledContent("Saved pages") {
+                    HStack(spacing: 10) {
+                        size(savedPagesBytes)
+                        Button("Clear") { AppCaches.clearSavedPages(); Task { await refresh() } }
+                            .disabled(savedPagesBytes == 0)
+                    }
+                }
+                .help("Home of the last 20 providers and up to 500 info pages (200 MB), each kept 7 days, so they show at once.")
+
+                LabeledContent("Extension HTTP cache") {
+                    HStack(spacing: 10) {
+                        if let network {
+                            size(network.cacheSizeBytes)
+                            Picker("Limit", selection: httpCacheLimit) {
+                                ForEach(Self.httpCacheSizes, id: \.self) { size in
+                                    Text(size == 0 ? "Off" : "\(size) MB each").tag(size)
+                                }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                            Button("Clear") { Task { await clearHTTPCache() } }
+                                .disabled(network.cacheSizeBytes == 0)
+                        } else {
+                            Text(networkError ?? "Waiting for the engine…").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .help("Provider pages and API responses. Each extension keeps its own cache up to this size. Sites decide what may be cached.")
+            } header: {
+                Text("Caches")
+            } footer: {
+                HStack {
+                    Text("Caches are rebuilt as you browse. Clearing them keeps downloads, the library and extensions.")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(clearedAll ? "Cleared" : "Clear All") { Task { await clearAll() } }
+                        .disabled(clearedAll)
+                }
+            }
+
+            Section {
+                LabeledContent("Downloads") { size(downloadsBytes) }
+                    .help("Downloaded videos and their subtitles. Remove them in Downloads.")
+                LabeledContent("Library and history") { size(libraryBytes) }
+                    .help("Every profile's library, watch history and per-show settings.")
+            } header: {
+                Text("Your data")
+            }
+        }
+        .formStyle(.grouped)
+        .task(id: appState.isEngineReady) { await refresh() }
+    }
+
+    @ViewBuilder
+    private func size(_ bytes: Int64?) -> some View {
+        Text(bytes.map { $0.formatted(.byteCount(style: .file)) } ?? "…")
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+    }
+
+    private var artworkLimit: Binding<Int64> {
+        Binding(
+            get: { appState.preferences.artworkCacheLimitBytes },
+            set: { limit in
+                appState.preferences.artworkCacheLimitBytes = limit
+                Task {
+                    await ImageCache.shared.setMaxDiskBytes(limit)
+                    await refresh()
+                }
+            },
+        )
+    }
+
+    private var httpCacheLimit: Binding<Int> {
+        Binding(
+            get: { network?.httpCacheMb ?? 0 },
+            set: { size in Task { await setHTTPCacheLimit(size) } },
+        )
+    }
+
+    private func refresh() async {
+        artworkBytes = await AppCaches.artworkBytes()
+        savedPagesBytes = await AppCaches.savedPagesBytes()
+        downloadsBytes = await AppCaches.downloadsBytes()
+        libraryBytes = await AppCaches.libraryBytes()
+        guard appState.isEngineReady else { network = nil; networkError = nil; return }
+        do {
+            network = try await DaemonClient.shared.networkSettings()
+            networkError = nil
+        } catch {
+            networkError = "Unavailable"
+        }
+    }
+
+    /// Fetched first, so only the cache size changes.
+    private func setHTTPCacheLimit(_ size: Int) async {
+        do {
+            var settings = try await DaemonClient.shared.networkSettings()
+            guard settings.httpCacheMb != size else { return }
+            settings.httpCacheMb = size
+            network = try await DaemonClient.shared.updateNetworkSettings(settings)
+        } catch {
+            appState.presentError("Couldn't change the HTTP cache: \(error.localizedDescription)")
+        }
+    }
+
+    private func clearHTTPCache() async {
+        do {
+            network = try await DaemonClient.shared.clearHTTPCache()
+        } catch {
+            appState.presentError("Couldn't clear the HTTP cache: \(error.localizedDescription)")
+        }
+    }
+
+    private func clearAll() async {
+        AppCaches.clearAll()
+        if appState.isEngineReady { await clearHTTPCache() }
+        clearedAll = true
+        await refresh()
+        try? await Task.sleep(for: .seconds(2))
+        clearedAll = false
     }
 }
