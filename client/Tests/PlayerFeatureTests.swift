@@ -1038,6 +1038,55 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.session?.subtitles.count, 1, "its subtitles come along")
     }
 
+    // MARK: PLAY-05: playing the episode being prefetched waits for it
+
+    /// Episode 1 near its end, with the prefetch of episode 2 held open.
+    private func startPrefetching(
+        _ answer: @escaping @MainActor (String) throws -> LinksResponseDto,
+    ) async -> (PlayerViewModel, () -> Int, () -> [String], () -> Void) {
+        let vm = PlayerViewModel()
+        var resolutions = 0
+        var fetched: [String] = []
+        var release: CheckedContinuation<Void, Never>?
+        vm.linksStream = { _, _ in resolutions += 1; return AsyncThrowingStream { _ in } }
+        vm.prefetchLinks = { provider, data in
+            fetched.append(data)
+            await withCheckedContinuation { release = $0 }
+            return try answer(provider)
+        }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a")], persistsProgress: false)
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 1300, duration: 1440)
+        await settle { release != nil }
+        return (vm, { resolutions }, { fetched }, { release?.resume(); release = nil })
+    }
+
+    func testPlayingTheEpisodeBeingPrefetchedWaitsForItInsteadOfResolvingAgain() async {
+        let (vm, resolutions, fetched, release) = await startPrefetching { provider in
+            LinksResponseDto(provider: provider, links: [self.link("next")], subtitles: [])
+        }
+        defer { vm.close() }
+        vm.playNextEpisode()
+        try? await Task.sleep(for: .milliseconds(50)) // play() is now waiting
+        XCTAssertEqual(vm.phase, .resolving, "Finding streams… while the prefetch finishes")
+        release()
+        await settle { vm.session?.episode == self.episode(2) }
+        XCTAssertEqual(fetched(), [episode(2).data], "one links request")
+        XCTAssertEqual(resolutions(), 0, "no second resolution")
+        XCTAssertEqual(vm.activeLink?.name, "next")
+    }
+
+    func testAPrefetchThatFailsWhileAwaitedFallsBackToResolving() async {
+        let (vm, resolutions, _, release) = await startPrefetching { _ in throw URLError(.timedOut) }
+        defer { vm.close() }
+        vm.playNextEpisode()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(resolutions(), 0)
+        release()
+        await settle { resolutions() == 1 }
+        XCTAssertEqual(vm.phase, .resolving)
+    }
+
     func testCredentialedSegmentListGoesThroughTheRelayNotThePlayer() async throws {
         let segments = ["https://cdn.example/1.ts", "https://cdn.example/2.ts"]
         let plain = StreamLinkDto(url: segments[0], name: "P", source: "p", quality: 720, type: "video", isPlaylist: true, playlist: segments)

@@ -170,7 +170,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Fixed (tests) |
 | ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Reproduced | 2 | – | Fixed (tests) |
 | PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
-| PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Open |
+| PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
 | ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Open |
 | ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Open |
 | ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Open |
@@ -720,6 +720,22 @@ time, so a fix here repairs them all.
   resolution if it fails. ENG-07 covers the engine side.
 - **Tests:** starting the prefetched episode mid-prefetch issues no second
   links request and plays the prefetched links.
+- **Fix:** confirmed: `play()` matched only a completed prefetch
+  (`nextEpisodeLinks`) and cancelled `prefetchTask` unconditionally. The
+  prefetch now keeps its request and target (`Prefetch`: generation,
+  provider, details URL, data). When `play()` targets exactly that episode,
+  in the same session generation and with nothing prepared yet, it shows
+  "Finding streams…" and waits for that request instead of cancelling it.
+  If it brings usable links they play; if it fails or finds none, the
+  episode resolves as before. The wait has the same engine budget as any
+  resolution, but it ends with the whole list rather than at the first link
+  plus the 1.5 s grace a streaming resolution would use. Any other `play()`,
+  `playResolved` and `close()` cancel the request as before
+  (`cancelPrefetch`). Log (OBS-01):
+  `player.prefetch` with reason `awaited`. Tests in `PlayerGuardTests`: the
+  episode started mid-prefetch makes one links request, no resolution, and
+  plays the prefetched link; a prefetch that fails while awaited falls back
+  to resolving.
 
 #### ENG-02: workers recycled above 256 MB, i.e. after almost every use
 
