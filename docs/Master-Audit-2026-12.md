@@ -198,7 +198,7 @@ window's view reports playing.
 | DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
-| APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Open |
+| APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Open |
 | DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Open |
 | DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Open |
@@ -1124,6 +1124,12 @@ time, so a fix here repairs them all.
   error state), as the `!wantsEngine` branch does.
 - **Tests:** a supervisor test with an injected `terminateAndWait` returning
   false: `stop(completion:)` completes.
+- **Fix:** that path now sets the error state, logs `daemon.stop_failed`,
+  and runs the waiting completions, so quit and uninstall go ahead; the
+  supervisor still keeps ownership of the live process and never starts
+  over it. An engine that survives a quit is stopped by the orphan reaper
+  at the next launch. `DaemonSupervisor` takes the stop function as a
+  defaulted init parameter for the test (XCTest in `EngineLifecycleTests`).
 
 #### APP-02: a failed engine connection never re-verifies
 

@@ -75,6 +75,8 @@ final class DaemonSupervisor {
     @ObservationIgnored private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// Stops an orphaned engine that holds the data-root lock (Remediation 1.4).
     @ObservationIgnored private let reapOrphan: @Sendable () async -> StaleEngineReaper.Outcome
+    /// Stops a process (terminate, then kill); true once it has exited. Tests replace it.
+    @ObservationIgnored private let terminateProcess: @Sendable (Process, TimeInterval, TimeInterval) async -> Bool
     /// One reap per start request, so a lock held by something else cannot loop.
     private var orphanReapAttempted = false
     private let activitiesEnabled: Bool
@@ -153,9 +155,11 @@ final class DaemonSupervisor {
          now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
          reapOrphan: @escaping @Sendable () async -> StaleEngineReaper.Outcome = { await StaleEngineReaper.reap(root: EngineDataRoot.url()) },
+         terminate: (@Sendable (Process, TimeInterval, TimeInterval) async -> Bool)? = nil,
          activitiesEnabled: Bool = true) {
         self.configuration = configuration
         self.reapOrphan = reapOrphan
+        self.terminateProcess = terminate ?? { await DaemonSupervisor.terminateAndWait($0, grace: $1, forceWait: $2) }
         self.recovery = configuration.recovery
         self.makeLaunch = makeLaunch
         self.healthProbe = healthProbe
@@ -218,12 +222,18 @@ final class DaemonSupervisor {
             let revision = requestedRevision
             if let current = launch {
                 current.stopping = true
-                let exited = await Self.terminateAndWait(current.configuration.process,
-                    grace: configuration.terminateGrace, forceWait: configuration.forceWait)
+                let exited = await terminateProcess(current.configuration.process,
+                    configuration.terminateGrace, configuration.forceWait)
                 guard exited else {
                     state = .error("The previous engine could not be stopped. Close CloudStream before retrying.")
                     completedRevision = requestedRevision
                     controlTask = nil
+                    DaemonLog.client("daemon.stop_failed", fields: ["waiting": "\(stopCompletions.count)"])
+                    // A quit or uninstall waiting on this stop goes ahead; the
+                    // error state says what remains (APP-01).
+                    let completions = stopCompletions
+                    stopCompletions.removeAll()
+                    completions.forEach { $0() }
                     return // Retain ownership; never start over a live process/data lock.
                 }
                 release(current)
@@ -232,8 +242,8 @@ final class DaemonSupervisor {
                 let children = managedProcesses
                 var stopped = true
                 for child in children {
-                    stopped = await Self.terminateAndWait(child, grace: configuration.terminateGrace,
-                        forceWait: configuration.forceWait) && stopped
+                    stopped = await terminateProcess(child, configuration.terminateGrace,
+                        configuration.forceWait) && stopped
                     if !child.isRunning { untrack(child: child) }
                 }
                 await transportReset?.value

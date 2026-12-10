@@ -103,6 +103,20 @@ final class EngineLifecycleTests: XCTestCase {
         XCTAssertNil(supervisor.endpoint)
     }
 
+    func testAStopCompletesWhenTheEngineCannotBeStopped() async throws {
+        let root = try fixture()
+        let supervisor = own(DaemonSupervisor(configuration: fastConfiguration(), makeLaunch: { [self] safe in
+            prepared(root: root, index: 1, safeMode: safe)
+        }, healthProbe: { _ in true }, terminate: { _, _, _ in false }, activitiesEnabled: false))
+        supervisor.start()
+        try await until { exists(root, "started-1") && supervisor.endpoint != nil }
+        let stopped = Mutex(false)
+        supervisor.stop { stopped.withLock { $0 = true } }
+        try await until { stopped.withLock { $0 } }
+        guard case .error(let message) = supervisor.state else { return XCTFail("expected an error") }
+        XCTAssertTrue(message.contains("could not be stopped"), message)
+    }
+
     func testFailedSpawnUsesTheSameBudgetAndExplicitRetryClearsIt() async throws {
         var config = fastConfiguration(); config.recovery.maximumRetries = 1
         var attempts = 0
