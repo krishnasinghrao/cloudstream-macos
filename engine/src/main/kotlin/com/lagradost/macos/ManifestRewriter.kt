@@ -50,8 +50,21 @@ internal object ManifestRewriter {
 
     private val uriAttribute = Regex("""URI="([^"]*)"""")
 
-    private fun sanitizeReference(reference: String): String =
-        reference.trim().replace("[", "%5B").replace("]", "%5D")
+    private val authorityStart = Regex("""^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//""")
+
+    /**
+     * [reference] with `[` and `]` percent-encoded, since segment names may
+     * hold them, except in the authority of an absolute or scheme-relative
+     * reference, where they enclose an IPv6 literal (ENG-14).
+     */
+    internal fun escapeBrackets(reference: String): String {
+        fun escape(part: String) = part.replace("[", "%5B").replace("]", "%5D")
+        val authority = authorityStart.find(reference)?.range?.last?.plus(1) ?: return escape(reference)
+        val end = reference.indexOfAny(charArrayOf('/', '?', '#'), authority).let { if (it < 0) reference.length else it }
+        return reference.substring(0, end) + escape(reference.substring(end))
+    }
+
+    private fun sanitizeReference(reference: String): String = escapeBrackets(reference.trim())
 
     private fun absolute(base: URI, reference: String): String {
         val clean = sanitizeReference(reference)

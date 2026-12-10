@@ -390,6 +390,37 @@ class MediaRelayTest {
         assertEquals(404, harness.raw(directory.substringBeforeLast('/') + "/" + "0".repeat(64) + "/seg.ts").status)
     }
 
+    @Test fun `a playlist on an IPv6 literal host is relayed and its bracketed segment names still map`() = RouteHarness().use { harness ->
+        // ENG-14: escaping brackets for segment names must leave an IPv6
+        // host alone. The container has no IPv6 loopback, so the client
+        // sends the documentation address to the origin fixture instead.
+        assertEquals("https://[2001:db8::1]:8443/a%5B1%5D/b.ts?x%5B%5D=1", ManifestRewriter.escapeBrackets("https://[2001:db8::1]:8443/a[1]/b.ts?x[]=1"))
+        assertEquals("//[2001:db8::1]?q=%5B%5D", ManifestRewriter.escapeBrackets("//[2001:db8::1]?q=[]"))
+        assertEquals("seg%5B1%5D.ts", ManifestRewriter.escapeBrackets("seg[1].ts"))
+        assertEquals("a/http://%5B1%5D", ManifestRewriter.escapeBrackets("a/http://[1]"))
+        MediaRelay.clientOverride = OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.host != "2001:db8::1") chain.proceed(request)
+            else chain.proceed(request.newBuilder().url(request.url.newBuilder().host("127.0.0.1").build()).build())
+        }.build()
+        val v6 = "http://[2001:db8::1]:${origin.address.port}"
+        serve(origin, "/hls/master6.m3u8", "application/vnd.apple.mpegurl",
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n$v6/v6/index.m3u8\n")
+        serve(origin, "/v6/index.m3u8", "application/vnd.apple.mpegurl",
+            "#EXTM3U\n#EXTINF:4,\nseg[1].ts\n#EXTINF:4,\n$v6/v6/seg2.ts\n#EXT-X-ENDLIST\n")
+        serve(origin, "/v6/seg[1].ts", "video/mp2t", "segment-one")
+        serve(origin, "/v6/seg2.ts", "video/mp2t", "segment-two")
+        val (_, paths) = register(harness, url("/hls/master6.m3u8") to emptyMap())
+
+        val master = harness.raw(paths[0])
+        assertEquals(200, master.status)
+        val variant = String(master.bytes).lines().single { it.startsWith("/media/relay/") }
+        val media = harness.raw(variant)
+        assertEquals(200, media.status)
+        val segments = String(media.bytes).lines().filter { it.startsWith("/media/relay/") }
+        assertEquals(listOf("segment-one", "segment-two"), segments.map { String(harness.raw(it).bytes) })
+    }
+
     @Test fun `a DASH manifest gets a relay base URL`() = RouteHarness().use { harness ->
         val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
             """<Representation id="v"><SegmentTemplate media="seg-${'$'}Number${'$'}.m4s" initialization="init.mp4"/></Representation>""" +

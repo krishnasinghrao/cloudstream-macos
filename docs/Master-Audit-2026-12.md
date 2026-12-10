@@ -247,6 +247,7 @@ checks still need a Mac.
 | ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Fixed (tests) |
+| ENG-14 | Relayed playlists refuse IPv6-literal hosts since bracket escaping | Low | Reproduced | 7 | – | Fixed (tests) |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Not reproducible |
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Awaits maintainer (Mac) |
@@ -1750,6 +1751,27 @@ Decision D3 records the trade-off.
 - **Fix:** upstream's argument is restored (`.value`). Test:
   `SyncRedirectorTest` (failed before: `getLoadUrl` received `1234`).
   `library.api` is unchanged.
+
+#### ENG-14: relayed playlists refuse IPv6-literal hosts
+
+- **Low · Reproduced (fix session, PROC-01 review).**
+- **Where:** `engine/…/ManifestRewriter.kt`, `sanitizeReference`, and
+  `MediaRelay.kt`, `under`.
+- **Problem:** `f12d5a7` started percent-encoding `[` and `]` in playlist
+  references so that segment names holding them map. It encoded them
+  everywhere, including the brackets around an IPv6 host. A playlist that
+  names `https://[2001:db8::1]/v/seg1.ts` was mapped before `f12d5a7` and
+  is refused since ("scheme": the escaped host no longer parses), and a
+  directory resource whose base has an IPv6 host resolves to a URL with no
+  host. Probe against both versions: the IPv6 reference mapped before and
+  is refused now; `seg[1].ts` was refused before and maps now.
+- **Fix:** one helper, `ManifestRewriter.escapeBrackets`, encodes brackets
+  everywhere except in the authority of an absolute or scheme-relative
+  reference; both places use it. Bracketed segment names still map. IPv6
+  hosts pass the same public-address check as before `f12d5a7`, when they
+  are mapped and on every redirect. Test: `MediaRelayTest`, a master
+  playlist naming an IPv6 variant whose segments are `seg[1].ts` and an
+  absolute IPv6 URL (failed before: the master answered 415).
 
 #### PROC-01: review the rest of `f12d5a7`
 
