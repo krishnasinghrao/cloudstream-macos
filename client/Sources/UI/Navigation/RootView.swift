@@ -211,6 +211,13 @@ struct DetailsDestinationView: View {
     @State private var details: DetailsDto?
     @State private var loadError: String?
     @State private var reloadToken = 0
+    /// When the shown page was loaded, while it is a saved copy (PERF-03).
+    @State private var savedAt: Date?
+    /// The saved copy shown could not be updated.
+    @State private var updateFailed = false
+    @State private var isUpdating = false
+    /// What the library or the search result knows, shown while the page loads.
+    @State private var preview: DetailsPreview.Content?
 
     private func refresh() {
         reloadToken += 1
@@ -236,6 +243,7 @@ struct DetailsDestinationView: View {
         Group {
             if let details {
                 MediaDetailView(details: details, onRefresh: refresh, artworkReloadToken: reloadToken)
+                    .overlay(alignment: .bottomTrailing) { savedNotice }
             } else if let loadError {
                 ContentUnavailableView {
                     Label("Couldn't Load Details", systemImage: "exclamationmark.triangle")
@@ -254,6 +262,8 @@ struct DetailsDestinationView: View {
                 .toolbar {
                     Button("Retry") { reloadToken += 1 }
                 }
+            } else if let preview {
+                DetailsPreview(content: preview)
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -275,12 +285,31 @@ struct DetailsDestinationView: View {
         }
         .task(id: reloadToken) {
             loadError = nil
-            switch await appState.loadDetails(for: coordinate, refresh: reloadToken > 0 && details != nil) {
+            updateFailed = false
+            if details == nil {
+                if preview == nil { preview = DetailsPreview.Content(coordinate) }
+                // A saved copy shows at once and is replaced below (PERF-03).
+                if let saved = await appState.savedDetails(for: coordinate) {
+                    details = saved
+                    savedAt = appState.detailsSavedAt(for: coordinate)
+                }
+            }
+            isUpdating = true
+            let result = await appState.loadDetails(for: coordinate, refresh: reloadToken > 0 && details != nil)
+            if !Task.isCancelled { isUpdating = false }
+            switch result {
             case .success(let loaded):
                 details = loaded
-                LibraryStore.shared.perform { try LibraryStore.shared.acknowledgeEpisodes(details: loaded) }
+                savedAt = appState.detailsSavedAt(for: coordinate)
+                // Only a current page counts as having seen its episodes.
+                if savedAt == nil {
+                    LibraryStore.shared.perform { try LibraryStore.shared.acknowledgeEpisodes(details: loaded) }
+                }
             case .failure(let error):
-                if details != nil {
+                if details != nil, savedAt != nil {
+                    // The saved copy stays, marked as not updated.
+                    updateFailed = true
+                } else if details != nil {
                     // A failed reload keeps the page; say why instead of
                     // swapping it for an error screen.
                     appState.presentError("Couldn't reload: \(error.localizedDescription)")
@@ -289,6 +318,96 @@ struct DetailsDestinationView: View {
                 }
             }
         }
+    }
+}
+
+extension DetailsDestinationView {
+    /// Marks a saved copy: its age, and whether it is being updated (PERF-03).
+    @ViewBuilder
+    private var savedNotice: some View {
+        if let savedAt {
+            let age = savedAt.formatted(.relative(presentation: .named))
+            HStack(spacing: 8) {
+                if updateFailed {
+                    Text("Saved \(age). Couldn't update.")
+                    Button("Retry") { reloadToken += 1 }
+                } else if isUpdating {
+                    Text("Saved \(age). Updating…")
+                } else {
+                    Text("Saved \(age).")
+                    Button("Update") { reloadToken += 1 }
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+            .padding(20)
+        }
+    }
+}
+
+/// What is known about a title before its info page loads: the library's
+/// or the search result's title, poster and backdrop (PERF-03).
+struct DetailsPreview: View {
+    struct Content: Equatable {
+        let title: String
+        let posterURL: String?
+        var posterHeaders: [String: String]? = nil
+        var backdropURL: String? = nil
+
+        @MainActor
+        init?(_ coordinate: DetailCoordinate) {
+            switch coordinate {
+            case .result(let result):
+                self.init(title: result.name, posterURL: result.posterUrl, posterHeaders: result.posterHeaders)
+            case .libraryItem(let id, _, _, _):
+                guard let item = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.item(id: id) })
+                else { return nil }
+                self.init(title: item.title, posterURL: item.posterURL, backdropURL: item.bannerURL)
+            }
+        }
+
+        init(title: String, posterURL: String?, posterHeaders: [String: String]? = nil, backdropURL: String? = nil) {
+            self.title = title
+            self.posterURL = posterURL
+            self.posterHeaders = posterHeaders
+            self.backdropURL = backdropURL
+        }
+    }
+
+    let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .bottomLeading) {
+                if let backdrop = content.backdropURL {
+                    PosterImage(url: backdrop, rendition: .full)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 320)
+                        .clipped()
+                        .opacity(0.6)
+                }
+                HStack(alignment: .bottom, spacing: 20) {
+                    PosterImage(url: content.posterURL, headers: content.posterHeaders, contentMode: .fit)
+                        .frame(width: 140, height: 210)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(content.title)
+                            .font(.largeTitle.bold())
+                            .lineLimit(2)
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+                .padding(28)
+            }
+            .frame(minHeight: 320, alignment: .bottomLeading)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Loading \(content.title)")
     }
 }
 

@@ -224,7 +224,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
-| PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Open |
+| PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Open |
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Open |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Open |
@@ -1391,6 +1391,31 @@ Decision D3 records the trade-off.
     engine and extension changes.
 - **Tests:** a stored page renders immediately and is replaced on
   revalidation; a provider change marks it stale.
+- **Fix:** confirmed at the cited lines: `DetailsCache` holds 12 pages in
+  memory and the engine's cache lives 10 minutes in memory, so every launch
+  and every page beyond the twelfth waits for the provider. Each page
+  loaded from a provider is now also saved by `DetailsPageStore` (in
+  `AppState.swift`): one file per title in `Application
+  Support/CloudStream/Details`, named by a SHA-256 of the title's library
+  identity; at most 500 titles and 200 MB, least recently used first, and
+  none older than 7 days (D7). Request headers other than `Referer` are
+  never written. Test hosts keep nothing. Opening a page shows the copy
+  held in memory or saved on disk at once, with "Saved <time>. Updating…",
+  and replaces it when the provider answers; a failed update keeps it with
+  "Couldn't update." and Retry instead of an error screen. A copy read from
+  disk is held under no generation, so it is never authoritative: it is
+  loaded again whenever an engine can answer, and the existing generation
+  rules (engine, extensions, provider settings) still mark held pages
+  stale. ⌘R still forces a fresh load. Only a current page acknowledges a
+  library title's episodes. With nothing saved, the page shows the
+  library's (or the search result's) title, poster and backdrop with a
+  spinner while it loads. Clear Cache removes the saved pages and Settings
+  counts them. The engine's own cache is unchanged. XCTests in
+  `LibraryDiscoveryTests`: a restored page is shown, never authoritative,
+  then replaced by the loaded one, and a provider change marks the loaded
+  one; pages on disk survive a new store without credentials and expire
+  after 7 days; the page and byte limits evict least recently used first;
+  Clear empties the store.
 
 #### PERF-04: the "HTTP Cache" setting is forced off in every worker
 
@@ -1637,7 +1662,7 @@ told otherwise, and records the choice here.
 - D4: the default, in ENG-02 (512 MB resident, not heap-based; the player pins its provider while it is open).
 - D2: the default, in PERF-01 (1 GB; the picker with 500 MB, 1 GB, 2 GB and 5 GB comes with PERF-05).
 - D3: the default, in PERF-01 (128 MB on deactivation, 48 MB on memory pressure; `Rules.md` §3 says so).
-- D7: the default for Home, in PERF-02 (page 1 of the newest 20 providers, at most 16 MB).
+- D7: the default for Home, in PERF-02 (page 1 of the newest 20 providers, at most 16 MB), and for info pages, in PERF-03 (500 titles, 200 MB, 7 days).
 
 ---
 

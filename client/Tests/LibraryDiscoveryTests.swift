@@ -289,6 +289,95 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertNil(cache.snapshot(keys[2]), "the least recently used closed page was evicted")
     }
 
+    // MARK: Saved info pages (PERF-03)
+
+    func testASavedInfoPageShowsAtOnceAndIsReplacedByTheLoadedOne() {
+        var cache = DetailsCache()
+        let key = DetailCoordinate.result(result("A"))
+        let generation = DetailsCache.Generation(engine: 1, extensions: 1, settings: 0)
+        let savedAt = Date().addingTimeInterval(-3_600)
+        cache.restore(series([episode(1)], url: "u/saved"), for: key, savedAt: savedAt)
+        XCTAssertEqual(cache.snapshot(key)?.url, "u/saved", "shown at once")
+        XCTAssertNil(cache.current(key, generation: generation), "never authoritative: the page is loaded anyway")
+        XCTAssertTrue(cache.isStale(key, generation: generation), "a usable engine revalidates it")
+        XCTAssertEqual(cache.savedAt(key, generation: generation), savedAt)
+
+        cache.store(series([episode(1), episode(2)], url: "u/loaded"), for: key, generation: generation)
+        XCTAssertEqual(cache.current(key, generation: generation)?.url, "u/loaded")
+        XCTAssertNil(cache.savedAt(key, generation: generation), "a current page is not marked")
+        cache.restore(series([episode(1)], url: "u/saved"), for: key, savedAt: savedAt)
+        XCTAssertEqual(cache.snapshot(key)?.url, "u/loaded", "a saved copy never replaces a loaded page")
+
+        // A provider change marks the loaded page as not current.
+        let changed = DetailsCache.Generation(engine: 1, extensions: 2, settings: 0)
+        XCTAssertTrue(cache.isStale(key, generation: changed))
+        XCTAssertNotNil(cache.savedAt(key, generation: changed))
+    }
+
+    private func detailsDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("details-pages-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    func testInfoPagesOnDiskSurviveARelaunchWithoutCredentials() throws {
+        let directory = detailsDirectory()
+        var details = series([episode(1)], url: "u/a")
+        details.posterHeaders = ["Referer": "https://example.com/", "Cookie": "session=fixture-secret"]
+        details.trailers = [TrailerDto(url: "https://example.com/t.m3u8", referer: nil, raw: false,
+                                       headers: ["Authorization": "Bearer fixture-secret", "referer": "https://example.com/"])]
+        var recommended = result("R")
+        recommended.posterHeaders = ["Cookie": "fixture-secret"]
+        details.recommendations = [recommended]
+        let now = Date()
+        DetailsPageStore(directory: directory).write(details, key: "k", now: now)
+
+        let relaunched = DetailsPageStore(directory: directory)
+        let page = try XCTUnwrap(relaunched.read("k", now: now.addingTimeInterval(60)))
+        XCTAssertEqual(page.details.url, "u/a")
+        XCTAssertEqual(page.details.episodes.count, 1)
+        XCTAssertEqual(page.savedAt.timeIntervalSince1970, now.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(page.details.posterHeaders, ["Referer": "https://example.com/"])
+        XCTAssertEqual(page.details.trailers?.first?.headers, ["referer": "https://example.com/"])
+        XCTAssertNil(page.details.recommendations?.first?.posterHeaders)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 1)
+        XCTAssertFalse(try String(contentsOf: files[0], encoding: .utf8).contains("fixture-secret"))
+        XCTAssertFalse(files[0].lastPathComponent.contains("k."), "files are named by a digest of the title")
+        XCTAssertNil(relaunched.read("other"))
+
+        // Seven days after it was saved the copy is gone.
+        XCTAssertNil(relaunched.read("k", now: now.addingTimeInterval(DetailsPageStore.maximumAge)))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).isEmpty)
+    }
+
+    func testInfoPagesOnDiskKeepTheirLimitsLeastRecentlyUsedFirst() throws {
+        let directory = detailsDirectory()
+        let store = DetailsPageStore(directory: directory, maximumPages: 3)
+        let start = Date()
+        for index in 0..<3 {
+            store.write(series([episode(1)], url: "u/\(index)"), key: "k\(index)", now: start.addingTimeInterval(Double(index)))
+        }
+        // Reading k0 makes it the most recently used.
+        XCTAssertNotNil(store.read("k0", now: start.addingTimeInterval(10)))
+        store.write(series([episode(1)], url: "u/3"), key: "k3", now: start.addingTimeInterval(20))
+        XCTAssertNotNil(store.read("k0", now: start.addingTimeInterval(21)))
+        XCTAssertNil(store.read("k1", now: start.addingTimeInterval(21)), "the least recently used page went first")
+        XCTAssertNotNil(store.read("k2", now: start.addingTimeInterval(21)))
+        XCTAssertNotNil(store.read("k3", now: start.addingTimeInterval(21)))
+        XCTAssertGreaterThan(store.sizeBytes(), 0)
+
+        // The byte limit holds the same way.
+        let small = DetailsPageStore(directory: detailsDirectory(), maximumBytes: 1)
+        small.write(series([episode(1)]), key: "k", now: start)
+        XCTAssertNil(small.read("k", now: start))
+
+        store.removeAll()
+        XCTAssertEqual(store.sizeBytes(), 0)
+        XCTAssertNil(store.read("k0"))
+        XCTAssertNil(DetailsPageStore(directory: nil).read("k0"), "isolated runs keep nothing")
+    }
+
     func testCategoryMapping() {
         XCTAssertEqual(MediaCategory.of("TvSeries"), .series)
         XCTAssertEqual(MediaCategory.of("AnimeMovie"), .anime)
