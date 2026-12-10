@@ -137,11 +137,11 @@ final class ImageCache {
     nonisolated static let pressureMemoryBudget = 48 * 1024 * 1024
 
     /// Default disk cache ceiling (decision D2).
-    nonisolated static let defaultMaxDiskBytes: Int64 = 1_000_000_000
+    nonisolated static let defaultMaxDiskBytes: Int64 = UserPreferences.defaultArtworkCacheLimitBytes
     /// Disk cache ceiling, enforced least-recently-used first on launch and while running.
     private(set) var maxDiskBytes: Int64
     /// The limits Settings ▸ Storage offers (decision D2).
-    nonisolated static let diskLimitOptions: [Int64] = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000]
+    nonisolated static let diskLimitOptions: [Int64] = UserPreferences.artworkCacheLimitOptions
     /// Bytes written between runtime prunes; keeps directory scans rare.
     nonisolated static let pruneIntervalBytes: Int64 = 20_000_000
 

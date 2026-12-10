@@ -408,8 +408,8 @@ final class UserPreferences {
         self.showDockBadge = defaults.object(forKey: "showDockBadge") as? Bool ?? true
         self.lockAfterMinutes = max(0, defaults.object(forKey: "lockAfterMinutes") as? Int ?? 15)
         let artworkLimit = (defaults.object(forKey: "artworkCacheLimitBytes") as? NSNumber)?.int64Value
-        self.artworkCacheLimitBytes = artworkLimit.flatMap { ImageCache.diskLimitOptions.contains($0) ? $0 : nil }
-            ?? ImageCache.defaultMaxDiskBytes
+        self.artworkCacheLimitBytes = artworkLimit.flatMap { Self.artworkCacheLimitOptions.contains($0) ? $0 : nil }
+            ?? Self.defaultArtworkCacheLimitBytes
         self.notifyNewEpisodes = defaults.object(forKey: "notifyNewEpisodes") as? Bool ?? true
         self.showDiscoverOnHome = defaults.object(forKey: "showDiscoverOnHome") as? Bool ?? true
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
@@ -561,11 +561,17 @@ final class UserPreferences {
         }
     }
 
-    /// Artwork disk cache limit, one of `ImageCache.diskLimitOptions`
+    /// Artwork disk cache limit, one of `artworkCacheLimitOptions`
     /// (Settings ▸ Storage, PERF-05, D2). Not part of backups: it is this Mac's.
     var artworkCacheLimitBytes: Int64 {
         didSet { defaults.set(artworkCacheLimitBytes, forKey: "artworkCacheLimitBytes") }
     }
+
+    /// The artwork limits Settings ▸ Storage offers (decision D2) and the
+    /// default (PERF-01). Here, not in `ImageCache`, so the preference
+    /// policy builds without the UI.
+    nonisolated static let artworkCacheLimitOptions: [Int64] = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000]
+    nonisolated static let defaultArtworkCacheLimitBytes: Int64 = 1_000_000_000
 
     /// Re-lock after the app was in the background this long; 0 = only on
     /// launch, sleep and user switch.
