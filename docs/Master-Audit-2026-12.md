@@ -162,6 +162,17 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 48537328602 on `9b4bc1a` (with PERF-01) passed every job; the client job ran
 766 XCTests: 53 skipped, 0 failures. The manual §8 checks still need a Mac.
 
+**Phase 6 checkpoint (CI, 10 December 2026).** Run 48542614919 on
+`ccff3a8` failed in the client job's backup suite, which compiles
+`UserPreferences.swift` without the UI: the artwork limit read
+`ImageCache`'s constants. Fixed in `d07b197`. Run 48543771009 on `d07b197`
+failed two XCTests: `LibraryDiscoveryTests` (a stale cached file size,
+fixed in `9ea0db7`, PERF-02) and `DownloadReliabilityTests` (loopback
+timing, PROC-05, `3624ca1`). Run 48590303989 on `35f4312` (Phase 6, the
+Phase 7 engine and library items, PLAY-08 and PLAY-11) passed every job;
+the client job ran 777 XCTests: 53 skipped, 0 failures. The manual §8
+checks still need a Mac.
+
 ---
 
 ## 1. What the user experiences, and why
