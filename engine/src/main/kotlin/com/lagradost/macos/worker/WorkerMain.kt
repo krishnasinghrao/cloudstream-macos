@@ -8,6 +8,7 @@ import com.lagradost.macos.PluginBridge
 import com.lagradost.macos.ProviderExecutor
 import com.lagradost.macos.ProviderRuntimeBootstrap
 import com.lagradost.macos.SolveBridge
+import com.lagradost.macos.models.OperationFailureDto
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,8 @@ import kotlin.system.exitProcess
 internal object WorkerMain {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val calls = ConcurrentHashMap<Long, Job>()
+    /** Per call: whether a site name failed to resolve while it ran (ENG-05). */
+    private val watches = ConcurrentHashMap<Long, EgressWatch>()
     /** Worker-initiated requests (`solve`, nested `extract`) awaiting the control plane's answer. */
     private val outbound = ConcurrentHashMap<Long, CompletableDeferred<Frame>>()
     private val outboundIds = AtomicLong(0)
@@ -81,9 +84,18 @@ internal object WorkerMain {
             send(Frame(frame.id, Op.ERROR, error = "Operation cancelled", code = "cancelled"))
             return
         }
-        val failure = OperationFailures.capture(null, frame.type, thrown).failure
+        val failure = unresolved(frame.id, OperationFailures.capture(null, frame.type, thrown).failure)
         send(Frame(frame.id, Op.ERROR, error = failure.publicMessage, code = failure.code, failure = failure))
     }
+
+    /**
+     * A call during which a site name didn't resolve reports a DNS failure,
+     * whatever the extension made of it (ENG-05). Calls overlap in a worker,
+     * so a failing call that ran alongside another one's dead site is
+     * reported the same way; a call that succeeded never is.
+     */
+    private fun unresolved(id: Long, failure: OperationFailureDto): OperationFailureDto =
+        if (watches[id]?.unresolved == true) OperationFailures.unresolved(failure) else failure
 
     private inline fun <reified T> decode(payload: JsonElement): T = FrameCodec.json.decodeFromJsonElement(payload)
 
@@ -93,12 +105,14 @@ internal object WorkerMain {
             Op.SEARCH -> handle(frame) {
                 val request = decode<SearchRequest>(frame.payload)
                 val result = ProviderExecutor.searchOne(provider(request.provider), request.query)
+                val failure = result.failure?.let { unresolved(frame.id, it) }
                 reply(frame.id, SearchResponsePayload.serializer(),
-                    SearchResponsePayload(if (result.error == null) result.results else null, result.error, result.failure))
+                    SearchResponsePayload(if (result.error == null) result.results else null, failure?.publicMessage ?: result.error, failure))
             }
             Op.HOME -> handle(frame) {
                 val request = decode<HomeRequest>(frame.payload)
-                reply(frame.id, com.lagradost.macos.models.HomePageDto.serializer(), ProviderExecutor.loadHome(provider(request.provider), request.page))
+                val home = ProviderExecutor.loadHome(provider(request.provider), request.page)
+                reply(frame.id, com.lagradost.macos.models.HomePageDto.serializer(), home.copy(failures = home.failures.map { unresolved(frame.id, it) }))
             }
             Op.DETAILS -> handle(frame) {
                 val request = decode<DetailsRequest>(frame.payload)
@@ -110,7 +124,8 @@ internal object WorkerMain {
                 val response = ProviderExecutor.loadLinksStreaming(provider(request.provider), request.data, refresh = request.refresh, budgetMs = request.budgetMs,
                     onLink = { event(frame.id, LinkEvent(link = it)) },
                     onSubtitle = { event(frame.id, LinkEvent(subtitle = it)) })
-                reply(frame.id, com.lagradost.macos.models.LinksResponseDto.serializer(), response)
+                reply(frame.id, com.lagradost.macos.models.LinksResponseDto.serializer(),
+                    response.copy(failures = response.failures.map { unresolved(frame.id, it) }))
             }
             Op.EXTRACT -> handle(frame) {
                 val request = decode<ExtractRequest>(frame.payload)
@@ -118,7 +133,8 @@ internal object WorkerMain {
                     .coerceIn(1_000L, com.lagradost.macos.OperationBudget.DEFAULT_MS)
                 val route = com.lagradost.macos.ExtractorRoute.within(budget, request.visited.toSet() + installationId, request.hops)
                 val response = kotlinx.coroutines.withContext(route) { ProviderExecutor.extract(request.url, request.referer, budget) }
-                reply(frame.id, com.lagradost.macos.models.LinksResponseDto.serializer(), response)
+                reply(frame.id, com.lagradost.macos.models.LinksResponseDto.serializer(),
+                    response.copy(failures = response.failures.map { unresolved(frame.id, it) }))
             }
             Op.VERIFY -> handle(frame) {
                 val request = decode<VerifyRequest>(frame.payload)
@@ -165,8 +181,12 @@ internal object WorkerMain {
             try { com.lagradost.macos.network.ResponseTracker.operation { block() } } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 runCatching { fail(frame, failure) }
-            } finally { calls.remove(frame.id) }
+            } finally {
+                calls.remove(frame.id)
+                watches.remove(frame.id)
+            }
         }
+        watches[frame.id] = EgressWatch()
         calls[frame.id] = job
         job.start()
     }

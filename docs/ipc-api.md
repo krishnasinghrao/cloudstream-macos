@@ -89,7 +89,7 @@ The record never contains URLs or provider data.
 | `worker_out_of_memory` | 503 | The extension's process ran out of memory; its next start gets a larger heap (retryable) |
 | `provider_no_data` | 404 | The provider returned nothing (e.g. no links for this title) |
 | `remote_http_failure` | 502 | The provider's own server returned an HTTP error (`remoteStatus`) |
-| `dns_failure` | 502 | The provider's server name could not be resolved (often a blocked site) |
+| `dns_failure` | 502 | The provider's server name could not be resolved (often a blocked site). Also reported when a site name didn't resolve while the call ran, whatever the extension returned (ENG-05) |
 | `tls_failure` | 502 | No secure connection could be established; not retried |
 | `network_timeout` | 502 | The server did not answer in time |
 | `connection_refused` | 502 | The server refused the connection |

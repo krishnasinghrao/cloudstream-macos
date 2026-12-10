@@ -83,10 +83,10 @@ internal class WorkerEgressProxy(
             val output = socket.getOutputStream()
             if (!authenticate(input, output)) return
             val target = readConnect(input, output) ?: return
-            val upstream = connect(target)
+            val (upstream, refusal) = connect(target)
             if (upstream == null) {
                 refused.incrementAndGet()
-                reply(output, REPLY_NOT_ALLOWED)
+                reply(output, refusal)
                 return
             }
             upstream.use { remote ->
@@ -157,24 +157,30 @@ internal class WorkerEgressProxy(
         return Target(host, address, port)
     }
 
-    /** Resolves names with the engine's resolver; null unless every address is public and one answers. */
-    private fun connect(target: Target): Socket? {
+    /**
+     * Resolves names with the engine's resolver; no socket unless every
+     * address is public and one answers. The refusal's reply code: "host
+     * unreachable" only for a name that didn't resolve, so the worker can tell
+     * a dead or blocked site from a refused address (ENG-05); "not allowed"
+     * otherwise.
+     */
+    private fun connect(target: Target): Pair<Socket?, Int> {
         val port = target.port
         val addresses = target.address?.let(::listOf) ?: runCatching { resolve(requireNotNull(target.host)) }.getOrNull().orEmpty()
         if (addresses.isEmpty() || addresses.any { !addressAllowed(it) }) {
             DaemonLog.info("worker.egress_refused", mapOf("reason" to if (addresses.isEmpty()) "unresolved" else "restricted address"))
-            return null
+            return null to if (addresses.isEmpty()) REPLY_HOST_UNREACHABLE else REPLY_NOT_ALLOWED
         }
         for (address in addresses) {
             val socket = Socket()
             try {
                 socket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
-                return socket
+                return socket to REPLY_SUCCEEDED
             } catch (_: IOException) {
                 runCatching { socket.close() }
             }
         }
-        return null
+        return null to REPLY_NOT_ALLOWED
     }
 
     private fun reply(output: OutputStream, code: Int) {
@@ -224,6 +230,7 @@ internal class WorkerEgressProxy(
         private const val NO_ACCEPTABLE = 0xff
         private const val REPLY_SUCCEEDED = 0
         private const val REPLY_NOT_ALLOWED = 2
+        private const val REPLY_HOST_UNREACHABLE = 4
         private const val REPLY_COMMAND_UNSUPPORTED = 7
         private const val REPLY_ADDRESS_UNSUPPORTED = 8
 

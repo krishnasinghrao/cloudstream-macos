@@ -670,6 +670,75 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(requests, 0)
     }
 
+    // MARK: ENG-05: background back-off after DNS failures
+
+    private func dnsFailure() -> DaemonClient.DaemonError {
+        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details", requestId: "r-1",
+            publicMessage: "The provider's site address couldn't be found.", retryable: true, installationId: nil,
+            providerId: "P", redactedCause: nil, remoteStatus: nil, elapsedMs: 0))
+    }
+
+    func testProviderBackoffIsOneHourThenSixThenTwentyFour() {
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        let backoff = ProviderBackoff(now: { now })
+        func failThenExpectPause(hours: TimeInterval, line: UInt = #line) {
+            backoff.recordFailure("P", error: dnsFailure())
+            let start = now
+            now = start.addingTimeInterval(hours * 3600 - 60)
+            XCTAssertTrue(backoff.isPaused("P"), "still paused a minute before \(hours) h", line: line)
+            now = start.addingTimeInterval(hours * 3600 + 1)
+            XCTAssertFalse(backoff.isPaused("P"), "asked again after \(hours) h", line: line)
+        }
+        XCTAssertFalse(backoff.isPaused("P"))
+        failThenExpectPause(hours: 1)
+        failThenExpectPause(hours: 6)
+        failThenExpectPause(hours: 24)
+        failThenExpectPause(hours: 24) // the pause stays at a day
+        XCTAssertFalse(backoff.isPaused("Q"), "per provider")
+
+        backoff.recordFailure("P", error: DaemonClient.DaemonError.extensionFailure(code: "provider_no_data", message: "x"))
+        XCTAssertFalse(backoff.isPaused("P"), "only a DNS failure pauses")
+        backoff.recordSuccess("P")
+        failThenExpectPause(hours: 1) // an answer starts the schedule over
+    }
+
+    func testEpisodeCheckLeavesAProviderAloneAfterADNSFailure() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: series([episode(1)], url: "u/a"), watchType: .watching)
+        try store.upsertLibraryEntry(details: series([episode(1)], url: "u/b"), watchType: .watching)
+        let preferences = UserPreferences(defaults: AppEnvironment.scratchDefaults(UUID().uuidString)!)
+        preferences.checkForNewEpisodes = true
+        let backoff = ProviderBackoff()
+        var requests = 0
+        let checker = EpisodeUpdateChecker(library: store, preferences: preferences, backoff: backoff, spacing: .zero,
+            authorization: { 0 }, loadDetails: { _, _ in
+                requests += 1
+                throw self.dnsFailure()
+            })
+        await checker.runOnce(canCheck: { true }, engineGeneration: { 1 }, reportError: { XCTFail($0) })
+        XCTAssertEqual(requests, 1, "the second title of a provider whose site doesn't resolve is not asked")
+        XCTAssertTrue(backoff.isPaused("P"))
+        XCTAssertTrue(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).isEmpty,
+                      "both titles wait for the next check instead of crowding out others")
+    }
+
+    func testHydratorLeavesAProviderAloneAfterADNSFailure() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: series([], url: "u/x"), watchType: .watching)
+        try store.upsertLibraryEntry(details: series([], url: "u/y"), watchType: .watching)
+        let backoff = ProviderBackoff()
+        var requests = 0
+        let hydrator = LibraryMetadataHydrator(library: store, backoff: backoff, spacing: .zero, authorization: { 0 },
+            loadDetails: { _, _ in
+                requests += 1
+                throw self.dnsFailure()
+            })
+        await hydrator.runOnce(canRun: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(requests, 1)
+        XCTAssertTrue(backoff.isPaused("P"))
+        XCTAssertEqual(hydrator.attempted.count, 2, "the skipped title is not picked again in this session")
+    }
+
     func testLibrarySortsByReleaseYearAndDirection() throws {
         let store = LibraryStore(inMemory: true)
         func movie(_ url: String, year: Int?) -> DetailsDto {

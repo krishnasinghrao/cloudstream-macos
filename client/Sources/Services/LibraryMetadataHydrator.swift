@@ -19,6 +19,7 @@ final class LibraryMetadataHydrator {
     static let runInterval: Duration = .seconds(30 * 60)
 
     private let library: LibraryStore
+    private let backoff: ProviderBackoff
     private let loadDetails: @MainActor (String, String) async throws -> DetailsDto
     private let authorization: @MainActor () -> UInt64?
     private let spacingDuration: Duration
@@ -30,6 +31,7 @@ final class LibraryMetadataHydrator {
     var isRunning: Bool { run != nil }
 
     init(library: LibraryStore = .shared,
+         backoff: ProviderBackoff = .shared,
          spacing: Duration = LibraryMetadataHydrator.spacing,
          authorization: @escaping @MainActor () -> UInt64? = {
              AppLock.shared.isLocked ? nil : AppLock.shared.generation
@@ -38,6 +40,7 @@ final class LibraryMetadataHydrator {
              try await DaemonClient.shared.details(provider: $0, url: $1)
          }) {
         self.library = library
+        self.backoff = backoff
         self.spacingDuration = spacing
         self.authorization = authorization
         self.loadDetails = loadDetails
@@ -93,12 +96,24 @@ final class LibraryMetadataHydrator {
             var learned = 0
             for (index, item) in due.enumerated() {
                 guard current() else { break }
+                if self.backoff.isPaused(item.provider) {
+                    // Its site stopped resolving: like a title whose provider is gone,
+                    // not asked again until the next launch.
+                    self.attempted.insert(item.id)
+                    continue
+                }
                 if index > 0 {
                     do { try await Task.sleep(for: self.spacingDuration) } catch { break }
                     guard current() else { break }
                 }
                 self.attempted.insert(item.id)
-                guard let details = try? await self.loadDetails(item.provider, item.url), current() else { continue }
+                let details: DetailsDto
+                do { details = try await self.loadDetails(item.provider, item.url) } catch {
+                    if current() { self.backoff.recordFailure(item.provider, error: error) }
+                    continue
+                }
+                guard current() else { continue }
+                self.backoff.recordSuccess(item.provider)
                 // Only the captured row is written; a provider payload cannot
                 // redirect the update to another title.
                 if (try? self.library.absorbMetadata(details: details, itemID: item.id)) == true { learned += 1 }

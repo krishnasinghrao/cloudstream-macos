@@ -20,6 +20,7 @@ final class EpisodeUpdateChecker {
 
     private let library: LibraryStore
     private let preferences: UserPreferences
+    private let backoff: ProviderBackoff
     private let loadDetails: @MainActor (String, String) async throws -> DetailsDto
     private let authorization: @MainActor () -> UInt64?
     private let spacingDuration: Duration
@@ -30,6 +31,7 @@ final class EpisodeUpdateChecker {
     var isRunning: Bool { run != nil }
 
     init(library: LibraryStore = .shared, preferences: UserPreferences = .shared,
+         backoff: ProviderBackoff = .shared,
          spacing: Duration = EpisodeUpdateChecker.spacing,
          authorization: @escaping @MainActor () -> UInt64? = {
              AppLock.shared.isLocked ? nil : AppLock.shared.generation
@@ -45,6 +47,7 @@ final class EpisodeUpdateChecker {
          }) {
         self.library = library
         self.preferences = preferences
+        self.backoff = backoff
         self.spacingDuration = spacing
         self.authorization = authorization
         self.loadDetails = loadDetails
@@ -100,6 +103,11 @@ final class EpisodeUpdateChecker {
             var found: [(title: String, count: Int)] = []
             for (index, item) in due.enumerated() {
                 guard current() else { return }
+                if self.backoff.isPaused(item.provider) {
+                    // Its site stopped resolving: check the title again later, without asking now.
+                    try? self.library.recordEpisodeCheckAttempt(itemID: item.id)
+                    continue
+                }
                 if index > 0 {
                     do { try await Task.sleep(for: self.spacingDuration) } catch { return }
                     guard current() else { return }
@@ -108,10 +116,12 @@ final class EpisodeUpdateChecker {
                 do { details = try await self.loadDetails(item.provider, item.url) }
                 catch {
                     guard current() else { return }
+                    self.backoff.recordFailure(item.provider, error: error)
                     try? self.library.recordEpisodeCheckAttempt(itemID: item.id)
                     continue
                 }
                 guard current() else { return }
+                self.backoff.recordSuccess(item.provider)
                 do {
                     // A returned provider payload cannot redirect the check to
                     // a different title. Resolve only the captured durable row.
@@ -158,5 +168,50 @@ final class EpisodeUpdateChecker {
         } catch {
             if isCurrent() { DaemonLog.client("episodes.notification_failed") }
         }
+    }
+}
+
+/// Background provider requests (the episode checker and the release-year
+/// hydrator) leave a provider alone once its site's address stops resolving
+/// (ENG-05): for 1 hour after a DNS failure, then 6 hours, then 24 hours. Any
+/// answer from the provider resets it. The user's own requests are never held
+/// back. Kept for this launch only.
+@MainActor
+final class ProviderBackoff {
+    static let shared = ProviderBackoff()
+    static let schedule: [TimeInterval] = [60 * 60, 6 * 60 * 60, 24 * 60 * 60]
+
+    private struct Entry {
+        var failures: Int
+        var until: Date
+    }
+
+    private var entries: [String: Entry] = [:]
+    private let now: @MainActor () -> Date
+
+    init(now: @escaping @MainActor () -> Date = { Date() }) {
+        self.now = now
+    }
+
+    func isPaused(_ provider: String) -> Bool {
+        guard let entry = entries[provider] else { return false }
+        return entry.until > now()
+    }
+
+    func recordSuccess(_ provider: String) {
+        entries[provider] = nil
+    }
+
+    /// Only a DNS failure pauses the provider; other errors leave it as it was.
+    func recordFailure(_ provider: String, error: Error) {
+        guard Self.isDNSFailure(error) else { return }
+        let failures = (entries[provider]?.failures ?? 0) + 1
+        let delay = Self.schedule[min(failures, Self.schedule.count) - 1]
+        entries[provider] = Entry(failures: failures, until: now().addingTimeInterval(delay))
+        DaemonLog.client("provider.background_paused", fields: ["hours": String(Int(delay / 3600))])
+    }
+
+    static func isDNSFailure(_ error: Error) -> Bool {
+        (error as? DaemonClient.DaemonError)?.code == "dns_failure"
     }
 }

@@ -174,7 +174,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Fixed (tests); client pin needs Mac |
 | ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Fixed (tests) |
 | ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Fixed (tests); picker text needs Mac |
-| ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Open |
+| ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Fixed (tests); back-off needs Mac |
 | ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Open |
 | DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Open |
 | DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Open |
@@ -894,6 +894,46 @@ time, so a fix here repairs them all.
   - engine: a call during which egress reports `unresolved` returns
     `dns_unresolved`;
   - client: the back-off schedule.
+- **Fix:** the code already had `dns_failure` for exactly this (the
+  message, retry and status the client knows), so the call reports that code
+  rather than a second one with the same meaning; its message now reads
+  "The provider's site address couldn't be found. The site may be down, or
+  blocked by your DNS; try another DNS server in Settings ▸ Network, or a
+  VPN." How the worker learns it: `WorkerEgressProxy` answers a name that
+  didn't resolve with SOCKS reply 4 ("host unreachable") instead of 2 ("not
+  allowed"); other refusals are unchanged. The JDK reports reply 4 as
+  `SocketException("SOCKS: Host unreachable")`, and OkHttp 5.3.2 (checked in
+  its bytecode) and `URLConnection` report every failed connect to the
+  default `ProxySelector`, so the worker's selector counts these refusals
+  (`WorkerEgress.unresolved`) even when the extension swallows the error.
+  `WorkerMain` takes an `EgressWatch` when each call starts; if the count
+  moved during the call, the call's failures with codes `provider_no_data`,
+  `provider_failure` or `network_failure` become `dns_failure`
+  (`OperationFailures.unresolved`): the error frame, the search failure, and
+  each failure in a home page, link or routed-extraction response. An HTTP answer, a timeout or
+  an incompatible extension keeps its code, and `redactedCause` is kept.
+  Calls overlap in a worker, so a failing call that ran alongside another
+  one's dead site is reported the same way; a call that succeeded never is.
+  The distinct reply tells a worker nothing new: its sandbox already lets it
+  resolve names through mDNSResponder. With ENG-04, a resolver's blocked answer (`0.0.0.0`) now counts as
+  unresolved too. Client: `ProviderBackoff` (in `EpisodeUpdateChecker.swift`,
+  shared by the episode checker and the release-year hydrator) pauses a
+  provider for 1 h after a `dns_failure`, then 6 h, then 24 h; any answer
+  resets it; other errors leave it as it was; it lasts for the launch. While
+  paused, the checker records the attempt (so the title waits its 6 h
+  instead of crowding out others) and the hydrator marks the title tried for
+  this session, as it already did for a title whose provider is gone. The
+  user's own requests are never held back. Logged as
+  `provider.background_paused {hours}`. Tests: `EgressUnresolvedTest` (the
+  proxy's reply codes; a real OkHttp client through the real proxy counts an
+  unresolved name and not a refused address; the code mapping); all three
+  failed before the change. The worker glue runs in every real-worker test
+  (`OperationHealthTest`, `WorkerCredentialTest`, `ExtensionRoutesTest`); no
+  fixture extension makes network calls and fixtures can't be rebuilt here
+  (no Android `d8`), so the dead-domain path end to end is a Mac check.
+  XCTests: `testProviderBackoffIsOneHourThenSixThenTwentyFour`,
+  `testEpisodeCheckLeavesAProviderAloneAfterADNSFailure`,
+  `testHydratorLeavesAProviderAloneAfterADNSFailure`.
 
 #### ENG-13: TLS handshake failures on some provider hosts (investigate)
 

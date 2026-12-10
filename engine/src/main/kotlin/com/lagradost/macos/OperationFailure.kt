@@ -64,7 +64,7 @@ internal object OperationFailures {
             "provider_no_data" -> "The provider returned no data for this operation."
             "capacity" -> "Too many extensions are busy right now. Try again shortly."
             "remote_http_failure" -> "The provider's server returned HTTP ${remote!!.status}."
-            "dns_failure" -> "The provider's server address could not be found. The site may be blocked on your network; try another DNS server in Settings ▸ Network, or a VPN."
+            "dns_failure" -> DNS_FAILURE_MESSAGE
             "tls_failure" -> "A secure connection to the provider's server could not be established. The site's certificate may be invalid, or your network may be blocking it; try another DNS server in Settings ▸ Network, or a VPN."
             "network_timeout" -> "The provider's server did not respond in time."
             "connection_refused" -> "The provider's server refused the connection. The site may be down."
@@ -107,6 +107,20 @@ internal object OperationFailures {
             installationId = provider?.sourcePlugin, providerId = provider?.let(PluginBridge::providerId),
             redactedCause = reasons.sorted().joinToString(","), remoteStatus = null, elapsedMs = 0)
     }
+
+    /**
+     * ENG-05: a call during which the site's name didn't resolve reports a
+     * DNS failure, whatever the extension made of it (an extension that
+     * catches the error returns no data). An HTTP answer, a timeout or an
+     * incompatible extension keeps its own code; the cause stays for
+     * diagnostics.
+     */
+    fun unresolved(failure: OperationFailureDto): OperationFailureDto =
+        if (failure.code !in UNRESOLVED_OVERRIDES) failure
+        else failure.copy(code = "dns_failure", publicMessage = DNS_FAILURE_MESSAGE, retryable = true, remoteStatus = null)
+
+    private val UNRESOLVED_OVERRIDES = setOf("provider_no_data", "provider_failure", "network_failure")
+    private const val DNS_FAILURE_MESSAGE = "The provider's site address couldn't be found. The site may be down, or blocked by your DNS; try another DNS server in Settings ▸ Network, or a VPN."
 
     fun status(failure: OperationFailureDto): Int = when (failure.code) {
         in INCOMPATIBLE, "unsupported_capability", "rejected_media_resource", "unsupported_sources" -> 422
