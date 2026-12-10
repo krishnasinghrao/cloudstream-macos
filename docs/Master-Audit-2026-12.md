@@ -234,7 +234,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Fixed (tests) |
 | ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Fixed (tests) |
-| ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Open |
+| ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Fixed (tests) |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Open |
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Open |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Open |
@@ -1598,6 +1598,15 @@ Decision D3 records the trade-off.
   - Add an SLF4J no-op provider.
   - Drop `jdk.incubator.foreign` from the launch flags if nothing needs it.
     Verify the self-test; the flag may be required by a dependency.
+  **Fix (ENG-10):** confirmed: with slf4j-api 2.0.18 and no provider, every
+  engine and worker launch printed SLF4J's "no providers" warning. `main`
+  (which also starts workers) now names SLF4J's own no-op provider,
+  `NOP_FallbackServiceProvider`, and keeps its notices to warnings, unless
+  set on the command line; no dependency was added. The incubator flag
+  stays: `FullFsync` uses `jdk.incubator.foreign` for `F_FULLFSYNC` on
+  durable commits, so its JVM warning remains (JDK 17 has no switch to hide
+  it). `EngineLoggingTest`: a child JVM without the setting prints the
+  warning; with it, stderr is empty (failed before).
 
 #### PLAY-07: the unseekable-resume failover skips good sources
 
