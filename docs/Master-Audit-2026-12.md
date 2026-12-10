@@ -142,6 +142,17 @@ preload window until the model queues the links, checks the model's own
 queue, sets the lifetime as each fetch returns, and pauses again when the
 window's view reports playing.
 
+**Phase 4 checkpoint (CI, 10 December 2026).** Workflow run 48497866560 on
+`61899d4`: the engine and live-repositories jobs passed. The client job ran
+742 XCTests: the three tests above passed, and three others failed that
+touch nothing changed since the Phase 3 run, where they passed: two
+`EngineLifecycleTests` that start real processes against 0.25 s deadlines
+(a fixture wait timed out; safe mode was not yet latched when checked) and
+`UpdatePreparationTests.testTamperedWrongOrUnsignedImagesAreRefused`
+(`hdiutil` could not mount the image). Re-running the failed job on the
+same commit passed (attempt 2), so they are recorded as runner timing, not
+defects.
+
 ---
 
 ## 1. What the user experiences, and why
