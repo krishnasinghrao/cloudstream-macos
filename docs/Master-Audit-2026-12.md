@@ -171,7 +171,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Reproduced | 2 | – | Fixed (tests) |
 | PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
 | PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
-| ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Open |
+| ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Fixed (tests); client pin needs Mac |
 | ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Open |
 | ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Open |
 | ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Open |
@@ -763,6 +763,35 @@ time, so a fix here repairs them all.
   - an idle worker under the new threshold survives `reapIdle`;
   - a pinned worker survives past `idleStopMs`;
   - unpinning restores normal reaping.
+- **Fix:** confirmed: `reapIdle` stopped any idle worker over 256 MB a
+  minute after its last call. Now (D4, the default):
+  1. the threshold is 512 MB resident (`DEFAULT_MAX_IDLE_RESIDENT_BYTES`);
+     the heap-based variant was not needed for this;
+  2. no worker is recycled for memory within 2 minutes of its last call
+     (`RECYCLE_GRACE_MS`);
+  3. `POST /workers/pin {provider}` → `{pinId}` and `POST /workers/unpin
+     {pinId}`. A pinned worker is never idle-stopped, recycled (for memory or
+     for abandoned calls, ENG-01) or evicted for capacity. A pin lasts at
+     most 6 hours, at most four exist, a retired generation's pins lapse,
+     and locking the app drops them all, because the app closes the player
+     behind the lock; so `/workers/unpin` did not need to pass the lock gate.
+     The player pins its title's provider in `play()` (not for local files),
+     keeps the pin across episodes of the same provider, releases it in
+     `close()`, releases a pin that answers after the window closed, and pins
+     again after an engine restart. The IPC contract version is unchanged:
+     the routes are additive and the client refuses a mismatched engine
+     anyway.
+
+  Log (OBS-01): `worker.pinned` and `worker.unpinned` with the installation
+  id. `reapIdle` now returns the installations it stopped, for the tests.
+  Engine tests in `WorkerAdmissionTest`: 400 MB is kept; 600 MB is kept a
+  minute after the last call and recycled after two; a pinned worker
+  survives past `idleStopMs` at 10 GB, isn't evicted when the pool is full,
+  and is reaped once unpinned; pins are capped, expire, and are dropped by
+  the lock. The existing memory-recycle test now reaps past the grace.
+  Client tests in `PlayerFeatureTests`: pinned once per provider, kept for
+  the next episode, pinned again after an engine restart, released on close;
+  a late pin is released. Docs: `ipc-api.md`, `Security.md`.
 
 #### ENG-07: no de-duplication of identical in-flight link requests
 
@@ -1261,6 +1290,7 @@ told otherwise, and records the choice here.
 
 - D1: the default, in PLAY-01. Live streams keep ADR-0022's policy.
 - D9: the default, in ENG-01 (no kill on caller cancellation; more than four abandoned calls recycle the worker once idle).
+- D4: the default, in ENG-02 (512 MB resident, not heap-based; the player pins its provider while it is open).
 
 ---
 

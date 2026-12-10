@@ -252,6 +252,21 @@ struct VerifierStopRequestDto: Encodable, Sendable {
     let jobId: String
 }
 
+/// POST /workers/pin — keeps the provider's extension worker running while
+/// the player uses it (ENG-02).
+struct WorkerPinRequestDto: Encodable, Sendable {
+    let provider: String
+}
+
+struct WorkerPinResponseDto: Decodable, Sendable {
+    /// Nil when the provider runs in no worker or the pin limit is reached.
+    let pinId: String?
+}
+
+struct WorkerUnpinRequestDto: Encodable, Sendable {
+    let pinId: String
+}
+
 /// One resource of a relayed split stream (audit A35): the headers reach
 /// this URL only.
 struct MediaRelayResourceDto: Encodable, Sendable, Equatable {

@@ -238,10 +238,15 @@ internal object WorkerPool {
     /**
      * An idle worker whose resident memory has grown past this is restarted
      * (Remediation 5.2): long sessions with many loaded classes and caches
-     * otherwise keep it. Never while a call is running or waiting.
+     * otherwise keep it. Never while a call is running or waiting, nor within
+     * [RECYCLE_GRACE_MS] of its last call. A JVM worker that has done any work
+     * holds 260–360 MB, so the old 256 MB stopped it after almost every use
+     * (ENG-02, D4).
      */
     @Volatile var maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
-    const val DEFAULT_MAX_IDLE_RESIDENT_BYTES = 256L * 1024 * 1024
+    const val DEFAULT_MAX_IDLE_RESIDENT_BYTES = 512L * 1024 * 1024
+    /** A worker that answered this recently is likely to be asked again. */
+    const val RECYCLE_GRACE_MS = 2 * 60_000L
     /** Resident bytes of a process, or null when unknown (tests replace it). */
     @Volatile internal var residentBytes: (Long) -> Long? = ::processResidentBytes
     const val OVERFLOW = 4
@@ -317,7 +322,8 @@ internal object WorkerPool {
                         return Reservation(handle).also { reservations[handle] = it }
                     }
                     victim = reservations.values.filter {
-                        it.state == State.RUNNING && it.calls == 0 && it.handle.awaitingOrActiveCalls == 0 && it.client?.activeCalls == 0
+                        it.state == State.RUNNING && it.calls == 0 && it.handle.awaitingOrActiveCalls == 0 && it.client?.activeCalls == 0 &&
+                            !isPinned(it.handle)
                     }.minByOrNull { it.client?.lastUsed ?: 0L }
                     if (victim != null) {
                         victim.state = State.STOPPING
@@ -405,7 +411,8 @@ internal object WorkerPool {
      */
     fun recycleIfIdle(handle: WorkerHandle) {
         val slot = synchronized(poolLock) {
-            reservations[handle]?.takeIf { isIdle(it) && it.client?.recycleRequested == true }?.also { it.state = State.STOPPING }
+            reservations[handle]?.takeIf { isIdle(it) && !isPinned(it.handle) && it.client?.recycleRequested == true }
+                ?.also { it.state = State.STOPPING }
         } ?: return
         DaemonLog.info("worker.recycled", mapOf("installation" to handle.installationId, "reason" to "abandoned_calls"))
         slot.handle.stop()
@@ -428,11 +435,50 @@ internal object WorkerPool {
 
     fun runningCount(): Int = snapshot().count { it.client?.alive == true }
 
-    internal fun reapIdle(now: Long = System.currentTimeMillis()) {
-        fun idle(it: Reservation) = isIdle(it)
+    /**
+     * Pins keep the worker of the extension the player is using running while
+     * the player is open (ENG-02): a pinned worker is never idle-stopped,
+     * recycled or evicted. Each pin lasts at most [PIN_LIFETIME_MS], at most
+     * [MAX_PINS] exist, and locking the app drops them all (the player closes).
+     */
+    const val MAX_PINS = 4
+    const val PIN_LIFETIME_MS = 6 * 60 * 60_000L
+    private class Pin(val handle: WorkerHandle, val expiresAt: Long)
+    /** Guarded by [poolLock]. */
+    private val pins = HashMap<String, Pin>()
+
+    /** Returns the pin's id, or null when the pin limit is reached. */
+    fun pin(handle: WorkerHandle, now: Long = System.currentTimeMillis()): String? {
+        val id = synchronized(poolLock) {
+            pins.values.removeAll { it.expiresAt <= now || it.handle.retired }
+            if (pins.size >= MAX_PINS || handle.retired) return null
+            java.util.UUID.randomUUID().toString().also { pins[it] = Pin(handle, now + PIN_LIFETIME_MS) }
+        }
+        DaemonLog.info("worker.pinned", mapOf("installation" to handle.installationId))
+        return id
+    }
+
+    fun unpin(id: String) {
+        val pin = synchronized(poolLock) { pins.remove(id) } ?: return
+        DaemonLog.info("worker.unpinned", mapOf("installation" to pin.handle.installationId))
+    }
+
+    fun unpinAll() {
+        val dropped = synchronized(poolLock) { pins.values.toList().also { pins.clear() } }
+        dropped.forEach { DaemonLog.info("worker.unpinned", mapOf("installation" to it.handle.installationId, "reason" to "all")) }
+    }
+
+    /** The caller holds [poolLock]. */
+    private fun isPinned(handle: WorkerHandle, now: Long = System.currentTimeMillis()) =
+        pins.values.any { it.handle === handle && it.expiresAt > now }
+
+    /** Stops idle workers that are due; returns their installation ids. */
+    internal fun reapIdle(now: Long = System.currentTimeMillis()): List<String> {
+        fun idle(it: Reservation) = isIdle(it) && !isPinned(it.handle, now)
         // Measured outside the pool lock: a process probe may take a moment.
         val candidates = synchronized(poolLock) { reservations.values.filter(::idle).map { it to it.client?.pid } }
         val oversized = candidates.mapNotNull { (slot, pid) ->
+            if (now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) return@mapNotNull null
             val bytes = pid?.let(residentBytes) ?: return@mapNotNull null
             if (bytes > maxIdleResidentBytes) slot to bytes else null
         }.toMap()
@@ -448,6 +494,7 @@ internal object WorkerPool {
             else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
             it.handle.stop()
         }
+        return victims.map { it.handle.installationId }
     }
 
     /** `ps` reports resident size in KiB; the engine itself is not sandboxed. */
@@ -503,6 +550,7 @@ internal object WorkerPool {
         runBlocking { withTimeout(10_000) { owned.forEach { it.released.await() } } }
         crashes.clear()
         raisedHeap.clear()
+        synchronized(poolLock) { pins.clear() }
         shuttingDown = false
         maxRunning = 8
         idleStopMs = 5 * 60_000L

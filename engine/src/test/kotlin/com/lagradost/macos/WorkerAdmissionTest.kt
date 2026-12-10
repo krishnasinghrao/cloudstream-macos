@@ -123,7 +123,7 @@ class WorkerAdmissionTest {
         until { File(home(2), "call-active").isFile }
         WorkerPool.maxIdleResidentBytes = 1024
         WorkerPool.residentBytes = { 10L * 1024 * 1024 * 1024 } // Every worker "uses" 10 GB.
-        WorkerPool.reapIdle()
+        WorkerPool.reapIdle(inThreeMinutes()) // past the grace after its last call (ENG-02)
         until { !alive(1) }
         assertTrue(alive(2), "a worker with a call in progress is never recycled")
         File(home(2), "allow-call").writeText("ready")
@@ -132,6 +132,58 @@ class WorkerAdmissionTest {
         WorkerPool.residentBytes = { 1L }
         idle.ensure()
         until { alive(1) }
+    }
+
+    private fun mb(n: Long) = n * 1024 * 1024
+    private fun inThreeMinutes() = System.currentTimeMillis() + 3 * 60_000
+
+    @Test fun `an idle worker under 512 MB is kept, and none is recycled within two minutes of its last call (ENG-02)`() = runBlocking<Unit> {
+        allow(1)
+        val worker = handle(1)
+        worker.ensure()
+        WorkerPool.residentBytes = { mb(400) } // what a JVM worker holds once it has done some work
+        assertEquals(emptyList(), WorkerPool.reapIdle(inThreeMinutes()), "400 MB is under the threshold")
+        WorkerPool.residentBytes = { mb(600) }
+        assertEquals(emptyList(), WorkerPool.reapIdle(System.currentTimeMillis() + 60_000), "over it, but used a minute ago")
+        assertEquals(listOf(worker.installationId), WorkerPool.reapIdle(inThreeMinutes()), "over it and unused for two minutes")
+        until { !alive(1) }
+    }
+
+    @Test fun `a pinned worker is never idle-stopped, recycled or evicted, and unpinning restores reaping (ENG-02)`() = runBlocking<Unit> {
+        WorkerPool.maxRunning = 1
+        allow(1); allow(2)
+        val playback = handle(1)
+        playback.ensure()
+        val pin = assertNotNull(WorkerPool.pin(playback))
+        WorkerPool.residentBytes = { mb(10_000) }
+        val pastIdleStop = System.currentTimeMillis() + WorkerPool.idleStopMs + 60_000
+        assertEquals(emptyList(), WorkerPool.reapIdle(pastIdleStop), "pinned: neither idle-stopped nor recycled")
+        handle(2).ensure() // the pool is full: another worker runs beside it instead of evicting it
+        assertTrue(alive(1), "a pinned worker is not evicted")
+        WorkerPool.unpin(pin)
+        assertTrue(playback.installationId in WorkerPool.reapIdle(pastIdleStop), "unpinned: reaped as usual")
+        until { !alive(1) }
+    }
+
+    @Test fun `pins are bounded in number and lifetime, and locking the app drops them (ENG-02)`() = runBlocking<Unit> {
+        allow(1)
+        val playback = handle(1)
+        playback.ensure()
+        val pastIdleStop = System.currentTimeMillis() + WorkerPool.idleStopMs + 60_000
+        repeat(WorkerPool.MAX_PINS) { assertNotNull(WorkerPool.pin(playback)) }
+        assertNull(WorkerPool.pin(playback), "no more than ${WorkerPool.MAX_PINS}")
+        val expired = System.currentTimeMillis() + WorkerPool.PIN_LIFETIME_MS + 60_000
+        assertEquals(emptyList(), WorkerPool.reapIdle(pastIdleStop), "pinned")
+        assertNotNull(WorkerPool.pin(playback, now = expired), "expired pins make room")
+        WorkerPool.unpinAll()
+        assertNotNull(WorkerPool.pin(playback))
+        DaemonLock.setLocked(true)
+        try {
+            assertTrue(playback.installationId in WorkerPool.reapIdle(pastIdleStop), "the lock dropped the pin")
+        } finally {
+            DaemonLock.setLocked(false)
+        }
+        until { !alive(1) }
     }
 
     @Test fun `the real resident-size probe reads a live process`() {

@@ -340,6 +340,19 @@ actor DaemonClient {
         let _: Acknowledgement? = try? await post("links/verify/stop", body: VerifierStopRequestDto(jobId: jobId))
     }
 
+    /// Keeps `provider`'s extension worker running while the player uses it
+    /// (ENG-02). Returns the pin's ID, or nil when nothing was pinned.
+    func pinWorker(provider: String) async throws -> String? {
+        let response: WorkerPinResponseDto = try await post("workers/pin", body: WorkerPinRequestDto(provider: provider))
+        return response.pinId
+    }
+
+    /// Releases a pin; failures are irrelevant (the engine caps every pin's
+    /// lifetime and drops them all when the app locks).
+    func unpinWorker(pinId: String) async {
+        let _: Acknowledgement? = try? await post("workers/unpin", body: WorkerUnpinRequestDto(pinId: pinId))
+    }
+
     /// A registered set of relayed resources: `urls` are loopback addresses in
     /// request order, valid until the session is revoked or the engine exits.
     struct MediaRelaySession: Sendable, Equatable {

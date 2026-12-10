@@ -224,6 +224,15 @@ final class PlayerViewModel {
     @ObservationIgnored var stopVerifier: @MainActor (_ jobID: String) async -> Void
         = { await DaemonClient.shared.stopExtractorVerifier(jobId: $0) }
     @ObservationIgnored var verifierRetryDelays: [Duration] = [.seconds(2), .seconds(8)]
+    /// Keeps the title's extension worker running while the player is open,
+    /// so the next episode, a refresh or a retry doesn't wait for it to start
+    /// again (ENG-02).
+    @ObservationIgnored var pinWorker: @MainActor (_ provider: String) async throws -> String?
+        = { try await DaemonClient.shared.pinWorker(provider: $0) }
+    @ObservationIgnored var unpinWorker: @MainActor (_ pinID: String) async -> Void
+        = { await DaemonClient.shared.unpinWorker(pinId: $0) }
+    @ObservationIgnored private var workerPin: (provider: String, token: UInt64, id: String?)?
+    @ObservationIgnored private var workerPinToken: UInt64 = 0
     @ObservationIgnored private var verifierToken: UInt64 = 0
     @ObservationIgnored private var verifierJobID: String?
     @ObservationIgnored private var verifierTask: Task<Void, Never>?
@@ -445,6 +454,7 @@ final class PlayerViewModel {
             fail("This title has no playable stream data")
             return
         }
+        holdWorker(provider: details.providerKey)
 
         if let prepared, localMediaURL == nil {
             startSession(generation: generation, details: details, episode: episode, label: label,
@@ -974,6 +984,11 @@ final class PlayerViewModel {
     /// failover → commitLoad. Downloads keep their behaviour: a link that dies
     /// fails over and is resolved again.
     func engineReconnected() {
+        // The old engine's pin went with it: pin again on the new one.
+        if let provider = workerPin?.provider {
+            workerPin = nil
+            holdWorker(provider: provider)
+        }
         guard let session, session.links.indices.contains(session.selectedLinkIndex) else { return }
         if relaySessionID != nil {
             relaySessionID = nil // gone with the old engine: nothing to revoke
@@ -1053,6 +1068,34 @@ final class PlayerViewModel {
             guard let self, self.verifierToken == token else { return }
             // Playback continues; the link may simply expire sooner.
             self.showNotice("This stream couldn’t be kept alive and may stop early. Switching mirrors restarts it.")
+        }
+    }
+
+    /// Pins `provider`'s worker for as long as this player plays its titles.
+    /// A pin that returns after it was released is released at once.
+    private func holdWorker(provider: String) {
+        guard workerPin?.provider != provider else { return }
+        releaseWorker()
+        workerPinToken &+= 1
+        let token = workerPinToken
+        workerPin = (provider, token, nil)
+        let (pin, unpin) = (pinWorker, unpinWorker)
+        Task { [weak self] in
+            guard let id = try? await pin(provider) else { return }
+            guard let self, self.workerPin?.token == token else {
+                await unpin(id)
+                return
+            }
+            self.workerPin?.id = id
+        }
+    }
+
+    private func releaseWorker() {
+        guard let pin = workerPin else { return }
+        workerPin = nil
+        if let id = pin.id {
+            let unpin = unpinWorker
+            Task { await unpin(id) }
         }
     }
 
@@ -2651,6 +2694,7 @@ final class PlayerViewModel {
         loadDeadlineTask?.cancel()
         loadDeadlineTask = nil
         releaseVerifier()
+        releaseWorker()
         releaseRelay(cancelPending: true)
         persistProgress(notify: true)
         sessionProfileID = nil

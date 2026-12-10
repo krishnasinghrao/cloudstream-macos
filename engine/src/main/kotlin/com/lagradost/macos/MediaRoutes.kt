@@ -19,6 +19,9 @@ import com.lagradost.macos.models.MediaRelayRevokeRequestDto
 import com.lagradost.macos.models.VerifierStartRequestDto
 import com.lagradost.macos.models.VerifierStartResponseDto
 import com.lagradost.macos.models.VerifierStopRequestDto
+import com.lagradost.macos.models.WorkerPinRequestDto
+import com.lagradost.macos.models.WorkerPinResponseDto
+import com.lagradost.macos.models.WorkerUnpinRequestDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.SearchStreamEventDto
 import com.lagradost.macos.models.SolveCallbackRequestDto
@@ -339,6 +342,22 @@ internal fun Route.mediaRoutes() {
         Metrics.recordRequest("links/verify/stop")
         val request = call.receive<VerifierStopRequestDto>()
         VerifierJobs.stop(request.jobId)
+        call.respond(mapOf("status" to "ok"))
+    }
+
+    // POST /workers/pin|unpin — the player keeps its provider's worker
+    // running while it is open (ENG-02).
+    post("/workers/pin") {
+        Metrics.recordRequest("workers/pin")
+        val request = call.receive<WorkerPinRequestDto>()
+        val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
+        call.respond(WorkerPinResponseDto(pinId = handle?.let { com.lagradost.macos.worker.WorkerPool.pin(it) }))
+    }
+
+    post("/workers/unpin") {
+        Metrics.recordRequest("workers/unpin")
+        val request = call.receive<WorkerUnpinRequestDto>()
+        com.lagradost.macos.worker.WorkerPool.unpin(request.pinId)
         call.respond(mapOf("status" to "ok"))
     }
 

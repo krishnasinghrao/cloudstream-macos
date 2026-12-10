@@ -757,6 +757,45 @@ final class PlayerFeatureTests: XCTestCase {
         plain.close()
     }
 
+    // MARK: ENG-02: the player keeps its provider's worker running
+
+    func testThePlayerPinsItsProvidersWorkerUntilItCloses() async {
+        let vm = PlayerViewModel()
+        var pinned: [String] = [], unpinned: [String] = []
+        vm.pinWorker = { provider in pinned.append(provider); return "pin-\(pinned.count)" }
+        vm.unpinWorker = { unpinned.append($0) }
+        vm.linksStream = { _, _ in AsyncThrowingStream { _ in } }
+        let first = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { pinned == ["feature-test"] }
+        let second = Task { await vm.play(details: self.series(), episode: self.episode(2), preferences: .shared) }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(pinned.count, 1, "the next episode of the same provider keeps the pin")
+        vm.engineReconnected()
+        await settle { pinned.count == 2 }
+        XCTAssertTrue(unpinned.isEmpty, "the old engine took its pin with it")
+        vm.close()
+        await settle { unpinned == ["pin-2"] }
+        first.cancel(); second.cancel()
+    }
+
+    func testAPinThatAnswersAfterTheWindowClosedIsReleased() async {
+        let vm = PlayerViewModel()
+        var release: CheckedContinuation<Void, Never>?
+        var unpinned: [String] = []
+        vm.pinWorker = { _ in
+            await withCheckedContinuation { release = $0 }
+            return "late-pin"
+        }
+        vm.unpinWorker = { unpinned.append($0) }
+        vm.linksStream = { _, _ in AsyncThrowingStream { _ in } }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { release != nil }
+        vm.close()
+        release?.resume()
+        await settle { unpinned == ["late-pin"] }
+        play.cancel()
+    }
+
     func testPeriodicProgressFailuresAreReportedOncePerSession() async throws {
         // Q9: each failed periodic write is logged; the banner appears once per session.
         struct Fault: Error, LocalizedError { var errorDescription: String? { "disk unavailable" } }

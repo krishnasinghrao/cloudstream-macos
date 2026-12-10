@@ -17,6 +17,8 @@ object DaemonLock {
     fun setLocked(locked: Boolean) {
         isLocked = locked
         if (locked) {
+            // The app closes the player behind the lock: nothing stays pinned (ENG-02).
+            com.lagradost.macos.worker.WorkerPool.unpinAll()
             SolveBridge.clearCachedCookies()
             DaemonLog.info("app.locked", mapOf("action" to "purge_caches"))
         } else {
