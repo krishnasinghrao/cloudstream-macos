@@ -66,6 +66,26 @@ make package
 make clean
 ```
 
+### Common setup problems
+
+* **"JAVA_HOME is set to an invalid directory":** a shell profile still
+  points `JAVA_HOME` at a JDK that was removed. Fix the profile, or for one
+  shell run `scripts/fetch_vendor_jdk.sh` and then
+  `export JAVA_HOME="$(cat client/build/vendor-jdk/java-home.txt)"`.
+* **Xcode is installed but not selected:** if `xcode-select -p` shows the
+  Command Line Tools, run builds with
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, or select
+  Xcode once with `sudo xcode-select -s /Applications/Xcode.app`.
+* **A checkout in Desktop or Documents:** the test host can't read files
+  there, so tests that launch the engine stage the jar and a JDK in a
+  temporary folder; `make test-client-full` does this for you. When running
+  them another way, set `CS_LIVE_ENGINE_JAR` and `CS_DAEMON_JAVA` to copies
+  outside those folders.
+* **UI tests:** they drive the real app. Run them with the Mac otherwise
+  idle; the first run asks for automation access, which
+  `sudo automationmodetool enable-automationmode-without-authentication`
+  allows once. CI runs only the unit tests.
+
 ### Working in Xcode
 The Xcode project is generated from `client/project.yml`. Do not edit `.xcodeproj` files directly:
 ```bash
