@@ -195,7 +195,7 @@ window's view reports playing.
 | ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Fixed (tests); picker text needs Mac |
 | ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Fixed (tests); back-off needs Mac |
 | ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Step 1 done (tests); cause needs maintainer |
-| DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Open |
+| DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Open |
 | DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Open |
 | APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Open |
@@ -1057,6 +1057,20 @@ time, so a fix here repairs them all.
     `local-download-v2:` rows;
   - an orphaned progress row is excluded;
   - a mismatched item is excluded.
+- **Fix:** all four steps. (1) The export drops every row whose item ID is in
+  the `local-download-v2:` namespace (`LibraryIdentity.isLocalDownload`, the
+  same prefix test validation uses, so an unparseable UUID is excluded too),
+  as well as `Download` items. (2) Deleting a download deletes its history,
+  playback settings and page entries in the selected profile and in the
+  profile that queued it. (3) Each library store, when it is opened, deletes
+  once (marker `download-orphans-v1`) the rows of local downloads whose
+  download record no longer exists; a download that still exists keeps its
+  rows, and a store whose download records can't be read is left alone and
+  tried again at the next opening. Rows that other profiles keep for a
+  download deleted later are still dropped by step 1. (4) Three failures in
+  a row for a profile show one message per run of the app, with the reason
+  and the way to export by hand. XCTests in `BackupProfileTests`; needs the
+  Mac for the build and a real library with deleted downloads (§8).
 
 #### DATA-02: legacy backup merge matches titles by display name
 

@@ -170,6 +170,7 @@ final class LibraryStore {
         }
         do { try backfillEpisodeProgressIfNeeded() }
         catch { profileStoreHealth = .failed(error.localizedDescription) }
+        if container != nil { removeDownloadOrphansLogged() }
         loadProgressJournal()
     }
 
@@ -267,6 +268,7 @@ final class LibraryStore {
             version += 1
             adoptUnownedProgress()
             mergeStrongMatchesLogged()
+            removeDownloadOrphansLogged()
         } catch {
             // Retain the previous store/context until a replacement opens.
             profileContainer = previousContainer
@@ -419,8 +421,10 @@ final class LibraryStore {
         let id = LibraryIdentity.localDownload(downloadID)
         do {
             try withOwnedProfileContext(storeName: storeName) { context in
-                guard let item = try mutationItem(id: id, in: context) else { return }
-                context.delete(item)
+                let item = try mutationItem(id: id, in: context)
+                let removed = try Self.deleteLocalDownloadRows(itemID: id, in: context)
+                guard item != nil || removed > 0 else { return }
+                if let item { context.delete(item) }
                 try persistenceFault?(.mutationCommit)
                 try context.save()
             }
@@ -562,12 +566,33 @@ final class LibraryStore {
             let legacyID = allowLegacy ? "\(provider)|local:\(url)" : id
             let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id || $0.id == legacyID })
             let matches = (try context.fetch(descriptor))
-            guard !matches.isEmpty else { return }
+            let removed = try Self.deleteLocalDownloadRows(itemID: id, in: context)
+            guard !matches.isEmpty || removed > 0 else { return }
             for item in matches {
                 context.delete(item)
             }
             try save(context: context)
         }
+    }
+
+    /// Deletes a local download's history, playback settings and page
+    /// entries: they belong to the file and go with it. Left behind, they
+    /// made every backup fail validation (DATA-01).
+    private static func deleteLocalDownloadRows(itemID: String, in context: ModelContext) throws -> Int {
+        var removed = 0
+        for row in try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        for row in try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        return removed
     }
 
     func deleteDownloadRecord(id: UUID) throws {
@@ -1930,6 +1955,7 @@ final class LibraryStore {
     }
 
     static let historyMigrationName = "history-backfill-v2"
+    static let downloadOrphansMigrationName = "download-orphans-v1"
     private static let seriesMediaTypes: Set<String> = ["tvseries", "anime", "cartoon", "asiandrama", "ova"]
 
     /// One-time history migration per profile store. Its marker commits with
@@ -1961,6 +1987,44 @@ final class LibraryStore {
             context.insert(LibraryMigrationRecord(name: name))
             try save(context: context, notify: false)
             if created > 0 { DaemonLog.client("store.history_backfill", fields: ["count": String(created)]) }
+        }
+    }
+
+    /// One-time cleanup per profile store (DATA-01): history, playback
+    /// settings and page entries of downloads that no longer exist, left
+    /// behind before deleting a download deleted them too. Housekeeping: a
+    /// failure is logged, retried at the next opening, and never blocks
+    /// opening a library.
+    private func removeDownloadOrphansLogged() {
+        do {
+            let downloads = Set(try downloadRecords().map(\.id))
+            try withMutation(shared: false) { context in
+                let name = Self.downloadOrphansMigrationName
+                guard try context.fetchCount(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == name })) == 0 else { return }
+                func orphaned(_ itemID: String) -> Bool {
+                    guard LibraryIdentity.isLocalDownload(itemID) else { return false }
+                    guard let download = LibraryIdentity.downloadID(from: itemID) else { return true }
+                    return !downloads.contains(download)
+                }
+                var removed = 0
+                for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) where orphaned(row.itemID) {
+                    context.delete(row)
+                    removed += 1
+                }
+                for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) where orphaned(row.itemID) {
+                    context.delete(row)
+                    removed += 1
+                }
+                for row in try context.fetch(FetchDescriptor<LibraryPageEntry>()) where orphaned(row.itemID) {
+                    context.delete(row)
+                    removed += 1
+                }
+                context.insert(LibraryMigrationRecord(name: name))
+                try save(context: context, notify: removed > 0)
+                if removed > 0 { DaemonLog.client("store.download_orphans_removed", fields: ["count": String(removed)]) }
+            }
+        } catch {
+            DaemonLog.client("store.download_orphans_failed", fields: ["error": error.localizedDescription])
         }
     }
 
@@ -2205,10 +2269,12 @@ final class LibraryStore {
 
     private static func snapshot(in context: ModelContext) throws -> LibrarySnapshot {
         let stored = try context.fetch(FetchDescriptor<StoredMediaItem>())
-        // History and settings of local downloads stay on this Mac with them.
+        // History and settings of local downloads stay on this Mac with them,
+        // including rows a deleted download left behind (DATA-01).
         let local = Set(stored.filter { $0.mediaType == "Download" }.map(\.id))
+        func isLocal(_ itemID: String) -> Bool { local.contains(itemID) || LibraryIdentity.isLocalDownload(itemID) }
         let items = stored
-            .filter { $0.mediaType != "Download" }
+            .filter { $0.mediaType != "Download" && !LibraryIdentity.isLocalDownload($0.id) }
             .map { item in
                 BackupDocument.Item(
                     id: item.id, title: item.title, posterURL: item.posterURL, bannerURL: item.bannerURL,
@@ -2227,14 +2293,14 @@ final class LibraryStore {
                     mergedIntoID: item.mergedIntoID,
                 )
             }
-        let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !local.contains($0.itemID) }.map { row in
+        let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !isLocal($0.itemID) }.map { row in
             BackupDocument.Episode(
                 itemID: row.itemID, episodeData: row.episodeData, season: row.season, episode: row.episode,
                 positionSeconds: row.positionSeconds, durationSeconds: row.durationSeconds, watched: row.watched,
                 updatedAt: row.updatedAt, kind: row.kind, audio: row.audio,
             )
         }
-        let playback = (try context.fetch(FetchDescriptor<TitlePlaybackPrefs>())).filter { !local.contains($0.itemID) }.map { row in
+        let playback = (try context.fetch(FetchDescriptor<TitlePlaybackPrefs>())).filter { !isLocal($0.itemID) }.map { row in
             BackupDocument.Playback(
                 itemID: row.itemID, audioLanguage: row.audioLanguage, subtitleLanguage: row.subtitleLanguage,
                 subtitlesOff: row.subtitlesOff, subtitleDelay: row.subtitleDelay, speed: row.speed,
@@ -2248,7 +2314,7 @@ final class LibraryStore {
     /// Pages with their portable entries; downloaded files stay on this Mac.
     private static func pageSnapshot(in context: ModelContext) throws -> [BackupDocument.Page] {
         let entries = Dictionary(grouping: try context.fetch(FetchDescriptor<LibraryPageEntry>(sortBy: [SortDescriptor(\.addedAt), SortDescriptor(\.id)]))
-            .filter { $0.mediaType != "Download" }, by: \.pageID)
+            .filter { $0.mediaType != "Download" && !LibraryIdentity.isLocalDownload($0.itemID) }, by: \.pageID)
         return try context.fetch(pageOrder).map { page in
             BackupDocument.Page(id: page.id, name: page.name, createdAt: page.createdAt, sortPosition: page.sortPosition,
                 entries: (entries[page.id] ?? []).map { entry in
