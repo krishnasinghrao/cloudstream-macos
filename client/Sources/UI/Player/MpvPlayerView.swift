@@ -73,7 +73,7 @@ struct MpvPlayerView: NSViewRepresentable {
             }
         }
         view.onEndOfFile = { [weak player] in player?.handleEndOfFile() }
-        view.onPlaybackFailed = { [weak player] in player?.handlePlaybackError() }
+        view.onPlaybackFailed = { [weak player, weak view] in player?.handlePlaybackError(reason: view?.lastFailureReason ?? "unknown") }
         view.onEngineFailed = { [weak player] stage in player?.handleEngineFailure(stage) }
         view.onCommandReply = { [weak player] reply in player?.handleCommandReply(reply) }
         view.onTracksChanged = { [weak player] tracks in player?.updateTracks(tracks) }

@@ -1069,7 +1069,7 @@ final class PlayerViewModel {
                 guard let self, self.phase == .loading, self.loadRequestCounter == requestID else { return }
                 if attempt == 0, self.isBuffering { continue }
                 DaemonLog.client("player.load_deadline", fields: ["mirror": String((self.session?.selectedLinkIndex ?? 0) + 1)])
-                self.handlePlaybackError()
+                self.handlePlaybackError(reason: "load_deadline")
                 return
             }
         }
@@ -1399,10 +1399,12 @@ final class PlayerViewModel {
 
     /// Rules.md §4.3: automatic mirror failover without user interruption.
     /// Called when mpv reports an END_FILE with reason=error for the current file.
-    func handlePlaybackError() {
+    /// [reason] is a short code for the log (OBS-01), never a URL.
+    func handlePlaybackError(reason: String = "unknown") {
         // Only a file that is loading or playing can fail: a late report for
         // one already given up on must not advance a second mirror.
         guard phase == .ready || phase == .loading, let session else { return }
+        DaemonLog.client("player.mirror_failed", fields: ["mirror": String(session.selectedLinkIndex + 1), "reason": reason])
         if isLive { recoverLive(reason: "stream_error"); return }
         // The reload of a stream that broke off failed too (PLAY-02): its
         // address has likely expired, so fresh links come before other mirrors.
@@ -1608,7 +1610,7 @@ final class PlayerViewModel {
             if canRefreshLinks {
                 refreshLinks(reason: "premature_eof")
             } else {
-                handlePlaybackError()
+                handlePlaybackError(reason: "premature_eof")
             }
             return true
         }

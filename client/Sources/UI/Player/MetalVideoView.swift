@@ -177,6 +177,11 @@ final class MetalVideoView: NSView {
     /// Fired on MPV_END_FILE_REASON_ERROR for the current file — drives
     /// automatic mirror failover.
     var onPlaybackFailed: (() -> Void)?
+    /// Why the last file failed, read by `onPlaybackFailed`'s receiver for
+    /// `player.mirror_failed` (OBS-01): a short code, never a URL.
+    private(set) var lastFailureReason = "unknown"
+    /// `MpvCore.failureReason` for the END_FILE error that follows it.
+    private var endFileFailure: String?
     /// The engine itself could not start (create, initialize, render
     /// context, shader). Another mirror cannot fix that, so it is reported
     /// separately from a failed file.
@@ -186,9 +191,14 @@ final class MetalVideoView: NSView {
     private var commandSequence: UInt64 = 0
     private var pendingScreenshots: [UInt64: URL] = [:]
 
+    private func reportPlaybackFailure(_ reason: String) {
+        lastFailureReason = reason
+        onPlaybackFailed?()
+    }
+
     private func reportEngineFailure(_ stage: String) {
         NSLog("%@", "[mpv:error] engine setup failed: \(stage)")
-        if let onEngineFailed { onEngineFailed(stage) } else { onPlaybackFailed?() }
+        if let onEngineFailed { onEngineFailed(stage) } else { reportPlaybackFailure("engine_setup") }
     }
 
     private func nextCommandTag(_ kind: MpvCommandReply.Kind) -> UInt64 {
@@ -201,7 +211,7 @@ final class MetalVideoView: NSView {
         if kind == .load {
             // mpv refused the load itself: nothing will ever start, so this
             // is a failed mirror now rather than after the load deadline.
-            if error != nil { onPlaybackFailed?() }
+            if error != nil { reportPlaybackFailure("load_refused") }
             return
         }
         let url = kind == .screenshot ? pendingScreenshots.removeValue(forKey: userdata) : nil
@@ -278,7 +288,7 @@ final class MetalVideoView: NSView {
         do {
             setup(resource: try .remote(streamURL), headers: headers,
                 subtitles: try subtitles.map(PlaybackSubtitle.remote), audioTracks: try audioTracks.map(PlaybackAudio.remote), startAt: seconds)
-        } catch { onPlaybackFailed?() }
+        } catch { reportPlaybackFailure("rejected_input") }
     }
 
     func setup(
@@ -290,7 +300,7 @@ final class MetalVideoView: NSView {
         decryption: ClearKeyDto? = nil,
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
-        catch { onPlaybackFailed?(); return }
+        catch { reportPlaybackFailure("rejected_input"); return }
         guard !isInitialized else { return }
         guard let mpv = mpv_create() else { reportEngineFailure("could not create the player core"); return }
         renderLock.lock()
@@ -346,7 +356,7 @@ final class MetalVideoView: NSView {
             guard setOption(mpv, name, value) else {
                 mpv_destroy(mpv)
                 mpvHandle = nil
-                onPlaybackFailed?()
+                reportPlaybackFailure("engine_setup")
                 return
             }
         }
@@ -413,7 +423,10 @@ final class MetalVideoView: NSView {
                     case .eof:
                         self?.reportEndOfFile()
                     case .error:
-                        self?.onPlaybackFailed?()
+                        guard let self else { return }
+                        let reason = self.endFileFailure ?? "unknown"
+                        self.endFileFailure = nil
+                        self.reportPlaybackFailure(reason)
                     case .stop, .quit, .redirect, .other:
                         break
                     }
@@ -432,6 +445,9 @@ final class MetalVideoView: NSView {
                 },
                 onCommandReply: { [weak self] userdata, error in
                     self?.handleCommandReply(userdata: userdata, error: error)
+                },
+                onEndFileFailure: { [weak self] reason in
+                    self?.endFileFailure = reason
                 },
             ),
         )
@@ -467,7 +483,7 @@ final class MetalVideoView: NSView {
         do {
             loadStream(resource: try .remote(url), headers: headers,
                 subtitles: try subtitles.map(PlaybackSubtitle.remote), audioTracks: try audioTracks.map(PlaybackAudio.remote), startAt: startAt)
-        } catch { onPlaybackFailed?() }
+        } catch { reportPlaybackFailure("rejected_input") }
     }
 
     func loadStream(
@@ -480,9 +496,9 @@ final class MetalVideoView: NSView {
         decryption: ClearKeyDto? = nil,
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
-        catch { onPlaybackFailed?(); return }
+        catch { reportPlaybackFailure("rejected_input"); return }
         if let decryption, !MediaResourcePolicy.isHexKey(decryption.key) || !(decryption.kid.map(MediaResourcePolicy.isHexKey) ?? true) {
-            onPlaybackFailed?(); return
+            reportPlaybackFailure("rejected_key"); return
         }
         guard mpvHandle != nil, let core else { return }
         pendingAudioTracks = audioTracks

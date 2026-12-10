@@ -237,6 +237,9 @@ final class MpvCore: @unchecked Sendable {
     /// before it still describes the outgoing file.
     private var awaitingStartFile = false
     private var lastForwardedRangesAt: ContinuousClock.Instant?
+    /// The last HTTP error status ffmpeg logged for the current file, for
+    /// `player.mirror_failed` (OBS-01).
+    private var lastHTTPStatus: Int?
 
     init(handle: OpaquePointer, queue: DispatchQueue, sink: MpvEventSink) {
         self.handle = handle
@@ -292,6 +295,23 @@ final class MpvCore: @unchecked Sendable {
         }
     }
 
+    /// The status in ffmpeg's "HTTP error 403 Forbidden" log line, if the
+    /// line is one.
+    static func httpStatus(inLog text: String) -> Int? {
+        guard let range = text.range(of: "HTTP error ") else { return nil }
+        guard let status = Int(text[range.upperBound...].prefix(3)), (400...599).contains(status) else { return nil }
+        return status
+    }
+
+    /// Why a file failed, for the log: mpv's error name (`loading_failed`),
+    /// with the HTTP status ffmpeg reported for the file, if any
+    /// (`loading_failed/http_403`). Never a URL.
+    static func failureReason(mpvError: String?, httpStatus: Int?) -> String {
+        var reason = (mpvError ?? "").lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+        if reason.isEmpty { reason = "unknown" }
+        return httpStatus.map { "\(reason)/http_\($0)" } ?? reason
+    }
+
     func drainEvents() {
         while !isStopped {
             guard let event = mpv_wait_event(handle, 0) else { return }
@@ -317,9 +337,11 @@ final class MpvCore: @unchecked Sendable {
                     let text = msg.text.map { String(cString: $0) } ?? ""
                     let level = msg.level.map { String(cString: $0) } ?? ""
                     NSLog("%@", "[mpv:\(level)] [\(prefix)] \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+                    if let status = Self.httpStatus(inLog: text) { lastHTTPStatus = status }
                 }
             case MPV_EVENT_START_FILE:
                 awaitingStartFile = false
+                lastHTTPStatus = nil
                 lastForwardedRangesAt = nil
                 if let data = event.pointee.data {
                     currentEntryId = data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id
@@ -328,16 +350,25 @@ final class MpvCore: @unchecked Sendable {
             case MPV_EVENT_END_FILE:
                 // Read the reason before hopping to the main actor (plain values only).
                 let reason: MpvEndFileReason
+                var failure: String?
                 if let data = event.pointee.data {
                     let endFile = data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
                     if currentEntryId != 0, endFile.playlist_entry_id != currentEntryId {
                         continue // a replaced file's late END_FILE
                     }
                     reason = MpvEndFileReason(rawValue: Int32(endFile.reason.rawValue)) ?? .other
+                    if reason == .error {
+                        failure = Self.failureReason(mpvError: mpv_error_string(endFile.error).map { String(cString: $0) },
+                                                     httpStatus: lastHTTPStatus)
+                    }
                 } else {
                     reason = .other
                 }
-                deliver { $0.onEndFile?(reason) }
+                let detail = failure
+                deliver { sink in
+                    if let detail { sink.onEndFileFailure?(detail) }
+                    sink.onEndFile?(reason)
+                }
             case MPV_EVENT_FILE_LOADED:
                 // Not "ready": PLAYBACK_RESTART follows once decoders and
                 // audio output are actually running. Treating FILE_LOADED as
@@ -469,6 +500,8 @@ final class MpvEventSink {
     var onPlaybackRestart: (@MainActor () -> Void)?
     var onChapters: (@MainActor ([MpvChapter]) -> Void)?
     var onCommandReply: (@MainActor (UInt64, String?) -> Void)?
+    /// Delivered just before `onEndFile(.error)`: `MpvCore.failureReason`.
+    var onEndFileFailure: (@MainActor (String) -> Void)?
 
     init(
         onProperty: @escaping @MainActor (String, MpvValue) -> Void,
@@ -478,6 +511,7 @@ final class MpvEventSink {
         onPlaybackRestart: (@MainActor () -> Void)? = nil,
         onChapters: (@MainActor ([MpvChapter]) -> Void)? = nil,
         onCommandReply: (@MainActor (UInt64, String?) -> Void)? = nil,
+        onEndFileFailure: (@MainActor (String) -> Void)? = nil,
     ) {
         self.onProperty = onProperty
         self.onEndFile = onEndFile
@@ -486,6 +520,7 @@ final class MpvEventSink {
         self.onPlaybackRestart = onPlaybackRestart
         self.onChapters = onChapters
         self.onCommandReply = onCommandReply
+        self.onEndFileFailure = onEndFileFailure
     }
 
     func clear() {
@@ -497,6 +532,7 @@ final class MpvEventSink {
         onPlaybackRestart = nil
         onChapters = nil
         onCommandReply = nil
+        onEndFileFailure = nil
     }
 }
 

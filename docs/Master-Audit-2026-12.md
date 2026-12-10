@@ -254,7 +254,7 @@ checks still need a Mac.
 | PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Awaits Mac reproduction |
 | APP-04 | A Dock click with no window open may bring back a hidden window, not a main one | Low | Unverified | 7 | yes | Awaits Mac reproduction |
-| OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Open |
+| OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Fixed (needs Mac) |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Done (review) |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
@@ -1894,6 +1894,23 @@ Decision D3 records the trade-off.
   - `worker.pinned` / `worker.unpinned`.
 
   Check `DiagnosticsExport` includes them.
+- **Fix:** all but one landed with the items they describe:
+  `player.stall_failover {reason, stalledSeconds, cacheSpeed}` with
+  PLAY-01 (`de6e170`), `player.premature_eof {position, duration}` with
+  PLAY-02 (`564c1be`), `player.links_refreshed {outcome}` with PLAY-03
+  (`a0c9afd`), `player.prefetch {outcome}` with PLAY-04 (`2a5cb96`), and
+  the engine's `worker.pinned` / `worker.unpinned` with ENG-02
+  (`5af7f4f`). This commit adds `player.mirror_failed {mirror, reason}`,
+  logged when a failure counts (the file was loading or playing). The
+  reason is a fixed code: mpv's error name for an END_FILE error
+  (`loading_failed`), with the HTTP status ffmpeg logged for that file
+  (`loading_failed/http_403`); `load_refused`, `rejected_input`,
+  `rejected_key` or `engine_setup` from the video view; `load_deadline`
+  or `premature_eof` from the model. Only the three digits after ffmpeg's
+  "HTTP error" are read from its log line. Diagnostics ▸ Export Logs
+  writes the whole client log, so every event is in an export; no change
+  was needed there. Test: `PlayerLifetimeTests` checks the reason codes
+  (needs a Mac).
 
 #### PROC-03: a link-streaming timing test fails on a cold JVM
 
