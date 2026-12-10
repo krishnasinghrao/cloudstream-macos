@@ -153,6 +153,15 @@ touch nothing changed since the Phase 3 run, where they passed: two
 same commit passed (attempt 2), so they are recorded as runner timing, not
 defects.
 
+**Phase 5 checkpoint (CI, 10 December 2026).** Workflow run 48533311063 on
+`2770a4f`: the engine and live-repositories jobs passed; the client job
+failed the same two `EngineLifecycleTests` as the Phase 4 run's first
+attempt. Failing twice, they are no longer recorded as runner timing but as
+PROC-04 (the tests timed a Python fixture's first start, and one let a
+health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
+48537328602 on `9b4bc1a` (with PERF-01) passed every job; the client job ran
+766 XCTests: 53 skipped, 0 failures. The manual §8 checks still need a Mac.
+
 ---
 
 ## 1. What the user experiences, and why
