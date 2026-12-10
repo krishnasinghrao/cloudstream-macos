@@ -224,7 +224,7 @@ window's view reports playing.
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Open |
-| GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Open |
+| GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
 
@@ -1001,6 +1001,28 @@ time, so a fix here repairs them all.
 - **Code:** ENG-04, ENG-05, PERF-02. The promised "more resilient Home" is
   PERF-02 plus per-provider error states. A draft reply is in the fix
   prompt's deliverables.
+- **Fix:** ENG-04 and ENG-05 are fixed (tests); PERF-02 is Phase 6. Draft
+  reply, for the maintainer to post (nothing was posted from the fix
+  session):
+
+  > Thanks for the report. Two changes should bring Home back:
+  >
+  > 1. Update to 1.1.1. Version 1.0.0 can't update itself, so download 1.1.1
+  >    from the Releases page and replace the app in Applications. Your
+  >    library and settings stay.
+  > 2. In Settings ▸ Network, set DNS to Cloudflare or System Default, then
+  >    open Home again.
+  >
+  > If Home still fails, please attach a file from Settings ▸ Advanced ▸
+  > Export Diagnostics… so we can see which step fails.
+  >
+  > The next release also handles this better: when the DNS server you chose
+  > blocks a site or says it doesn't exist, the app now says so and suggests
+  > another DNS server, instead of a general connection error; resolvers that
+  > block some sites are marked in the DNS list; and background checks leave
+  > a site that can't be found alone for a while. Keeping the last Home page
+  > and showing an error per provider instead of failing the whole page is
+  > planned next.
 
 ---
 
