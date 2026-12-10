@@ -229,6 +229,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
+| LIB-06 | `SyncRedirector` passes extensions the bare ID, not upstream's whole match | Low | Reproduced | 7 | – | Fixed (tests) |
 | ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Fixed (tests) |
 | ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Fixed (tests) |
@@ -1725,6 +1726,19 @@ Decision D3 records the trade-off.
      (app still running).
   3. Note any case where nothing happens or a new empty window opens. If
      there is one, apply the fix above and repeat 1–2.
+
+#### LIB-06: `SyncRedirector` passes extensions the bare ID
+
+- **Low · Reproduced (fix session, PROC-01 review).**
+- **Where:** `library/…/metaproviders/SyncRedirector.kt:46`.
+- **Problem:** `f12d5a7` changed the ID handed to an extension's
+  `getLoadUrl` from the whole match (`anilist.co/anime/1234`, as upstream
+  passes it) to the captured number (`1234`). Extensions are written for
+  upstream and may read the ID from the path they are given. Nothing in the
+  engine calls `redirect`, so only an extension that calls it is affected.
+- **Fix:** upstream's argument is restored (`.value`). Test:
+  `SyncRedirectorTest` (failed before: `getLoadUrl` received `1234`).
+  `library.api` is unchanged.
 
 #### PROC-01: review the rest of `f12d5a7`
 
