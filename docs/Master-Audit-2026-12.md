@@ -173,6 +173,13 @@ Phase 7 engine and library items, PLAY-08 and PLAY-11) passed every job;
 the client job ran 777 XCTests: 53 skipped, 0 failures. The manual §8
 checks still need a Mac.
 
+**Phase 7 and final checkpoints (CI, 10 December 2026).** Run 48595041569
+on `f5cdaba` (Phase 7) passed every job; the client job ran 777 XCTests:
+53 skipped, 0 failures. Run 48597819942 on `2893ac3` (Phase 8 and the
+records) passed every job; the client job ran 778 XCTests, including
+OBS-01's new test: 53 skipped, 0 failures. The manual checks in §8's final
+checklist still need a Mac.
+
 ---
 
 ## 1. What the user experiences, and why
