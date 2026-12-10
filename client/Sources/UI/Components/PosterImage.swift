@@ -81,6 +81,13 @@ final class ImageMemoryBox: @unchecked Sendable {
 
     /// Approximate decoded size (RGBA bytes) — what the image costs in RAM.
     static func decodedCost(of image: NSImage) -> Int {
+        // A decoded image wraps one CGImage; count its pixels. The
+        // representation of an `NSImage(cgImage:size:)` reports pixels at the
+        // screen's backing scale (twice each side on Retina), which counted
+        // every poster four times over (PERF-06).
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return cgImage.width * cgImage.height * 4
+        }
         let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
         let fallback = Int(image.size.width * image.size.height)
         return max(pixels, fallback) * 4

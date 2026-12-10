@@ -221,7 +221,7 @@ final class BoundedResourceTests: XCTestCase {
         let url = server.url("/large.png")
         let loaded = await cache.image(for: url, rendition: .thumbnail)
         let card = try XCTUnwrap(loaded)
-        XCTAssertEqual(card.representations.map(\.pixelsHigh).max(), 640)
+        XCTAssertEqual(pixelsHigh(card), 640)
         await cache.flushGeometryMetadata()
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         let original = try XCTUnwrap(files.first { $0.pathExtension == "img" })
@@ -234,7 +234,7 @@ final class BoundedResourceTests: XCTestCase {
         let relaunched = ImageCache(directory: directory)
         let reloaded = await relaunched.image(for: url, rendition: .thumbnail)
         let served = try XCTUnwrap(reloaded)
-        XCTAssertEqual(served.representations.map(\.pixelsHigh).max(), 640)
+        XCTAssertEqual(pixelsHigh(served), 640)
         XCTAssertEqual(server.requests.count, requests, "served from the thumbnail file alone")
         let used = try FileManager.default.attributesOfItem(atPath: thumbnail.path)[.modificationDate] as? Date
         XCTAssertGreaterThan(used ?? .distantPast, Date().addingTimeInterval(-60), "a served thumbnail counts as recently used")
@@ -242,7 +242,7 @@ final class BoundedResourceTests: XCTestCase {
         // Full size never comes from the thumbnail.
         let fullSize = await relaunched.image(for: url, rendition: .full)
         let full = try XCTUnwrap(fullSize)
-        XCTAssertEqual(full.representations.map(\.pixelsHigh).max(), 2400)
+        XCTAssertEqual(pixelsHigh(full), 2400)
         XCTAssertEqual(server.requests.count, requests + 1)
 
         // Artwork that is already card-sized gets no second file.
@@ -317,6 +317,24 @@ final class BoundedResourceTests: XCTestCase {
             try Data(repeating: 1, count: bytes).write(to: support.appendingPathComponent(name))
         }
         XCTAssertEqual(AppCaches.libraryStoreBytes(in: support), 365)
+    }
+
+    /// The decoded image's own pixels: an `NSImage(cgImage:)` representation
+    /// reports pixels at the screen's backing scale on a Retina Mac.
+    private func pixelsHigh(_ image: NSImage) -> Int? {
+        image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.height
+    }
+
+    /// PERF-06: a decoded poster costs its own pixels, not the screen's
+    /// backing scale (on Retina the representation reports twice each side).
+    func testDecodedCostCountsTheImagesOwnPixels() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 100, height: 150, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let decoded = try XCTUnwrap(context.makeImage())
+        let image = NSImage(cgImage: decoded, size: NSSize(width: 100, height: 150))
+        XCTAssertEqual(ImageMemoryBox.decodedCost(of: image), 100 * 150 * 4)
+        // An image with no pixels yet is costed by its size.
+        XCTAssertEqual(ImageMemoryBox.decodedCost(of: NSImage(size: NSSize(width: 20, height: 10))), 20 * 10 * 4)
     }
 
     /// PERF-01, D3: the background keeps 128 MB of artwork; memory pressure

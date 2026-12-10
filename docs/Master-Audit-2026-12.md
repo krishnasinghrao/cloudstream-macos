@@ -245,6 +245,7 @@ checklist still need a Mac.
 | PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Fixed (tests) |
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
+| PERF-06 | Artwork memory cost counted at the Retina backing scale (4× on a 2× screen) | Medium | Reproduced | Mac | yes | Fixed (tests) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | LIB-06 | `SyncRedirector` passes extensions the bare ID, not upstream's whole match | Low | Reproduced | 7 | – | Fixed (tests) |
@@ -330,6 +331,7 @@ and final ones after this log).
 | PERF-03 | `50bf9dc` | Fixed (needs Mac) |
 | PERF-04 | `603d535` | Fixed (tests) |
 | PERF-05 | `ccff3a8`, `d07b197` | Fixed (needs Mac) |
+| PERF-06 | (this commit; Mac session) | Fixed (tests) |
 | OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (needs Mac) |
 | PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `3fc6d92` | Done (docs) |
@@ -1567,6 +1569,28 @@ Decision D3 records the trade-off.
   sizes count only their own files.
 
 ---
+
+#### PERF-06: posters cost four times their size on a Retina Mac
+
+- **Medium · Reproduced (Mac session, 11 December 2026; found by
+  `BoundedResourceTests` failing on the maintainer's Mac but not in CI).**
+- **Where:** `client/Sources/UI/Components/PosterImage.swift`,
+  `ImageMemoryBox.decodedCost`.
+- **Problem:** the memory budget counted an image's pixels from its
+  representations. For an `NSImage(cgImage:size:)`, AppKit on macOS 27
+  reports the representation's pixels at the main screen's backing scale:
+  a 100×150 decode reports 200×300 on a 2× screen. Every decoded poster was
+  counted four times over, so the 256 / 128 / 48 MB budgets (D3) held about
+  a quarter of that in real pixels, and posters were dropped and decoded
+  again far sooner than intended. CI runners have a 1× display, which is
+  why CI passed. The decoder itself was right: the CGImage has the
+  intended size.
+- **Fix (done):** `decodedCost` counts the image's CGImage pixels, falling
+  back to the representations and the size when there is none. Test:
+  `BoundedResourceTests.testDecodedCostCountsTheImagesOwnPixels` (failed
+  before on this Mac: 240,000 bytes for a 100×150 image instead of
+  60,000); `testACachedThumbnailServesWithoutTheOriginal` now measures the
+  CGImage too.
 
 ### Phase 7: API parity, robustness and the rest
 
