@@ -1372,6 +1372,10 @@ Decision D3 records the trade-off.
   keeps its earlier copy in place; the file keeps the newest 20 providers
   and no cookie. Measure on the Mac: time to the first Home content on
   relaunch, before and after.
+- **Fix (CI, Phase 6 checkpoint):** the store keeps one `URL` for its file,
+  and a URL caches the file size it has read, so after Clear the size
+  could still be reported (run 48543771009: 4773 bytes instead of 0). The
+  size is now read from the file system each time.
 
 #### PERF-03: info pages cached for minutes, in memory only
 

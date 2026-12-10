@@ -334,8 +334,7 @@ final class HomePageStore: Sendable {
     }
 
     func read() -> [String: Page] {
-        guard let file,
-              let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= Self.maximumBytes,
+        guard let file, let size = Self.fileSize(file), size <= Self.maximumBytes,
               let data = try? Data(contentsOf: file),
               let stored = try? JSONDecoder().decode(File.self, from: data), stored.version == 1 else { return [:] }
         return Self.bounded(stored.pages)
@@ -363,8 +362,14 @@ final class HomePageStore: Sendable {
     }
 
     func sizeBytes() -> Int64 {
-        guard let file, let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return 0 }
+        guard let file, let size = Self.fileSize(file) else { return 0 }
         return Int64(size)
+    }
+
+    /// Read from the file system each time: `file` is kept for the store's
+    /// life, and a URL caches the resource values it has read.
+    private static func fileSize(_ file: URL) -> Int? {
+        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.intValue
     }
 
     /// The newest `maximumProviders` pages.
