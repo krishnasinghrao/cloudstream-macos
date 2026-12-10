@@ -390,7 +390,8 @@ time, so a fix here repairs them all.
   adopted: it changes what `getPacked` returns compared with upstream (and
   what `getAndUnpack` returns for pages upstream leaves packed), which the
   library rules allow only with the maintainer's approval. A packer that is
-  itself broken across lines is therefore still not unpacked, as upstream.
+  itself broken across lines is therefore still not unpacked, as upstream;
+  the maintainer chose to leave it so (2026-12-10).
   Tests: `PackedScriptTest`, on real packer output (checked by evaluating it
   in a JavaScript engine): a one-line page, a later `))` on the same line, a
   multi-line page, and a page with no packed script. `library.api` unchanged.
@@ -1318,7 +1319,9 @@ time, so a fix here repairs them all.
   refreshes the date and adds the provider; past 200 the least recently
   used goes. The editor shows "From <extensions> · last used <date>", or
   "Not offered by any installed extension" for a ranked source; Remove (row
-  menu or Delete) drops the source from all three buckets on Save. Clean
+  menu or Delete) drops the source from all three buckets at once (the
+  maintainer's decision, 2026-12-10: Cancel does not bring it back; it
+  first waited for Save). Clean
   Up… lists sources only uninstalled extensions offered and Default
   sources unused for 90 days; Default rows start ticked, Preferred and
   Avoided rows unticked; with the extension list incomplete nothing counts
@@ -2211,7 +2214,8 @@ is below: one pass, in this order, with results recorded here.
    Backups) with a deleted download in history; a legacy backup restores
    without merging two providers' titles; locked profiles stay locked
    while the keychain is locked and keep their own flags once it unlocks;
-   the source editor's Remove and Clean Up work; titles without a source
+   the source editor's Remove and Clean Up apply at once, even after
+   Cancel; titles without a source
    are listed in one place, and Search Other Providers and Remove work.
 7. **Lifecycle (APP-01, APP-02):** with the engine stopped by
    `kill -STOP <engine pid>`, ⌘Q quits; with a healthy engine after a

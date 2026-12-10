@@ -47,7 +47,7 @@ Several undo regressions introduced in 1.1.1.
   - Profiles locked because the Keychain couldn't be read no longer stay
     locked for good.
   - The source priority list remembers when each source was last used, and
-    sources can be removed.
+    sources can be removed; a removal applies at once.
   - Library titles whose provider is gone are listed in one place, to
     search other providers or remove.
 - **App:** quitting or deleting CloudStream no longer hangs when the engine

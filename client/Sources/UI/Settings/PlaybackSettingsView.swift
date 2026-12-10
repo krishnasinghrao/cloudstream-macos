@@ -165,8 +165,6 @@ struct SourcePriorityEditor: View {
     @State private var preferred: [Row] = []
     @State private var neutral: [Row] = []
     @State private var avoided: [Row] = []
-    /// Forgotten on Save, with their Preferred and Avoided entries (DATA-05).
-    @State private var removed: Set<String> = []
     @State private var selection: Set<String> = []
     @State private var cleanupCandidates: [SourceCleanup.Candidate] = []
     @State private var showCleanup = false
@@ -175,7 +173,7 @@ struct SourcePriorityEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Source Priority")
                 .font(.title3.weight(.semibold))
-            Text("Drag to reorder preferred sources. Sources appear here after they've been used once. To remove one, use its menu or press Delete.")
+            Text("Drag to reorder preferred sources. Sources appear here after they've been used once. To remove one, use its menu or press Delete; removing takes effect at once.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -196,7 +194,7 @@ struct SourcePriorityEditor: View {
                 }
                 Button("Clean Up…") {
                     cleanupCandidates = SourceCleanup.candidates(
-                        sources: preferences.knownSources.filter { !removed.contains($0.key) },
+                        sources: preferences.knownSources,
                         ranked: Set((preferred + avoided).map(\.key)),
                         installedProviders: installedProviders,
                         now: Date())
@@ -208,7 +206,6 @@ struct SourcePriorityEditor: View {
                 Button("Save") {
                     preferences.sourcePriority = preferred.map(\.key)
                     preferences.avoidedSources = avoided.map(\.key)
-                    preferences.removeSources(removed)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -287,8 +284,10 @@ struct SourcePriorityEditor: View {
         preferred.removeAll { keys.contains($0.key) }
         neutral.removeAll { keys.contains($0.key) }
         avoided.removeAll { keys.contains($0.key) }
-        removed.formUnion(keys)
         selection.subtract(keys)
+        // Applies at once, with their Preferred and Avoided entries; Cancel
+        // keeps it (DATA-05).
+        preferences.removeSources(keys)
     }
 
     private func load() {
