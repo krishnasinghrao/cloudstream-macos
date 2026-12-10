@@ -4,6 +4,67 @@ All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org); a release is published by pushing
 a `v<version>` tag that matches `MARKETING_VERSION` in `client/project.yml`.
 
+## Unreleased
+
+Fixes from the December 2026 audit ([master audit](docs/Master-Audit-2026-12.md)).
+Several undo regressions introduced in 1.1.1.
+
+### Fixed
+
+- **Links:** extensions find links again on sites that pack their scripts
+  or use JW Player setups with quoted keys, and a timeout in one place no
+  longer ends the whole link search. The extension API's AES, HLS key IV
+  and sync-redirect helpers behave as upstream CloudStream again, and an
+  address with a line break keeps its scheme and host, as on Android.
+- **Playback:**
+  - A slow source that keeps playing is no longer swapped for a worse one:
+    sources switch only when playback starves.
+  - A stream that breaks off mid-file reconnects where it stopped instead
+    of ending.
+  - When every mirror fails, and on Retry after a long pause, the app
+    fetches fresh links.
+  - Links with spaces or brackets in their address play.
+  - Playback starts at once on a usable first link; a better one that
+    arrives within 3 seconds replaces it before the first frame.
+  - Closing the player while a stream is opening no longer stalls the app.
+- **Episodes:** the next episode is prepared late enough to still be valid
+  and its preparation is reused, and extensions are no longer restarted
+  after almost every use.
+- **Extensions and engine:** cancelling a request no longer stops the
+  extension; identical link requests share one resolution; a search starts
+  at most four extensions at once; a possible deadlock in provider lookup
+  is gone; streams on IPv6 addresses play through the relay again; stream
+  checks no longer use up link loading's rate limit; an extension's
+  connection no longer loses the end of a reply; less noise in the log.
+- **Network:** answers from encrypted DNS are kept instead of being retried
+  with the system resolver, and filtering resolvers are marked in the
+  picker; a site that no longer exists is reported as such and checked less
+  often; TLS failures record their cause for diagnostics.
+- **Data:**
+  - Automatic backups no longer fail after a downloaded file is deleted.
+  - Restoring an old backup no longer merges two providers' titles that
+    share a name.
+  - Profiles locked because the Keychain couldn't be read no longer stay
+    locked for good.
+  - The source priority list remembers when each source was last used, and
+    sources can be removed.
+  - Library titles whose provider is gone are listed in one place, to
+    search other providers or remove.
+- **App:** quitting or deleting CloudStream no longer hangs when the engine
+  can't be stopped, and a failed engine connection recovers without a
+  relaunch.
+
+### Changed
+
+- **Speed:** posters load from small thumbnails on disk (a 1 GB cache by
+  default); Home and info pages show their saved copy at once and refresh
+  in the background; each extension keeps its own HTTP cache.
+- **Settings ▸ Storage:** each cache's size, limit and Clear, and the sizes
+  of downloads and the library.
+- **Diagnostics:** the app log records mirror failures, source switches,
+  early stream ends, link refreshes and prefetches, without addresses or
+  titles.
+
 ## 1.1.1
 
 Hardening and stability release addressing 68 defects identified during a comprehensive two-pass adversarial QA audit across the player, persistence, engine daemon, scraper library, and client UI lifecycle.

@@ -268,6 +268,70 @@ checks still need a Mac.
 Phases are explained in section 5. **Mac** means the fix is Swift, or its
 effect can only be confirmed on the built app.
 
+### Fix log (fix session, branch `claude/zen-rubin-ghtt6v`)
+
+The commits that close or record each item, from `7ee0434`. The session
+also added the audit (`324bed9`), its test baseline (`3169488`) and the
+CI checkpoint records (`d37f057`, `8ba8e58`, `05eee40`, then the Phase 7
+and final ones after this log).
+
+| ID | Commits | Status |
+|---|---|---|
+| LIB-01 | `277f0aa` | Fixed (tests) |
+| LIB-02 | `4454f9d` | Fixed (tests) |
+| LIB-03 | `f589fec` | Fixed (tests) |
+| LIB-04 | `1adf22c` | Fixed (tests) |
+| LIB-05 | `0b63747` | Fixed (tests) |
+| LIB-06 | `74a932a` | Fixed (tests) |
+| PLAY-01 | `de6e170` | Fixed (needs Mac) |
+| PLAY-02 | `564c1be`, `af07e9f` | Fixed (needs Mac) |
+| PLAY-03 | `a0c9afd` | Fixed (needs Mac) |
+| PLAY-04 | `2a5cb96`, `399df15` | Fixed (needs Mac) |
+| PLAY-05 | `98d4f36` | Fixed (needs Mac) |
+| PLAY-06 | `3407ffa` | Fixed (tests) |
+| PLAY-07 | `2085ec6` (record only) | Not reproducible |
+| PLAY-08 | `35f4312` | Fixed (needs Mac) |
+| PLAY-10 | `746af6f` (record only) | Awaits maintainer (Mac) |
+| PLAY-11 | `21a967e` | Fixed (needs Mac) |
+| ENG-01 | `08bef33` | Fixed (tests) |
+| ENG-02 | `5af7f4f` | Fixed (tests); client pin needs Mac |
+| ENG-03 | `a61ef43` | Fixed (tests) |
+| ENG-04 | `eb26bfc` | Fixed (tests); picker text needs Mac |
+| ENG-05 | `a98bea0` | Fixed (tests); back-off needs Mac |
+| ENG-06 | `7fc7a21` | Fixed (tests) |
+| ENG-07 | `6976509` | Fixed (tests) |
+| ENG-08 | `6a18eb7` | Fixed (tests) |
+| ENG-09 | `bd0b94e` | Fixed (tests) |
+| ENG-10 | `0e4f8d7` | Fixed (tests) |
+| ENG-11 | `98a34e8` | Fixed (tests) |
+| ENG-12 | `f8af067` | Fixed (tests) |
+| ENG-13 | `bd0015c` | Step 1 done (tests); cause needs maintainer |
+| ENG-14 | `a1844f9` | Fixed (tests) |
+| DATA-01 | `85bed60` | Fixed (needs Mac) |
+| DATA-02 | `2655140` | Fixed (needs Mac) |
+| DATA-03 | `3c0aee9` | Fixed (needs Mac) |
+| DATA-04 | `2770a4f` | Fixed (needs Mac) |
+| DATA-05 | `e3a86ce` | Fixed (needs Mac) |
+| APP-01 | `b9cb8fd` | Fixed (needs Mac) |
+| APP-02 | `058201d` | Fixed (needs Mac) |
+| APP-03 | `746af6f` (record only) | Awaits Mac reproduction |
+| APP-04 | `f5cdaba` (record only) | Awaits Mac reproduction |
+| PERF-01 | `bc6a710` | Fixed (needs Mac) |
+| PERF-02 | `62961d7`, `9ea0db7` | Fixed (needs Mac) |
+| PERF-03 | `50bf9dc` | Fixed (needs Mac) |
+| PERF-04 | `603d535` | Fixed (tests) |
+| PERF-05 | `ccff3a8`, `d07b197` | Fixed (needs Mac) |
+| OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (needs Mac) |
+| PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
+| PROC-02 | `3fc6d92` | Done (docs) |
+| PROC-03 | `e36795f` | Fixed (tests) |
+| PROC-04 | `9b4bc1a` | Fixed (needs Mac) |
+| PROC-05 | `3624ca1` | Fixed (needs Mac) |
+| PROC-06 | `8aefd1d` | Fixed (tests) |
+| GH-16 | `61899d4` (draft reply) | Reply drafted; maintainer posts |
+| GH-17 | – (out of scope) | Open (maintainer decision) |
+| GH-DEPS | – (out of scope) | Open (maintainer) |
+
 ---
 
 ## 4. Issues in detail
@@ -2099,6 +2163,61 @@ Targets (record before and after in this document):
 | First frame (`player.first_frame`) | 2–4 s typical |
 | Episode change (preloaded) | Under 1 s |
 | Relaunch to a filled Home | Under 1 s from disk |
+
+### Final Mac checklist (fix session)
+
+The CI client job builds the app and runs the XCTests on macOS, so every
+"needs Mac" fix above has had its unit tests run there. What CI can't show
+is below: one pass, in this order, with results recorded here.
+
+1. **Build and smoke test:** `make build` and `make test`; search, open
+   and play on 2–3 extensions you use; no `worker.killed`,
+   `worker.crashed` or `daemon.recovery` in `daemon-stdout.log`.
+2. **Links (LIB-01 to LIB-06):** titles on MixDrop, Mp4Upload and
+   StreamWish-family hosts list links again.
+3. **Playback:**
+   - PLAY-01: a 4K stream on a throttled link (Network Link Conditioner)
+     buffers but stays on its source unless starved for 30 s.
+   - PLAY-02: a stream that breaks off mid-file reconnects at its
+     position, with the notice "The stream stopped early — reconnecting."
+   - PLAY-03: Retry after a long pause gets fresh links
+     (`player.links_refreshed` in `client.log`).
+   - PLAY-06: a link with `[ ]` or spaces in its name plays.
+   - PLAY-08: `player.first_frame` for a few titles, 2–4 s typical; when a
+     better link arrives within 3 s, `player.start_switched` and no visible
+     error.
+   - PLAY-11: close the player while a slow stream is still opening: the
+     window closes at once.
+   - OBS-01: a mirror that fails (one that answers 403, say) logs
+     `player.mirror_failed` with a reason such as `loading_failed/http_403`
+     and no URL; Diagnostics ▸ Export Logs contains it.
+4. **Episodes (PLAY-04, PLAY-05, ENG-02):** episode end → next episode's
+   first frame under 1 s when preloaded, under 4 s otherwise;
+   `worker.pinned` while playing and `worker.unpinned` after closing; no
+   `worker.recycled` for the playing provider.
+5. **Network (ENG-04, ENG-05, ENG-13):** the DNS picker shows "AdGuard
+   (may block streaming sites)" and the new footer; a provider whose site
+   no longer resolves reports that its address couldn't be found and is
+   left alone by background checks; after a TLS failure, a diagnostics
+   export shows its `cause` (§7).
+6. **Data (DATA-01 to DATA-05):** an automatic backup succeeds (Settings ▸
+   Backups) with a deleted download in history; a legacy backup restores
+   without merging two providers' titles; locked profiles stay locked
+   while the keychain is locked and keep their own flags once it unlocks;
+   the source editor's Remove and Clean Up work; titles without a source
+   are listed in one place, and Search Other Providers and Remove work.
+7. **Lifecycle (APP-01, APP-02):** with the engine stopped by
+   `kill -STOP <engine pid>`, ⌘Q quits; with a healthy engine after a
+   failed connection, the app becomes usable again without a relaunch
+   (`engine.reverify` in `client.log`).
+8. **Speed and storage (PERF-01 to PERF-05):** relaunch: Home and its
+   posters appear with no visible reload, under 1 s; a library title's
+   info page shows at once; at width 640 every Settings tab is reachable,
+   and the Storage tab lists each cache with its size, limit and Clear.
+9. **Reproduce first (APP-03, APP-04, PLAY-10):** follow the steps in
+   their sections, and record what happens before changing anything.
+10. **Release decisions (§7):** GH-16 reply, ENG-13 step 2, GH-17 and the
+    Dependabot pull requests stay with the maintainer.
 
 ---
 
