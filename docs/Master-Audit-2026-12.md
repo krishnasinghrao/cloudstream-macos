@@ -231,7 +231,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Fixed (tests) |
-| ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Open |
+| ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Fixed (tests) |
 | ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Open |
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Open |
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Open |
@@ -1559,6 +1559,19 @@ Decision D3 records the trade-off.
   - Already-running workers are used first.
 - **Tests:** a fan-out over 13 providers never reserves more than
   `maxRunning`.
+- **Fix:** confirmed: a search ran up to 8 providers at once (one global
+  permit pool) and each cold one started a worker, so with one worker busy
+  elsewhere (the player's) a fan-out reserved 9 and overflowed. Each
+  fan-out (`/search`, `/search/stream`) now has 4 start slots (D5): a
+  search whose worker is not running takes one for the whole search
+  before its search permit, so one waiting for a slot holds no permit a
+  warm provider could use. Providers are asked running-worker first, then most recently
+  used; `/search` still returns results in the listed order. The
+  connectivity test starts no workers (it probes sites from the engine),
+  so it is unchanged. `WorkerAdmissionTest`: with one worker busy, a
+  fan-out over 13 fake-worker providers starts 4 at once (8 before) and
+  never reserves more than `maxRunning`; the ordering rule. `ipc-api.md`
+  says so.
 
 #### ENG-08, ENG-09, ENG-10: small engine items
 
@@ -1736,6 +1749,7 @@ told otherwise, and records the choice here.
 - D3: the default, in PERF-01 (128 MB on deactivation, 48 MB on memory pressure; `Rules.md` §3 says so).
 - D7: the default for Home, in PERF-02 (page 1 of the newest 20 providers, at most 16 MB), and for info pages, in PERF-03 (500 titles, 200 MB, 7 days).
 - D8: the default, in PERF-04 (each worker keeps the configured size in its own home; In use sums them).
+- D5: the default, in ENG-03 (4 worker starts per search fan-out).
 
 ---
 

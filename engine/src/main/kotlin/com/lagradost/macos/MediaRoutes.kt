@@ -118,9 +118,12 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             call.withConnectionCancellation {
-                val jobs = providers.map { provider ->
+                // ENG-03: running workers and recently used providers first, and
+                // at most FAN_OUT_WORKER_STARTS searches on workers that had to start.
+                val starts = ProviderExecutor.fanOutStarts()
+                val jobs = ProviderExecutor.fanOutOrder(providers).map { providers[it] }.map { provider ->
                     async(Dispatchers.IO) {
-                        val result = ProviderExecutor.searchOne(provider, query)
+                        val result = ProviderExecutor.searchOne(provider, query, starts)
                         val event = if (result.error == null) {
                             SearchStreamEventDto(type = "provider_result", provider = result.provider, providerId = result.providerId, results = result.results)
                         } else {

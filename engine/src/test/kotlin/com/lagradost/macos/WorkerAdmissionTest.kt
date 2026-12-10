@@ -277,6 +277,44 @@ class WorkerAdmissionTest {
         assertEquals(0, provider.awaitingOrActiveCalls)
     }
 
+    /** ENG-03, D5: a search across 13 extensions starts at most four workers at once and stays within maxRunning. */
+    @Test fun `a search fan-out starts at most four workers at once and never reserves more than maxRunning`() = runBlocking<Unit> {
+        WorkerPool.maxRunning = 8
+        // A worker busy outside the search, as the player's provider is.
+        val busy = handle(0)
+        allow(0)
+        val busyCall = async { busy.call("gated-call", JsonNull, Boolean.serializer(), 30_000) }
+        until { File(home(0), "call-active").isFile }
+        val providers = (1..13).map { index ->
+            allow(index)
+            RemoteProvider(handle(index), ProviderDescriptor("Fixture $index", "https://example.com"))
+        }
+        val maxReserved = AtomicInteger()
+        val watcher = launch(Dispatchers.Default) {
+            while (isActive) { maxReserved.accumulateAndGet(WorkerPool.reservedCount(), ::maxOf); delay(5) }
+        }
+        val searching = { (1..13).count { File(home(it), "call-active").isFile } }
+        val search = async(Dispatchers.Default) { ProviderExecutor.searchAll("query", providers) }
+        until { searching() >= 4 }
+        delay(500)
+        assertEquals(4, searching(), "four searches start their workers; the rest wait for them")
+        (1..13).forEach { File(home(it), "allow-call").writeText("ready") }
+        withTimeout(60_000) { search.await() }
+        assertEquals(13, searching(), "every provider was searched")
+        watcher.cancelAndJoin()
+        assertTrue(maxReserved.get() <= 8, "reserved at most maxRunning, was ${maxReserved.get()}")
+        File(home(0), "allow-call").writeText("ready")
+        assertTrue(busyCall.await())
+    }
+
+    @Test fun `a fan-out asks providers with a running worker first, then the most recently used`() {
+        val providers = (0..4).map { index -> object : com.lagradost.cloudstream3.MainAPI() { override var name = "p$index" } }
+        val running = setOf("p3", "p1")
+        val lastUsed = mapOf("p1" to 10L, "p3" to 20L, "p2" to 30L, "p4" to 5L)
+        val order = ProviderExecutor.fanOutOrder(providers, running = { it.name in running }, lastUsed = { lastUsed[it.name] ?: 0L })
+        assertEquals(listOf("p3", "p1", "p2", "p4", "p0"), order.map { providers[it].name })
+    }
+
     @Test fun `startup deadline is independent and releases only after child exit`() = runBlocking<Unit> {
         val blocked = handle(1, mode = "ignore-shutdown", timeout = 400)
         assertFailsWith<TimeoutCancellationException> { blocked.ensure() }
@@ -326,7 +364,7 @@ class WorkerAdmissionTest {
                 else:
                     with open(os.path.join(home, 'call-active'), 'w') as file: file.write('ready')
                     wait('allow-call')
-                    payload = True
+                    payload = {'results': []} if op == 'search' else True
                 data = json.dumps({'id': frame['id'], 'type': 'result', 'payload': payload, 'protocolVersion': 2}).encode()
                 sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
                 sys.stdout.buffer.flush()

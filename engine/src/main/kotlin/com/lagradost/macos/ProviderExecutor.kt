@@ -28,6 +28,7 @@ import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.models.SubtitleDto
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -105,6 +106,30 @@ object ProviderExecutor {
     /** Bounded fan-out so one query cannot occupy every IO worker. */
     private val searchPermits = kotlinx.coroutines.sync.Semaphore(8)
 
+    /**
+     * ENG-03, D5: of one fan-out's searches, at most this many run on a
+     * worker that had to be started, so a search across many extensions
+     * doesn't start a dozen worker JVMs (about 300 MB each) and push out the
+     * ones in use.
+     */
+    const val FAN_OUT_WORKER_STARTS = 4
+
+    /** One per fan-out (a search across providers); see [FAN_OUT_WORKER_STARTS]. */
+    fun fanOutStarts() = kotlinx.coroutines.sync.Semaphore(FAN_OUT_WORKER_STARTS)
+
+    /**
+     * ENG-03: the order a fan-out asks providers in, as indices into
+     * [providers]: those whose worker is running first, then the most
+     * recently used. Ties keep their listed order.
+     */
+    internal fun fanOutOrder(
+        providers: List<MainAPI>,
+        running: (MainAPI) -> Boolean = { (it as? RemoteProvider)?.handle?.running == true },
+        lastUsed: (MainAPI) -> Long = { (it as? RemoteProvider)?.handle?.lastUsed ?: 0L },
+    ): List<Int> = providers.indices.sortedWith(
+        compareByDescending<Int> { running(providers[it]) }.thenByDescending { lastUsed(providers[it]) },
+    )
+
     // ------------------------------------------------------------------ search
 
     /**
@@ -114,12 +139,14 @@ object ProviderExecutor {
      */
     suspend fun searchAll(query: String, providers: List<MainAPI>): List<SearchResultDto> =
         coroutineScope {
-            usable(providers)
-                .map { provider ->
-                    async(Dispatchers.IO) { searchOne(provider, query) }
-                }
-                .awaitAll()
-                .flatMap { it.results }
+            val listed = usable(providers)
+            val starts = fanOutStarts()
+            // Asked in fan-out order (ENG-03); results keep the listed order.
+            val searches = arrayOfNulls<Deferred<ProviderSearchResult>>(listed.size)
+            for (index in fanOutOrder(listed)) {
+                searches[index] = async(Dispatchers.IO) { searchOne(listed[index], query, starts) }
+            }
+            searches.map { it!!.await() }.flatMap { it.results }
         }
 
     /** Outcome of one provider's search for the streaming endpoint. */
@@ -135,9 +162,17 @@ object ProviderExecutor {
      * Searches a single provider with the full barrier treatment — used by the
      * NDJSON streaming endpoint so faster providers surface first.
      */
-    suspend fun searchOne(provider: MainAPI, query: String): ProviderSearchResult {
-        searchPermits.acquire()
-        return try { executeSearch(provider, query) } finally { searchPermits.release() }
+    suspend fun searchOne(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore? = null): ProviderSearchResult {
+        // ENG-03: a search whose worker must start first takes one of its
+        // fan-out's start slots, for the whole search, before a search permit.
+        val start = starts?.takeIf { provider is RemoteProvider && !provider.handle.running }
+        start?.acquire()
+        try {
+            searchPermits.acquire()
+            return try { executeSearch(provider, query) } finally { searchPermits.release() }
+        } finally {
+            start?.release()
+        }
     }
 
     private suspend fun executeSearch(provider: MainAPI, query: String): ProviderSearchResult {
