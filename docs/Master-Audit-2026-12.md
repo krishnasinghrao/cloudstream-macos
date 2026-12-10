@@ -246,6 +246,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (needs Mac) |
 | PROC-05 | A download resume test depends on loopback delivery timing | Low | Reproduced | 6 | yes | Fixed (needs Mac) |
+| PROC-06 | Two egress proxy tests expect a slot back the moment a tunnel closes | Low | Reproduced | 7 | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -1753,6 +1754,25 @@ Decision D3 records the trade-off.
 - **Fix:** the test's server sends the cut transfer in 64 KB chunks 10 ms
   apart, so bytes reach the job before the close, as they do over a real
   network. What the test checks is unchanged.
+
+#### PROC-06: two egress proxy tests expect a slot back the moment a tunnel closes
+
+- **Low · Reproduced (fix session).** Found in the full engine run after
+  ENG-12: `an idle tunnel to a silent upstream is closed and frees its slot`
+  failed once. No product code is involved.
+- **Where:** `engine/src/test/kotlin/com/lagradost/macos/WorkerEgressProxyTest.kt`,
+  that test and `a half-closed tunnel to a silent upstream is closed when
+  idle` (added for ENG-12).
+- **Problem:** both use a proxy with one slot, wait until the proxy closes
+  the first tunnel, then open a second. The proxy releases the slot just
+  after the client sees the close, once both sockets are closed and the
+  reply direction has stopped, so the second tunnel can arrive first and be
+  refused ("Broken pipe"). With all cores busy, the older test failed 6 of 8
+  runs against the code before ENG-12, so the race predates it; the ENG-12
+  test, where the slot is released by the other thread, failed 5 of 6.
+- **Fix:** the second tunnel is retried for up to 5 s until it is admitted.
+  A slot that is never freed still fails both tests (checked by removing
+  the release). Under the same load: 8 of 8 runs pass. Test-only change.
 
 #### PROC-02: correct the "68 / 68 remediated" sign-off
 

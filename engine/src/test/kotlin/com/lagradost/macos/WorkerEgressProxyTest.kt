@@ -3,6 +3,7 @@ package com.lagradost.macos
 import com.lagradost.macos.worker.EgressSettings
 import com.lagradost.macos.worker.WorkerEgressProxy
 import java.io.DataInputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -97,6 +98,23 @@ class WorkerEgressProxyTest {
         return socket
     }
 
+    /**
+     * A tunnel once a slot is free. The proxy frees a closed tunnel's slot just
+     * after its client sees the close, so the next one may be refused for a
+     * moment; a slot that is never freed refuses every attempt.
+     */
+    private fun tunnelWhenAdmitted(settings: EgressSettings, port: Int): Socket {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (true) {
+            try {
+                return tunnel(settings, port)
+            } catch (refused: IOException) {
+                if (System.nanoTime() > deadline) throw refused
+                Thread.sleep(20)
+            }
+        }
+    }
+
     /** An origin that accepts and then, per connection, runs [behaviour]. */
     private fun origin(behaviour: (Socket) -> Unit): ServerSocket = ServerSocket(0, 16, InetAddress.getLoopbackAddress()).also { server ->
         Thread {
@@ -115,7 +133,7 @@ class WorkerEgressProxyTest {
             val first = tunnel(proxy.settings, silent.localPort)
             first.use { assertEquals(-1, it.getInputStream().read(), "the proxy closed the idle tunnel") }
             // The only slot is free again: a new tunnel is admitted.
-            tunnel(proxy.settings, silent.localPort).close()
+            tunnelWhenAdmitted(proxy.settings, silent.localPort).close()
         } finally {
             proxy.close(); silent.close()
         }
@@ -167,7 +185,7 @@ class WorkerEgressProxyTest {
                 socket.shutdownOutput()
                 assertEquals(-1, socket.getInputStream().read(), "the proxy closed the idle tunnel")
             }
-            tunnel(proxy.settings, silent.localPort).close()
+            tunnelWhenAdmitted(proxy.settings, silent.localPort).close()
         } finally {
             proxy.close(); silent.close()
         }
