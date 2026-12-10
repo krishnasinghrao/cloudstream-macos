@@ -605,7 +605,7 @@ private fun networkSettingsDto(): NetworkSettingsDto {
         httpCacheMb = current.httpCacheMb,
         retryOnNetworkError = current.retryOnNetworkError,
         githubMirror = current.githubMirror,
-        resolvers = com.lagradost.macos.network.DohProvider.entries.map { ResolverOptionDto(it.id, it.label) },
+        resolvers = com.lagradost.macos.network.DohProvider.entries.map { ResolverOptionDto(it.id, it.label, it.filtering) },
         cacheSizeBytes = NetworkSetup.cacheSizeBytes(),
     )
 }

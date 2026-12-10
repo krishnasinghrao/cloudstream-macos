@@ -3,6 +3,9 @@
 struct ResolverOptionDto: Codable, Sendable, Hashable, Identifiable {
     let id: String
     let label: String
+    /// The resolver blocks some names, which can include streaming sites
+    /// (ENG-04). Nil from an older engine.
+    var filtering: Bool? = nil
 }
 
 struct NetworkSettingsDto: Codable, Sendable, Equatable {

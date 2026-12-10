@@ -48,7 +48,7 @@ struct NetworkSettingsView: View {
         Section {
             Picker("DNS resolver", selection: binding(\.dns)) {
                 ForEach(draft.resolvers) { option in
-                    Text(option.id == "system" ? "System Default" : option.label).tag(option.id)
+                    Text(Self.resolverLabel(option)).tag(option.id)
                 }
             }
 
@@ -94,7 +94,7 @@ struct NetworkSettingsView: View {
         } header: {
             Text("Resolver")
         } footer: {
-            Text("DNS-over-HTTPS resolves provider sites through an encrypted resolver, which gets around many ISP-level blocks. If the resolver can't be reached, the system resolver is used.")
+            Text(Self.resolverFooter(selected: draft.resolvers.first { $0.id == draft.dns }))
                 .foregroundStyle(.secondary)
         }
     }
@@ -190,6 +190,22 @@ struct NetworkSettingsView: View {
     private var isDraftValid: Bool {
         guard let draft else { return false }
         return draft.dns != "custom" || Self.isValidDoHURL(customURL)
+    }
+
+    /// The picker row: filtering resolvers say so (ENG-04).
+    static func resolverLabel(_ option: ResolverOptionDto) -> String {
+        if option.id == "system" { return "System Default" }
+        return option.filtering == true ? "\(option.label) (may block streaming sites)" : option.label
+    }
+
+    /// The resolver footer. The system resolver is asked only when the
+    /// encrypted one can't be reached, never to second-guess its answer.
+    static func resolverFooter(selected: ResolverOptionDto?) -> String {
+        var text = "DNS-over-HTTPS resolves provider sites through an encrypted resolver, which gets around many ISP-level blocks. The system resolver is used only if the encrypted resolver can't be reached, not when it blocks a site or says the site doesn't exist."
+        if let selected, selected.filtering == true {
+            text += " \(selected.label) blocks some sites, which can include streaming sites. If a provider stops loading, choose Cloudflare or System Default."
+        }
+        return text
     }
 
     static func isValidDoHURL(_ text: String) -> Bool {

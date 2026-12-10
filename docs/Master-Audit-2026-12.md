@@ -173,7 +173,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
 | ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Fixed (tests); client pin needs Mac |
 | ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Fixed (tests) |
-| ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Open |
+| ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Fixed (tests); picker text needs Mac |
 | ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Open |
 | ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Open |
 | DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Open |
@@ -850,6 +850,32 @@ time, so a fix here repairs them all.
   - Update the footer text accordingly.
 - **Tests:** `FallbackDns` with a fake primary that throws NXDOMAIN-style vs
   IO-style failures; only the latter falls back.
+- **Fix:** `FallbackDns` keeps the DoH resolver's answer. OkHttp's
+  `DnsOverHttps` (5.3.2, read from its bytecode) reports the resolver's
+  verdicts as an `UnknownHostException` without a cause (`<name>: NXDOMAIN`,
+  `<name>: SERVFAIL`, or `<name>` when no addresses came back) and transport
+  failures with the `IOException` as the cause. Only the second kind falls
+  back, as does a name `DnsOverHttps` declines to look up (single-label names
+  such as `localhost`). When the A and AAAA queries fail differently, a
+  suppressed NXDOMAIN or SERVFAIL counts as the answer. An answer of only
+  `0.0.0.0` or `::` now fails as unresolved (`network.doh_blocked {host}`)
+  instead of being returned. The worker egress proxy then refuses it as
+  `unresolved`, not `restricted address`. The fallback log names the cause
+  class, not the message. Names that resolve only on the local network
+  (split DNS, `.local`) no longer fall back after an NXDOMAIN; every engine
+  path already refused private addresses, so nothing reachable before is
+  lost. `DohProvider.filtering` marks AdGuard (its default, ad-blocking
+  endpoint) and Quad9 (9.9.9.9 blocks threat-listed names);
+  `/settings/network` sends it on each resolver (additive). Canadian Shield
+  is not marked: the endpoint here is CIRA's "Private" tier, which does not
+  filter. Cloudflare for Families is not offered. The picker shows
+  "AdGuard (may block streaming sites)", and the footer says the system
+  resolver is used only when the encrypted one can't be reached, plus advice
+  when a filtering resolver is selected. Tests: `DohFallbackTest` runs a real
+  `DnsOverHttps` against a local fake resolver (NXDOMAIN, SERVFAIL, empty,
+  blocked: no fallback; HTTP 503 and a closed port: fallback; `localhost`:
+  fallback) and fake primaries (IO cause, NXDOMAIN, mixed). Six of its ten
+  tests failed before the change. XCTest: `testFilteringResolversAreMarked`.
 
 #### ENG-05: DNS failures reported as "no data"; dead providers retried forever
 

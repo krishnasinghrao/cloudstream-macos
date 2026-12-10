@@ -2,8 +2,9 @@ package com.lagradost.macos.models
 
 import kotlinx.serialization.Serializable
 
+/** [filtering]: the resolver blocks some names, which can include streaming sites (ENG-04). */
 @Serializable
-data class ResolverOptionDto(val id: String, val label: String)
+data class ResolverOptionDto(val id: String, val label: String, val filtering: Boolean = false)
 
 @Serializable
 data class NetworkSettingsDto(

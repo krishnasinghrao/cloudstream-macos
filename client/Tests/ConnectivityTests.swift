@@ -36,6 +36,23 @@ final class ConnectivityTests: XCTestCase {
         let settings = try JSONDecoder().decode(NetworkSettingsDto.self, from: Data(json.utf8))
         XCTAssertEqual(settings.dns, "quad9")
         XCTAssertEqual(settings.resolvers.first?.id, "system")
+        XCTAssertNil(settings.resolvers.first?.filtering, "an older engine sends no filtering flag")
         XCTAssertEqual(settings.cacheSizeBytes, 1024)
+    }
+
+    /// ENG-04: filtering resolvers are marked in the picker and the footer.
+    func testFilteringResolversAreMarked() throws {
+        let json = #"[{"id":"system","label":"System","filtering":false},{"id":"cloudflare","label":"Cloudflare","filtering":false},{"id":"adguard","label":"AdGuard","filtering":true}]"#
+        let options = try JSONDecoder().decode([ResolverOptionDto].self, from: Data(json.utf8))
+        XCTAssertEqual(options.map { NetworkSettingsView.resolverLabel($0) },
+                       ["System Default", "Cloudflare", "AdGuard (may block streaming sites)"])
+
+        let plain = NetworkSettingsView.resolverFooter(selected: options[1])
+        XCTAssertTrue(plain.contains("only if the encrypted resolver can't be reached"))
+        XCTAssertFalse(plain.contains("blocks some sites"))
+        let filtering = NetworkSettingsView.resolverFooter(selected: options[2])
+        XCTAssertTrue(filtering.contains("AdGuard blocks some sites"))
+        XCTAssertTrue(filtering.contains("choose Cloudflare or System Default"))
+        XCTAssertFalse(NetworkSettingsView.resolverFooter(selected: nil).contains("blocks some sites"))
     }
 }
