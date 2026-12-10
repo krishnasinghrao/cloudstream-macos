@@ -407,6 +407,35 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.links.last?.name, "b", "the other mirror stays, after the fresh one")
     }
 
+    /// DATA-05: trailers and local files never reach the source list.
+    func testOnlyProviderSessionsAddToTheSourceList() async throws {
+        let preferences = UserPreferences.shared
+        let saved = preferences.knownSources
+        defer { preferences.knownSources = saved }
+        preferences.knownSources = []
+
+        let trailer = PlayerViewModel()
+        trailer.playResolved(details: series(url: "u/sources-trailer"), episode: nil,
+                             links: [StreamLinkDto(url: "https://cdn/trailer.mp4", name: "Trailer", source: "trailer", quality: 0, type: "video")],
+                             persistsProgress: false, label: "Trailer")
+        XCTAssertNotNil(trailer.session)
+        trailer.close()
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sources-\(UUID().uuidString).mp4")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let local = PlayerViewModel()
+        await local.play(details: series(url: "u/sources-local"), episode: episode(1), preferences: .shared, localMediaURL: file)
+        XCTAssertNotNil(local.session?.localResource)
+        local.close()
+        XCTAssertEqual(preferences.knownSources, [], "trailers and local files add nothing")
+
+        let (vm, _) = start(persists: true, url: "u/sources-\(UUID().uuidString)")
+        vm.close()
+        XCTAssertEqual(preferences.knownSources.map(\.key), ["a"])
+        XCTAssertEqual(preferences.knownSources.first?.providerIDs, ["feature-test"])
+    }
+
     func testALongPauseFetchesFreshLinksWithoutReloading() async {
         let (vm, _) = start()
         defer { vm.close() }

@@ -178,6 +178,29 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertEqual(announced.count, 1, "a refresh without updates posts nothing")
     }
 
+    /// DATA-05: the source list learns which providers went away.
+    func testUninstallReportsTheProvidersItTookAway() async throws {
+        let api = ExtensionAPIFixture()
+        var gone = plugin("gone")
+        gone.providerIds = ["gone-id"]
+        var kept = plugin("kept")
+        kept.providerIds = ["kept-id"]
+        await api.configureInstalled([gone, kept])
+        let store = ExtensionsStore(api: api)
+        await store.refresh()
+        var reports: [(removed: Set<String>, installed: Set<String>)] = []
+        store.onExtensionsRemoved = { reports.append(($0, $1)) }
+        await store.uninstall(gone)
+        XCTAssertEqual(reports.count, 1)
+        let report = try XCTUnwrap(reports.first)
+        XCTAssertEqual(report.removed, ["gone-id", "P"])
+        XCTAssertEqual(report.installed, ["kept-id", "P"])
+
+        await api.configure(repositories: [], failReads: true)
+        await store.uninstall(kept)
+        XCTAssertEqual(reports.count, 1, "nothing is reported from an incomplete list")
+    }
+
     func testAddAndRemoveUseDaemonRegistryWithoutResyncingRemovedRepository() async {
         let api = ExtensionAPIFixture()
         let store = ExtensionsStore(api: api)

@@ -873,6 +873,26 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNoThrow(try document.validate(), "the backup is accepted")
     }
 
+    /// DATA-05: Forget Remembered Sources clears only the mirror.
+    func testForgettingRememberedSourcesKeepsTheOtherTitleSettings() throws {
+        let (store, _) = diskStore()
+        try store.updatePlaybackPrefs(itemID: "p|https://example.com/one") {
+            $0.source = "alpha"
+            $0.sourceQuality = 1080
+            $0.audioLanguage = "ja"
+            $0.speed = 1.25
+        }
+        try store.updatePlaybackPrefs(itemID: "p|https://example.com/two") { $0.speed = 1.5 }
+        XCTAssertEqual(try store.forgetRememberedSources(), 1)
+        let one = try XCTUnwrap(store.playbackPrefs(itemID: "p|https://example.com/one"))
+        XCTAssertNil(one.rememberedSource)
+        XCTAssertNil(one.sourceQuality)
+        XCTAssertEqual(one.audioLanguage, "ja")
+        XCTAssertEqual(one.speed, 1.25)
+        XCTAssertEqual(try store.playbackPrefs(itemID: "p|https://example.com/two")?.speed, 1.5)
+        XCTAssertEqual(try store.forgetRememberedSources(), 0)
+    }
+
     func testDeletingADownloadDeletesItsHistoryAndSettings() throws {
         let (store, _) = diskStore()
         let id = UUID()

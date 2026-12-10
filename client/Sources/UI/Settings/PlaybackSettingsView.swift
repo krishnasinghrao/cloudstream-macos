@@ -6,6 +6,7 @@ struct PlaybackSettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var showSourceEditor = false
     @State private var showScreenshotPicker = false
+    @State private var confirmForgetSources = false
 
     private static let countdowns = [0, 5, 10, 15, 20, 30]
     private static let seekSteps: [Double] = [5, 10, 15, 30]
@@ -38,6 +39,8 @@ struct PlaybackSettingsView: View {
                     }
                 }
                 Toggle("Remember source, audio, subtitles and speed for each title", isOn: $preferences.rememberPlaybackPerTitle)
+                Button("Forget Remembered Sources…") { confirmForgetSources = true }
+                    .help("Every title plays from the source order in Settings again")
             }
 
             Section("Controls") {
@@ -97,13 +100,33 @@ struct PlaybackSettingsView: View {
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showSourceEditor) {
-            SourcePriorityEditor(preferences: appState.preferences)
+            SourcePriorityEditor(preferences: appState.preferences, installedProviders: appState.installedProviderKeys,
+                                 extensionNames: extensionNames())
+        }
+        .confirmationDialog("Forget the source remembered for each title?", isPresented: $confirmForgetSources) {
+            Button("Forget Sources", role: .destructive) { forgetRememberedSources() }
+        } message: {
+            Text("Titles play from the source order in Settings again. Their audio, subtitles and speed stay remembered.")
         }
         .fileImporter(isPresented: $showScreenshotPicker, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
                 appState.preferences.screenshotDirectory = url
             }
         }
+    }
+
+    private func forgetRememberedSources() {
+        do { try LibraryStore.shared.forgetRememberedSources() }
+        catch { appState.presentError("Couldn't forget the remembered sources: \(error.localizedDescription)") }
+    }
+
+    /// Extension name by provider ID or name, for the editor's rows.
+    private func extensionNames() -> [String: String] {
+        var names: [String: String] = [:]
+        for plugin in appState.providers {
+            for key in (plugin.providerIds ?? []) + plugin.providers where names[key] == nil { names[key] = plugin.name }
+        }
+        return names
     }
 
     private func sourceSummary(_ preferences: UserPreferences) -> String {
@@ -119,6 +142,10 @@ struct PlaybackSettingsView: View {
 /// Drag-to-reorder source priority (Android `SourcePriorityDialog` parity).
 struct SourcePriorityEditor: View {
     let preferences: UserPreferences
+    /// nil while the extension list is incomplete.
+    var installedProviders: Set<String>? = nil
+    /// Extension name by provider ID or name.
+    var extensionNames: [String: String] = [:]
     @Environment(\.dismiss) private var dismiss
 
     enum Bucket: String, CaseIterable, Identifiable {
@@ -131,28 +158,35 @@ struct SourcePriorityEditor: View {
     struct Row: Identifiable, Hashable {
         let key: String
         let name: String
+        var detail: String? = nil
         var id: String { key }
     }
 
     @State private var preferred: [Row] = []
     @State private var neutral: [Row] = []
     @State private var avoided: [Row] = []
+    /// Forgotten on Save, with their Preferred and Avoided entries (DATA-05).
+    @State private var removed: Set<String> = []
+    @State private var selection: Set<String> = []
+    @State private var cleanupCandidates: [SourceCleanup.Candidate] = []
+    @State private var showCleanup = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Source Priority")
                 .font(.title3.weight(.semibold))
-            Text("Drag to reorder preferred sources. Sources appear here after they've been used once.")
+            Text("Drag to reorder preferred sources. Sources appear here after they've been used once. To remove one, use its menu or press Delete.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            List {
+            List(selection: $selection) {
                 section(.preferred, rows: $preferred, empty: "Move sources here to try them first.")
                 section(.neutral, rows: $neutral, empty: "No other sources seen yet.")
                 section(.avoided, rows: $avoided, empty: "Sources here are used only as a last resort.")
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
             .frame(minHeight: 320)
+            .onDeleteCommand { remove(selection) }
 
             HStack {
                 Button("Reset", role: .destructive) {
@@ -160,12 +194,21 @@ struct SourcePriorityEditor: View {
                     preferred = []
                     avoided = []
                 }
+                Button("Clean Up…") {
+                    cleanupCandidates = SourceCleanup.candidates(
+                        sources: preferences.knownSources.filter { !removed.contains($0.key) },
+                        ranked: Set((preferred + avoided).map(\.key)),
+                        installedProviders: installedProviders,
+                        now: Date())
+                    showCleanup = true
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Save") {
                     preferences.sourcePriority = preferred.map(\.key)
                     preferences.avoidedSources = avoided.map(\.key)
+                    preferences.removeSources(removed)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -174,6 +217,9 @@ struct SourcePriorityEditor: View {
         .padding(20)
         .frame(width: 460, height: 520)
         .onAppear(perform: load)
+        .sheet(isPresented: $showCleanup) {
+            SourceCleanupSheet(candidates: cleanupCandidates) { keys in remove(keys) }
+        }
     }
 
     @ViewBuilder
@@ -192,12 +238,21 @@ struct SourcePriorityEditor: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 24, alignment: .trailing)
                     }
-                    Text(row.name)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name)
+                        if let detail = row.detail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
                     Menu {
                         ForEach(Bucket.allCases.filter { $0 != bucket }) { target in
                             Button("Move to \(target.rawValue)") { move(row, from: bucket, to: target) }
                         }
+                        Divider()
+                        Button("Remove", role: .destructive) { remove([row.key]) }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -227,17 +282,111 @@ struct SourcePriorityEditor: View {
         }
     }
 
+    private func remove(_ keys: Set<String>) {
+        guard !keys.isEmpty else { return }
+        preferred.removeAll { keys.contains($0.key) }
+        neutral.removeAll { keys.contains($0.key) }
+        avoided.removeAll { keys.contains($0.key) }
+        removed.formUnion(keys)
+        selection.subtract(keys)
+    }
+
     private func load() {
-        var names: [String: String] = [:]
-        for name in preferences.knownSources {
-            names[LinkRanker.sourceKey(name)] = names[LinkRanker.sourceKey(name)] ?? name
+        var sources: [String: KnownSource] = [:]
+        for source in preferences.knownSources where sources[source.key] == nil {
+            sources[source.key] = source
         }
-        func row(_ key: String) -> Row { Row(key: key, name: names[key] ?? key) }
+        let used = Set(preferences.sourcePriority + preferences.avoidedSources)
+        func row(_ key: String) -> Row {
+            guard let source = sources[key] else { return Row(key: key, name: key) }
+            return Row(key: key, name: source.displayName,
+                       detail: Self.detail(for: source, ranked: used.contains(key), installed: installedProviders, names: extensionNames))
+        }
         preferred = preferences.sourcePriority.map(row)
         avoided = preferences.avoidedSources.map(row)
-        let used = Set(preferences.sourcePriority + preferences.avoidedSources)
-        neutral = names.keys.filter { !used.contains($0) }.map(row)
+        neutral = sources.keys.filter { !used.contains($0) }.map(row)
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// "From <extensions> · last used <date>"; a ranked source no installed
+    /// extension offers says so.
+    static func detail(for source: KnownSource, ranked: Bool, installed: Set<String>?, names: [String: String]) -> String {
+        let date = source.lastSeen.formatted(date: .abbreviated, time: .omitted)
+        if ranked, let installed, !source.providerIDs.isEmpty, !source.providerIDs.contains(where: installed.contains) {
+            return "Not offered by any installed extension · last used \(date)"
+        }
+        var extensions: [String] = []
+        for id in source.providerIDs {
+            if let name = names[id], !extensions.contains(name) { extensions.append(name) }
+        }
+        guard !extensions.isEmpty else { return "Last used \(date)" }
+        let shown = extensions.count > 2
+            ? extensions.prefix(2).joined(separator: ", ") + " and \(extensions.count - 2) more"
+            : extensions.joined(separator: ", ")
+        return "From \(shown) · last used \(date)"
+    }
+}
+
+/// Clean Up…: lists what goes. Default sources start ticked; Preferred and
+/// Avoided ones start unticked, so a ranking is never dropped unseen.
+struct SourceCleanupSheet: View {
+    let candidates: [SourceCleanup.Candidate]
+    let onRemove: (Set<String>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Set<String> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Clean Up Sources")
+                .font(.title3.weight(.semibold))
+            if candidates.isEmpty {
+                Text("Nothing to clean up. Every source was used in the last 90 days, and none comes only from uninstalled extensions.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                Text("These sources come only from uninstalled extensions, or weren't used in the last 90 days. Preferred and avoided sources are removed only if you tick them.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                List(candidates) { candidate in
+                    Toggle(isOn: Binding(
+                        get: { chosen.contains(candidate.key) },
+                        set: { isOn in
+                            chosen.remove(candidate.key)
+                            if isOn { chosen.insert(candidate.key) }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(candidate.name)
+                            Text(Self.reason(candidate))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                }
+                .frame(minHeight: 200)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Remove") {
+                    onRemove(chosen)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 420, height: 420)
+        .onAppear { chosen = SourceCleanup.defaultSelection(candidates) }
+    }
+
+    static func reason(_ candidate: SourceCleanup.Candidate) -> String {
+        let reason = candidate.reason == .uninstalled ? "Only from uninstalled extensions" : "Not used in 90 days"
+        return candidate.ranked ? "\(reason) · preferred or avoided" : reason
     }
 }
 

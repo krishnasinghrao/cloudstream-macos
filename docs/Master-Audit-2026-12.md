@@ -200,7 +200,7 @@ window's view reports playing.
 | DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Fixed (needs Mac) |
-| DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Open |
+| DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Open |
 | PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Open |
 | PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Open |
@@ -1196,6 +1196,33 @@ time, so a fix here repairs them all.
   - Clean Up selects exactly the expected set;
   - uninstall prunes Default only;
   - the migration keeps existing rankings.
+- **Fix:** confirmed in the code: `noteSources` only ever added names (every
+  session, trailers and local files included) and the editor could only move
+  rows. Now each source is a `KnownSource` (key, name, last use, the
+  providers that offered it), stored as JSON text under
+  `knownSourceRecords`; the names stay under `knownSources` so older builds
+  and their backups still read them. The old list migrates once, dated at
+  the migration, with no providers; Preferred and Avoided are unchanged.
+  Only sessions that keep progress and are not local files note sources,
+  and a link without a source counts only when its name is at most 24
+  characters with no path, extension, `1080p` or `S01E02`. Every use
+  refreshes the date and adds the provider; past 200 the least recently
+  used goes. The editor shows "From <extensions> · last used <date>", or
+  "Not offered by any installed extension" for a ranked source; Remove (row
+  menu or Delete) drops the source from all three buckets on Save. Clean
+  Up… lists sources only uninstalled extensions offered and Default
+  sources unused for 90 days; Default rows start ticked, Preferred and
+  Avoided rows unticked; with the extension list incomplete nothing counts
+  as uninstalled. After an uninstall or a repository removal, read back
+  from a complete list, Default sources that only the removed extensions
+  offered are dropped. Settings ▸ Playback ▸ Resume has Forget Remembered
+  Sources… (clears every title's remembered mirror; audio, subtitles and
+  speed stay). Backups carry the records and merge them by key (newest use
+  names it, providers combine); a backup with names only maps as the
+  migration does. XCTests: `SourceListTests` (noting, cap, Remove, Clean
+  Up, pruning, migration, backups), `PlayerFeatureTests` (trailers and
+  local files add nothing), `ExtensionsStoreTests` (uninstall reports the
+  providers, not from an incomplete list).
 
 #### DATA-04: 214 library titles with no resolvable provider
 

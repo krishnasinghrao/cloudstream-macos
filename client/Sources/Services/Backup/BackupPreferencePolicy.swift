@@ -20,7 +20,8 @@ enum BackupPreferencePolicy {
                     "autoBackupEnabled", "indexInSpotlight", "showMenuBarExtra", "showDockBadge"] {
             result[key] = .bool
         }
-        for key in ["subtitleLanguage", "subtitleTextColor", "subtitleBackgroundColor", "subtitleFont", "discoverProvider"] {
+        for key in ["subtitleLanguage", "subtitleTextColor", "subtitleBackgroundColor", "subtitleFont", "discoverProvider",
+                    "knownSourceRecords"] {
             result[key] = .string
         }
         for key in ["sourcePriority", "avoidedSources", "knownSources", "preferredSubtitleLanguages"] {

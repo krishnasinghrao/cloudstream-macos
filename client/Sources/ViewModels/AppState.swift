@@ -171,6 +171,9 @@ final class AppState {
             guard let self, self.isEngineBootstrapped, LibraryStore.shared.profileStoreHealth == .available else { return }
             self.reconcileLibraryIdentities()
         }
+        extensions.onExtensionsRemoved = { [weak self] removed, installed in
+            self?.preferences.pruneSources(removedProviders: removed, installedProviders: installed)
+        }
     }
 
     var isEngineReady: Bool { connection.isReady }
@@ -383,6 +386,13 @@ final class AppState {
         guard let providerID, !providerID.isEmpty else { return true }
         guard isEngineBootstrapped, extensions.refreshError == nil else { return false }
         return !providers.contains { $0.providerIds?.contains(providerID) == true }
+    }
+
+    /// Provider IDs and names of the installed extensions, or nil while the
+    /// list is incomplete (DATA-05).
+    var installedProviderKeys: Set<String>? {
+        guard isEngineBootstrapped, extensions.refreshError == nil else { return nil }
+        return Set(providers.flatMap { ($0.providerIds ?? []) + $0.providers })
     }
 
     /// Refreshes the authoritative saved state without remote repository sync.

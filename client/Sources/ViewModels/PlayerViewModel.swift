@@ -741,7 +741,11 @@ final class PlayerViewModel {
         // User source priority + quality cap; stable for ties (Phase 4.4).
         // The mirror picked for this title before goes first.
         let ordered = LinkRanker.rank(links, preferences.sourcePreferences, remembered: titlePrefs?.rememberedSource)
-        preferences.noteSources(links.map { $0.source.isEmpty ? $0.name : $0.source })
+        // Trailers, extras and local files would fill the editor with names
+        // nobody ranks (DATA-05).
+        if persistsProgress, localResource == nil {
+            preferences.noteSources(links, providerID: details.providerKey)
+        }
 
         session = Session(
             details: details,

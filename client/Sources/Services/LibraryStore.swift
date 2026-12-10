@@ -2067,6 +2067,25 @@ final class LibraryStore {
         }
     }
 
+    /// Forgets the mirror remembered for every title of this profile; the
+    /// source order in Settings applies again (DATA-05). Audio, subtitles
+    /// and speed stay. Returns how many titles had one.
+    @discardableResult
+    func forgetRememberedSources() throws -> Int {
+        try withMutation(shared: false) { context in
+            let now = mutationClock()
+            var cleared = 0
+            for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) where row.source != nil || row.sourceQuality != nil {
+                row.source = nil
+                row.sourceQuality = nil
+                row.updatedAt = min(.distantFuture, max(now, row.updatedAt.addingTimeInterval(0.001)))
+                cleared += 1
+            }
+            if cleared > 0 { try save(context: context, notify: false) }
+            return cleared
+        }
+    }
+
     // MARK: - New-episode tracking (Phase 6)
 
     /// Distinct episodes a provider lists (sub and dub of one episode count once).
