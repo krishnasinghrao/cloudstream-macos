@@ -37,6 +37,17 @@ echo "==> Engine jar (the client's end-to-end tests launch it)"
 # Staged outside the checkout: from a protected folder (Desktop, Documents)
 # the test host's JVM cannot read the jar and never announces its port.
 cp "$repo/engine/build/libs/daemon.jar" "$work/daemon.jar"
+# The tests that launch the engine look for a JDK 17 with java_home unless
+# CS_DAEMON_JAVA names one. A Mac with only the build's vendor JDK (under
+# client/build, also a protected folder) has none, so stage that one too.
+daemon_java="${CS_DAEMON_JAVA:-}"
+if [ -z "$daemon_java" ] && [ -f "$repo/client/build/vendor-jdk/java-home.txt" ]; then
+    vendor_home="$(head -1 "$repo/client/build/vendor-jdk/java-home.txt")"
+    if [ -x "$vendor_home/bin/java" ]; then
+        ditto "$vendor_home" "$work/jdk"
+        daemon_java="$work/jdk/bin/java"
+    fi
+fi
 
 echo "==> Live player fixtures"
 CS_FIXTURE_FFMPEG="$ffmpeg" "$repo/scripts/make_player_fixtures.sh"
@@ -60,12 +71,12 @@ xcodebuild -project "$repo/client/CloudStreamMac.xcodeproj" -scheme CloudStreamM
     build-for-testing CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES COMPILER_INDEX_STORE_ENABLE=NO -quiet
 
 # __TESTROOT__ paths require the modified run file to remain beside Products.
-xctestrun="$(python3 -I - "$derived/Build/Products" "$work/legacy-identity-tool" "$base" "$norange" "$dir" "$work/daemon.jar" <<'PY'
+xctestrun="$(python3 -I - "$derived/Build/Products" "$work/legacy-identity-tool" "$base" "$norange" "$dir" "$work/daemon.jar" "$daemon_java" <<'PY'
 from pathlib import Path
 import plistlib
 import sys
 import uuid
-products, tool, base, norange, media, engine = Path(sys.argv[1]), *sys.argv[2:]
+products, tool, base, norange, media, engine, java = Path(sys.argv[1]), *sys.argv[2:]
 originals = list(products.glob('CloudStreamMac_macosx*-arm64.xctestrun'))
 if len(originals) != 1:
     raise SystemExit('Expected exactly one arm64 client xctestrun')
@@ -82,6 +93,8 @@ data['CloudStreamMacTests']['EnvironmentVariables'].update({
     'CS_IDENTITY_LEGACY_TOOL': tool,
     'CS_IDENTITY_PROCESS_APP': str(products / 'Debug' / 'CloudStream.app' / 'Contents' / 'MacOS' / 'CloudStream'),
 })
+if java:
+    data['CloudStreamMacTests']['EnvironmentVariables']['CS_DAEMON_JAVA'] = java
 output = products / ('CloudStreamMac-full-' + str(uuid.uuid4()) + '.xctestrun')
 with output.open('xb') as file:
     plistlib.dump(data, file)
