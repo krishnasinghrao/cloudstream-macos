@@ -206,22 +206,39 @@ final class AppState {
     }
 
     private func verifyConnection(_ endpoint: DaemonEndpoint, generation: UInt64) async {
+        var generation = generation
+        var failures = 0
+        var health: HealthDto?
         // Transport ownership belongs to the supervisor. Verification never
         // writes an endpoint from a queued old event into the client actor.
-        var health: HealthDto?
-        var lastError: Error?
-        for attempt in 1...3 {
-            guard generation == engineGeneration, !Task.isCancelled else { return }
-            do { health = try await DaemonClient.shared.connectAndVerify(); break }
-            catch {
-                lastError = error
-                if attempt < 3 {
-                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+        while true {
+            health = nil
+            var lastError: Error?
+            for attempt in 1...3 {
+                guard generation == engineGeneration, !Task.isCancelled else { return }
+                do { health = try await DaemonClient.shared.connectAndVerify(); break }
+                catch {
+                    lastError = error
+                    if attempt < 3 {
+                        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                    }
                 }
             }
+            guard generation == engineGeneration, !Task.isCancelled,
+                  endpoint == DaemonSupervisor.shared.endpoint else { return }
+            guard health == nil, let lastError else { break }
+            connection.fail(lastError.localizedDescription, generation: generation)
+            // The supervisor still reports this engine ready: verify it again
+            // later instead of staying failed until a restart (APP-02). A new
+            // supervisor snapshot cancels this task.
+            failures += 1
+            do { try await Task.sleep(for: EngineConnection.reverifyDelay(after: failures)) } catch { return }
+            guard generation == engineGeneration, !Task.isCancelled, connection.isFailed,
+                  case .ready = DaemonSupervisor.shared.state, endpoint == DaemonSupervisor.shared.endpoint else { return }
+            DaemonLog.client("engine.reverify", fields: ["failures": String(failures)])
+            connection.beginVerification(endpoint)
+            generation = engineGeneration
         }
-        guard generation == engineGeneration, !Task.isCancelled,
-              endpoint == DaemonSupervisor.shared.endpoint else { return }
         if let health {
             guard connection.acceptHealth(health, generation: generation) else {
                 engineRecoveryError = health.recoveryError
@@ -234,8 +251,6 @@ final class AppState {
             startSolvePolling()
             startWebViewPolling()
             bootstrapTask = Task { [weak self] in await self?.bootstrap() }
-        } else if let lastError {
-            connection.fail(lastError.localizedDescription, generation: generation)
         }
     }
 
@@ -277,8 +292,8 @@ final class AppState {
         healthWatchTask = Task { [weak self] in
             guard let self else { return }
             defer { if generation == engineGeneration { healthWatchTask = nil } }
-            let deadline = ContinuousClock.now.advanced(by: .seconds(120))
-            while ContinuousClock.now < deadline {
+            var watch = EngineConnection.RestoreWatch(now: ContinuousClock.now)
+            while !watch.expired(at: ContinuousClock.now) {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
                 do {
                     let health = try await DaemonClient.shared.connectAndVerify()
@@ -287,6 +302,7 @@ final class AppState {
                         engineRecoveryError = health.recoveryError
                         return
                     }
+                    watch.note(health.extensions, at: ContinuousClock.now)
                     if connection.providersRestored {
                         await bootstrap()
                         guard generation == engineGeneration, !Task.isCancelled else { return }

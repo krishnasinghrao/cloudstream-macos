@@ -199,7 +199,7 @@ window's view reports playing.
 | DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
-| APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Open |
+| APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Open |
 | DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Open |
 | PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Open |
@@ -1146,6 +1146,15 @@ time, so a fix here repairs them all.
   budget).
 - **Tests:** after `fail()` with a healthy engine, the connection becomes
   usable again without a restart.
+- **Fix:** after the three quick attempts fail, the connection shows the
+  failure and verification runs again after 2, 4, 8 and 16 s, then every
+  30 s, for as long as the supervisor reports the same endpoint ready
+  (`engine.reverify` logs each retry); a new supervisor snapshot replaces
+  it as before. An incompatible engine or a recovery error still fails for
+  good. The restore deadline is now 120 s *without progress* (restored +
+  failed + quarantined not increasing), not 120 s in all. XCTests in
+  `EnginePolicyTests` cover the back-off, the failed → usable transition and
+  the progress deadline; the retry loop itself needs the Mac (§8).
 
 #### DATA-05: the source priority list never forgets
 
