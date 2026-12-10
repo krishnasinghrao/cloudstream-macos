@@ -239,6 +239,19 @@ class MediaRelayTest {
         return json["sessionId"]!!.jsonPrimitive.content to json["paths"]!!.jsonArray.map { it.jsonPrimitive.content }
     }
 
+    /** ENG-08: a burst of link requests doesn't refuse the player its relay. */
+    @Test fun `exhausting the links bucket does not refuse relay registration`() {
+        RouteHarness().use { harness ->
+            try {
+                var calls = 0
+                while (RateLimiter.check("links")) check(++calls < 10_000)
+                register(harness, url("/video") to emptyMap())
+            } finally {
+                RateLimiter.resetForTest()
+            }
+        }
+    }
+
     @Test fun `each resource is fetched with its own headers and the player's are ignored`() = RouteHarness().use { harness ->
         val (_, paths) = register(harness, url("/video") to mapOf("Cookie" to "v=1"), url("/audio") to mapOf("Cookie" to "a=2", "Referer" to "https://a.example/"))
         // The player sends its one global header set to both; none of it may reach an origin.

@@ -333,7 +333,7 @@ internal fun Route.mediaRoutes() {
     // extractorData while a download/playback uses them (VerifierJobs).
     post("/links/verify/start") {
         Metrics.recordRequest("links/verify/start")
-        if (!RateLimiter.check("links")) {
+        if (!RateLimiter.check("media")) {
             call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
             return@post
         }
@@ -377,7 +377,7 @@ internal fun Route.mediaRoutes() {
     // ---- Split-stream transport (audit A35): per-resource headers for one playback session.
 
     post("/media/inspect") {
-        if (!RateLimiter.check("links")) {
+        if (!RateLimiter.check("media")) {
             call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
             return@post
         }
@@ -387,7 +387,7 @@ internal fun Route.mediaRoutes() {
 
     post("/media/relay") {
         Metrics.recordRequest("media/relay")
-        if (!RateLimiter.check("links")) {
+        if (!RateLimiter.check("media")) {
             call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
             return@post
         }

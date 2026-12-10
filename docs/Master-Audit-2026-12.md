@@ -232,7 +232,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Fixed (tests) |
 | ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Fixed (tests) |
-| ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Open |
+| ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Open |
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Open |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Open |
@@ -1578,6 +1578,12 @@ Decision D3 records the trade-off.
 - **ENG-08** (`RateLimiter.kt:41`): give `/media/relay`, `/media/inspect` and
   `/links/verify/*` their own bucket, separate from `/links`. Test: exhausting
   `links` doesn't refuse relay registration.
+  **Fix (ENG-08):** confirmed: relay registration answered 429 once link
+  loading had used up the shared `links` bucket. `/media/relay`,
+  `/media/inspect` and `/links/verify/start` now use their own `media`
+  bucket (60, 30/s, as `links`); `/links/verify/stop` was never limited.
+  `MediaRelayTest`: with `links` exhausted, a relay still registers
+  (failed before).
 - **ENG-09** (`WorkerRuntime.kt`, `processResidentBytes`): replace the
   per-worker `/bin/ps` spawn with heap reports from the workers (ENG-02), or a
   single `ps` call covering all PIDs.

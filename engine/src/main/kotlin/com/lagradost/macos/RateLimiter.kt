@@ -39,6 +39,9 @@ class RateLimiter(
             "home" to RateLimiter(capacity = 20, refillPerSecond = 10.0),
             "details" to RateLimiter(capacity = 60, refillPerSecond = 30.0),
             "links" to RateLimiter(capacity = 60, refillPerSecond = 30.0),
+            // Relay registration, stream inspection and link checks: playback
+            // must not be refused because link loading used up "links" (ENG-08).
+            "media" to RateLimiter(capacity = 60, refillPerSecond = 30.0),
             "sync" to RateLimiter(capacity = 4, refillPerSecond = 0.5),
             "solve" to RateLimiter(capacity = 10, refillPerSecond = 5.0),
             "write" to RateLimiter(capacity = 20, refillPerSecond = 10.0),
