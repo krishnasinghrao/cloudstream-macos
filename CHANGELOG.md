@@ -53,6 +53,18 @@ Several undo regressions introduced in 1.1.1.
 - **App:** quitting or deleting CloudStream no longer hangs when the engine
   can't be stopped, and a failed engine connection recovers without a
   relaunch.
+- **Challenges:** when a site's anti-bot check can't be passed, the
+  extension's request ends after the 30-second attempt instead of waiting
+  90 seconds and trying the same check twice more, and other sites' checks
+  no longer queue behind it.
+- **Audio tracks:** split-audio track names keep their commas and
+  semicolons, as in 1.1.0.
+- **Memory:** on Retina screens, posters are counted at their real size, so
+  the artwork cache keeps as many as intended instead of a quarter.
+- **Launch:** the provider homepage's extension is started early only when
+  Home shows Discover.
+- **Engine log:** a worker that disconnects mid-handshake no longer prints
+  an error.
 
 ### Changed
 
