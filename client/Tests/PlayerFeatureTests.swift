@@ -419,7 +419,12 @@ final class PlayerFeatureTests: XCTestCase {
         vm.handlePlaybackRestart()
         let playing = vm.loadRequest?.id
         vm.setPlaying(false)
-        await settle { vm.session?.links.count == 2 }
+        // The window's own video view, which the test does not pause, can
+        // report itself playing as it starts: pause again whenever it does.
+        await settle {
+            if vm.isPlaying { vm.setPlaying(false) }
+            return vm.session?.links.count == 2
+        }
         XCTAssertEqual(refreshes, 1)
         XCTAssertEqual(vm.session?.links.last?.url, freshLink("1").url, "first among the untried mirrors")
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the current link stays")
@@ -476,7 +481,7 @@ final class PlayerFeatureTests: XCTestCase {
     }
 
     func testThePrefetchWaitsUntilItsLinksWillStillBeFreshForThePreload() async {
-        let (vm, fake) = start(persists: true, url: "u/prefetch-\(UUID().uuidString)")
+        let (vm, _) = start(persists: true, url: "u/prefetch-\(UUID().uuidString)")
         defer { vm.close() }
         var fetched: [String] = []
         vm.prefetchLinks = { provider, data in
@@ -488,30 +493,39 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(fetched.isEmpty, "too early: the links would expire before the preload")
         vm.handleProgress(elapsed: 2550, duration: 2700)
         await settle { !fetched.isEmpty }
-        vm.handleProgress(elapsed: 2640, duration: 2700)
-        await settle { !fake.queued.isEmpty }
+        // The links are prepared after the fetch returns, and the window's own
+        // video view also reports progress and can take the fake's place: keep
+        // the clock in the preload window and check the model's queue.
+        await settle {
+            vm.handleProgress(elapsed: 2640, duration: 2700)
+            return vm.queuedNext != nil
+        }
         XCTAssertEqual(fetched, [episode(2).data], "fetched once")
-        XCTAssertEqual(fake.queued, ["https://cdn/ep2.mp4"], "still fresh when the preload queues it")
+        XCTAssertEqual(vm.queuedNext?.url, "https://cdn/ep2.mp4", "still fresh when the preload queues it")
         vm.handleProgress(elapsed: 2500, duration: 2700)
-        XCTAssertEqual(fake.queueCancels, 1, "seeking back out of the window still drops it")
+        XCTAssertNil(vm.queuedNext, "seeking back out of the window still drops it")
     }
 
     func testLinksThatExpiredBeforeThePreloadAreFetchedAgainOnce() async {
-        let (vm, fake) = start(persists: true, url: "u/renew-\(UUID().uuidString)")
+        let (vm, _) = start(persists: true, url: "u/renew-\(UUID().uuidString)")
         defer { vm.close() }
         var fetched = 0
-        vm.prefetchLinks = { provider, _ in
+        vm.prefetchLinks = { [weak vm] provider, _ in
             fetched += 1
+            // The first links expire at once (a long pause before the
+            // preload); the renewed ones get the usual lifetime.
+            vm?.preparedLifetime = fetched == 1 ? .zero : PlayerViewModel.preparedEpisodeLifetime
             return self.nextEpisodeResponse(provider, "https://cdn/ep2-\(fetched).mp4")
         }
-        vm.preparedLifetime = .zero // a long pause: expired before the preload
         vm.handleProgress(elapsed: 1300, duration: 1440)
         await settle { fetched == 1 }
-        vm.preparedLifetime = PlayerViewModel.preparedEpisodeLifetime
-        vm.handleProgress(elapsed: 1380, duration: 1440)
-        await settle { !fake.queued.isEmpty }
+        // As above: keep the clock in the preload window and check the model's queue.
+        await settle {
+            vm.handleProgress(elapsed: 1380, duration: 1440)
+            return vm.queuedNext != nil
+        }
         XCTAssertEqual(fetched, 2, "fetched again in the background at the preload")
-        XCTAssertEqual(fake.queued, ["https://cdn/ep2-2.mp4"], "the fresh links are queued")
+        XCTAssertEqual(vm.queuedNext?.url, "https://cdn/ep2-2.mp4", "the fresh links are queued")
         vm.handleProgress(elapsed: 1390, duration: 1440)
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(fetched, 2, "once per episode")

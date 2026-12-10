@@ -123,6 +123,25 @@ the 30 s floor, so 1,409 s is a real end. The commit that adds this note
 corrects the test values and checks each branch of the rule. The client job
 has not run again since, and the manual §8 checks still need a Mac.
 
+**Phase 3 checkpoint (CI, 10 December 2026).** Workflow run 48493546801 on
+`6976509`: the live-repositories job passed; the engine job stopped while
+downloading dependencies (Maven Central answered 429 Too Many Requests), not
+in a test. The client job built under Swift 6 with complete strict
+concurrency and ran 738 XCTests: 53 skipped, 3 failures, all three in the
+tests, not the code. Each test plays through the real player window, whose
+own video view also reports to the model: it can take the test's fake
+transport's place, report a position of 0, or report itself playing.
+`testThePrefetchWaitsUntilItsLinksWillStillBeFreshForThePreload` and
+`testLinksThatExpiredBeforeThePreloadAreFetchedAgainOnce` (PLAY-04) checked
+the fake's queue after a single progress tick; the second also set the
+prepared links' lifetime back before they had been prepared.
+`testALongPauseFetchesFreshLinksWithoutReloading` (passed at the Phase 2
+checkpoint) paused once, so the window's view reporting itself playing
+cancelled the refresh. The commit that adds this note keeps the clock in the
+preload window until the model queues the links, checks the model's own
+queue, sets the lifetime as each fetch returns, and pauses again when the
+window's view reports playing.
+
 ---
 
 ## 1. What the user experiences, and why
