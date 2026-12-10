@@ -264,7 +264,7 @@ checklist still need a Mac.
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Awaits maintainer (Mac) |
 | PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
-| APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Awaits Mac reproduction |
+| APP-03 | `onOpenURL` guard may drop deep links | Low | Reproduced (Mac) | 7 | yes | Fixed (tests) |
 | APP-04 | A Dock click with no window open may bring back a hidden window, not a main one | Low | Unverified | 7 | yes | Awaits Mac reproduction |
 | OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Fixed (needs Mac) |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Done (review) |
@@ -328,7 +328,7 @@ and final ones after this log).
 | DATA-05 | `e3a86ce`, `8854a5d` | Fixed (needs Mac) |
 | APP-01 | `b9cb8fd` | Fixed (needs Mac) |
 | APP-02 | `058201d` | Fixed (needs Mac) |
-| APP-03 | `746af6f` (record only) | Awaits Mac reproduction |
+| APP-03 | `746af6f` (record only), this commit (Mac session) | Fixed (tests) |
 | APP-04 | `f5cdaba` (record only) | Awaits Mac reproduction |
 | PERF-01 | `bc6a710` | Fixed (needs Mac) |
 | PERF-02 | `62961d7`, `9ea0db7` | Fixed (needs Mac) |
@@ -345,7 +345,7 @@ and final ones after this log).
 | PROC-03 | `e36795f` | Fixed (tests) |
 | PROC-04 | `9b4bc1a` | Fixed (needs Mac) |
 | PROC-05 | `3624ca1` | Fixed (needs Mac) |
-| PROC-06 | `6a1f431` (amended) | Fixed (verified) |
+| PROC-06 | `4e55d57` | Fixed (verified) |
 | PROC-06 | `8aefd1d` | Fixed (tests) |
 | GH-16 | `61899d4` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
@@ -1928,6 +1928,23 @@ Decision D3 records the trade-off.
      (app still running).
   3. Note any case where nothing happens or a new empty window opens. If
      there is one, apply the fix above and repeat 1–2.
+- **Reproduced (Mac session, 11 December 2026):** with one window open and
+  the app in the background, `cloudstreamapp://search?q=test` opened a
+  second window on Home and the search ran in neither: SwiftUI made a new
+  window for the link, and its session was not the registry's active one,
+  so the guard dropped the link.
+- **Fix (done):** `RootView` accepts the app's link schemes in an open
+  window (`handlesExternalEvents(preferring:allowing:)` with the four
+  schemes; `"*"` was tried and is not needed), and whichever window
+  receives a link runs it in `WindowSessionRegistry.shared.routedSession`,
+  the window last used. With no window open, the new window takes the
+  link through the registry's pending session. Test:
+  `SidebarNavigationUITests.testADeepLinkRunsInTheOpenWindow` (fails
+  before: "the link's search did not run"; passes after).
+- **Note for testing on a Mac with CloudStream installed:** a plain
+  `open cloudstreamapp://…` may go to the copy in `/Applications` rather
+  than the build under test, which then starts a second instance and logs
+  `daemon.data_root_in_use`. Use `open -a <the running app's path>`.
 
 #### APP-04: a Dock click with no window open may bring back a hidden window
 

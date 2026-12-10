@@ -128,6 +128,10 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.22), value: ConnectivityMonitor.shared.isOnline)
         .animation(.easeInOut(duration: 0.22), value: LibraryStore.shared.readFailure ?? LibraryStore.shared.pendingProgressFailure ?? LibraryStore.shared.identityMigrationFailure)
         .onOpenURL(perform: handleOpenURL)
+        // An open window takes the app's links instead of SwiftUI opening a
+        // new one for each (APP-03). Only link schemes: "*" also matches the
+        // launch, which then opens a second window.
+        .handlesExternalEvents(preferring: Self.linkSchemes, allowing: Self.linkSchemes)
         // Spotlight result → its title page.
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard !AppLock.shared.isLocked else { return }
@@ -195,11 +199,13 @@ struct RootView: View {
         }
     }
 
+    static let linkSchemes: Set<String> = ["cloudstreamapp", "cloudstreamplayer", "cloudstream", "cloudstreamrepo"]
+
+    /// SwiftUI hands a link to one window; it runs in the window the user
+    /// last used, whichever window received it (APP-03).
     private func handleOpenURL(_ url: URL) {
         guard !AppLock.shared.isLocked else { return }
-        let activeID = WindowSessionRegistry.shared.activeID
-        guard activeID == nil || windowSession.id == activeID else { return }
-        windowSession.handleDeepLink(url)
+        WindowSessionRegistry.shared.routedSession.handleDeepLink(url)
     }
 }
 

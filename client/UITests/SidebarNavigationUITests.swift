@@ -43,6 +43,19 @@ final class SidebarNavigationUITests: XCTestCase {
         XCTAssertTrue(app.windows["Home"].waitForExistence(timeout: 10), "Go commands from Settings must retain their main-window target")
     }
 
+    /// APP-03: a link opened while a window exists runs in that window; it
+    /// does not open a second window on Home and get dropped there.
+    @MainActor
+    func testADeepLinkRunsInTheOpenWindow() throws {
+        let app = launchSidebarApp()
+        defer { app.terminate() }
+        // macOS may restore more than one window; count them first.
+        let before = app.windows.count
+        app.open(URL(string: "cloudstreamapp://search?q=deeplinktest")!)
+        XCTAssertTrue(app.windows["Search"].waitForExistence(timeout: 10), "the link's search did not run")
+        XCTAssertEqual(app.windows.count, before, "the link opened another window")
+    }
+
     @MainActor
     func testLibrarySidebarRowsNavigate() throws {
         let app = XCUIApplication()
