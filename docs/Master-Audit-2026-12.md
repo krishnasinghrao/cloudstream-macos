@@ -225,7 +225,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
-| PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Open |
+| PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Fixed (tests) |
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Open |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Open |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Open |
@@ -1428,6 +1428,24 @@ Decision D3 records the trade-off.
   anything else.
 - **Tests:** a worker started with a 50 MB setting has an OkHttp cache of that
   size in its home; Clear empties it.
+- **Fix:** confirmed at the cited lines (both the worker's start and later
+  network changes forced `httpCacheMb = 0`). A worker now applies the
+  settings as they are, so `NetworkSetup` opens its OkHttp cache in
+  `cache/http` under the worker's own home (`cs.cloudstream.home`), at the
+  configured size (D8, Android parity). The sandbox profile already grants
+  read and write under that home and nothing else, so nothing is widened.
+  "In use" (`cacheSizeBytes`) adds every worker home's cache entries,
+  counted as OkHttp counts them (no journal). Clear empties the engine's
+  cache, asks each running worker to empty its own (new worker operation
+  `http_cache_clear`, which answers the cache's limit), and deletes the
+  cache directory of every home without a worker; a worker that is
+  starting or stopping is left alone. With the cache off, Clear removes
+  what an earlier cache left. Removing an extension already deletes its
+  home, cache included. Tests: `WorkerIsolationTest` (a real worker with a
+  50 MB setting opens its cache in its home with a 50 MB limit; In use sums
+  an idle home's entries without the journal; Clear deletes it and the
+  running worker keeps its cache open). It failed with the old
+  `httpCacheMb = 0`. A macOS-only variant checks a sandboxed worker.
 
 #### PERF-05: no Settings ▸ Storage page
 
@@ -1663,6 +1681,7 @@ told otherwise, and records the choice here.
 - D2: the default, in PERF-01 (1 GB; the picker with 500 MB, 1 GB, 2 GB and 5 GB comes with PERF-05).
 - D3: the default, in PERF-01 (128 MB on deactivation, 48 MB on memory pressure; `Rules.md` §3 says so).
 - D7: the default for Home, in PERF-02 (page 1 of the newest 20 providers, at most 16 MB), and for info pages, in PERF-03 (500 titles, 200 MB, 7 days).
+- D8: the default, in PERF-04 (each worker keeps the configured size in its own home; In use sums them).
 
 ---
 

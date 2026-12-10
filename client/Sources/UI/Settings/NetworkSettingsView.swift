@@ -115,7 +115,7 @@ struct NetworkSettingsView: View {
                         .disabled((saved?.cacheSizeBytes ?? 0) == 0)
                 }
             }
-            .help("Cached provider pages and API responses. Sites decide what may be cached.")
+            .help("Cached provider pages and API responses. Each extension keeps its own cache up to this size. Sites decide what may be cached.")
         }
     }
 

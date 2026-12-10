@@ -549,6 +549,8 @@ internal fun Route.mediaRoutes() {
     post("/settings/network/clearCache") {
         Metrics.recordRequest("settings/network/clearCache")
         NetworkSetup.clearCache()
+        // Every worker keeps its own cache (PERF-04).
+        com.lagradost.macos.worker.WorkerPool.clearHttpCaches()
         ProviderExecutor.invalidateCaches()
         call.respond(networkSettingsDto())
     }
@@ -616,7 +618,7 @@ private fun networkSettingsDto(): NetworkSettingsDto {
         retryOnNetworkError = current.retryOnNetworkError,
         githubMirror = current.githubMirror,
         resolvers = com.lagradost.macos.network.DohProvider.entries.map { ResolverOptionDto(it.id, it.label, it.filtering) },
-        cacheSizeBytes = NetworkSetup.cacheSizeBytes(),
+        cacheSizeBytes = NetworkSetup.cacheSizeBytes() + com.lagradost.macos.worker.WorkerPool.httpCacheBytes(),
     )
 }
 

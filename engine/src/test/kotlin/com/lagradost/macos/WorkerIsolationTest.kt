@@ -75,6 +75,47 @@ class WorkerIsolationTest {
         assertIs<com.lagradost.macos.worker.WorkerPlugin>(PluginBridge.loadedInstallation(record.id)!!.plugin)
     }
 
+    /** PERF-04 (D8): each worker keeps the configured HTTP cache in its own home; Clear empties every worker's. */
+    @Test fun `a worker keeps the configured HTTP cache in its own home, and Clear empties every worker's`() = runBlocking<Unit> {
+        NetworkSetup.apply(DaemonState.NetworkSettings(httpCacheMb = 50))
+        try {
+            val (record, _) = install()
+            val provider = provider(record)
+            ProviderExecutor.loadHome(provider, 1)
+            assertTrue(provider.handle.running)
+            val running = File(WorkerHandle.homeFor(record.id), "cache/http")
+            assertTrue(running.isDirectory, "the worker opened its cache in its own home")
+            assertEquals(50L * 1024 * 1024, provider.handle.call(com.lagradost.macos.worker.Op.HTTP_CACHE_CLEAR,
+                kotlinx.serialization.json.JsonNull, kotlinx.serialization.serializer<Long>(), 10_000), "the configured size")
+
+            // A home with no worker: entries count as OkHttp counts them, without the journal.
+            val idle = File(CloudDirs.home, "workers/${"a".repeat(64)}/cache/http").apply { mkdirs() }
+            File(idle, "entry.0").writeBytes(ByteArray(1_000))
+            File(idle, "entry.1").writeBytes(ByteArray(234))
+            File(idle, "journal").writeBytes(ByteArray(50))
+            assertEquals(1_234L, WorkerPool.httpCacheBytes(), "In use sums every worker's cache")
+
+            WorkerPool.clearHttpCaches()
+            assertFalse(idle.exists(), "a home without a worker loses its cache")
+            assertEquals(0L, WorkerPool.httpCacheBytes())
+            assertTrue(provider.handle.running, "a running worker clears its own cache and keeps running")
+            assertTrue(running.isDirectory)
+        } finally {
+            NetworkSetup.apply(DaemonState.NetworkSettings())
+        }
+    }
+
+    /** PERF-04 on a Mac: the sandbox profile already lets the worker write its cache in its home; nothing is widened. */
+    @Test fun `a sandboxed worker keeps its HTTP cache in its own home`() = runBlocking<Unit> {
+        assumeTrue("macOS sandbox required", WorkerLauncher.SANDBOX_AVAILABLE)
+        val (record, _) = install(sandboxed = true)
+        val provider = provider(record)
+        ProviderExecutor.loadHome(provider, 1)
+        assertTrue(File(WorkerHandle.homeFor(record.id), "cache/http").isDirectory)
+        assertEquals(NetworkSetup.current.httpCacheMb * 1024L * 1024L, provider.handle.call(com.lagradost.macos.worker.Op.HTTP_CACHE_CLEAR,
+            kotlinx.serialization.json.JsonNull, kotlinx.serialization.serializer<Long>(), 10_000))
+    }
+
     @Test fun `restored extensions register without starting a worker until first use`() = runBlocking<Unit> {
         val (record, hostileRecord) = install()
         manager.setEnabled(record.id, false)

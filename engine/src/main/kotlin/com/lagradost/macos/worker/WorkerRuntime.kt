@@ -435,6 +435,35 @@ internal object WorkerPool {
 
     fun runningCount(): Int = snapshot().count { it.client?.alive == true }
 
+    /** Every worker home's HTTP cache directory (PERF-04, D8: each worker keeps the configured size). */
+    private fun httpCacheDirs(): List<File> =
+        File(CloudDirs.home, "workers").listFiles()?.filter { it.isDirectory }?.map { File(it, "cache/http") }.orEmpty()
+
+    /** Bytes every worker's HTTP cache holds, counted as OkHttp counts them: entries, not journals. */
+    fun httpCacheBytes(): Long = httpCacheDirs().sumOf { dir ->
+        dir.listFiles()?.filter { it.isFile && !it.name.startsWith("journal") }?.sumOf { it.length() } ?: 0L
+    }
+
+    /**
+     * Empties every worker's HTTP cache: a running worker clears its own, which
+     * stays open; a home without a worker loses its cache directory. A worker
+     * that is starting or stopping is left alone.
+     */
+    suspend fun clearHttpCaches() {
+        val running = snapshot().filter { it.state == State.RUNNING }
+        kotlinx.coroutines.coroutineScope {
+            running.map { slot ->
+                async {
+                    runCatching { slot.handle.call(Op.HTTP_CACHE_CLEAR, kotlinx.serialization.json.JsonNull, Long.serializer(), 10_000) }
+                        .onFailure { DaemonLog.warn("worker.cache_clear_failed", mapOf("installation" to slot.handle.installationId)) }
+                }
+            }.forEach { it.await() }
+        }
+        val active = activeInstallationIds()
+        File(CloudDirs.home, "workers").listFiles()?.filter { it.isDirectory && it.name !in active }
+            ?.forEach { File(it, "cache/http").deleteRecursively() }
+    }
+
     /**
      * Pins keep the worker of the extension the player is using running while
      * the player is open (ENG-02): a pinned worker is never idle-stopped,

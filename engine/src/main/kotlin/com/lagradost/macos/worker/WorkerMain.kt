@@ -160,9 +160,15 @@ internal object WorkerMain {
                 }
                 reply(frame.id, com.lagradost.macos.ExtensionPreferencesDto.serializer(), preferences().describe())
             }
+            // The HTTP cache lives in the worker's own home, at the size the
+            // user chose (PERF-04, D8; Android parity).
             Op.NETWORK -> handle(frame) {
-                NetworkSetup.apply(decode<com.lagradost.macos.DaemonState.NetworkSettings>(frame.payload).copy(httpCacheMb = 0))
+                NetworkSetup.apply(decode<com.lagradost.macos.DaemonState.NetworkSettings>(frame.payload))
                 reply(frame.id, Boolean.serializer(), true)
+            }
+            Op.HTTP_CACHE_CLEAR -> handle(frame) {
+                NetworkSetup.clearCache()
+                reply(frame.id, Long.serializer(), NetworkSetup.cacheLimitBytes())
             }
             Op.CANCEL -> calls.remove(decode<CancelRequest>(frame.payload).target)?.cancel()
             Op.RESULT, Op.ERROR -> outbound.remove(frame.id)?.complete(frame)
@@ -204,7 +210,7 @@ internal object WorkerMain {
         request.egress?.let(WorkerEgress::install)
         // The roots the Mac trusts, from the one file the sandbox lets it read.
         com.lagradost.macos.SystemTrust.install(System.getProperty(com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY))
-        NetworkSetup.apply(request.network.copy(httpCacheMb = 0))
+        NetworkSetup.apply(request.network)
         ProviderRuntimeBootstrap.initialize()
         val prepared = PluginBridge.prepare(request.record, File(request.artifactPath), request.reuseTranslation)
         PluginBridge.publish(prepared)

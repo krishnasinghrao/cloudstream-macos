@@ -143,9 +143,14 @@ object NetworkSetup {
     @Synchronized
     fun cacheSizeBytes(): Long = runCatching { cache?.size() ?: 0L }.getOrDefault(0L)
 
+    /** The HTTP cache's limit in bytes; 0 when it is off. */
+    @Synchronized
+    fun cacheLimitBytes(): Long = cache?.maxSize() ?: 0L
+
+    /** Empties the HTTP cache; with the cache off, removes what an earlier one left on disk. */
     @Synchronized
     fun clearCache() {
-        runCatching { cache?.evictAll() }
+        runCatching { cache.let { if (it != null) it.evictAll() else cacheDir.deleteRecursively() } }
             .onFailure { DaemonLog.warn("network.cache_clear_failed", mapOf("error" to (it.message ?: ""))) }
     }
 }
