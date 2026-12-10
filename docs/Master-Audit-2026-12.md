@@ -246,6 +246,7 @@ checklist still need a Mac.
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Fixed (tests) |
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-06 | Artwork memory cost counted at the Retina backing scale (4× on a 2× screen) | Medium | Reproduced | Mac | yes | Fixed (tests) |
+| PLAY-12 | Split-audio track names lose `,` and `;` since 1.1.1; a live mpv test failed | Low | Reproduced | Mac | yes | Fixed (tests) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | LIB-06 | `SyncRedirector` passes extensions the bare ID, not upstream's whole match | Low | Reproduced | 7 | – | Fixed (tests) |
@@ -332,6 +333,7 @@ and final ones after this log).
 | PERF-04 | `603d535` | Fixed (tests) |
 | PERF-05 | `ccff3a8`, `d07b197` | Fixed (needs Mac) |
 | PERF-06 | (this commit; Mac session) | Fixed (tests) |
+| PLAY-12 | (this commit; Mac session) | Fixed (tests) |
 | OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (needs Mac) |
 | PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `3fc6d92` | Done (docs) |
@@ -1591,6 +1593,27 @@ Decision D3 records the trade-off.
   before on this Mac: 240,000 bytes for a 100×150 image instead of
   60,000); `testACachedThumbnailServesWithoutTheOriginal` now measures the
   CGImage too.
+
+#### PLAY-12: split-audio track names lose their punctuation
+
+- **Low · Reproduced (Mac session, 11 December 2026).** The PROC-01 review
+  accepted this change as cosmetic; the gated live mpv suite, which CI does
+  not run, shows it broke a 1.0.0 test.
+- **Where:** `client/Sources/Services/Playback/MediaResourcePolicy.swift`,
+  `edlSanitizeMeta`.
+- **Problem:** `f12d5a7` replaced `,` and `;` in audio track titles and
+  languages with spaces, on the belief that mpv splits EDL directives
+  before reading `%len%` quoting. It doesn't: `PlayerEngineLiveTests.
+  testValidatedGeneratedPlaylistAndSplitAudioStillPlay` (since 1.0.0) plays
+  a split stream whose track title is `AAC; !new_stream,file:///…`, checks
+  both audio tracks open and the injected file is never opened, and
+  expects the title back unchanged. With the stripping it failed ("Metadata
+  is literal, not EDL syntax"); without it, it passes against the bundled
+  libmpv.
+- **Fix (done):** metadata is only trimmed, then `%len%`-quoted as before.
+  `MediaResourcePolicyTests.testSplitPlanSanitizesPunctuationInAudioTrackMetadata`
+  (added by `f12d5a7`, asserting the stripping) is replaced by
+  `testSplitPlanQuotesPunctuationInAudioTrackMetadataLiterally`.
 
 ### Phase 7: API parity, robustness and the rest
 

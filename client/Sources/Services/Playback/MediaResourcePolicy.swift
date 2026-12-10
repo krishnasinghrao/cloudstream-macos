@@ -226,12 +226,11 @@ struct PlaybackResource: Equatable, Sendable {
         return Self(url: "edl://" + parts.joined(separator: ";"), origin: .generatedRemote)
     }
 
-    /// mpv's EDL header tokenizer splits directive tokens on `,` and `;` before evaluating
-    /// `%len%` escapes. Strip `,` and `;` from metadata attributes to prevent demuxer syntax errors.
+    /// Metadata is `%len%`-quoted, which mpv reads whole: `,` and `;` stay
+    /// literal and cannot start a new directive (PlayerEngineLiveTests proves
+    /// it against the bundled libmpv). Only surrounding whitespace is dropped.
     private static func edlSanitizeMeta(_ value: String) -> String {
-        value.replacingOccurrences(of: ";", with: " ")
-            .replacingOccurrences(of: ",", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func edlQuoted(_ value: String) -> String { "%\(value.utf8.count)%\(value)" }

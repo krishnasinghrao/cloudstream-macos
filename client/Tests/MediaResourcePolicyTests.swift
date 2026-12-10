@@ -203,12 +203,13 @@ final class MediaResourcePolicyTests: XCTestCase {
             relayed: ["file:///etc/hosts"] + relayed.dropFirst()))
     }
 
-    func testSplitPlanSanitizesPunctuationInAudioTrackMetadata() throws {
-        let audio = AudioTrackDto(url: "https://audio.example/a.m4a", label: "English, (US); 5.1", language: "en, US")
+    /// Track names keep their punctuation: `%len%` quoting makes mpv read them
+    /// whole (PlayerEngineLiveTests.testValidatedGeneratedPlaylistAndSplitAudioStillPlay
+    /// proves it against libmpv). Only surrounding whitespace is dropped.
+    func testSplitPlanQuotesPunctuationInAudioTrackMetadataLiterally() throws {
+        let audio = AudioTrackDto(url: "https://audio.example/a.m4a", label: " English, (US); 5.1 ", language: "en, US")
         let plan = try PlaybackResource.split(video: "https://video.example/v.mp4", orderedAudio: [audio])
-        XCTAssertFalse(plan.url.contains("!track_meta,title=%18%English, (US); 5.1"))
-        XCTAssertTrue(plan.url.contains("title=%18%English  (US)  5.1"))
-        XCTAssertTrue(plan.url.contains("lang=%6%en  US"))
+        XCTAssertTrue(plan.url.contains("!track_meta,lang=%6%en, US,title=%18%English, (US); 5.1;"), plan.url)
     }
 
     @MainActor
