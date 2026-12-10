@@ -235,7 +235,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Fixed (tests) |
-| PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Open |
+| PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Not reproducible |
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Open |
 | PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
@@ -1623,6 +1623,20 @@ Decision D3 records the trade-off.
   (already received in `handleCommandReply`) or playback starts at 0 while a
   resume was requested.
 - **Tests:** `seekable=false` with a successful start doesn't switch.
+- **Not reproducible:** the case it describes, `seekable=false` while the
+  `start=` resume works, did not occur. Reproduction (fix session, mpv 0.37
+  on Linux; the app bundles 0.41.0): a 2-minute fixture as MP4, MKV,
+  MPEG-TS and HLS VOD, each served by a local server that honours `Range`
+  and by one that ignores it, loaded with the app's cache options and
+  `start=60`. In all 8 runs, `seekable=false` came only with mpv refusing
+  the start seek ("Cannot seek in this stream") and playing from 0;
+  `seekable=true` always started at 60 s. The value is reported once,
+  between `file-loaded` and the first `playback-restart`, and does not
+  change. So a source that reports `seekable=false` could not have resumed,
+  and the one failover per play request (then "starting from the
+  beginning") is right. No change. If a provider is seen to resume after
+  reporting `seekable=false`, reopen with its `player.unseekable_failover`
+  log lines.
 
 #### PLAY-08: the 1.5 s grace delays most starts
 
