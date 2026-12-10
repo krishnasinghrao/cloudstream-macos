@@ -245,6 +245,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (needs Mac) |
+| PROC-05 | A download resume test depends on loopback delivery timing | Low | Reproduced | 6 | yes | Fixed (needs Mac) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -1734,6 +1735,24 @@ Decision D3 records the trade-off.
   fixture. The sustained-health test is healthy only once its fixture has
   written its start marker, as a real engine answers only after it started,
   and allows 5 s for that start. What the tests check is unchanged.
+
+#### PROC-05: a download resume test depends on loopback delivery timing
+
+- **Low · Reproduced (fix session, CI).** Found at the Phase 6 checkpoint:
+  run 48543771009 failed it; earlier runs, including 48537328602, passed
+  it. No product code is involved.
+- **Where:** `client/Tests/DownloadReliabilityTests.swift`,
+  `DirectFileJobTests.testInterruptedTransferResumesWithRange`.
+- **Problem:** the fixture server sends the headers and the first 1 MiB at
+  once, then closes. Over loopback URLSession can see the early close
+  before it has passed any bytes to the job; it then fails the transfer and
+  drops what it had buffered ("received (uncompressed): 0" in the log). The
+  part file is empty, and the test's first check fails. In use, bytes that
+  arrived before a cut have already been written, and a resume starts from
+  what the part file holds, so nothing is lost or misplaced.
+- **Fix:** the test's server sends the cut transfer in 64 KB chunks 10 ms
+  apart, so bytes reach the job before the close, as they do over a real
+  network. What the test checks is unchanged.
 
 #### PROC-02: correct the "68 / 68 remediated" sign-off
 

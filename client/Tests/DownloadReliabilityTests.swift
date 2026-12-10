@@ -785,6 +785,9 @@ final class DirectFileJobTests: XCTestCase {
         let body = randomVideoBytes(3 * 1_048_576)
         var route = RangeHTTPServer.Route(body: body, contentType: "video/mp4")
         route.cutAfterBytes = 1_048_576
+        // Paced, so bytes reach the job before the early close does: sent at
+        // once over loopback, URLSession can drop them all at the close.
+        route.chunkDelay = 0.01
         server.set("/v.mp4", route)
         let part = directory.appendingPathComponent("b.part")
 
