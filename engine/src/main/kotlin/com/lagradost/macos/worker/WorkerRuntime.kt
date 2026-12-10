@@ -247,8 +247,8 @@ internal object WorkerPool {
     const val DEFAULT_MAX_IDLE_RESIDENT_BYTES = 512L * 1024 * 1024
     /** A worker that answered this recently is likely to be asked again. */
     const val RECYCLE_GRACE_MS = 2 * 60_000L
-    /** Resident bytes of a process, or null when unknown (tests replace it). */
-    @Volatile internal var residentBytes: (Long) -> Long? = ::processResidentBytes
+    /** Resident bytes of each process by PID, measured together; unknown ones are absent (tests replace it). */
+    @Volatile internal var residentBytes: (List<Long>) -> Map<Long, Long> = ::processResidentBytes
     const val OVERFLOW = 4
     /**
      * How long a start may wait for a busy worker to finish before capacity is
@@ -518,9 +518,13 @@ internal object WorkerPool {
         fun idle(it: Reservation) = isIdle(it) && !isPinned(it.handle, now)
         // Measured outside the pool lock: a process probe may take a moment.
         val candidates = synchronized(poolLock) { reservations.values.filter(::idle).map { it to it.client?.pid } }
-        val oversized = candidates.mapNotNull { (slot, pid) ->
-            if (now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) return@mapNotNull null
-            val bytes = pid?.let(residentBytes) ?: return@mapNotNull null
+        // One probe for every idle worker past its grace period (ENG-09).
+        val due = candidates.mapNotNull { (slot, pid) ->
+            if (pid == null || now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) null else slot to pid
+        }
+        val sizes = if (due.isEmpty()) emptyMap() else residentBytes(due.map { it.second })
+        val oversized = due.mapNotNull { (slot, pid) ->
+            val bytes = sizes[pid] ?: return@mapNotNull null
             if (bytes > maxIdleResidentBytes) slot to bytes else null
         }.toMap()
         val victims = synchronized(poolLock) {
@@ -538,13 +542,25 @@ internal object WorkerPool {
         return victims.map { it.handle.installationId }
     }
 
-    /** `ps` reports resident size in KiB; the engine itself is not sandboxed. */
-    private fun processResidentBytes(pid: Long): Long? = runCatching {
-        val process = ProcessBuilder("/bin/ps", "-o", "rss=", "-p", pid.toString()).redirectErrorStream(true).start()
-        val text = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); return@runCatching null }
-        text.toLongOrNull()?.times(1024)
-    }.getOrNull()
+    /**
+     * `ps` reports resident size in KiB; one call covers every PID (ENG-09),
+     * instead of a process per worker each minute. The engine itself is not
+     * sandboxed. PIDs that are gone are absent from the result.
+     */
+    private fun processResidentBytes(pids: List<Long>): Map<Long, Long> = runCatching {
+        // One PID ps can't take would fail the whole call.
+        val valid = pids.filter { it in 1..Int.MAX_VALUE }
+        if (valid.isEmpty()) return@runCatching emptyMap()
+        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
+        val text = process.inputStream.bufferedReader().use { it.readText() }
+        if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); return@runCatching emptyMap() }
+        text.lineSequence().mapNotNull { line ->
+            val fields = line.trim().split(Regex("\\s+"))
+            val pid = fields.getOrNull(0)?.toLongOrNull()
+            val kib = fields.getOrNull(1)?.toLongOrNull()
+            if (pid != null && kib != null && pid in valid) pid to kib * 1024 else null
+        }.toMap()
+    }.getOrDefault(emptyMap())
 
     /**
      * Engine shutdown: recorded before workers are stopped, so their exits —

@@ -233,7 +233,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Fixed (tests) |
 | ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Fixed (tests) |
 | ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Fixed (tests) |
-| ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Open |
+| ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Open |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Open |
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Open |
@@ -1587,6 +1587,13 @@ Decision D3 records the trade-off.
 - **ENG-09** (`WorkerRuntime.kt`, `processResidentBytes`): replace the
   per-worker `/bin/ps` spawn with heap reports from the workers (ENG-02), or a
   single `ps` call covering all PIDs.
+  **Fix (ENG-09):** confirmed: the idle reaper ran `/bin/ps` once per idle
+  worker past its grace period, every minute. It now makes one
+  `ps -o pid=,rss= -p <all>` call per reap (PIDs ps can't take are left
+  out; exited ones are absent). Heap reports from the workers were not
+  used: resident size is what the 512 MB threshold (D4) measures.
+  `WorkerAdmissionTest`: two idle workers are measured by one probe (two
+  before); the real probe reads two live processes in one call.
 - **ENG-10:**
   - Add an SLF4J no-op provider.
   - Drop `jdk.incubator.foreign` from the launch flags if nothing needs it.
