@@ -318,7 +318,7 @@ and final ones after this log).
 | DATA-02 | `2655140` | Fixed (needs Mac) |
 | DATA-03 | `3c0aee9` | Fixed (needs Mac) |
 | DATA-04 | `2770a4f` | Fixed (needs Mac) |
-| DATA-05 | `e3a86ce` | Fixed (needs Mac) |
+| DATA-05 | `e3a86ce`, `8854a5d` | Fixed (needs Mac) |
 | APP-01 | `b9cb8fd` | Fixed (needs Mac) |
 | APP-02 | `058201d` | Fixed (needs Mac) |
 | APP-03 | `746af6f` (record only) | Awaits Mac reproduction |
