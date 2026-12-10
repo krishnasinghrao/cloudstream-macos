@@ -222,29 +222,29 @@ checklist still need a Mac.
 | LIB-03 | `safeApiCall` rethrows timeouts, aborting whole `loadLinks` | High | Confirmed | 1 | – | Fixed (tests) |
 | PLAY-01 | Stall policy switches mirrors on small buffers | High | Confirmed | 2 | yes | Fixed (needs Mac) |
 | PLAY-02 | A stream that drops mid-file is treated as the episode's end | High | Reproduced | 2 | yes | Fixed (needs Mac) |
-| PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Fixed (needs Mac) |
+| PLAY-03 | Expired links are retried as-is; no fresh resolution for VOD | High | Confirmed | 2 | yes | Fixed (verified) |
 | PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Fixed (tests) |
 | ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Fixed (tests) |
 | ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Reproduced | 2 | – | Fixed (tests) |
-| PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
-| PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
-| ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Fixed (tests); client pin needs Mac |
+| PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Fixed (verified) |
+| PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Fixed (verified) |
+| ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Fixed (verified) |
 | ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Fixed (tests) |
-| ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Fixed (tests); picker text needs Mac |
+| ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Fixed (verified) |
 | ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Fixed (tests); back-off needs Mac |
 | ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Step 1 done (tests); cause needs maintainer |
-| DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Fixed (needs Mac) |
+| DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Fixed (verified) |
 | DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
-| APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
+| APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Fixed (verified) |
 | APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Fixed (needs Mac) |
-| DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
+| DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Fixed (editor verified; Remove and Clean Up by tests) |
 | DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
-| PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Fixed (needs Mac) |
-| PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
-| PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
+| PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Fixed (verified) |
+| PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Fixed (verified) |
+| PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Fixed (verified) |
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Fixed (tests) |
-| PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
+| PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (verified) |
 | PERF-06 | Artwork memory cost counted at the Retina backing scale (4× on a 2× screen) | Medium | Reproduced | Mac | yes | Fixed (tests) |
 | PLAY-12 | Split-audio track names lose `,` and `;` since 1.1.1; a live mpv test failed | Low | Reproduced | Mac | yes | Fixed (tests) |
 | PERF-07 | The Home provider's worker is started at launch even when Home hides Discover | Low | Reproduced | Mac | yes | Fixed (tests) |
@@ -261,17 +261,17 @@ checklist still need a Mac.
 | ENG-14 | Relayed playlists refuse IPv6-literal hosts since bracket escaping | Low | Reproduced | 7 | – | Fixed (tests) |
 | ENG-15 | Egress proxy lets a worker's mid-handshake hang-up escape as an uncaught exception | Low | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Not reproducible |
-| PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
+| PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (verified); 2–4 s target not met on cold starts |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Awaits maintainer (Mac) |
-| PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
+| PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (verified) |
 | APP-03 | `onOpenURL` guard may drop deep links | Low | Reproduced (Mac) | 7 | yes | Fixed (tests) |
-| APP-04 | A Dock click with no window open may bring back a hidden window, not a main one | Low | Unverified | 7 | yes | Awaits Mac reproduction |
-| OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Fixed (needs Mac) |
+| APP-04 | A Dock click with no window open may bring back a hidden window, not a main one | Low | Not reproduced (Mac) | 7 | yes | Not reproducible (Mac) |
+| OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Fixed (verified) |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Done (review) |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Done (docs) |
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
-| PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (needs Mac) |
-| PROC-05 | A download resume test depends on loopback delivery timing | Low | Reproduced | 6 | yes | Fixed (needs Mac) |
+| PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (verified) |
+| PROC-05 | A download resume test depends on loopback delivery timing | Low | Reproduced | 6 | yes | Fixed (verified) |
 | PROC-06 | The full client run gives engine tests no JDK on a Mac with only the vendor JDK | Low | Reproduced | Mac | yes | Fixed (verified) |
 | PROC-06 | Two egress proxy tests expect a slot back the moment a tunnel closes | Low | Reproduced | 7 | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
@@ -298,18 +298,18 @@ and final ones after this log).
 | LIB-06 | `74a932a` | Fixed (tests) |
 | PLAY-01 | `de6e170` | Fixed (needs Mac) |
 | PLAY-02 | `564c1be`, `af07e9f` | Fixed (needs Mac) |
-| PLAY-03 | `a0c9afd` | Fixed (needs Mac) |
-| PLAY-04 | `2a5cb96`, `399df15` | Fixed (needs Mac) |
-| PLAY-05 | `98d4f36` | Fixed (needs Mac) |
+| PLAY-03 | `a0c9afd` | Fixed (verified) |
+| PLAY-04 | `2a5cb96`, `399df15` | Fixed (verified) |
+| PLAY-05 | `98d4f36` | Fixed (verified) |
 | PLAY-06 | `3407ffa` | Fixed (tests) |
 | PLAY-07 | `2085ec6` (record only) | Not reproducible |
-| PLAY-08 | `35f4312` | Fixed (needs Mac) |
+| PLAY-08 | `35f4312` | Fixed (verified); 2–4 s target not met on cold starts |
 | PLAY-10 | `746af6f` (record only) | Awaits maintainer (Mac) |
-| PLAY-11 | `21a967e` | Fixed (needs Mac) |
+| PLAY-11 | `21a967e` | Fixed (verified) |
 | ENG-01 | `08bef33` | Fixed (tests) |
-| ENG-02 | `5af7f4f` | Fixed (tests); client pin needs Mac |
+| ENG-02 | `5af7f4f` | Fixed (verified) |
 | ENG-03 | `a61ef43` | Fixed (tests) |
-| ENG-04 | `eb26bfc` | Fixed (tests); picker text needs Mac |
+| ENG-04 | `eb26bfc` | Fixed (verified) |
 | ENG-05 | `a98bea0` | Fixed (tests); back-off needs Mac |
 | ENG-06 | `7fc7a21` | Fixed (tests) |
 | ENG-07 | `6976509` | Fixed (tests) |
@@ -321,30 +321,30 @@ and final ones after this log).
 | ENG-13 | `bd0015c` | Step 1 done (tests); cause needs maintainer |
 | ENG-14 | `a1844f9` | Fixed (tests) |
 | ENG-15 | `ed38363` | Fixed (tests) |
-| DATA-01 | `85bed60` | Fixed (needs Mac) |
+| DATA-01 | `85bed60` | Fixed (verified) |
 | DATA-02 | `2655140` | Fixed (needs Mac) |
 | DATA-03 | `3c0aee9` | Fixed (needs Mac) |
 | DATA-04 | `2770a4f` | Fixed (needs Mac) |
-| DATA-05 | `e3a86ce`, `8854a5d` | Fixed (needs Mac) |
-| APP-01 | `b9cb8fd` | Fixed (needs Mac) |
+| DATA-05 | `e3a86ce`, `8854a5d` | Fixed (editor verified; Remove and Clean Up by tests) |
+| APP-01 | `b9cb8fd` | Fixed (verified) |
 | APP-02 | `058201d` | Fixed (needs Mac) |
-| APP-03 | `746af6f` (record only), this commit (Mac session) | Fixed (tests) |
-| APP-04 | `f5cdaba` (record only) | Awaits Mac reproduction |
-| PERF-01 | `bc6a710` | Fixed (needs Mac) |
-| PERF-02 | `62961d7`, `9ea0db7` | Fixed (needs Mac) |
-| PERF-03 | `50bf9dc` | Fixed (needs Mac) |
+| APP-03 | `746af6f` (record only), `e33a734` | Fixed (tests) |
+| APP-04 | `f5cdaba` (record only) | Not reproducible (Mac) |
+| PERF-01 | `bc6a710` | Fixed (verified) |
+| PERF-02 | `62961d7`, `9ea0db7` | Fixed (verified) |
+| PERF-03 | `50bf9dc` | Fixed (verified) |
 | PERF-04 | `603d535` | Fixed (tests) |
-| PERF-05 | `ccff3a8`, `d07b197` | Fixed (needs Mac) |
+| PERF-05 | `ccff3a8`, `d07b197` | Fixed (verified) |
 | PERF-06 | `c883ef1` | Fixed (tests) |
 | PLAY-12 | `eb52082` | Fixed (tests) |
 | PERF-07 | `1bdd2ee` | Fixed (tests) |
 | ENG-16 | `421b685` | Fixed (tests); clear rate needs maintainer |
-| OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (needs Mac) |
+| OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (verified) |
 | PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `3fc6d92` | Done (docs) |
 | PROC-03 | `e36795f` | Fixed (tests) |
-| PROC-04 | `9b4bc1a` | Fixed (needs Mac) |
-| PROC-05 | `3624ca1` | Fixed (needs Mac) |
+| PROC-04 | `9b4bc1a` | Fixed (verified) |
+| PROC-05 | `3624ca1` | Fixed (verified) |
 | PROC-06 | `4e55d57` | Fixed (verified) |
 | PROC-06 | `8aefd1d` | Fixed (tests) |
 | GH-16 | `61899d4` (draft reply) | Reply drafted; maintainer posts |
@@ -1959,6 +1959,9 @@ Decision D3 records the trade-off.
   hidden, such as a closed Settings window that SwiftUI keeps, may come
   back instead of the library window, or alongside a new one. Which windows
   stay in that list after they close can't be checked without a Mac.
+- **Not reproduced (Mac session, 11 December 2026):** a reopen event (as a
+  Dock click sends) brought back exactly one library window in steps 1–3;
+  Settings stayed closed in step 2. No change.
 - **Reproduce on the Mac before changing anything:**
   1. With the app running, close every window (⌘W) and click the Dock
      icon: one library window should appear.
@@ -2378,6 +2381,83 @@ is below: one pass, in this order, with results recorded here.
    their sections, and record what happens before changing anything.
 10. **Release decisions (§7):** GH-16 reply, ENG-13 step 2, GH-17 and the
     Dependabot pull requests stay with the maintainer.
+
+### Results: Mac session, 10–11 December 2026
+
+The maintainer's Mac: macOS 27.2.1 (26B131), Xcode 27.2, vendor Temurin
+17.0.21+9. The branch build ran on the maintainer's own library (backed up
+first) and played real episodes; items that would change that data were
+checked by their tests instead and are marked so.
+
+1. **Build and smoke test:** `make build` passes (165 MB, 0 compiler
+   warnings, native closure verified, self-test ok). Library 565 and engine
+   530 tests pass (2 live-sync tests skipped as designed); `make
+   test-client-full`: 781 unit tests, 0 failures, 0 skipped, after PROC-06.
+   The 11 UI tests fail on this Mac when the desktop is in use ("app window
+   did not appear" from the second launch on; the app itself opens its
+   windows): not verified here, run once with the Mac idle. CI runs only
+   the unit tests. In about 1 h 20 min of real playback and browsing:
+   no `worker.killed`, `worker.crashed` or `daemon.recovery`; 16
+   extensions restored, 0 failed. Found and fixed on the way: ENG-15,
+   ENG-16, PERF-06, PERF-07, PLAY-12, PROC-06, APP-03.
+2. **Links (LIB-01 to LIB-06):** not checked by host: the extensions in use
+   didn't offer those hosts during the session. Covered by their tests.
+3. **Playback:**
+   - PLAY-01: not done (Network Link Conditioner is not installed; it comes
+     with Xcode's Additional Tools, which needs the maintainer).
+   - PLAY-02, PLAY-06: covered by the gated player tests, which run in the
+     full client run and pass (`PlayerEngineLiveTests`, local fixtures).
+   - PLAY-03: `player.links_refreshed reason=all_failed outcome=ok` in
+     real use: fresh links after every mirror failed.
+   - PLAY-08: `player.start_switched` once (1,054 ms). First frames on cold
+     starts were 8.4, 14.1, 21.6, 10.9, 26.9 and 8.8 s, against a 2–4 s
+     target; 1.1.1's last ten were 0.1–56 s. No mirror failures or
+     challenges were logged during the 26.9 s start: the time is link
+     resolution and stream opening, which the log does not split. Target
+     not met; needs per-stage timing to say where.
+   - PLAY-11: closing a player before its first frame closed the window at
+     once; no first frame afterwards, no `worker.killed`, app idle (1 % CPU).
+   - OBS-01: `player.mirror_failed reason=loading_failed`, no URL, in real
+     use.
+4. **Episodes:** preloaded episode changes took 184 and 165 ms
+   (`player.preload_used`); `worker.pinned` while playing and
+   `worker.unpinned` on close; no `worker.recycled` all session.
+5. **Network:** the DNS picker lists "AdGuard (may block streaming
+   sites)" and "Quad9 (may block streaming sites)", with the new footer.
+   ENG-05's back-off and a TLS failure's `cause` did not occur in the
+   session: covered by tests.
+6. **Data:** DATA-01: `backup.auto_written items=546 reason=daily` on the
+   first launch (28 `backup.auto_failed` in 1.1.1 before), and
+   `store.download_orphans_removed count=7` (unwatched progress rows of
+   downloads whose titles were already gone). The 1.1.1 store migrated
+   with no loss (titles 702, downloads 156, pages 1, entries 11, title
+   preferences 41 before and after; integrity ok). DATA-05: the source
+   editor shows last use, per-row Remove and Clean Up, and says removal
+   applies at once; the actions were not run on the maintainer's list.
+   DATA-04: no title on this library lacks a source among the installed
+   extensions, so the list had nothing to show. DATA-02 and DATA-03 were
+   not run: they need a legacy backup restored over real data, or the
+   login keychain locked (the maintainer's password). Covered by tests.
+7. **Lifecycle:** APP-01: with the engine stopped by `kill -STOP`, ⌘Q quit
+   within 1 s and the engine was gone. APP-02: a 25 s engine pause gave two
+   `daemon.health_slow` (5.0 and 3.7 s) and no failure, so the
+   `engine.reverify` path was not reached; covered by tests.
+8. **Speed and storage:** PERF-02: after a relaunch the window was on Home
+   within 0.8 s and fully drawn at the first capture, with no visible
+   reload (Discover is off on this Mac, so only library rows). PERF-03: a
+   title opened before showed at once after a relaunch, "Saved 27 seconds
+   ago. Updating…"; a first visit took about 30 s (cold worker). PERF-05:
+   Settings opens at 640 wide with all ten tabs; Storage lists Artwork
+   (243.5 MB of 1 GB), Saved pages and the extension HTTP cache, each with
+   size, limit and Clear. Idle afterwards: app and engine about 100 MB,
+   0–0.4 % CPU, no workers.
+9. **Reproduce first:** APP-03 reproduced and fixed (see its section).
+   APP-04 did not reproduce: with every window closed, after closing
+   Settings and the library window, and with the window minimised, a
+   reopen brought back exactly one library window. PLAY-10: no
+   `relay.manifest_refused`, `relay.upstream_failed` or `relay.refused` in
+   three days of the maintainer's logs; which links went through the relay
+   is not logged, so this stays with the maintainer.
 
 ---
 
