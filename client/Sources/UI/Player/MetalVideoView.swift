@@ -1628,10 +1628,13 @@ final class MetalVideoView: NSView {
         // from this generation cannot update a replacement session/view.
         core?.sink.invalidate()
 
-        // 1. No new events or render requests from mpv's threads.
+        // 1. No new events or render requests from mpv's threads. Pause and
+        //    mute are queued, not waited for: a synchronous set waits for
+        //    mpv's core, which can be busy opening a stream, and this runs on
+        //    the main thread when the player closes (PLAY-11).
         if let mpv {
-            _ = mpv_set_property_string(mpv, "pause", "yes")
-            _ = mpv_set_property_string(mpv, "mute", "yes")
+            Self.setFlagAsync(mpv, "pause", true)
+            Self.setFlagAsync(mpv, "mute", true)
             mpv_set_wakeup_callback(mpv, nil, nil)
         }
         if let ctx {

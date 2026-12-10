@@ -238,7 +238,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Open |
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Open |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Open |
-| PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Open |
+| PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Open |
 | OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Open |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
@@ -1649,6 +1649,13 @@ Decision D3 records the trade-off.
 - **Where:** `MetalVideoView.swift:1624-1625`.
 - **Fix:** `mpv_set_property_async`, or an async `stop` command, before
   clearing the wakeup callback.
+- **Fix (done):** confirmed: `performShutdown` set `pause` and `mute` with
+  `mpv_set_property_string`, which waits for mpv's core thread, on the main
+  thread when the player closes. Both now use the file's existing
+  `setFlagAsync` (`mpv_set_property_async`), queued before the wakeup
+  callback is cleared; the rest of the teardown was already off the main
+  thread. No unit test: it needs a real mpv. Mac check: close the player
+  while a slow stream is still opening; the window closes at once.
 
 #### APP-03: the `onOpenURL` guard may drop deep links
 
