@@ -229,7 +229,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
-| ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Open |
+| ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Open |
 | ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Open |
 | ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Open |
@@ -1520,6 +1520,12 @@ Decision D3 records the trade-off.
 - **Where:** `engine/src/main/kotlin/android/net/Uri.kt:27`.
 - **Fix:** match only the scheme prefix, or use `DOT_MATCHES_ALL`.
 - **Tests:** `\n` and `\r\n` suffixes in the stub conformance tests.
+- **Fix:** confirmed: `.` stopped at the line break, so `matchEntire`
+  failed and `https://example.com/a\n` parsed with no scheme and no host.
+  The scheme regex uses `DOT_MATCHES_ALL`; the line break stays in the
+  path or query, as on Android. Only extensions use the stub; nothing in
+  the engine reads hosts through it. `AndroidStubConformanceTest`: `\n` and
+  `\r\n` endings and a line break inside the path (failed before).
 
 #### ENG-12: SOCKS egress tunnel and half-close
 

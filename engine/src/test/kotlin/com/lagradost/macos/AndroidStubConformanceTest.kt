@@ -30,6 +30,20 @@ class AndroidStubConformanceTest {
         assertEquals(listOf("q"), built.getQueryParameterNames().toList())
     }
 
+    /** ENG-11: a scraped URL that ends in a line break keeps its scheme and host, as on Android. */
+    @Test fun `uri keeps scheme and host when the string has a line break`() {
+        for (end in listOf("\n", "\r\n")) {
+            val uri = Uri.parse("https://example.com/watch?id=1$end")
+            assertEquals("https", uri.getScheme(), "ending ${end.length}")
+            assertEquals("example.com", uri.getHost())
+            assertEquals("/watch", uri.getPath())
+            assertEquals("1$end", uri.getQueryParameter("id"))
+        }
+        val broken = Uri.parse("https://example.com/a\nb")
+        assertEquals("example.com", broken.getHost())
+        assertEquals("/a\nb", broken.getPath())
+    }
+
     @Test fun `base64 wraps like Android default and decodes wrapped input`() {
         val data = ByteArray(100) { it.toByte() }
         val wrapped = Base64.encodeToString(data, Base64.DEFAULT)
