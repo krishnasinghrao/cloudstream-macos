@@ -26,8 +26,14 @@ import com.lagradost.cloudstream3.EpisodeResponse
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.models.SubtitleDto
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -446,7 +452,101 @@ object ProviderExecutor {
             cached.subtitles.forEach(onSubtitle)
             return cached
         }
+        if (refresh) return resolveLinks(provider, data, onLink, onSubtitle, refresh = true, budgetMs = budgetMs, revision = revision)
+        return joinLinksFlight(provider, data, onLink, onSubtitle, budgetMs, revision)
+    }
 
+    /**
+     * One resolution shared by identical requests in flight (ENG-07): the
+     * same provider, data and budget, without `refresh`. A request that
+     * arrives while one runs joins it: it receives every link and subtitle
+     * found so far, in order, then follows live, and gets the same complete
+     * response. The resolution runs outside any one caller, so a caller that
+     * leaves (cancelled, disconnected) doesn't stop it while another still
+     * waits; the last one to leave stops it, as a lone caller always did.
+     */
+    private class LinksFlight {
+        /** Links and subtitles reported so far, in order. Guarded by [linksFlights]. */
+        val reported = mutableListOf<Any>()
+        val subscribers = mutableListOf<Channel<Any>>()
+        val result = CompletableDeferred<LinksResponseDto>()
+        var job: Job? = null
+        var done = false
+    }
+
+    private val linksFlights = HashMap<String, LinksFlight>()
+    private val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun report(flight: LinksFlight, item: Any) = synchronized(linksFlights) {
+        if (flight.done) return@synchronized
+        flight.reported += item
+        flight.subscribers.forEach { it.trySend(item) }
+    }
+
+    private suspend fun joinLinksFlight(
+        provider: MainAPI,
+        data: String,
+        onLink: (StreamLinkDto) -> Unit,
+        onSubtitle: (SubtitleDto) -> Unit,
+        budgetMs: Long?,
+        revision: Long,
+    ): LinksResponseDto {
+        val key = "${linksCacheKey(provider, data)}\u0000${budgetMs ?: ""}"
+        // Unlimited, so reporting never waits on a slow caller.
+        val channel = Channel<Any>(Channel.UNLIMITED)
+        val flight = synchronized(linksFlights) {
+            val running = linksFlights[key]?.takeIf { !it.done }
+            val flight = running ?: LinksFlight().also { linksFlights[key] = it }
+            flight.reported.forEach { channel.trySend(it) }
+            flight.subscribers += channel
+            if (running == null) {
+                flight.job = flightScope.launch {
+                    try {
+                        flight.result.complete(resolveLinks(provider, data, refresh = false, budgetMs = budgetMs, revision = revision,
+                            onLink = { report(flight, it) }, onSubtitle = { report(flight, it) }))
+                    } catch (failure: Throwable) {
+                        flight.result.completeExceptionally(failure)
+                    } finally {
+                        synchronized(linksFlights) {
+                            flight.done = true
+                            flight.subscribers.forEach { it.close() }
+                            flight.subscribers.clear()
+                            if (linksFlights[key] === flight) linksFlights.remove(key)
+                        }
+                    }
+                }
+            }
+            flight
+        }
+        try {
+            for (item in channel) {
+                when (item) {
+                    is StreamLinkDto -> onLink(item)
+                    is SubtitleDto -> onSubtitle(item)
+                }
+            }
+            return flight.result.await()
+        } finally {
+            val abandoned = synchronized(linksFlights) {
+                flight.subscribers.remove(channel)
+                if (flight.subscribers.isEmpty() && !flight.done) {
+                    if (linksFlights[key] === flight) linksFlights.remove(key)
+                    flight.job
+                } else null
+            }
+            abandoned?.cancel()
+        }
+    }
+
+    private suspend fun resolveLinks(
+        provider: MainAPI,
+        data: String,
+        onLink: (StreamLinkDto) -> Unit,
+        onSubtitle: (SubtitleDto) -> Unit,
+        refresh: Boolean,
+        budgetMs: Long?,
+        revision: Long,
+    ): LinksResponseDto {
         val links = mutableListOf<StreamLinkDto>()
         val subtitles = LinkedHashMap<String, SubtitleDto>()
         val intake = LinkIntake()

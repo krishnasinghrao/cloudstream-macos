@@ -172,7 +172,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
 | PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
 | ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Fixed (tests); client pin needs Mac |
-| ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Open |
+| ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Fixed (tests) |
 | ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Open |
 | ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Open |
 | ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Open |
@@ -204,6 +204,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Open |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
+| PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Open |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Open |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -805,6 +806,25 @@ time, so a fix here repairs them all.
 - **Tests:** two concurrent streaming requests for the same data run the
   extension once and both receive every link; cancelling one leaves the other
   intact.
+- **Fix:** confirmed: two requests for the same data each ran the extension
+  (the test saw two runs). `loadLinksStreaming` now shares one resolution
+  per provider, data and `budgetMs` when `refresh` is false; the budget is
+  part of the key so no caller waits past its own budget or gets a result
+  cut short by someone else's. The cache check is unchanged and comes first.
+  The resolution runs in an engine scope; each request has its own unlimited
+  channel, filled under one lock with what was reported so far and then
+  with each new link or subtitle, so every request sees them in order and a
+  slow one never holds up the others. All get the same response, or the
+  same exception. A request that leaves stops waiting; the last one to leave
+  cancels the resolution, so a lone request behaves as before (and on the
+  worker path ENG-01's cancel applies). Only `ExtractorRoute` is carried in a
+  coroutine context, and it is never set around link resolution, so nothing
+  is lost by running outside the caller. `refresh: true` still runs on its
+  own. Tests in `LinksStreamingTest` (both failed before the change): a
+  second request mid-resolution gets the replayed link, then the live one
+  and the subtitle, the extension runs once and both responses match;
+  cancelling one request leaves the shared work running for the other, and
+  cancelling a lone request cancels the extension. `ipc-api.md` updated.
 
 ---
 
@@ -1242,6 +1262,19 @@ Decision D3 records the trade-off.
   - `worker.pinned` / `worker.unpinned`.
 
   Check `DiagnosticsExport` includes them.
+
+#### PROC-03: a link-streaming timing test fails on a cold JVM
+
+- **Low · Reproduced (fix session, while working on ENG-07).**
+- **Where:** `engine/src/test/kotlin/com/lagradost/macos/LinksStreamingTest.kt`,
+  `links are reported progressively before resolution completes`.
+- **Problem:** it asserts the first link arrives within 200 ms. Run alone, in
+  a fresh test JVM, it failed in 4 of 7 runs: 2 of 3 before the ENG-07
+  change touched any production code, and 2 of 4 after. One-time
+  class loading lands inside the measured window. In the full suite, earlier
+  tests warm the JVM and it passes.
+- **Fix (proposed):** warm the path with one untimed call before measuring,
+  or measure the gap between the two links rather than from the start.
 
 #### PROC-02: correct the "68 / 68 remediated" sign-off
 
