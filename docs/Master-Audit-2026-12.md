@@ -201,7 +201,7 @@ window's view reports playing.
 | APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
-| DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Open |
+| DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Open |
 | PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Open |
 | PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Open |
@@ -1234,6 +1234,25 @@ time, so a fix here repairs them all.
   identity migration APIs; never auto-pick among several candidates
   (DATA-02's rule).
 - **Tests:** UI tests where feasible; unit tests for the candidate list.
+- **Fix:** confirmed: unresolved titles could only be fixed one at a time
+  from a title's Choose Provider… menu, and nothing in the Library said
+  they existed. The Library now shows "N titles need a source" (titles in
+  a collection or Favorites whose provider is unknown or not installed,
+  leaving out one a merged source still serves, counted only from a
+  complete extension list) with Review…. The sheet lists them grouped by
+  saved provider name and host, the same grouping Choose Provider… uses.
+  Each group offers the installed providers with the same name (any case)
+  or the same site (from the providers' main address, `www.` ignored),
+  best match first, then every other installed provider; nothing is
+  picked for the user. Use checks the provider on one of the titles and
+  then rekeys the group with the existing `reassignableBatch` and
+  `reassignProvider` (snapshot-backed; a failed check offers Use Anyway,
+  as Choose Provider… does). Keep as Is hides the group for that profile.
+  Remove… takes the group's titles out of every collection and Favorites
+  in one save; history, notes and settings stay. Each title has Search
+  Other Providers. XCTests in `IdentityMigrationTests`: the candidate list
+  (name, site, both, order, duplicates) and the store's groups and Remove.
+  The sheet itself needs the Mac check.
 
 ---
 

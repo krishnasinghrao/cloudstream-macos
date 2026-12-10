@@ -1783,6 +1783,66 @@ final class LibraryStore {
         return batch
     }
 
+    /// Library titles that need a source (DATA-04): titles in a collection
+    /// or Favorites whose provider is unknown or no longer installed,
+    /// grouped like `reassignmentGroup` by the provider name and host they
+    /// were saved from. A title one of whose merged sources still works is
+    /// left out. Largest groups first.
+    struct UnresolvedGroup: Sendable, Equatable, Identifiable {
+        struct Title: Sendable, Equatable, Identifiable {
+            var id: String
+            var name: String
+        }
+        var providerName: String
+        var host: String?
+        var titles: [Title]
+        var id: String { "\(providerName)\u{1F}\(host ?? "")" }
+    }
+
+    func unresolvedGroups(providers: [LibraryIdentityMigration.Provider]) throws -> [UnresolvedGroup] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>())
+        let served = Set(rows.compactMap { Self.isReassignable($0, providers: providers) ? nil : $0.mergedIntoID })
+        var groups: [String: UnresolvedGroup] = [:]
+        for row in rows where row.mergedIntoID == nil && (row.watchType != nil || row.isFavorite)
+            && Self.isReassignable(row, providers: providers) && !served.contains(row.id) {
+            let host = URLComponents(string: row.providerURL)?.host?.lowercased()
+            var group = UnresolvedGroup(providerName: row.providerName, host: host, titles: [])
+            group = groups[group.id] ?? group
+            group.titles.append(.init(id: row.id, name: row.title))
+            groups[group.id] = group
+        }
+        return groups.values.map { group in
+            var group = group
+            group.titles.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            return group
+        }.sorted { $0.titles.count != $1.titles.count ? $0.titles.count > $1.titles.count : $0.id < $1.id }
+    }
+
+    /// Takes these titles out of every collection and Favorites in one
+    /// save; history, notes and settings stay (DATA-04's Remove).
+    func removeFromLibrary(itemIDs: [String]) throws {
+        try withMutation(shared: false) { context in
+            var changed = false
+            for itemID in itemIDs {
+                guard let row = try mutationItem(id: itemID, in: context) else { continue }
+                let title = try titleEntry(row, in: context)
+                if title.watchType != nil {
+                    title.watchType = nil
+                    stamp(title, \.watchTypeUpdatedAt)
+                    changed = true
+                }
+                if title.isFavorite {
+                    title.isFavorite = false
+                    stamp(title, \.favoriteUpdatedAt)
+                    changed = true
+                }
+            }
+            if changed { try save(context: context) }
+        }
+    }
+
     private func performIdentityMigration(providers: [LibraryIdentityMigration.Provider], assignments: [String: LibraryIdentityMigration.Provider] = [:]) throws -> LibraryIdentityMigration.Report {
         guard !isImporting else { throw ImportError.restoreInProgress }
         try flushPendingProgress()

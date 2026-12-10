@@ -309,6 +309,23 @@ final class UserPreferences {
         if kept.count != knownSources.count { knownSources = kept }
     }
 
+    /// Groups of library titles without a source the user kept as they
+    /// are, by profile ID (DATA-04). The Library banner leaves them out.
+    var keptUnresolvedGroups: [String: [String]] {
+        didSet { defaults.set(keptUnresolvedGroups, forKey: "keptUnresolvedGroups") }
+    }
+
+    func keptGroups(for profileID: UUID) -> Set<String> {
+        Set(keptUnresolvedGroups[profileID.uuidString] ?? [])
+    }
+
+    func keepUnresolvedGroup(_ groupID: String, for profileID: UUID) {
+        var kept = keptUnresolvedGroups[profileID.uuidString] ?? []
+        guard !kept.contains(groupID) else { return }
+        kept.append(groupID)
+        keptUnresolvedGroups[profileID.uuidString] = kept
+    }
+
     /// Provider whose homepage Home shows (Phase 6).
     var discoverProvider: String {
         didSet { defaults.set(discoverProvider, forKey: "discoverProvider") }
@@ -382,6 +399,7 @@ final class UserPreferences {
         self.avoidedSources = defaults.stringArray(forKey: "avoidedSources") ?? []
         self.knownSources = Self.loadKnownSources(defaults)
         self.discoverProvider = defaults.string(forKey: "discoverProvider") ?? ""
+        self.keptUnresolvedGroups = defaults.dictionary(forKey: "keptUnresolvedGroups") as? [String: [String]] ?? [:]
         self.checkForNewEpisodes = defaults.object(forKey: "checkForNewEpisodes") as? Bool ?? true
         self.autoBackupEnabled = defaults.object(forKey: "autoBackupEnabled") as? Bool ?? true
         self.requireUnlock = defaults.bool(forKey: "requireUnlock")
