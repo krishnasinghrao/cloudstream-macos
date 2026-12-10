@@ -213,7 +213,7 @@ defects.
 | APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
-| PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Open |
+| PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Open |
 | PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Open |
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Open |
@@ -1300,6 +1300,23 @@ Decision D3 records the trade-off.
 
   Measure on the Mac: time to fill the first Home screen from disk on
   relaunch, before and after.
+- **Fix:** confirmed at the cited lines. A card request now reads its own
+  `<hash>.thumb` file (640 px, JPEG at quality 0.8, PNG when the image has
+  transparency) and never decodes the original; the thumbnail is written
+  when a card's load or disk read had to downsample, so existing caches
+  fill in as cards are shown. `.full` still reads only the original.
+  Originals and thumbnails share one limit, 1 GB by default (D2), pruned
+  least recently used first as before; the limit is an `ImageCache`
+  parameter for PERF-05's picker. Deactivation trims decoded artwork to
+  128 MB; a `DispatchSource` memory pressure source (warning or critical)
+  trims to 48 MB (D3, `Rules.md` §3 updated). Requests no longer wait for
+  the geometry index: it is merged as soon as it is read, and a geometry
+  save waits for the merge so it never writes over the stored index. Disk
+  reads run 12 at a time. XCTests in `BoundedResourceTests`: a thumbnail
+  served after a relaunch with the original deleted and no request, full
+  size from the original, no second file for card-sized artwork; the
+  limit and LRU order across both kinds of file; 128 MB kept on
+  deactivation and 48 MB after memory pressure.
 
 #### PERF-02: Home is never persisted
 
@@ -1555,6 +1572,8 @@ told otherwise, and records the choice here.
 - D1: the default, in PLAY-01. Live streams keep ADR-0022's policy.
 - D9: the default, in ENG-01 (no kill on caller cancellation; more than four abandoned calls recycle the worker once idle).
 - D4: the default, in ENG-02 (512 MB resident, not heap-based; the player pins its provider while it is open).
+- D2: the default, in PERF-01 (1 GB; the picker with 500 MB, 1 GB, 2 GB and 5 GB comes with PERF-05).
+- D3: the default, in PERF-01 (128 MB on deactivation, 48 MB on memory pressure; `Rules.md` §3 says so).
 
 ---
 

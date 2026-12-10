@@ -212,6 +212,92 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    /// PERF-01: a card is served from its own small file after a relaunch,
+    /// without the original or the network; the original serves full size.
+    @MainActor
+    func testACachedThumbnailServesWithoutTheOriginal() async throws {
+        let cache = ImageCache(directory: directory)
+        server.set("/large.png", .init(body: try png(width: 1600, height: 2400), contentType: "image/png"))
+        let url = server.url("/large.png")
+        let loaded = await cache.image(for: url, rendition: .thumbnail)
+        let card = try XCTUnwrap(loaded)
+        XCTAssertEqual(card.representations.map(\.pixelsHigh).max(), 640)
+        await cache.flushGeometryMetadata()
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let original = try XCTUnwrap(files.first { $0.pathExtension == "img" })
+        let thumbnail = try XCTUnwrap(files.first { $0.pathExtension == "thumb" })
+        XCTAssertEqual(original.deletingPathExtension().lastPathComponent, thumbnail.deletingPathExtension().lastPathComponent)
+
+        try FileManager.default.removeItem(at: original)
+        try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: thumbnail.path)
+        let requests = server.requests.count
+        let relaunched = ImageCache(directory: directory)
+        let reloaded = await relaunched.image(for: url, rendition: .thumbnail)
+        let served = try XCTUnwrap(reloaded)
+        XCTAssertEqual(served.representations.map(\.pixelsHigh).max(), 640)
+        XCTAssertEqual(server.requests.count, requests, "served from the thumbnail file alone")
+        let used = try FileManager.default.attributesOfItem(atPath: thumbnail.path)[.modificationDate] as? Date
+        XCTAssertGreaterThan(used ?? .distantPast, Date().addingTimeInterval(-60), "a served thumbnail counts as recently used")
+
+        // Full size never comes from the thumbnail.
+        let fullSize = await relaunched.image(for: url, rendition: .full)
+        let full = try XCTUnwrap(fullSize)
+        XCTAssertEqual(full.representations.map(\.pixelsHigh).max(), 2400)
+        XCTAssertEqual(server.requests.count, requests + 1)
+
+        // Artwork that is already card-sized gets no second file.
+        server.set("/small.png", .init(body: try png(width: 64, height: 96), contentType: "image/png"))
+        _ = await relaunched.image(for: server.url("/small.png"), rendition: .thumbnail)
+        let thumbnails = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".thumb") }
+        XCTAssertEqual(thumbnails.count, 1)
+
+        relaunched.clearAll()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    /// PERF-01, D2: originals and thumbnails share one limit, least recently used first.
+    func testDiskCacheKeepsItsLimitLeastRecentlyUsedFirst() throws {
+        XCTAssertEqual(ImageCache.defaultMaxDiskBytes, 1_000_000_000)
+        let now = Date()
+        for (name, hoursAgo) in [("a.img", 3.0), ("b.thumb", 2.0), ("c.img", 1.0)] {
+            let file = directory.appendingPathComponent(name)
+            try Data(repeating: 1, count: 400).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3600 * hoursAgo)], ofItemAtPath: file.path)
+        }
+        try Data(repeating: 1, count: 4000).write(to: directory.appendingPathComponent("artwork-layout.json"))
+        let names = { try FileManager.default.contentsOfDirectory(atPath: self.directory.path).sorted() }
+
+        ImageCache.pruneDisk(at: directory, limit: 1200)
+        XCTAssertEqual(try names(), ["a.img", "artwork-layout.json", "b.thumb", "c.img"], "within the limit nothing is removed")
+        ImageCache.pruneDisk(at: directory, limit: 900)
+        XCTAssertEqual(try names(), ["artwork-layout.json", "b.thumb", "c.img"])
+        ImageCache.pruneDisk(at: directory, limit: 400)
+        XCTAssertEqual(try names(), ["artwork-layout.json", "c.img"])
+    }
+
+    /// PERF-01, D3: the background keeps 128 MB of artwork; memory pressure
+    /// trims to 48 MB, oldest first.
+    @MainActor
+    func testDeactivationKeeps128MBAndMemoryPressureTrimsTo48MB() {
+        let cache = ImageCache(directory: directory)
+        let megabyte = 1_048_576
+        // 16 MB of decoded pixels each, counted without allocating them.
+        for index in 0..<16 {
+            cache.memory.set(NSImage(size: NSSize(width: 2048, height: 2048)), forKey: "art-\(index)")
+        }
+        XCTAssertEqual(cache.memory.totalCost, 256 * megabyte)
+
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertEqual(cache.memory.totalCost, 128 * megabyte)
+        XCTAssertNil(cache.memory.object(forKey: "art-7"))
+        XCTAssertNotNil(cache.memory.object(forKey: "art-15"))
+
+        cache.trimForMemoryPressure()
+        XCTAssertEqual(cache.memory.totalCost, 48 * megabyte)
+        XCTAssertNil(cache.memory.object(forKey: "art-12"))
+        XCTAssertNotNil(cache.memory.object(forKey: "art-15"))
+    }
+
     @MainActor
     func testGeometryIndexSurvivesRelaunchWithoutImagesOrExtraNetworkRequests() async throws {
         let cache = ImageCache(directory: directory)

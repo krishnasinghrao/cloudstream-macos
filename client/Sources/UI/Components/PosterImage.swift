@@ -46,7 +46,7 @@ struct PosterImage: View {
 /// Thread-safe NSCache box. NSCache is documented thread-safe but not
 /// marked `Sendable`, so strict concurrency needs this wrapper to move
 /// decoded images across task boundaries.
-private final class ImageMemoryBox: @unchecked Sendable {
+final class ImageMemoryBox: @unchecked Sendable {
     let cache = NSCache<NSString, NSImage>()
     /// NSCache treats its cost limit as a hint and may hold far more. The
     /// budget is kept here: entries in insertion order with their cost, the
@@ -91,6 +91,9 @@ private final class ImageMemoryBox: @unchecked Sendable {
         entries.withLock { $0 = ([], 0) }
     }
 
+    /// Decoded bytes currently counted against the budget.
+    var totalCost: Int { entries.withLock { $0.total } }
+
     /// Drops the oldest entries until at most `budget` bytes remain.
     func trim(to budget: Int) {
         let evicted: [String] = entries.withLock { state in
@@ -112,7 +115,7 @@ private final class ImageMemoryBox: @unchecked Sendable {
 final class ImageCache {
     static let shared = ImageCache()
 
-    private let memory = ImageMemoryBox()
+    let memory = ImageMemoryBox()
     private final class GeometryBox: NSObject {
         let value: ArtworkGeometry
         init(_ value: ArtworkGeometry) { self.value = value }
@@ -124,12 +127,19 @@ final class ImageCache {
     private var restoreGeometry: Task<[String: ArtworkMetadataStore.Record], Never>?
     private var geometrySave: Task<Void, Never>?
     private var inFlight: [String: Task<NSImage?, Never>] = [:]
+    private var memoryPressure: (any DispatchSourceMemoryPressure)?
 
     nonisolated static let activeMemoryBudget = 256 * 1024 * 1024
-    nonisolated static let inactiveMemoryBudget = 48 * 1024 * 1024
+    /// Kept while the app is in the background: thumbnails on disk make the
+    /// rest cheap to bring back (decision D3).
+    nonisolated static let inactiveMemoryBudget = 128 * 1024 * 1024
+    /// Kept when macOS reports memory pressure (decision D3).
+    nonisolated static let pressureMemoryBudget = 48 * 1024 * 1024
 
+    /// Default disk cache ceiling (decision D2).
+    nonisolated static let defaultMaxDiskBytes: Int64 = 1_000_000_000
     /// Disk cache ceiling, enforced least-recently-used first on launch and while running.
-    nonisolated static let maxDiskBytes: Int64 = 200_000_000
+    private(set) var maxDiskBytes: Int64
     /// Bytes written between runtime prunes; keeps directory scans rare.
     nonisolated static let pruneIntervalBytes: Int64 = 20_000_000
 
@@ -139,8 +149,11 @@ final class ImageCache {
     nonisolated static let maxConcurrentLoads = 6
     nonisolated private static let loads = AsyncLimiter(limit: maxConcurrentLoads)
     /// Disk-cache reads get their own turns: a cached poster must not wait
-    /// behind slow network loads.
-    nonisolated private static let diskLoads = AsyncLimiter(limit: maxConcurrentLoads)
+    /// behind slow network loads. Most are small thumbnail files.
+    nonisolated static let maxConcurrentDiskLoads = 12
+    nonisolated private static let diskLoads = AsyncLimiter(limit: maxConcurrentDiskLoads)
+    /// Extension of a card-sized copy stored beside its original.
+    nonisolated private static let thumbnailExtension = "thumb"
     /// Source pixels being decoded at once, network and disk together. A
     /// decode can need four bytes per source pixel before it is downsampled,
     /// so this is what bounds decode memory when many large images arrive:
@@ -154,16 +167,18 @@ final class ImageCache {
     nonisolated private static let bytesSincePrune = Mutex<Int64>(0)
 
     /// - Parameter directory: tests pass a private cache directory.
-    init(directory: URL? = nil, session: URLSession = BoundedHTTPResource.session, maxResponseBytes: Int = BoundedHTTPResource.imageBytes) {
+    init(directory: URL? = nil, session: URLSession = BoundedHTTPResource.session, maxResponseBytes: Int = BoundedHTTPResource.imageBytes,
+         maxDiskBytes: Int64 = ImageCache.defaultMaxDiskBytes) {
         self.session = session
         self.maxResponseBytes = maxResponseBytes
+        self.maxDiskBytes = maxDiskBytes
         geometries.countLimit = 2000
         memory.cache.countLimit = 600
         // Phase 10 memory budget: large backdrops cost far more than posters.
         memory.cache.totalCostLimit = Self.activeMemoryBudget
-        // While the app is in the background, keep only what the visible
-        // screen needs: the idle app stays near its memory budget, and the
-        // disk cache brings scrolled-away artwork back quickly.
+        // While the app is in the background, keep what the screens in use
+        // need; under memory pressure keep only the idle budget's share. The
+        // disk thumbnails bring scrolled-away artwork back quickly.
         let box = memory
         _ = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { _ in
             box.trim(to: Self.inactiveMemoryBudget)
@@ -177,14 +192,30 @@ final class ImageCache {
         restoreGeometry = Task.detached(priority: .utility) { store.read() }
         let dir = disk
         Task.detached(priority: .utility) {
-            Self.pruneDisk(at: dir)
+            Self.pruneDisk(at: dir, limit: maxDiskBytes)
         }
+        memoryPressure = Self.watchMemoryPressure { [weak self] in self?.trimForMemoryPressure() }
+        // Merged as soon as it is read; artwork requests do not wait for it.
+        Task { [weak self] in await self?.prepareGeometryIndex() }
+    }
+
+    /// Called when macOS reports memory pressure: artwork then counts
+    /// against the idle budget (decision D3).
+    nonisolated func trimForMemoryPressure() {
+        memory.trim(to: Self.pressureMemoryBudget)
+    }
+
+    nonisolated private static func watchMemoryPressure(_ onPressure: @escaping @Sendable () -> Void) -> any DispatchSourceMemoryPressure {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+        source.setEventHandler { onPressure() }
+        source.resume()
+        return source
     }
 
     /// Cache identity: the URL plus the request headers that select what the
     /// host returns, so one credential's artwork is never served for another.
-    /// Memory identity: one entry per rendition of a file. The disk file is
-    /// the original and is shared by all of them.
+    /// Memory identity: one entry per rendition of a file. On disk the
+    /// original serves `.full`; cards read a small thumbnail file beside it.
     nonisolated static func memoryKey(for urlString: String, headers: [String: String]?, rendition: ArtworkRendition) -> String {
         let key = cacheKey(for: urlString, headers: headers)
         return rendition == .full ? key : key + "\n@\(rendition.maxDimension)"
@@ -256,6 +287,9 @@ final class ImageCache {
         geometrySave = Task {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
+            // Never save over the stored index before it has been merged in.
+            await prepareGeometryIndex()
+            guard !Task.isCancelled else { return }
             let snapshot = persistedGeometry
             let generation = layoutMetadata.generation
             let store = layoutMetadata
@@ -268,7 +302,6 @@ final class ImageCache {
     /// nil when the artwork is unavailable: offline, rejected status or type,
     /// over the byte budget, or not a decodable image within the pixel budget.
     func image(for urlString: String, headers: [String: String]? = nil, rendition: ArtworkRendition = .full) async -> NSImage? {
-        await prepareGeometryIndex()
         let key = Self.memoryKey(for: urlString, headers: headers, rendition: rendition)
         if let cached = memory.object(forKey: key) {
             return cached
@@ -278,23 +311,31 @@ final class ImageCache {
         }
 
         let diskURL = diskURL(for: Self.cacheKey(for: urlString, headers: headers))
+        // Cards read their own small file; the original is for `.full`.
+        let thumbnailURL = rendition == .thumbnail
+            ? diskURL.deletingPathExtension().appendingPathExtension(Self.thumbnailExtension) : nil
         let memoryCache = memory
         let session = session
         let maxBytes = maxResponseBytes
         let maxDimension = rendition.maxDimension
+        let diskLimit = maxDiskBytes
 
         // The user is looking at the placeholder: not background work.
         let task = Task.detached(priority: .userInitiated) { () -> NSImage? in
-            if let size = (try? diskURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= maxBytes,
-               let img = (try? await Self.diskLoads.run({ () -> NSImage? in
-                   guard let data = try? Data(contentsOf: diskURL) else { return nil }
-                   return await Self.decode(data, maxDimension: maxDimension)
-               })) ?? nil {
+            if let thumbnailURL, let cached = await Self.readDisk(thumbnailURL, maxBytes: maxBytes, maxDimension: maxDimension) {
                 guard !Task.isCancelled else { return nil }
-                memoryCache.set(img, forKey: key)
-                // Pruning removes the least recently used file, not the oldest download.
-                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: diskURL.path)
-                return img
+                memoryCache.set(cached.image, forKey: key)
+                Self.markUsed(thumbnailURL)
+                return cached.image
+            }
+            if let cached = await Self.readDisk(diskURL, maxBytes: maxBytes, maxDimension: maxDimension) {
+                guard !Task.isCancelled else { return nil }
+                if let thumbnailURL, cached.downsampled {
+                    Self.writeThumbnail(cached.image, to: thumbnailURL, limit: diskLimit)
+                }
+                memoryCache.set(cached.image, forKey: key)
+                Self.markUsed(diskURL)
+                return cached.image
             }
             guard let remote = URL(string: urlString) else { return nil }
             var request = URLRequest(url: remote)
@@ -306,16 +347,19 @@ final class ImageCache {
                 return try await Self.loads.run { [request] () -> NSImage? in
                     let loaded = try await BoundedHTTPResource.load(request, maxBytes: maxBytes, acceptsContentType: Self.acceptsImageType, session: session)
                     guard !Task.isCancelled else { return nil }
-                    guard let img = await Self.decode(loaded, maxDimension: maxDimension) else {
+                    guard let decoded = await Self.decode(loaded, maxDimension: maxDimension) else {
                         DaemonLog.client("image.rejected", fields: ["reason": "undecodable_or_pixel_budget"])
                         return nil
                     }
                     guard !Task.isCancelled else { return nil }
                     if (try? loaded.write(to: diskURL, options: .atomic)) != nil {
-                        Self.recordWrite(bytes: Int64(loaded.count), in: diskURL.deletingLastPathComponent())
+                        Self.recordWrite(bytes: Int64(loaded.count), in: diskURL.deletingLastPathComponent(), limit: diskLimit)
                     }
-                    memoryCache.set(img, forKey: key)
-                    return img
+                    if let thumbnailURL, decoded.downsampled {
+                        Self.writeThumbnail(decoded.image, to: thumbnailURL, limit: diskLimit)
+                    }
+                    memoryCache.set(decoded.image, forKey: key)
+                    return decoded.image
                 }
             } catch {
                 // Never log the URL or headers: both can carry credentials.
@@ -368,9 +412,30 @@ final class ImageCache {
         }.value
     }
 
+    /// A cached file decoded for display; nil when it is missing, over the
+    /// byte budget or not an image.
+    nonisolated private static func readDisk(_ url: URL, maxBytes: Int, maxDimension: Int) async -> (image: NSImage, downsampled: Bool)? {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= maxBytes else { return nil }
+        return (try? await diskLoads.run({ () -> (image: NSImage, downsampled: Bool)? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return await decode(data, maxDimension: maxDimension)
+        })) ?? nil
+    }
+
+    /// Pruning removes the least recently used file, not the oldest download.
+    nonisolated private static func markUsed(_ url: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    }
+
+    /// Stores the card-sized copy so later launches never decode the original for a card.
+    nonisolated private static func writeThumbnail(_ image: NSImage, to url: URL, limit: Int64) {
+        guard let data = BoundedImageDecoder.encode(image), (try? data.write(to: url, options: .atomic)) != nil else { return }
+        recordWrite(bytes: Int64(data.count), in: url.deletingLastPathComponent(), limit: limit)
+    }
+
     /// Counts a new file and prunes once enough has been written since the
     /// last prune, so the ceiling holds during long sessions, not just at launch.
-    nonisolated private static func recordWrite(bytes: Int64, in directory: URL) {
+    nonisolated private static func recordWrite(bytes: Int64, in directory: URL, limit: Int64) {
         let shouldPrune = bytesSincePrune.withLock { total in
             total += bytes
             guard total >= pruneIntervalBytes else { return false }
@@ -378,14 +443,14 @@ final class ImageCache {
             return true
         }
         if shouldPrune {
-            pruneDisk(at: directory)
+            pruneDisk(at: directory, limit: limit)
         }
     }
 
     nonisolated private static func cachedFiles(in directory: URL) -> [(url: URL, size: Int64, modified: Date)] {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))) ?? []
-        return urls.filter { $0.pathExtension == "img" }.map { url in
+        return urls.filter { $0.pathExtension == "img" || $0.pathExtension == thumbnailExtension }.map { url in
             let values = try? url.resourceValues(forKeys: keys)
             return (url, Int64(values?.fileSize ?? 0), values?.contentModificationDate ?? .distantPast)
         }
@@ -407,17 +472,22 @@ final class ImageCache {
     /// Decoded off the main actor, within the pixel budget and downsampled
     /// to a display rendition, so dimensions cannot dictate memory use.
     /// Decodes within the shared pixel budget; nil for anything that is not
-    /// an image within the source limit.
-    nonisolated private static func decode(_ data: Data, maxDimension: Int) async -> NSImage? {
+    /// an image within the source limit. `downsampled` is true when the
+    /// result is smaller than the source.
+    nonisolated private static func decode(_ data: Data, maxDimension: Int) async -> (image: NSImage, downsampled: Bool)? {
         guard let pixels = BoundedImageDecoder.sourcePixels(of: data) else { return nil }
-        return (try? await decodes.run(cost: pixels) { BoundedImageDecoder.decode(data, maxDimension: maxDimension)?.image }) ?? nil
+        return (try? await decodes.run(cost: pixels) { () -> (image: NSImage, downsampled: Bool)? in
+            BoundedImageDecoder.decode(data, maxDimension: maxDimension).map { (image: $0.image, downsampled: $0.pixelWidth * $0.pixelHeight < pixels) }
+        }) ?? nil
     }
 
-    nonisolated private static func pruneDisk(at directory: URL) {
+    /// Removes the least recently used originals and thumbnails until the
+    /// cache fits in `limit` bytes.
+    nonisolated static func pruneDisk(at directory: URL, limit: Int64) {
         let files = cachedFiles(in: directory)
         let totalBytes = files.reduce(0) { $0 + $1.size }
-        guard totalBytes > maxDiskBytes else { return }
-        var toFree = totalBytes - maxDiskBytes
+        guard totalBytes > limit else { return }
+        var toFree = totalBytes - limit
         for file in files.sorted(by: { $0.modified < $1.modified }) where toFree > 0 {
             try? FileManager.default.removeItem(at: file.url)
             toFree -= file.size
