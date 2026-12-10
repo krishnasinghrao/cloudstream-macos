@@ -256,7 +256,7 @@ checks still need a Mac.
 | APP-04 | A Dock click with no window open may bring back a hidden window, not a main one | Low | Unverified | 7 | yes | Awaits Mac reproduction |
 | OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Fixed (needs Mac) |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Done (review) |
-| PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
+| PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Done (docs) |
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (needs Mac) |
 | PROC-05 | A download resume test depends on loopback delivery timing | Low | Reproduced | 6 | yes | Fixed (needs Mac) |
@@ -1993,6 +1993,9 @@ Decision D3 records the trade-off.
 
 - Add a note to `qa-audit/00-audit-summary.md` pointing to this document and
   the adversarial audit. Don't rewrite history.
+- **Fix:** a dated note at the top of `qa-audit/00-audit-summary.md` says
+  the sign-off overstates the state and points to both documents; the rest
+  of that file is unchanged.
 
 ---
 
