@@ -169,7 +169,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | PLAY-06 | URLs with spaces, brackets or stray `%` are rejected | High | Confirmed | 2 | partly | Fixed (tests) |
 | ENG-01 | Cancelled calls kill the worker; kills count towards quarantine | High | Confirmed | 2 | – | Fixed (tests) |
 | ENG-06 | Lock-order inversion between publish/detach and `getApiFromNameNull` | Medium | Reproduced | 2 | – | Fixed (tests) |
-| PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Open |
+| PLAY-04 | Next-episode prefetch expires before it is used | Medium | Confirmed | 3 | yes | Fixed (needs Mac) |
 | PLAY-05 | Playing an episode cancels its own in-flight prefetch | Medium | Confirmed | 3 | yes | Open |
 | ENG-02 | Workers recycled above 256 MB, i.e. after almost every use | High | Confirmed | 3 | – | Open |
 | ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Open |
@@ -688,6 +688,23 @@ time, so a fix here repairs them all.
   - for D = 24 min and D = 45 min, the prepared links are within their
     lifetime at the queue time and at the end;
   - seeking back out of the window still cancels.
+- **Fix:** confirmed in the code: with the prefetch at 0.8·D and the queue at
+  D − 60 s, the gap is 228 s for 24 minutes and 480 s for 45, past the 180 s
+  lifetime, so `queueNextEpisodeIfDue` found the links expired.
+  `PlayerViewModel.prefetchStart` now gives `max(0.8·D, D − 150 s)`, or the
+  Up Next countdown or credits start if earlier (credits only past half-way,
+  as `UpNextPolicy` already requires). That leaves 90 s to resolve before the
+  queue, and the links are at most 150 s old at the end. If the prepared
+  links have expired when the 60 s window opens (a long pause), they are
+  fetched again in the background, once per episode, and queued when they
+  arrive. The lifetime stays 180 s. The prefetch now goes through an
+  injectable `prefetchLinks`, like `freshLinks`. Log (OBS-01):
+  `player.prefetch` with reason (`ahead`, `expired`), outcome (`ok`, `none`,
+  `failed`) and the number of usable links. Tests in `PlayerFeatureTests`:
+  the schedule for 24 and 45 minutes, the Up Next, credits and short-episode
+  cases, no prefetch at 80 % of 45 minutes and the links still queued at
+  D − 60 s, seeking back still drops the queued entry, and expired links
+  fetched again once.
 
 #### PLAY-05: playing an episode cancels its own in-flight prefetch
 

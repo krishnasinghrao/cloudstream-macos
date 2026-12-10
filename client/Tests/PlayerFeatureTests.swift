@@ -453,6 +453,70 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(refreshes, 0, "resumed in time; a verifier keeps the other link alive")
     }
 
+    // MARK: PLAY-04: prefetched links are still fresh when they are used
+
+    func testPreparedLinksAreWithinTheirLifetimeAtTheQueueAndAtTheEnd() {
+        let lifetime = Double(PlayerViewModel.preparedEpisodeLifetime.components.seconds)
+        for minutes in [24.0, 45.0] {
+            let duration = minutes * 60
+            let start = PlayerViewModel.prefetchStart(duration: duration, upNextStart: duration - 10, creditsStart: nil)
+            let queue = duration - PlayerViewModel.preloadLeadTime
+            XCTAssertLessThanOrEqual(queue - start, lifetime, "\(minutes) min: fresh when queued")
+            XCTAssertLessThanOrEqual(duration - start, lifetime, "\(minutes) min: fresh at the end")
+            XCTAssertGreaterThanOrEqual(queue - start, 60, "\(minutes) min: a minute to resolve first")
+        }
+        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 600, upNextStart: 590, creditsStart: nil), 480, "a short episode keeps 80 %")
+        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: 2400, creditsStart: 2400), 2400, "Up Next at the credits comes first")
+        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: nil, creditsStart: 2300), 2300, "so do credits with the countdown off")
+        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: nil, creditsStart: 1000), 2550, "credits before half-way are ignored")
+    }
+
+    private func nextEpisodeResponse(_ provider: String, _ url: String) -> LinksResponseDto {
+        LinksResponseDto(provider: provider, links: [StreamLinkDto(url: url, name: "A", source: "a", quality: 1080, type: "video")], subtitles: [])
+    }
+
+    func testThePrefetchWaitsUntilItsLinksWillStillBeFreshForThePreload() async {
+        let (vm, fake) = start(persists: true, url: "u/prefetch-\(UUID().uuidString)")
+        defer { vm.close() }
+        var fetched: [String] = []
+        vm.prefetchLinks = { provider, data in
+            fetched.append(data)
+            return self.nextEpisodeResponse(provider, "https://cdn/ep2.mp4")
+        }
+        vm.handleProgress(elapsed: 2160, duration: 2700) // 80 % of 45 minutes: eight minutes before the end
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(fetched.isEmpty, "too early: the links would expire before the preload")
+        vm.handleProgress(elapsed: 2550, duration: 2700)
+        await settle { !fetched.isEmpty }
+        vm.handleProgress(elapsed: 2640, duration: 2700)
+        await settle { !fake.queued.isEmpty }
+        XCTAssertEqual(fetched, [episode(2).data], "fetched once")
+        XCTAssertEqual(fake.queued, ["https://cdn/ep2.mp4"], "still fresh when the preload queues it")
+        vm.handleProgress(elapsed: 2500, duration: 2700)
+        XCTAssertEqual(fake.queueCancels, 1, "seeking back out of the window still drops it")
+    }
+
+    func testLinksThatExpiredBeforeThePreloadAreFetchedAgainOnce() async {
+        let (vm, fake) = start(persists: true, url: "u/renew-\(UUID().uuidString)")
+        defer { vm.close() }
+        var fetched = 0
+        vm.prefetchLinks = { provider, _ in
+            fetched += 1
+            return self.nextEpisodeResponse(provider, "https://cdn/ep2-\(fetched).mp4")
+        }
+        vm.preparedLifetime = .zero // a long pause: expired before the preload
+        vm.handleProgress(elapsed: 1300, duration: 1440)
+        await settle { fetched == 1 }
+        vm.preparedLifetime = PlayerViewModel.preparedEpisodeLifetime
+        vm.handleProgress(elapsed: 1380, duration: 1440)
+        await settle { !fake.queued.isEmpty }
+        XCTAssertEqual(fetched, 2, "fetched again in the background at the preload")
+        XCTAssertEqual(fake.queued, ["https://cdn/ep2-2.mp4"], "the fresh links are queued")
+        vm.handleProgress(elapsed: 1390, duration: 1440)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(fetched, 2, "once per episode")
+    }
+
     func testBufferingWhileLoadingIsNotAStallAndFailoverIsAnnounced() {
         let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .zero, window: .seconds(60), long: .seconds(60)))
         defer { vm.close() }

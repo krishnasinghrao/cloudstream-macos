@@ -208,6 +208,10 @@ final class PlayerViewModel {
     @ObservationIgnored var linksStream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error> = {
         DaemonClient.shared.linksStream(provider: $0, data: $1)
     }
+    /// The next episode's links, fetched ahead of time (tests replace it).
+    @ObservationIgnored var prefetchLinks: @MainActor (String, String) async throws -> LinksResponseDto = {
+        try await DaemonClient.shared.links(provider: $0, data: $1)
+    }
     @ObservationIgnored private var graceTask: Task<Void, Never>?
     /// How long one load may stay in `loading` without a first frame before
     /// it is treated as failed. Longer than the engine's own 20 s network
@@ -238,6 +242,8 @@ final class PlayerViewModel {
     @ObservationIgnored private var seekTarget: Double?
     @ObservationIgnored private var lastPersistedAt: Double = 0
     @ObservationIgnored private var prefetchIssued = false
+    /// Prepared links that expired before the preload window were fetched again (once per file).
+    @ObservationIgnored private var prefetchRenewed = false
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     /// "All mirrors failed" while links are still arriving: the next one is tried.
     @ObservationIgnored private var awaitingLateCandidate = false
@@ -296,6 +302,9 @@ final class PlayerViewModel {
     static let progressPersistInterval: Double = 15
     /// Fraction of runtime after which the next episode's links are warmed (A3).
     static let prefetchThreshold: Double = 0.8
+    /// ...but no earlier than this many seconds before the end, so the links
+    /// are still within their lifetime at the preload and at the end (PLAY-04).
+    static let prefetchLeadTime: Double = 150
 
     var activeLink: StreamLinkDto? {
         guard let session else { return nil }
@@ -737,6 +746,7 @@ final class PlayerViewModel {
         seekTarget = nil
         lastPersistedAt = start
         prefetchIssued = false
+        prefetchRenewed = false
         nextEpisodeLinks = nil
         audioTracks = []
         subtitleTracks = []
@@ -2453,27 +2463,68 @@ final class PlayerViewModel {
     /// are irrelevant: the next episode then resolves as usual.
     private func prefetchNextEpisodeLinks() {
         guard !prefetchIssued, let session, let next = nextEpisode(), !next.data.isEmpty else { return }
-        let data = next.data
         prefetchIssued = true
-        let provider = session.details.providerKey
+        fetchNextEpisodeLinks(provider: session.details.providerKey, data: next.data, reason: "ahead")
+    }
+
+    private func fetchNextEpisodeLinks(provider: String, data: String, reason: String) {
         let generation = playGeneration
+        let fetch = prefetchLinks
         prefetchTask = Task { [weak self] in
-            guard let response = try? await DaemonClient.shared.links(provider: provider, data: data),
-                  !Task.isCancelled, let self, self.playGeneration == generation else { return }
-            self.prepareNextEpisode(data: data, links: response.links, subtitles: response.subtitles)
+            let response = try? await fetch(provider, data)
+            guard !Task.isCancelled, let self, self.playGeneration == generation else { return }
+            let usable = self.prepareNextEpisode(data: data, links: response?.links ?? [], subtitles: response?.subtitles ?? [])
+            DaemonLog.client("player.prefetch", fields: [
+                "reason": reason, "outcome": response == nil ? "failed" : usable == 0 ? "none" : "ok", "links": String(usable),
+            ])
         }
     }
 
-    /// The next episode's resolved links (from the prefetch; tests call it directly).
-    func prepareNextEpisode(data: String, links: [StreamLinkDto], subtitles: [SubtitleDto] = []) {
-        guard let session, nextEpisode()?.data == data else { return }
+    /// When the next episode's links are fetched (PLAY-04): late enough that
+    /// they are still within their lifetime when the preload queues them and
+    /// when this episode ends, with time to resolve before then. Earlier if
+    /// Up Next or the credits begin first, since either can start the next
+    /// episode.
+    static func prefetchStart(duration: Double, upNextStart: Double?, creditsStart: Double?) -> Double {
+        var start = max(prefetchThreshold * duration, duration - prefetchLeadTime)
+        if let upNextStart, upNextStart < start { start = upNextStart }
+        if let creditsStart, creditsStart > duration * 0.5, creditsStart < start { start = creditsStart }
+        return start
+    }
+
+    private func prefetchNextEpisodeIfDue(elapsed: Double) {
+        guard !prefetchIssued, clock.duration > 0 else { return }
+        let creditsStart = skipSegments.last(where: { $0.kind == .credits })?.start
+        let upNextStart = UpNextPolicy.countdownStart(
+            duration: clock.duration, countdown: preferences.nextEpisodeCountdown, creditsStart: creditsStart)
+        guard elapsed >= Self.prefetchStart(duration: clock.duration, upNextStart: upNextStart, creditsStart: creditsStart)
+        else { return }
+        prefetchNextEpisodeLinks()
+    }
+
+    /// Prepared links that outlived their lifetime before the preload window
+    /// (a long pause, say) are fetched again in the background, once (PLAY-04).
+    private func renewPreparedEpisodeIfExpired(elapsed: Double) {
+        guard !prefetchRenewed, let session, clock.duration > 0, clock.duration - elapsed <= Self.preloadLeadTime,
+              let prepared = nextEpisodeLinks, ContinuousClock.now >= prepared.expiresAt,
+              nextEpisode()?.data == prepared.data else { return }
+        prefetchRenewed = true
+        fetchNextEpisodeLinks(provider: session.details.providerKey, data: prepared.data, reason: "expired")
+    }
+
+    /// The next episode's resolved links (from the prefetch; tests call it
+    /// directly). Returns how many of them are usable.
+    @discardableResult
+    func prepareNextEpisode(data: String, links: [StreamLinkDto], subtitles: [SubtitleDto] = []) -> Int {
+        guard let session, nextEpisode()?.data == data else { return 0 }
         let usable = links.filter { (try? MediaResourcePolicy.validate($0)) != nil }
-        guard !usable.isEmpty else { return }
+        guard !usable.isEmpty else { return 0 }
         nextEpisodeLinks = PreparedEpisode(
             provider: session.details.providerKey, detailsURL: session.details.url, data: data, links: usable,
             subtitles: subtitles.filter { (try? PlaybackSubtitle.remote($0)) != nil },
-            expiresAt: ContinuousClock.now.advanced(by: Self.preparedEpisodeLifetime))
+            expiresAt: ContinuousClock.now.advanced(by: preparedLifetime))
         queueNextEpisodeIfDue(elapsed: clock.elapsed)
+        return usable.count
     }
 
     // MARK: - Next-episode preload (section 7)
@@ -2482,6 +2533,7 @@ final class PlayerViewModel {
     static let preloadLeadTime: Double = 60
     /// Links resolved ahead of time are tokens with a lifetime: used soon or resolved again.
     static let preparedEpisodeLifetime: Duration = .seconds(180)
+    @ObservationIgnored var preparedLifetime: Duration = PlayerViewModel.preparedEpisodeLifetime
     /// The next episode as the prefetch resolved it, for exactly the title it belongs to.
     private struct PreparedEpisode {
         let provider: String
@@ -2671,9 +2723,8 @@ final class PlayerViewModel {
             updateNowPlaying()
         }
 
-        if !prefetchIssued, clock.duration > 0, newElapsed / clock.duration >= Self.prefetchThreshold {
-            prefetchNextEpisodeLinks()
-        }
+        prefetchNextEpisodeIfDue(elapsed: newElapsed)
+        renewPreparedEpisodeIfExpired(elapsed: newElapsed)
         queueNextEpisodeIfDue(elapsed: newElapsed)
         cancelQueuedNextIfOutOfWindow(elapsed: newElapsed)
 
