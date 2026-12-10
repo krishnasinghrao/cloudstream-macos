@@ -228,7 +228,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Fixed (tests) |
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
-| LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Open |
+| LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Open |
 | ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Open |
 | ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Open |
@@ -1500,6 +1500,19 @@ Decision D3 records the trade-off.
 - **Fix:** capture `IV=(0[xX][0-9a-fA-F]+)` and left-pad to 16 bytes. The
   default IV is `EXT-X-MEDIA-SEQUENCE + index` (RFC 8216 §5.2).
 - **Tests:** an IV followed by `KEYFORMAT`; a short IV; a media sequence of 5.
+- **Fix:** confirmed: `(?:,IV=(.*))?` took the rest of the line, so
+  `IV=0x…,KEYFORMAT="identity"` or a short IV became the text's bytes and
+  the segment failed to decrypt; without an IV, segment `i` used `i + 1`
+  and ignored `EXT-X-MEDIA-SEQUENCE`, so the first 16 bytes of every
+  segment were wrong. `hslLazy` now reads only the hex after `IV=`,
+  left-padded to 16 bytes, and stores the playlist's media sequence in an
+  `internal` field of `LazyHlsDownloadData`; `resolveLink(i)` uses
+  `sequence + i` when there is no IV. The public `getDecrypted(…, index)`
+  keeps its upstream `index + 1` default for extensions that call it
+  directly, and no signature changes (`library.api` unchanged).
+  `M3u8HelperTest`: segments encrypted with javax.crypto on a local server
+  for an IV followed by `KEYFORMAT`, a short IV, and media sequences 5
+  and 0; all three failed before the change.
 
 #### ENG-11: `android.net.Uri` stub and line breaks
 
