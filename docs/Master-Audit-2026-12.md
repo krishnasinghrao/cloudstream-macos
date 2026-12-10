@@ -235,6 +235,7 @@ defects.
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Open |
+| PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (needs Mac) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -1523,6 +1524,28 @@ Decision D3 records the trade-off.
   tests warm the JVM and it passes.
 - **Fix (proposed):** warm the path with one untimed call before measuring,
   or measure the gap between the two links rather than from the start.
+
+#### PROC-04: two engine lifecycle tests time a Python fixture's start
+
+- **Low · Reproduced (fix session, CI).** Found at the Phase 4 and Phase 5
+  checkpoints: the first attempt of runs 48497866560 and 48533311063 failed
+  the same two tests; the Phase 2 and Phase 3 runs passed them. No product
+  code is involved.
+- **Where:** `client/Tests/EngineLifecycleTests.swift`.
+- **Problem:**
+  - `testAnOrphanedEngineHoldingTheLockIsStoppedOnceThenTheEngineStarts`
+    is the suite's first test and its first `python3` start. On the runner
+    that start took about six seconds (the "data root in use" exit was
+    logged only after the 5 s wait had failed).
+  - `testSustainedHealthResetsRetryBudgetButPreservesDesiredSafeMode`
+    answers "healthy" before the fixture process is running, so the 0.1 s
+    stable-health window can pass while the interpreter is still starting.
+    The retry budget is then reset before each crash (both crashes were
+    logged as attempt 1) and safe mode is never requested.
+- **Fix:** the suite starts `python3` once, untimed, before its first
+  fixture. The sustained-health test is healthy only once its fixture has
+  written its start marker, as a real engine answers only after it started,
+  and allows 5 s for that start. What the tests check is unchanged.
 
 #### PROC-02: correct the "68 / 68 remediated" sign-off
 

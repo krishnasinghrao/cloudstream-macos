@@ -22,7 +22,25 @@ final class EngineLifecycleTests: XCTestCase {
         supervisors = []; processes = []; roots = []
     }
 
+    /// The first `python3` start on a runner can take several seconds while
+    /// the developer tools resolve the interpreter (PROC-04). It is paid once
+    /// here, outside every timed wait.
+    private static var interpreterReady = false
+
+    private func warmInterpreter() throws {
+        guard !Self.interpreterReady else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-c", "pass"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        Self.interpreterReady = true
+    }
+
     private func fixture() throws -> URL {
+        try warmInterpreter()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("engine-lifecycle-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Self.script.write(to: root.appendingPathComponent("engine.py"), atomically: true, encoding: .utf8)
@@ -333,11 +351,18 @@ final class EngineLifecycleTests: XCTestCase {
         var config = fastConfiguration()
         config.recovery.maximumRetries = 2
         config.stableHealthWindow = 0.1
+        // A slow interpreter start is not a startup failure here (PROC-04).
+        config.startupTimeout = 5
         var modes: [Bool] = []
         let supervisor = own(DaemonSupervisor(configuration: config, makeLaunch: { [self] safe in
             modes.append(safe)
             return prepared(root: root, index: modes.count, mode: modes.count <= 2 ? "crash" : "normal", safeMode: safe)
-        }, healthProbe: { _ in true }, activitiesEnabled: false))
+        }, healthProbe: { endpoint in
+            // Healthy only once the fixture is running, as a real engine answers
+            // only after it started: the stable-health window must not pass
+            // while the interpreter is still starting (PROC-04).
+            FileManager.default.fileExists(atPath: root.appendingPathComponent("started-\(endpoint.port - 50_000)").path)
+        }, activitiesEnabled: false))
         supervisor.start()
         try await until { exists(root, "started-3") && supervisor.endpoint?.port == 50_003 }
         try await Task.sleep(for: .milliseconds(350))
