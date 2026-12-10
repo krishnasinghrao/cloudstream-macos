@@ -253,8 +253,9 @@ checks still need a Mac.
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Awaits maintainer (Mac) |
 | PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Awaits Mac reproduction |
+| APP-04 | A Dock click with no window open may bring back a hidden window, not a main one | Low | Unverified | 7 | yes | Awaits Mac reproduction |
 | OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Open |
-| PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
+| PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Done (review) |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (needs Mac) |
@@ -1739,6 +1740,31 @@ Decision D3 records the trade-off.
   3. Note any case where nothing happens or a new empty window opens. If
      there is one, apply the fix above and repeat 1–2.
 
+#### APP-04: a Dock click with no window open may bring back a hidden window
+
+- **Low · Unverified (fix session, PROC-01 review).**
+- **Where:** `client/Sources/App/CloudStreamMacApp.swift:155`,
+  `applicationShouldHandleReopen`, added by `f12d5a7` for a QA finding
+  that was itself not reproduced ("the app does nothing when its Dock icon
+  is clicked with every window closed").
+- **Problem (suspected):** with no visible window, the handler brings the
+  first window in `NSApp.windows` that can become main to the front, and
+  then lets the system's own handling run as well. A window that is only
+  hidden, such as a closed Settings window that SwiftUI keeps, may come
+  back instead of the library window, or alongside a new one. Which windows
+  stay in that list after they close can't be checked without a Mac.
+- **Reproduce on the Mac before changing anything:**
+  1. With the app running, close every window (⌘W) and click the Dock
+     icon: one library window should appear.
+  2. Open Settings (⌘,), close it, close the library window, and click the
+     Dock icon: note whether Settings comes back, a library window appears,
+     or both.
+  3. Minimise the library window and click the Dock icon: it should come
+     back. Repeat after playing something and closing the player.
+  4. If step 2 or 3 brings back the wrong window, limit the handler to
+     minimised library windows (or remove it if step 1 works without it)
+     and repeat 1–3.
+
 #### LIB-06: `SyncRedirector` passes extensions the bare ID
 
 - **Low · Reproduced (fix session, PROC-01 review).**
@@ -1779,6 +1805,76 @@ Decision D3 records the trade-off.
 - Review every hunk not covered above, library first (it is the extension
   API). For each, compare with upstream CloudStream behaviour.
 - Record new findings in this document as new IDs.
+- **Review (fix session).** Every hunk of the 67 code files (16 library,
+  15 engine, 36 client) was read against the code before `f12d5a7` (for
+  `library/`, the upstream code imported in `2fd719d`) and its callers. The `qa-audit/` files are
+  documents (PROC-02). New findings: LIB-06 and ENG-14 (fixed, with
+  tests) and APP-04 (needs a Mac). Hunks already covered elsewhere:
+  LIB-01 to LIB-05, ENG-06, ENG-11, ENG-12, DATA-02, DATA-03, APP-01 to
+  APP-03 and PLAY-11. The rest:
+  - **Library, kept as they are (deviations from upstream an extension
+    could notice, judged safe):**
+    - `splitUrlParameters(String)`: a query-only string (`?a=1&b=x`) now
+      gives its parameters, where upstream gave none, and a malformed URL
+      gives an empty map, where upstream threw.
+    - `cmap` runs in a `coroutineScope`: one failure cancels the other
+      calls and is thrown to the caller, where upstream cancelled the
+      caller's job. Nothing in this repository calls it.
+    - `AtomicList` locks its own lock: code that synchronises on the list
+      object no longer excludes its operations. Nothing here does.
+    - `JsInterpreter` refuses lists longer than 100,000 entries; the
+      sparse arrays it guards against otherwise used unbounded memory.
+    - Input that made upstream throw now gives an empty result:
+      `CryptoJS.decrypt` returns `""` for text that is not Base64 or is
+      shorter than its 16-byte header (a wrong password still throws);
+      `JsHunter` returns `""` for a delimiter index outside its alphabet
+      and stops at the end of the input; `getTotalEpisodeIndex` on a title
+      with no episodes returns the episode number; `Maxstream` returns no
+      links when the page names no source, where upstream requested the
+      URL `null`; `WebViewResolver` on the JVM with no WebView host
+      returns no result instead of calling `TODO()`. `HlsPlaylistParser`
+      clamps integer attributes above `Int.MAX_VALUE`, where upstream threw
+      `NumberFormatException` (text that isn't a number now throws its
+      `ParserException`), and reads negative values, which HLS doesn't
+      allow, as 0. Input that worked upstream gives the same result
+      (`JsHunter` digits above 9, which upstream rejected, now read as
+      base-36 digits).
+  - **Library, no change in behaviour:** `Uqload` (imports only);
+    `loadExtractor` iterates a snapshot of the registered extractors, in
+    the same order.
+  - **Engine, correct:** non-null `Resources`/`Assets` and `getDataDir`
+    in the `Context` stub, and `ContextWrapper` delegating to its base
+    (as Android); `Looper` and `TextUtils.split` (Android's results);
+    `PendingSignal` split per kind (every park site wakes its own waiter
+    and the default one); `PluginBridge` resources; `WorkerClient` closes
+    its streams; the relay's query separator.
+  - **Client, correct:** a ready update is installed on SIGTERM and
+    SIGINT as on a normal quit; `cancelDownload` also discards a prepared
+    update (the uninstaller uses it); timestamps written and parsed with
+    `Date.ISO8601FormatStyle` (same text as before); `hexString` and the
+    vault token unchanged; Now Playing drops non-finite values (the
+    dictionary is rebuilt on each update); pausing a queued or resolving
+    download, and the queue drained after a finalising retry; the ffmpeg
+    SIGKILL escalation; the media resolver completes a task it refuses
+    instead of letting it time out; the pending extension restore survives
+    a relaunch (its file is outside the per-profile backup folders);
+    identity migration remaps `mergedIntoID` and drops page entries that
+    would collide; the import flag is reset on every path; the library
+    and page caches (a profile switch bumps the store version); a page
+    selection returns to Home on a profile switch; the duplicate
+    bootstrap in Extensions removed (`AppState` bootstraps when the
+    engine is ready); one presented frame per display tick, and the GL
+    context read under its lock; the windowed frame cleared after full
+    screen; stale scrub-preview events drained before a seek; media
+    polling sleeps at least 250 ms a pass; Retry after a failed episode
+    change plays the requested episode; non-finite subtitle delays and
+    intro marks ignored; the display-sleep activity ended on deinit.
+  - **Client, accepted:** the recovery snapshot retries a busy database
+    for up to about 20 s on the main actor; it runs only before an
+    identity migration, and the store's WAL mode means readers are not
+    normally blocked. The split-audio EDL strips `,` and `;` from track
+    titles and languages; mpv reads `%len%`-escaped values whole, so this
+    was not needed, but it only changes how such a title is shown.
 
 ---
 
