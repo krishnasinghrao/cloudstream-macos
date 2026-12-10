@@ -175,7 +175,7 @@ has not run again since, and the manual §8 checks still need a Mac.
 | ENG-07 | No de-duplication of identical in-flight link requests | Medium | Confirmed | 3 | – | Fixed (tests) |
 | ENG-04 | DNS fallback to the system resolver on NXDOMAIN; filtering resolvers | Medium | Confirmed | 4 | partly | Fixed (tests); picker text needs Mac |
 | ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Fixed (tests); back-off needs Mac |
-| ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Open |
+| ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Step 1 done (tests); cause needs maintainer |
 | DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Open |
 | DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Open |
 | DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Open |
@@ -951,6 +951,27 @@ time, so a fix here repairs them all.
      advice.
 - **Done when:** the cause is recorded here and either fixed or surfaced
   clearly.
+- **Step 1 (done):** a `tls_failure` now records what the handshake failure
+  was in its `redactedCause`, which `provider.operation_failed` logs and the
+  diagnostics export carries: the exception classes from the TLS exception
+  down its causes, the alert the server sent and a fixed word for the kind
+  of failure, for example `SSLHandshakeException; alert=handshake_failure` or
+  `SSLHandshakeException<EOFException; kind=closed_by_peer`. Kinds:
+  `plaintext`, `hostname_mismatch`, `untrusted_certificate`,
+  `closed_by_peer`, `no_common_protocol` (read from JSSE's messages, as
+  `ExtensionErrors.tlsMessage` already does for repositories). Only class
+  names, a lowercase alert token and those words are kept; a host in the
+  message never is. Before, the cause was only the outermost exception's
+  class. Test: `OperationFailureTest` (TLS failure records causes and alert,
+  never the host), failing before the change. Classification is unchanged:
+  an extension that wraps the TLS error in its own `IOException` is still
+  `network_failure`.
+- **Step 2 (maintainer):** after a few failures on the new build, read the
+  `cause` field of `provider.operation_failed` for these hosts. `alert=
+  handshake_failure` or `kind=no_common_protocol` points at protocol or
+  cipher parity with Android; `kind=closed_by_peer` with a working Android on
+  the same network points at SNI blocking; `kind=hostname_mismatch` at DNS
+  or a filter. Then compare with Android as above.
 
 #### GH-16: issue #16, Home fails with "provider could not connect"
 
@@ -1397,6 +1418,9 @@ told otherwise, and records the choice here.
 
 - **GH-16:** reply (draft from the fix session), and ask the reporter to try
   1.1.1 with Cloudflare DNS.
+- **ENG-13:** read the new TLS `cause` field in a diagnostics export after a
+  few failures, and compare those hosts with Android on the same network
+  (ENG-13, step 2).
 - **GH-17:** decide on Intel support. Intel hardware isn't needed to *build*
   (GitHub's Intel macOS runners can build the x86_64 media stack, JRE and DMG
   and run the self-test), but the reporter runs macOS 14 and the app targets
