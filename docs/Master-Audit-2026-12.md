@@ -319,7 +319,7 @@ and final ones after this log).
 | ENG-12 | `f8af067` | Fixed (tests) |
 | ENG-13 | `bd0015c` | Step 1 done (tests); cause needs maintainer |
 | ENG-14 | `a1844f9` | Fixed (tests) |
-| ENG-15 | (this commit; Mac session) | Fixed (tests) |
+| ENG-15 | `ed38363` | Fixed (tests) |
 | DATA-01 | `85bed60` | Fixed (needs Mac) |
 | DATA-02 | `2655140` | Fixed (needs Mac) |
 | DATA-03 | `3c0aee9` | Fixed (needs Mac) |
@@ -334,10 +334,10 @@ and final ones after this log).
 | PERF-03 | `50bf9dc` | Fixed (needs Mac) |
 | PERF-04 | `603d535` | Fixed (tests) |
 | PERF-05 | `ccff3a8`, `d07b197` | Fixed (needs Mac) |
-| PERF-06 | (this commit; Mac session) | Fixed (tests) |
-| PLAY-12 | (this commit; Mac session) | Fixed (tests) |
-| PERF-07 | (this commit; Mac session) | Fixed (tests) |
-| ENG-16 | (this commit; Mac session) | Fixed (tests); clear rate needs maintainer |
+| PERF-06 | `c883ef1` | Fixed (tests) |
+| PLAY-12 | `eb52082` | Fixed (tests) |
+| PERF-07 | `1bdd2ee` | Fixed (tests) |
+| ENG-16 | `421b685` | Fixed (tests); clear rate needs maintainer |
 | OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (needs Mac) |
 | PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `3fc6d92` | Done (docs) |
