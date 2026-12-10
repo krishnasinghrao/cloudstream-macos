@@ -236,7 +236,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Fixed (tests) |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Open |
-| PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Open |
+| PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Open |
 | PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
 | APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Open |
@@ -1634,6 +1634,25 @@ Decision D3 records the trade-off.
   - If a link that ranks higher arrives within 3 s, before the first frame,
     switch to it silently.
   - Keep the remembered-source fast path.
+- **Fix:** confirmed: `startsImmediately` (`PlayerViewModel.swift:676`)
+  started at once only for the title's remembered source or the
+  first-priority source; every other first link waited 1.5 s. Now a first
+  link also starts at once when its source is not avoided and its quality is
+  at or below the cap (an unknown quality counts as below; a cap of 0 means
+  none). The remembered source at its quality and the first-priority source
+  still start at once, whatever the cap or the avoided list says. A
+  Dolby Vision-only link, an avoided source or a link above the cap still
+  waits up to 1.5 s for a better one, as before. After any start, until the
+  first frame (or the user picks a mirror), a link that arrives within 3 s
+  and ranks above the one loading replaces it, with no notice and without
+  changing the title's remembered source. The replaced link stays as an
+  untried mirror. Logged as `player.start_switched {ms}`. Tests: a usable
+  first link starts in less than the old 1.5 s; a better one replaces it
+  before the first frame, silently, and a lower one only joins the list;
+  after the first frame, or after the 3 s window, a better link only joins
+  the list; the start rules for the cap, avoided, remembered, first-priority,
+  unknown-quality and Dolby Vision-only links. Measure on the Mac:
+  `player.first_frame` for a few titles, before and after.
 
 #### PLAY-10: cookie-carrying links always go through the relay
 

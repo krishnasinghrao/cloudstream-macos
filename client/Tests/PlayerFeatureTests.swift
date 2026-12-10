@@ -570,14 +570,33 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
     }
 
-    func testRememberedOrPreferredSourceStartsWithoutTheGracePeriod() {
+    func testAUsableFirstLinkStartsWithoutTheGracePeriod() {
+        // PLAY-08: any source not avoided, at or below the quality cap.
         let link = StreamLinkDto(url: "https://cdn/x", name: "Fast 1080p", source: "Fast", quality: 1080, type: "video")
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 1080), preferred: nil))
-        XCTAssertFalse(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 720), preferred: nil))
-        XCTAssertFalse(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "other", quality: nil), preferred: "fast"),
-                       "a remembered source outranks the global priority")
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: nil, preferred: "fast"))
-        XCTAssertFalse(PlayerViewModel.startsImmediately(link, remembered: nil, preferred: nil))
+        let none = SourcePreferences.none
+        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: none))
+        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "other", quality: nil), preferences: none),
+                      "the remembered source replaces it if it arrives before the first frame")
+        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 720), preferences: none))
+        var capped = SourcePreferences()
+        capped.maxQuality = 720
+        XCTAssertFalse(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: capped), "above the cap")
+        let hd = StreamLinkDto(url: "https://cdn/y", name: "Fast 720p", source: "Fast", quality: 720, type: "video")
+        let unknown = StreamLinkDto(url: "https://cdn/u", name: "Fast", source: "Fast", quality: 0, type: "video")
+        XCTAssertTrue(PlayerViewModel.startsImmediately(hd, remembered: nil, preferences: capped))
+        XCTAssertTrue(PlayerViewModel.startsImmediately(unknown, remembered: nil, preferences: capped), "an unknown quality is not above the cap")
+        var avoided = SourcePreferences()
+        avoided.avoided = ["fast"]
+        XCTAssertFalse(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: avoided), "an avoided source waits")
+        // The title's own pick and the first-priority source start at once
+        // whatever the cap or the avoided list says.
+        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 1080), preferences: capped))
+        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: nil), preferences: avoided))
+        var preferred = capped
+        preferred.priority = ["fast"]
+        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: preferred))
+        let dolbyVision = StreamLinkDto(url: "https://cdn/z", name: "Fast 1080p DV", source: "Fast", quality: 1080, type: "video")
+        XCTAssertFalse(PlayerViewModel.startsImmediately(dolbyVision, remembered: nil, preferences: none), "every other stream ranks above it")
     }
 
     func testSkipIntroChapterJumpsToItsEnd() {
@@ -1078,6 +1097,56 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertNil(vm.upNext)
     }
 
+    // MARK: PLAY-08: no grace period before a usable first link
+
+    func testAUsableFirstLinkStartsAtOnceAndABetterOneReplacesItBeforeTheFirstFrame() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { feed != nil }
+        func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
+        let sent = ContinuousClock.now
+        send(link("first", quality: 720))
+        await settle { vm.session != nil }
+        XCTAssertLessThan(ContinuousClock.now - sent, PlayerViewModel.resolutionGrace, "no grace period for a usable first link")
+        send(link("low", quality: 360))
+        await settle { vm.session?.links.count == 2 }
+        XCTAssertEqual(vm.activeLink?.name, "first", "a link that ranks lower only joins the list")
+        send(link("best", quality: 1080))
+        await settle { vm.activeLink?.name == "best" }
+        XCTAssertEqual(vm.session?.links.map(\.name), ["best", "first", "low"], "the replaced link stays as an untried mirror")
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertNil(vm.notice, "nothing has played: the switch is silent")
+        vm.handlePlaybackRestart() // the first frame
+        send(link("top", quality: 2160))
+        await settle { vm.session?.links.count == 4 }
+        XCTAssertEqual(vm.activeLink?.name, "best", "after the first frame a better link only joins the list")
+        XCTAssertEqual(vm.session?.links.map(\.name), ["best", "top", "first", "low"])
+    }
+
+    func testABetterLinkAfterTheSwitchWindowOnlyJoinsTheList() async throws {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.startSwitchWindow = .milliseconds(200)
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { feed != nil }
+        func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
+        send(link("first", quality: 720))
+        await settle { vm.session != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        send(link("best", quality: 1080))
+        await settle { vm.session?.links.count == 2 }
+        XCTAssertEqual(vm.activeLink?.name, "first", "still loading, but the window has closed")
+        XCTAssertEqual(vm.session?.links.map(\.name), ["first", "best"])
+    }
+
     func testALinkThatArrivesLateJoinsTheUntriedMirrorsInRankOrder() async {
         let vm = PlayerViewModel()
         defer { vm.close() }
@@ -1088,7 +1157,8 @@ final class PlayerGuardTests: XCTestCase {
         await settle { feed != nil }
         func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
         send(link("first", quality: 720))
-        await settle { vm.session != nil } // after the grace period
+        await settle { vm.session != nil }
+        vm.handlePlaybackRestart() // the first frame: later links only join the list
         send(link("low", quality: 360))
         send(link("best", quality: 1080))
         send(link("first", quality: 720)) // the provider repeats one

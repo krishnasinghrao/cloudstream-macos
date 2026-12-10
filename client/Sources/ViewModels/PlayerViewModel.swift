@@ -304,9 +304,13 @@ final class PlayerViewModel {
     /// Load request whose tracks already received the remembered languages.
     @ObservationIgnored private var trackPrefsAppliedForLoad: Int?
 
-    /// Resolution grace window: after the first link arrives, wait this long
-    /// for better-quality siblings before starting playback (A2).
+    /// Resolution grace window: a first link that does not start at once
+    /// (an avoided source, above the quality cap) waits this long for
+    /// better siblings before playback starts (A2, PLAY-08).
     static let resolutionGrace: Duration = .milliseconds(1500)
+    /// After a start, a link that ranks higher and arrives within this time,
+    /// before the first frame, replaces the one loading (PLAY-08).
+    @ObservationIgnored var startSwitchWindow: Duration = .seconds(3)
     /// Progress persistence cadence (U2).
     static let progressPersistInterval: Double = 15
     /// Fraction of runtime after which the next episode's links are warmed (A3).
@@ -574,12 +578,17 @@ final class PlayerViewModel {
         var links: [StreamLinkDto] = []
         var subtitles: [SubtitleDto] = []
         var started = false
+        /// When playback started, while a better link may still replace the
+        /// one loading; nil once the first frame shows or the user picks a
+        /// mirror (PLAY-08).
+        var switchWindowStart: ContinuousClock.Instant?
     }
 
-    /// Consumes the progressive `/links/stream` (A2). Playback starts after
-    /// the grace window following the first link — or at `done` — with the
-    /// best link collected so far; later links and subtitles join the live
-    /// session's mirror list and subtitle menu.
+    /// Consumes the progressive `/links/stream` (A2). Playback starts on the
+    /// first link that may start at once, else after the grace window or at
+    /// `done`, with the best link collected so far; later links and
+    /// subtitles join the live session's mirror list and subtitle menu, and
+    /// one that ranks higher can still replace the start (PLAY-08).
     private func resolveLinks(
         generation: Int,
         details: DetailsDto,
@@ -591,12 +600,12 @@ final class PlayerViewModel {
         resolution = Resolution(generation: generation, details: details, episode: episode, label: label, resumeAt: resumeAt)
         resolutionStreaming = true
         defer { if generation == playGeneration { resolutionStreaming = false } }
-        // The link that would be ranked first anyway starts at once instead
-        // of after the grace period that collects alternatives.
+        // A usable first link starts at once instead of after the grace
+        // period that collects alternatives (PLAY-08).
         let remembered = preferences.rememberPlaybackPerTitle
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })?.rememberedSource
             : nil
-        let preferred = preferences.sourcePreferences.priority.first
+        let sourcePreferences = preferences.sourcePreferences
         var firstRejection: String?
 
         do {
@@ -614,9 +623,10 @@ final class PlayerViewModel {
                     }
                     if started {
                         appendCandidate(link)
+                        switchToBetterStartIfNeeded(link, generation: generation)
                     } else {
                         resolution?.links.append(link)
-                        if Self.startsImmediately(link, remembered: remembered, preferred: preferred) {
+                        if Self.startsImmediately(link, remembered: remembered, preferences: sourcePreferences) {
                             startResolvedSessionIfNeeded(generation: generation)
                         } else if graceTask == nil {
                             graceTask = Task { [weak self] in
@@ -670,14 +680,39 @@ final class PlayerViewModel {
         }
     }
 
-    /// The remembered source for this title (at its quality), or else the
-    /// user's first-priority source: nothing that arrives later would be
-    /// ranked above it.
-    nonisolated static func startsImmediately(_ link: StreamLinkDto, remembered: RememberedSource?, preferred: String?) -> Bool {
+    /// Whether a first link starts playback at once (PLAY-08): the title's
+    /// remembered source at its quality, the user's first-priority source, or
+    /// any source not avoided at or below the quality cap (an unknown quality
+    /// counts as below). A link that ranks higher and arrives soon after
+    /// still replaces it before the first frame. A Dolby Vision-only stream
+    /// waits, since every other stream ranks above it.
+    nonisolated static func startsImmediately(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences) -> Bool {
         guard !LinkRanker.isDolbyVisionOnly(link) else { return false }
         let key = LinkRanker.sourceKey(link)
-        if let remembered { return key == remembered.key && (remembered.quality == nil || remembered.quality == link.quality) }
-        return preferred != nil && key == preferred
+        if let remembered, key == remembered.key, remembered.quality == nil || remembered.quality == link.quality { return true }
+        if key == preferences.priority.first { return true }
+        return !preferences.avoided.contains(key) && (preferences.maxQuality == 0 || link.quality <= preferences.maxQuality)
+    }
+
+    /// Before the first frame, within `startSwitchWindow` of the start, a
+    /// link that ranks above the one loading replaces it without a notice:
+    /// nothing has played yet. The replaced link stays as an untried mirror,
+    /// and the title's remembered source is not changed (PLAY-08).
+    private func switchToBetterStartIfNeeded(_ link: StreamLinkDto, generation: Int) {
+        guard let pending = resolution, pending.generation == generation, let windowStart = pending.switchWindowStart,
+              ContinuousClock.now - windowStart < startSwitchWindow, phase == .loading,
+              let session, session.localResource == nil,
+              let index = session.links.firstIndex(of: link), index > session.selectedLinkIndex else { return }
+        let current = session.selectedLinkIndex
+        let remembered = titlePrefs?.rememberedSource
+        guard LinkRanker.rank([session.links[current], link], preferences.sourcePreferences, remembered: remembered).first == link else { return }
+        var links = session.links
+        links.remove(at: index)
+        links.insert(link, at: current)
+        let untried = LinkRanker.rank(Array(links[(current + 1)...]), preferences.sourcePreferences, remembered: remembered)
+        self.session?.links = Array(links[...current]) + untried
+        DaemonLog.client("player.start_switched", fields: ["ms": String(Int((ContinuousClock.now - windowStart) / .milliseconds(1)))])
+        failover(to: current, startAt: pending.resumeAt ?? 0)
     }
 
     private func startResolvedSessionIfNeeded(generation: Int) {
@@ -685,6 +720,7 @@ final class PlayerViewModel {
               !pending.started, !pending.links.isEmpty
         else { return }
         pending.started = true
+        pending.switchWindowStart = ContinuousClock.now
         resolution = pending
         graceTask?.cancel()
         graceTask = nil
@@ -1346,6 +1382,8 @@ final class PlayerViewModel {
     func selectMirror(_ index: Int) {
         guard let session, session.links.indices.contains(index), index != session.selectedLinkIndex else { return }
         let link = session.links[index]
+        // The user's pick is not replaced by a link that arrives later (PLAY-08).
+        resolution?.switchWindowStart = nil
         // A source whose load failed is not remembered for the title.
         guard failover(to: index) else { return }
         rememberForTitle {
@@ -1595,6 +1633,8 @@ final class PlayerViewModel {
                 playRequestedAt = nil
             }
             phase = .ready
+            // The first frame: a better link no longer replaces this one (PLAY-08).
+            resolution?.switchWindowStart = nil
             loadDeadlineTask?.cancel()
             applySubtitleStyle()
             recordLiveVisitIfNeeded()
