@@ -21,6 +21,24 @@ final class LibraryDiscoveryTests: XCTestCase {
 
     // MARK: Discover
 
+    /// PERF-07: the Home provider's worker is started at launch only when Home
+    /// shows Discover, a provider is chosen and the app is unlocked.
+    func testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover() throws {
+        let suiteName = "warm-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let preferences = UserPreferences(defaults: suite)
+        preferences.discoverProvider = "P"
+        preferences.showDiscoverOnHome = true
+        XCTAssertEqual(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "P")
+        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: true), "never while locked")
+        preferences.showDiscoverOnHome = false
+        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "Discover hidden: nothing asks for it")
+        preferences.showDiscoverOnHome = true
+        preferences.discoverProvider = ""
+        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false))
+    }
+
     func testMergeAppendsPagesIntoSameShelfWithoutDuplicates() {
         let page1 = [HomePageListDto(name: "Trending", isHorizontal: false, items: [result("A"), result("B")])]
         let page2 = [

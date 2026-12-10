@@ -463,14 +463,22 @@ final class AppState {
     }
 
     /// Refreshes the authoritative saved state without remote repository sync.
+    /// The provider whose worker to start at launch: the Home Discover
+    /// provider, only while Home shows Discover and the app is unlocked. A
+    /// hidden Discover section never asks for it, so warming would start an
+    /// extension process for nothing (PERF-07).
+    static func homeWorkerToWarm(preferences: UserPreferences, locked: Bool) -> String? {
+        guard !locked, preferences.showDiscoverOnHome, !preferences.discoverProvider.isEmpty else { return nil }
+        return preferences.discoverProvider
+    }
+
     func bootstrap() async {
         guard isEngineReady else { return }
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
         // The Home provider's worker starts during the steps below, not after
         // them, so Home's first request finds it running (PERF-02).
-        if !AppLock.shared.isLocked, !preferences.discoverProvider.isEmpty {
-            let provider = preferences.discoverProvider
+        if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
             Task { await DaemonClient.shared.warmWorker(provider: provider) }
         }
         if !preferences.repositoryMigrationComplete {

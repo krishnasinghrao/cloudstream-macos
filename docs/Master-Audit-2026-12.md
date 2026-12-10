@@ -247,6 +247,7 @@ checklist still need a Mac.
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-06 | Artwork memory cost counted at the Retina backing scale (4× on a 2× screen) | Medium | Reproduced | Mac | yes | Fixed (tests) |
 | PLAY-12 | Split-audio track names lose `,` and `;` since 1.1.1; a live mpv test failed | Low | Reproduced | Mac | yes | Fixed (tests) |
+| PERF-07 | The Home provider's worker is started at launch even when Home hides Discover | Low | Reproduced | Mac | yes | Fixed (tests) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | LIB-06 | `SyncRedirector` passes extensions the bare ID, not upstream's whole match | Low | Reproduced | 7 | – | Fixed (tests) |
@@ -334,6 +335,7 @@ and final ones after this log).
 | PERF-05 | `ccff3a8`, `d07b197` | Fixed (needs Mac) |
 | PERF-06 | (this commit; Mac session) | Fixed (tests) |
 | PLAY-12 | (this commit; Mac session) | Fixed (tests) |
+| PERF-07 | (this commit; Mac session) | Fixed (tests) |
 | OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (needs Mac) |
 | PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `3fc6d92` | Done (docs) |
@@ -1614,6 +1616,22 @@ Decision D3 records the trade-off.
   `MediaResourcePolicyTests.testSplitPlanSanitizesPunctuationInAudioTrackMetadata`
   (added by `f12d5a7`, asserting the stripping) is replaced by
   `testSplitPlanQuotesPunctuationInAudioTrackMetadataLiterally`.
+
+#### PERF-07: an extension process started for a hidden Discover section
+
+- **Low · Reproduced (Mac session, 11 December 2026).**
+- **Where:** `client/Sources/ViewModels/AppState.swift`, `bootstrap`
+  (PERF-02's warm-up).
+- **Problem:** at launch the app asked the engine to start the Home
+  provider's worker whenever a Discover provider was chosen, even with
+  "Show provider homepage (Discover)" turned off. Nothing then asks that
+  provider for anything, so an extension JVM ran until its idle stop. Seen
+  on the maintainer's first launch of the branch build: `worker.warm` with
+  Discover hidden.
+- **Fix (done):** `AppState.homeWorkerToWarm` warms only while Home shows
+  Discover, a provider is chosen and the app is unlocked. Test:
+  `LibraryDiscoveryTests.testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover`
+  (fails with the old condition: "Discover hidden").
 
 ### Phase 7: API parity, robustness and the rest
 
