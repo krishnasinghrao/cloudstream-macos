@@ -103,9 +103,18 @@ internal class WorkerEgressProxy(
                 runCatching { socket.keepAlive = true }
                 runCatching { remote.keepAlive = true }
                 val activity = AtomicLong(System.currentTimeMillis())
-                val back = pool.submit { pipe(remote.getInputStream(), output, socket, activity) }
+                // The reply direction closes both on an error or an idle timeout.
+                val back = pool.submit {
+                    if (!pipe(remote.getInputStream(), output, socket, activity)) {
+                        runCatching { socket.close() }
+                        runCatching { remote.close() }
+                    }
+                }
                 try {
-                    pipe(input, remote.getOutputStream(), remote, activity)
+                    // ENG-12: once the worker has sent everything (a half-close),
+                    // the origin may still be answering: wait for the reply,
+                    // which ends at its EOF, an error or the idle timeout.
+                    if (pipe(input, remote.getOutputStream(), remote, activity)) runCatching { back.get() }
                 } finally {
                     runCatching { socket.close() }
                     runCatching { remote.close() }
@@ -190,23 +199,27 @@ internal class WorkerEgressProxy(
         }
     }
 
-    /** One direction of a tunnel. [activity] is shared by both: a busy download keeps an idle upload alive. */
-    private fun pipe(from: InputStream, to: OutputStream, toSocket: Socket, activity: AtomicLong) {
+    /**
+     * One direction of a tunnel. [activity] is shared by both: a busy download keeps an idle upload alive.
+     * True when [from] reached its end (passed on as a half-close); false on an error or an idle timeout.
+     */
+    private fun pipe(from: InputStream, to: OutputStream, toSocket: Socket, activity: AtomicLong): Boolean {
         val buffer = ByteArray(BUFFER_BYTES)
         try {
             while (true) {
                 val read = try {
                     from.read(buffer)
                 } catch (_: SocketTimeoutException) {
-                    if (System.currentTimeMillis() - activity.get() >= idleTimeoutMs) break
+                    if (System.currentTimeMillis() - activity.get() >= idleTimeoutMs) return false
                     continue
                 }
-                if (read < 0) break
+                if (read < 0) return true
                 activity.set(System.currentTimeMillis())
                 to.write(buffer, 0, read)
                 to.flush()
             }
         } catch (_: IOException) {
+            return false
         } finally {
             runCatching { toSocket.shutdownOutput() }
         }

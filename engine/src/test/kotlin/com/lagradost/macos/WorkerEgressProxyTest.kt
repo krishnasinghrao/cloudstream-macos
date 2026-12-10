@@ -136,6 +136,43 @@ class WorkerEgressProxyTest {
         }
     }
 
+    /** ENG-12: a worker that half-closes after its request still gets the whole reply. */
+    @Test fun `a client that half-closes still receives the full response`() {
+        val reply = "reply-after-the-request-ended".repeat(2_000)
+        // Answers only once it has read the request to its end, as a peer that waits for EOF does.
+        val origin = origin { socket ->
+            socket.getInputStream().readAllBytes()
+            Thread.sleep(300)
+            socket.getOutputStream().apply { write(reply.toByteArray()); flush() }
+        }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, idleTimeoutMs = 5_000)
+        try {
+            tunnel(proxy.settings, origin.localPort).use { socket ->
+                socket.getOutputStream().apply { write("request".toByteArray()); flush() }
+                socket.shutdownOutput()
+                assertEquals(reply, String(socket.getInputStream().readAllBytes()))
+            }
+        } finally {
+            proxy.close(); origin.close()
+        }
+    }
+
+    /** ENG-12: waiting for the reply after a half-close is still bounded by the idle timeout. */
+    @Test fun `a half-closed tunnel to a silent upstream is closed when idle`() {
+        val silent = origin { socket -> socket.getInputStream().readAllBytes(); Thread.sleep(30_000) }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, maxConnections = 1, idleTimeoutMs = 300)
+        try {
+            tunnel(proxy.settings, silent.localPort).use { socket ->
+                socket.getOutputStream().apply { write("request".toByteArray()); flush() }
+                socket.shutdownOutput()
+                assertEquals(-1, socket.getInputStream().read(), "the proxy closed the idle tunnel")
+            }
+            tunnel(proxy.settings, silent.localPort).close()
+        } finally {
+            proxy.close(); silent.close()
+        }
+    }
+
     @Test fun `the JDK client in a worker reaches origins only through the proxy`() {
         val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) })
         try {

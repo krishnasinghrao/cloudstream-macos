@@ -230,7 +230,7 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | ENG-11 | `android.net.Uri` stub loses scheme/host on strings with line breaks | Low | Confirmed | 7 | – | Fixed (tests) |
-| ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Open |
+| ENG-12 | SOCKS egress tunnel truncates the response on client half-close | Low | Likely | 7 | – | Fixed (tests) |
 | ENG-03 | Search fan-out starts up to 12 worker JVMs at once | Medium | Confirmed | 7 | – | Open |
 | ENG-08 | One rate-limit bucket shared by playback, relay, verify and extract | Low | Confirmed | 7 | – | Open |
 | ENG-09 | Resident size measured by spawning `/bin/ps` per worker per minute | Low | Confirmed | 7 | – | Open |
@@ -1536,6 +1536,16 @@ Decision D3 records the trade-off.
   error, an idle timeout, or once both directions are done.
 - **Tests:** a client that half-closes still receives the full response;
   the idle tunnel still closes.
+- **Fix:** proven (was Likely): a test client that sends its request and
+  half-closes got an empty reply, because the upload direction's EOF
+  closed both sockets at once. `pipe` now reports whether its side ended
+  (EOF) or failed (error, idle timeout). After the worker's EOF the tunnel
+  passes the half-close on and waits for the reply, which ends at the
+  origin's EOF, an error or `idleTimeoutMs`; an error or idle timeout in
+  either direction closes both. `WorkerEgressProxyTest`: a half-closing
+  client receives a 58 KB reply sent after the request's EOF (failed
+  before), and a half-closed tunnel to a silent origin still closes and
+  frees its slot.
 
 #### ENG-03: search fan-out starts up to 12 worker JVMs
 
