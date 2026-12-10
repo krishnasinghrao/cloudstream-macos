@@ -237,9 +237,9 @@ health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
 | ENG-10 | Engine error log noise (incubator module, SLF4J) | Low | Confirmed | 7 | – | Fixed (tests) |
 | PLAY-07 | Unseekable-resume failover skips sources that could resume | Low | Likely | 7 | yes | Not reproducible |
 | PLAY-08 | 1.5 s grace delays most starts | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
-| PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Open |
+| PLAY-10 | Cookie-carrying links now always go through the relay (verify) | Medium | Unverified | 7 | yes | Awaits maintainer (Mac) |
 | PLAY-11 | Player teardown makes blocking mpv calls on the main thread | Low | Confirmed | 7 | yes | Fixed (needs Mac) |
-| APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Open |
+| APP-03 | `onOpenURL` guard may drop deep links | Low | Unverified | 7 | yes | Awaits Mac reproduction |
 | OBS-01 | Player decisions are not logged; the app log is nearly empty | Medium | Confirmed | 8 | yes | Open |
 | PROC-01 | The rest of `f12d5a7` needs a line-by-line review | Medium | – | 7 | – | Open |
 | PROC-02 | The "68 / 68 remediated" sign-off overstates the state | Low | – | 8 | – | Open |
@@ -1681,6 +1681,15 @@ Decision D3 records the trade-off.
   - If the relay is the bottleneck, consider attaching only cookies the
     stream host set itself, not Cloudflare clearance for unrelated paths.
     Never weaken the credential rules (Security M2).
+- **Status (fix session):** the code path is as described:
+  `LinkIntake.withSessionHeaders` adds the engine's cookies when the
+  extension set none, and any `Cookie` header makes the player load the
+  link through the relay (`MediaResourcePolicy.carriesCredentials`). The
+  cookies are those the engine's jar returns for the stream's own URL
+  (`loadForRequest`), so cookie domain and path rules already apply; they
+  are not every clearance cookie the engine holds. Whether playback and
+  seeking work through the relay needs real extensions: left to the
+  maintainer, as above. No change.
 
 #### PLAY-11: player teardown makes blocking mpv calls on the main thread
 
@@ -1703,6 +1712,19 @@ Decision D3 records the trade-off.
 - **Fix (after reproducing on the Mac):** route through
   `WindowSessionRegistry.shared.routedSession`, or add
   `.handlesExternalEvents(preferring: ["*"], allowing: ["*"])`.
+- **Status (fix session):** not reproduced: which window's `onOpenURL`
+  SwiftUI calls cannot be shown without a Mac. The guard is as cited: a
+  link that reaches a window other than the registry's active one is
+  dropped, and the `WindowGroup` sets no `handlesExternalEvents`, so
+  SwiftUI chooses (or opens) the window. Reproduce on the Mac before
+  changing anything:
+  1. With one window open and in front, run
+     `open "cloudstreamapp://search?q=test"`: the search should run in it.
+  2. Repeat with the app in the background, with two windows (File ▸ New
+     Window, then click the first one), and with every window closed
+     (app still running).
+  3. Note any case where nothing happens or a new empty window opens. If
+     there is one, apply the fix above and repeat 1–2.
 
 #### PROC-01: review the rest of `f12d5a7`
 
