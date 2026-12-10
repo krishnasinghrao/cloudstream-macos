@@ -463,6 +463,18 @@ internal object WorkerPool {
         DaemonLog.info("worker.unpinned", mapOf("installation" to pin.handle.installationId))
     }
 
+    /**
+     * Starts [handle]'s worker in the background so the first request finds it
+     * running (PERF-02: the Home provider while the app starts). A retired
+     * handle, a running worker or a pool that is shutting down is left alone.
+     */
+    fun warm(handle: WorkerHandle): Boolean {
+        if (handle.retired || handle.running || shuttingDown) return false
+        scope.launch { runCatching { handle.ensure() } }
+        DaemonLog.info("worker.warm", mapOf("installation" to handle.installationId))
+        return true
+    }
+
     fun unpinAll() {
         val dropped = synchronized(poolLock) { pins.values.toList().also { pins.clear() } }
         dropped.forEach { DaemonLog.info("worker.unpinned", mapOf("installation" to it.handle.installationId, "reason" to "all")) }
@@ -605,7 +617,8 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     suspend fun remoteHome(page: Int, timeoutMs: Long): HomePageDto {
         val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs)
         return home.copy(provider = name, providerId = providerId, page = page,
-            lists = home.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) })
+            lists = home.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) },
+            failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) })
     }
 
     suspend fun remoteDetails(url: String, timeoutMs: Long): DetailsDto? {
@@ -679,6 +692,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         const val MAX_RESULTS = 500
         const val MAX_SHELVES = 64
         const val MAX_SHELF_ITEMS = 200
+        const val MAX_SECTION_NAME = 200
         const val MAX_EPISODES = 20_000
         const val MAX_LINKS = 500
         const val MAX_SUBTITLES = 200

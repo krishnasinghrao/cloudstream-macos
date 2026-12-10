@@ -214,7 +214,7 @@ defects.
 | DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-04 | 214 library titles with no resolvable provider; no bulk fix | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | PERF-01 | Artwork cache: 200 MB of originals, decode at launch, trim on deactivate | High | Confirmed | 6 | yes | Fixed (needs Mac) |
-| PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Open |
+| PERF-02 | Home is never persisted | Medium | Confirmed | 6 | yes | Fixed (needs Mac) |
 | PERF-03 | Info pages cached for minutes, in memory only | Medium | Confirmed | 6 | yes | Open |
 | PERF-04 | "HTTP Cache" setting is forced off in every worker | Medium | Confirmed | 6 | partly | Open |
 | PERF-05 | No Settings ▸ Storage page (sizes, limits, per-cache clear) | Medium | Confirmed | 6 | yes | Open |
@@ -1013,7 +1013,8 @@ time, so a fix here repairs them all.
 - **Code:** ENG-04, ENG-05, PERF-02. The promised "more resilient Home" is
   PERF-02 plus per-provider error states. A draft reply is in the fix
   prompt's deliverables.
-- **Fix:** ENG-04 and ENG-05 are fixed (tests); PERF-02 is Phase 6. Draft
+- **Fix:** ENG-04 and ENG-05 are fixed (tests); PERF-02 is fixed (needs
+  Mac): a saved Home and per-section error states. Draft
   reply, for the maintainer to post (nothing was posted from the fix
   session):
 
@@ -1332,6 +1333,36 @@ Decision D3 records the trade-off.
   - Per-shelf error states instead of a full-page failure (GH-16).
 - **Tests:** a stored Home renders before the network answers; a failed
   refresh keeps the stored page with a non-blocking notice.
+- **Fix:** confirmed at the cited lines: `DiscoverStore` keeps rows in
+  memory only and `loadHome` has no cache, so every launch waits for the
+  provider. `HomePageStore` (in `DiscoverStore.swift`) saves page 1 of each
+  provider to `Application Support/CloudStream/HomePages.json`: the newest
+  20 providers (D7), at most 16 MB, written atomically off the main
+  thread. Poster request headers other than `Referer` are never written,
+  since they can carry cookies or tokens. Test hosts keep the pages in
+  memory only. Home shows the saved page at once, also while the engine
+  starts, with "Updated <time>." (from the save time); the refresh
+  replaces it. A refresh that fails or comes back empty keeps it, with
+  "Couldn't refresh. Showing the page from <time>." and Retry, instead of
+  the full-page error. The engine's `/home` now lists the sections that
+  did not load in `failedSections` (names in the provider's order; at most
+  64 of 200 characters from a worker). A section that did not load keeps
+  its earlier copy at its place, marked "Not updated"; one with nothing
+  to show reads "This section didn't load." with Retry. Only what the
+  provider returned is saved. While the app starts, `/workers/warm` starts
+  the Home provider's worker in the background, in the same sandbox, not
+  while the app is locked; a running or retired worker and a stopping
+  pool are left alone, and `worker.warm` logs the installation only.
+  Clear Cache removes the saved pages and Settings counts them in the
+  cache size. Tests: `ProviderExecutorTest` (the sections that failed and
+  those cut off by the budget are listed), `WorkerAdmissionTest` (warming
+  starts a worker once, never a retired one); XCTests in
+  `LibraryDiscoveryTests`: a saved Home shows before the provider answers,
+  is replaced by the refresh and is gone after Clear Cache; a failed
+  refresh keeps the saved page and its age; a section that did not load
+  keeps its earlier copy in place; the file keeps the newest 20 providers
+  and no cookie. Measure on the Mac: time to the first Home content on
+  relaunch, before and after.
 
 #### PERF-03: info pages cached for minutes, in memory only
 
@@ -1597,6 +1628,7 @@ told otherwise, and records the choice here.
 - D4: the default, in ENG-02 (512 MB resident, not heap-based; the player pins its provider while it is open).
 - D2: the default, in PERF-01 (1 GB; the picker with 500 MB, 1 GB, 2 GB and 5 GB comes with PERF-05).
 - D3: the default, in PERF-01 (128 MB on deactivation, 48 MB on memory pressure; `Rules.md` §3 says so).
+- D7: the default for Home, in PERF-02 (page 1 of the newest 20 providers, at most 16 MB).
 
 ---
 

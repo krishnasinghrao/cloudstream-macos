@@ -241,7 +241,7 @@ struct SettingsView: View {
                         .disabled(cacheClearedAt != nil || cacheBytes == 0)
                     }
                 }
-                .help("Clears cached posters, artwork and network responses. Downloads and extensions are kept.")
+                .help("Clears cached posters, artwork, saved Home pages and network responses. Downloads and extensions are kept.")
                 .task { cacheBytes = await AppCaches.diskUsageBytes() }
             }
 

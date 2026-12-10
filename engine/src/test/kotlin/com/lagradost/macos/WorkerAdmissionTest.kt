@@ -165,6 +165,21 @@ class WorkerAdmissionTest {
         until { !alive(1) }
     }
 
+    @Test fun `warming starts a worker in the background once, and never a retired one (PERF-02)`() = runBlocking<Unit> {
+        val home = handle(1)
+        assertTrue(WorkerPool.warm(home), "a stopped worker is started")
+        until { alive(1) }
+        assertFalse(home.running, "the start runs in the background: the caller does not wait for initialization")
+        allow(1)
+        until { home.running }
+        assertFalse(WorkerPool.warm(home), "a running worker is left as it is")
+        val retired = handle(2)
+        retired.retire()
+        assertFalse(WorkerPool.warm(retired), "a replaced or removed extension is not started")
+        delay(200)
+        assertNull(pid(2))
+    }
+
     @Test fun `pins are bounded in number and lifetime, and locking the app drops them (ENG-02)`() = runBlocking<Unit> {
         allow(1)
         val playback = handle(1)

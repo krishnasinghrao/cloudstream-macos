@@ -347,6 +347,13 @@ actor DaemonClient {
         return response.pinId
     }
 
+    /// Starts `provider`'s extension worker in the background so the first
+    /// Home request finds it running (PERF-02). Failures are irrelevant: the
+    /// request itself starts the worker as before.
+    func warmWorker(provider: String) async {
+        let _: Acknowledgement? = try? await post("workers/warm", body: WorkerPinRequestDto(provider: provider))
+    }
+
     /// Releases a pin; failures are irrelevant (the engine caps every pin's
     /// lifetime and drops them all when the app locks).
     func unpinWorker(pinId: String) async {

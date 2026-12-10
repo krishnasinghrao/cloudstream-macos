@@ -7,11 +7,14 @@ import Foundation
 enum AppCaches {
     static func diskUsageBytes() async -> Int64 {
         let images = await ImageCache.shared.diskUsageBytes()
-        return images + (AppEnvironment.isIsolated() ? 0 : Int64(URLCache.shared.currentDiskUsage))
+        let homePages = await DiscoverStore.shared.savedBytes()
+        return images + homePages + (AppEnvironment.isIsolated() ? 0 : Int64(URLCache.shared.currentDiskUsage))
     }
 
     static func clearAll() {
         ImageCache.shared.clearAll()
+        // Saved Home pages (PERF-02); what Home shows now stays until it reloads.
+        DiscoverStore.shared.clearSaved()
         // Responses cached by URLSession.shared (e.g. search suggestions).
         if !AppEnvironment.isIsolated() { URLCache.shared.removeAllCachedResponses() }
     }

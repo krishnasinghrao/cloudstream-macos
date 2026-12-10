@@ -400,6 +400,12 @@ final class AppState {
         guard isEngineReady else { return }
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
+        // The Home provider's worker starts during the steps below, not after
+        // them, so Home's first request finds it running (PERF-02).
+        if !AppLock.shared.isLocked, !preferences.discoverProvider.isEmpty {
+            let provider = preferences.discoverProvider
+            Task { await DaemonClient.shared.warmWorker(provider: provider) }
+        }
         if !preferences.repositoryMigrationComplete {
             do {
                 try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)

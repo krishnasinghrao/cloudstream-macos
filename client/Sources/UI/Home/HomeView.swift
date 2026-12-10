@@ -243,6 +243,8 @@ struct DiscoverSection: View {
 
             content
         }
+        // The saved page shows at once, also while the engine starts (PERF-02).
+        .task { await store.showSaved(provider: appState.preferences.discoverProvider) }
         .task(id: appState.isEngineBootstrapped) {
             guard appState.isEngineBootstrapped else { return }
             await store.refreshProviders(preferences: appState.preferences)
@@ -260,7 +262,7 @@ struct DiscoverSection: View {
     @ViewBuilder
     private var content: some View {
         if !appState.isEngineBootstrapped {
-            SkeletonShelves()
+            if store.rows.isEmpty { SkeletonShelves() } else { shelves }
         } else if store.homepageProviders.isEmpty {
             ContentUnavailableView {
                 Label("No homepages yet", systemImage: "square.grid.2x2")
@@ -285,27 +287,80 @@ struct DiscoverSection: View {
             }
             .frame(height: 220)
         } else {
-            LazyVStack(alignment: .leading, spacing: 28) {
-                ForEach(store.rows) { row in
-                    shelf(row)
-                }
-                if store.hasNextPage {
-                    HStack {
-                        Spacer()
-                        Button(store.isLoadingMore ? "Loading…" : "Load More") { store.loadMore() }
-                            .disabled(store.isLoadingMore)
-                        Spacer()
+            shelves
+        }
+    }
+
+    /// The shown page: its age or why it could not be refreshed, its
+    /// sections, and each section that did not load (PERF-02).
+    private var shelves: some View {
+        LazyVStack(alignment: .leading, spacing: 28) {
+            status
+            ForEach(store.rows) { row in
+                shelf(row)
+            }
+            ForEach(store.failedSections, id: \.self) { name in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name)
+                        .font(.headline)
+                    HStack(spacing: 10) {
+                        Text("This section didn't load.")
+                            .foregroundStyle(.secondary)
+                        Button("Retry") { reload() }
+                            .disabled(store.state == .loading)
                     }
+                }
+                .padding(.horizontal, 28)
+            }
+            if store.hasNextPage {
+                HStack {
+                    Spacer()
+                    Button(store.isLoadingMore ? "Loading…" : "Load More") { store.loadMore() }
+                        .disabled(store.isLoadingMore)
+                    Spacer()
                 }
             }
         }
     }
 
+    @ViewBuilder
+    private var status: some View {
+        if let updated = store.updatedAt {
+            let age = updated.formatted(.relative(presentation: .named))
+            HStack(spacing: 10) {
+                if case .failed(let message) = store.state {
+                    Label("Couldn't refresh. Showing the page from \(age).", systemImage: "exclamationmark.triangle")
+                        .help(message)
+                    Button("Retry") { reload() }
+                } else if store.state == .loading {
+                    Text("Refreshing… Updated \(age).")
+                } else {
+                    Text("Updated \(age).")
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 28)
+        }
+    }
+
+    private func reload() {
+        store.load(provider: appState.preferences.discoverProvider, force: true, configuration: appState.providerDataGeneration)
+    }
+
     private func shelf(_ row: HomePageListDto) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(row.name)
-                .font(.headline)
-                .padding(.horizontal, 28)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(row.name)
+                    .font(.headline)
+                if store.staleSections.contains(row.name) {
+                    Text("Not updated")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("This section didn't load. It shows the earlier copy.")
+                }
+            }
+            .padding(.horizontal, 28)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(row.items) { item in

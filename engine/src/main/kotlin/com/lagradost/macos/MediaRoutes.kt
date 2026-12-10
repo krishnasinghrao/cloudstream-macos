@@ -354,6 +354,16 @@ internal fun Route.mediaRoutes() {
         call.respond(WorkerPinResponseDto(pinId = handle?.let { com.lagradost.macos.worker.WorkerPool.pin(it) }))
     }
 
+    // POST /workers/warm — starts the Home provider's worker while the app
+    // is still starting, so the first Home request finds it running (PERF-02).
+    post("/workers/warm") {
+        Metrics.recordRequest("workers/warm")
+        val request = call.receive<WorkerPinRequestDto>()
+        val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
+        val warming = handle?.let { com.lagradost.macos.worker.WorkerPool.warm(it) } ?: false
+        call.respond(mapOf("status" to if (warming) "starting" else "unchanged"))
+    }
+
     post("/workers/unpin") {
         Metrics.recordRequest("workers/unpin")
         val request = call.receive<WorkerUnpinRequestDto>()

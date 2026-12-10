@@ -342,6 +342,8 @@ struct HomePageDto: Codable, Sendable {
     let lists: [HomePageListDto]
     var failures: [OperationFailureDto]? = nil
     var outcome: String? = nil
+    /// Names of the sections that did not load, in the provider's order (PERF-02).
+    var failedSections: [String]? = nil
 }
 
 struct TrailerDto: Codable, Sendable, Hashable {

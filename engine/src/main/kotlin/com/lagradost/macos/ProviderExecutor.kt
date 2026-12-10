@@ -185,11 +185,11 @@ object ProviderExecutor {
         }
         val completed = java.util.concurrent.ConcurrentHashMap<Int, com.lagradost.cloudstream3.HomePageResponse>()
         val failures = java.util.concurrent.CopyOnWriteArrayList<OperationFailureDto>()
+        val shelves = provider.mainPage
         try {
             safeProvider(provider, "getMainPage") {
                 withTimeout(budget) {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        val shelves = provider.mainPage
                         require(shelves.size <= 64) { "Provider declares too many homepage requests" }
                         if (page > 1) {
                             val elapsed = (System.currentTimeMillis() - provider.lastHomepageRequest).coerceAtLeast(0)
@@ -226,10 +226,14 @@ object ProviderExecutor {
         if (failures.isEmpty()) Metrics.recordProviderSuccess(provider.name, System.currentTimeMillis() - start)
         else Metrics.recordProviderFailure(provider.name, failures.first().code)
         recordHealth(provider, OperationHealth.Stage.HOME, failures, produced = responses.isNotEmpty())
+        // A section that returned nothing, failed or was cut off by the budget did not load.
+        val failedSections = if (failures.isEmpty()) emptyList()
+            else shelves.indices.filter { !completed.containsKey(it) }.map { shelves[it].name }.take(64)
         return HomePageDto(provider = provider.name, providerId = PluginBridge.providerId(provider), page = page,
             hasNext = responses.any { it.hasNext },
             lists = responses.flatMap { response -> response.items.map { toListDto(it, provider) } },
-            failures = failures.toList(), outcome = if (failures.isEmpty()) "success" else if (responses.isEmpty()) "failure" else "partial")
+            failures = failures.toList(), outcome = if (failures.isEmpty()) "success" else if (responses.isEmpty()) "failure" else "partial",
+            failedSections = failedSections)
     }
 
     private fun toListDto(list: HomePageList, provider: MainAPI): HomePageListDto = HomePageListDto(
