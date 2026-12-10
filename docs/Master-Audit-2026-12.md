@@ -197,7 +197,7 @@ window's view reports playing.
 | ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Step 1 done (tests); cause needs maintainer |
 | DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
-| DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Open |
+| DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Open |
 | APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Open |
 | DATA-05 | Source priority list never forgets; no way to remove entries | Medium | Confirmed | 5 | yes | Open |
@@ -1104,6 +1104,16 @@ time, so a fix here repairs them all.
   write lock records while the status is unknown.
 - **Tests:** an inaccessible status at launch, then `add()`, then a relaunch
   with an accessible status restores the original flags.
+- **Fix:** the profiles locked only because the record couldn't be read are
+  kept in an in-memory set: they stay locked for that run, `persist()`
+  writes the user's own flags to the plist, and the Keychain record is not
+  rewritten while it couldn't be read (it may hold locks the run can't
+  see). Changing a profile's lock in that run makes it the user's setting.
+  A lock the user turns on in that run is saved to the plist and reaches the
+  Keychain at the next save after a launch that can read it; one turned off
+  comes back from the Keychain record, the safe direction. `ProfileStore`
+  takes the Keychain read and write as defaulted init parameters for the
+  test (XCTest in `BackupProfileTests`).
 
 #### APP-01: quit/uninstall hangs when the engine can't be stopped
 

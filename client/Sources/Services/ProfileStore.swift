@@ -9,6 +9,12 @@ final class ProfileStore {
     private(set) var activeID: UUID
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let recordLocks: (Set<UUID>) -> Void
+    /// Profiles locked only because the Keychain record couldn't be read at
+    /// launch (fail-closed): enforced for this run, never saved, and
+    /// the record itself is not rewritten while it can't be read (DATA-03).
+    @ObservationIgnored private var failClosed: Set<UUID> = []
+    @ObservationIgnored private var lockRecordReadable = true
     nonisolated static let maxProfiles = 8
     nonisolated static let maxNameLength = 32
 
@@ -16,15 +22,20 @@ final class ProfileStore {
         profiles.first { $0.id == activeID } ?? profiles[0]
     }
 
-    init(defaults: UserDefaults = AppEnvironment.defaults) {
+    /// `lockStatus` and `recordLocks` are the Keychain record (tests replace them).
+    init(defaults: UserDefaults = AppEnvironment.defaults,
+         lockStatus: () -> ProfileLockSecurity.LockStatus = ProfileLockSecurity.readLockedStatus,
+         recordLocks: @escaping (Set<UUID>) -> Void = { ProfileLockSecurity.recordLocked(profileIDs: $0) }) {
         self.defaults = defaults
+        self.recordLocks = recordLocks
         var loaded = (defaults.data(forKey: "profiles.v1").flatMap { try? JSONDecoder().decode([ViewerProfile].self, from: $0) }) ?? []
         if !loaded.contains(where: \.isDefault) {
             loaded.insert(ViewerProfile(id: ViewerProfile.defaultID, name: "Me", symbol: ViewerProfile.symbols[0], requiresUnlock: false), at: 0)
         }
         // SEC-04: Verify requiresUnlock flags against secure Keychain record to prevent plist tampering
-        let lockStatus = ProfileLockSecurity.readLockedStatus()
-        switch lockStatus {
+        var forced: Set<UUID> = []
+        var readable = true
+        switch lockStatus() {
         case .unlocked(let keychainLocked):
             for i in loaded.indices {
                 if keychainLocked.contains(loaded[i].id) {
@@ -33,12 +44,16 @@ final class ProfileStore {
             }
         case .inaccessible:
             // Fail-closed when keychain is inaccessible/locked: require unlock for all non-default profiles
+            readable = false
             for i in loaded.indices {
-                if !loaded[i].isDefault {
+                if !loaded[i].isDefault, !loaded[i].requiresUnlock {
                     loaded[i].requiresUnlock = true
+                    forced.insert(loaded[i].id)
                 }
             }
         }
+        failClosed = forced
+        lockRecordReadable = readable
         profiles = loaded
         let stored = defaults.string(forKey: "activeProfileID").flatMap(UUID.init(uuidString:))
         activeID = stored.flatMap { id in loaded.first { $0.id == id }?.id } ?? ViewerProfile.defaultID
@@ -92,6 +107,8 @@ final class ProfileStore {
         guard let clean = Self.sanitizedName(profile.name) else { throw ProfileError.invalidName }
         var updated = profile
         updated.name = clean
+        // Changing the lock is the user's own setting from now on.
+        if updated.requiresUnlock != profiles[index].requiresUnlock { failClosed.remove(profile.id) }
         profiles[index] = updated
         persist()
     }
@@ -119,10 +136,17 @@ final class ProfileStore {
     }
 
     private func persist() {
-        defaults.set(try? JSONEncoder().encode(profiles), forKey: "profiles.v1")
+        // The user's own lock settings, not this run's fail-closed ones.
+        let saved = profiles.map { profile in
+            var saved = profile
+            if failClosed.contains(profile.id) { saved.requiresUnlock = false }
+            return saved
+        }
+        defaults.set(try? JSONEncoder().encode(saved), forKey: "profiles.v1")
         defaults.set(activeID.uuidString, forKey: "activeProfileID")
-        // SEC-04: Persist lock requirements to Keychain
-        let locked = Set(profiles.filter(\.requiresUnlock).map(\.id))
-        ProfileLockSecurity.recordLocked(profileIDs: locked)
+        // SEC-04: Persist lock requirements to Keychain, but never over a
+        // record that couldn't be read: it may hold locks this run can't see.
+        guard lockRecordReadable else { return }
+        recordLocks(Set(saved.filter(\.requiresUnlock).map(\.id)))
     }
 }

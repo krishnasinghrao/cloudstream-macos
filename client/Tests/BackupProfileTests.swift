@@ -805,6 +805,33 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertTrue(reloadedProfile?.requiresUnlock == true, "Keychain security record must restore requiresUnlock")
     }
 
+    // MARK: DATA-03: a lock forced by an unreadable Keychain is never saved
+
+    func testALockForcedByAnUnreadableKeychainIsNeverSaved() throws {
+        let suiteName = "cs-profiles-failclosed-\(UUID().uuidString)"
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        var keychain: Set<UUID> = []
+        var writes = 0
+        let first = ProfileStore(defaults: suite, lockStatus: { .unlocked(keychain) }, recordLocks: { keychain = $0; writes += 1 })
+        let open = try first.add(name: "Open", symbol: ViewerProfile.symbols[1])
+        let locked = try first.add(name: "Locked", symbol: ViewerProfile.symbols[2], requiresUnlock: true)
+        XCTAssertEqual(keychain, [locked.id])
+
+        // The Keychain can't be read: every other profile is locked, for this run only.
+        let blind = ProfileStore(defaults: suite, lockStatus: { .inaccessible }, recordLocks: { keychain = $0; writes += 1 })
+        XCTAssertEqual(blind.profiles.first { $0.id == open.id }?.requiresUnlock, true, "fail-closed")
+        let before = writes
+        let added = try blind.add(name: "New", symbol: ViewerProfile.symbols[3])
+        XCTAssertEqual(writes, before, "the lock record is not rewritten while it can't be read")
+
+        let later = ProfileStore(defaults: suite, lockStatus: { .unlocked(keychain) }, recordLocks: { keychain = $0 })
+        XCTAssertEqual(later.profiles.first { $0.id == open.id }?.requiresUnlock, false, "the user's own setting is back")
+        XCTAssertEqual(later.profiles.first { $0.id == locked.id }?.requiresUnlock, true)
+        XCTAssertEqual(later.profiles.first { $0.id == added.id }?.requiresUnlock, false)
+        XCTAssertEqual(keychain, [locked.id])
+    }
+
     // MARK: DATA-01: deleted downloads never break a backup
 
     private func diskStore() -> (LibraryStore, URL) {
