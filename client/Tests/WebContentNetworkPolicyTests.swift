@@ -163,6 +163,21 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertTrue(WebViewSolverService.shared.canSolve(targetUrl: "https://example.com/"))
     }
 
+    /// ENG-16: an attempt that ends without a clearance (timeout, page or
+    /// network failure) tells the engine, so its parked request ends at once.
+    @MainActor
+    func testASolveThatGivesUpIsReportedToTheEngine() async throws {
+        let solver = WebViewSolverService.shared
+        let original = solver.reportFailure
+        defer { solver.reportFailure = original }
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        let taskId = UUID().uuidString
+        XCTAssertTrue(solver.solve(taskId: taskId, targetUrl: "https://solver-gives-up.example/", timeout: 0.5))
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertEqual(reported, [taskId])
+    }
+
     private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

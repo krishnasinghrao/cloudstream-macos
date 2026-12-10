@@ -31,6 +31,13 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     private var pollTask: Task<Void, Never>?
     private var startedAt = Date()
     private var host = ""
+    private var taskId = ""
+    /// Tells the engine an attempt ended without a clearance, so the parked
+    /// request ends now instead of waiting out the engine's own 90 s deadline
+    /// and being handed back for another 30 s attempt (ENG-16). Tests replace it.
+    var reportFailure: @MainActor (_ taskId: String) -> Void = { taskId in
+        Task { await DaemonClient.shared.solveFailed(taskId: taskId) }
+    }
     /// Fresh clearances by "host|agent", reused instead of a new page load.
     private var clearances: [String: (cookies: String, until: Date)] = [:]
 
@@ -56,6 +63,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
             return true
         }
         self.host = host
+        self.taskId = taskId
         startedAt = Date()
         DaemonLog.client("solve.started", fields: ["host": host])
         let attempt = UUID()
@@ -119,6 +127,9 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     private func finish(attempt: UUID, outcome: String) {
         guard self.attempt == attempt else { return }
         DaemonLog.client("solve.finished", fields: ["host": host, "outcome": outcome, "seconds": String(Int(Date().timeIntervalSince(startedAt)))])
+        // A reset belongs to an engine generation that is gone; a clearance
+        // completed the task. Anything else is a give-up the engine must hear.
+        if outcome != "cleared", outcome != "reset" { reportFailure(taskId) }
         self.attempt = nil
         pollTask?.cancel()
         pollTask = nil

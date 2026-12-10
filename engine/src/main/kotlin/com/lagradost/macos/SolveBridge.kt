@@ -100,6 +100,19 @@ object SolveBridge {
         true
     }
 
+    /**
+     * The app's solver gave up on this task (its 30 s attempt timed out, or
+     * the page could not load): end the parked request now as unsolved
+     * instead of holding it for [SOLVE_TIMEOUT_MS], during which the app
+     * would be handed the same task again (ENG-16).
+     */
+    fun fail(taskId: String): Boolean = synchronized(pending) {
+        val task = pending[taskId] ?: return false
+        cancel(task)
+        DaemonLog.info("solve.failed", mapOf("taskId" to taskId))
+        true
+    }
+
     suspend fun awaitSolution(task: PendingTask): SolvedChallenge? = try {
         withTimeoutOrNull(SOLVE_TIMEOUT_MS) {
             // A task cancelled by clearCachedCookies (app locked) ends as unsolved,

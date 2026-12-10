@@ -25,6 +25,7 @@ import com.lagradost.macos.models.WorkerUnpinRequestDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.SearchStreamEventDto
 import com.lagradost.macos.models.SolveCallbackRequestDto
+import com.lagradost.macos.models.SolveFailedRequestDto
 import com.lagradost.macos.models.SolvePendingDto
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -453,6 +454,19 @@ internal fun Route.mediaRoutes() {
         val request = call.receive<SolveCallbackRequestDto>()
         val completed = SolveBridge.complete(request.taskId, request.targetUrl, request.cookies)
         if (completed) {
+            call.respond(mapOf("status" to "ok"))
+        } else {
+            call.respond(
+                HttpStatusCode.NotFound,
+                ErrorResponseDto(error = "unknown task", detail = "no pending solve task '${request.taskId}'"),
+            )
+        }
+    }
+
+    post("/solve-failed") {
+        Metrics.recordRequest("solve-failed")
+        val request = call.receive<SolveFailedRequestDto>()
+        if (SolveBridge.fail(request.taskId)) {
             call.respond(mapOf("status" to "ok"))
         } else {
             call.respond(

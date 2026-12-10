@@ -434,6 +434,12 @@ actor DaemonClient {
         )
     }
 
+    /// The solver gave up on a task: the engine ends its parked request now
+    /// (ENG-16). Failures are irrelevant: the engine's own deadline still ends it.
+    func solveFailed(taskId: String) async {
+        let _: Acknowledgement? = try? await post("solve-failed", body: ["taskId": taskId])
+    }
+
     // MARK: - Native JavaScript media resolution (plan RT-11)
 
     /// - Parameter waitMs: long poll, as for `pendingSolves`.

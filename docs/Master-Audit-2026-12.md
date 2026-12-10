@@ -248,6 +248,7 @@ checklist still need a Mac.
 | PERF-06 | Artwork memory cost counted at the Retina backing scale (4× on a 2× screen) | Medium | Reproduced | Mac | yes | Fixed (tests) |
 | PLAY-12 | Split-audio track names lose `,` and `;` since 1.1.1; a live mpv test failed | Low | Reproduced | Mac | yes | Fixed (tests) |
 | PERF-07 | The Home provider's worker is started at launch even when Home hides Discover | Low | Reproduced | Mac | yes | Fixed (tests) |
+| ENG-16 | A challenge the app gives up on holds its request for 90 s and is solved again twice | Medium | Reproduced | Mac | partly | Fixed (tests); clear rate needs maintainer |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | LIB-06 | `SyncRedirector` passes extensions the bare ID, not upstream's whole match | Low | Reproduced | 7 | – | Fixed (tests) |
@@ -336,6 +337,7 @@ and final ones after this log).
 | PERF-06 | (this commit; Mac session) | Fixed (tests) |
 | PLAY-12 | (this commit; Mac session) | Fixed (tests) |
 | PERF-07 | (this commit; Mac session) | Fixed (tests) |
+| ENG-16 | (this commit; Mac session) | Fixed (tests); clear rate needs maintainer |
 | OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (needs Mac) |
 | PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `3fc6d92` | Done (docs) |
@@ -1632,6 +1634,36 @@ Decision D3 records the trade-off.
   Discover, a provider is chosen and the app is unlocked. Test:
   `LibraryDiscoveryTests.testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover`
   (fails with the old condition: "Discover hidden").
+
+#### ENG-16: a challenge the app gives up on blocks for 90 s and is retried
+
+- **Medium · Reproduced (Mac session, 11 December 2026, from the
+  maintainer's `client.log`).**
+- **Where:** `engine/…/SolveBridge.kt` (`SOLVE_TIMEOUT_MS` = 90 s) and
+  `client/Sources/Services/WebViewSolverService.swift` (30 s attempts).
+- **Problem:** when a request is challenged, the engine parks it for up to
+  90 s while the app's offscreen WebKit tries to earn a clearance. The app
+  gives up after 30 s but never told the engine, so the task stayed in
+  `/solve/pending`, and the app, which solves one challenge at a time,
+  picked the same task up again: three 30 s attempts per challenge, back to
+  back (the log shows each host's `solve.started` right after its own
+  `solve.finished … timeout`, three times). The extension call waited the
+  full 90 s, and every other site's challenge queued behind it. On the
+  maintainer's Mac 120 of 122 attempts from 8 to 10 December timed out, so
+  this cost 90 s per challenged request; first frames in that period were
+  8–22 s.
+- **Fix (done):** the app reports an attempt that ends without a clearance
+  (`timeout`, `navigation_failed`, `unconfined`) with `POST /solve-failed`;
+  the engine (`SolveBridge.fail`) ends the parked request at once as
+  unsolved and stops listing it. A clearance or an engine reset is not
+  reported. Tests: `SolveBridgeTest` "a failed solve ends the parked
+  request at once and leaves the list"; `WebContentNetworkPolicyTests.
+  testASolveThatGivesUpIsReportedToTheEngine` (fails without the report).
+- **Open (maintainer):** why almost every attempt now times out, when
+  `Remaining-Work.md` recorded 119 of 123 cleared in October. Either those
+  sites now want a person (which, like Android, this never shows), or the
+  solver no longer earns clearance on macOS 27. Check `solve.finished`
+  outcomes after a few days on this build.
 
 ### Phase 7: API parity, robustness and the rest
 
