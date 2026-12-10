@@ -125,6 +125,32 @@ final class ProviderIdentityTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.id != oldKey }?.providerID, "identified")
     }
 
+    // DATA-02: a legacy backup names its provider by display name only.
+    func testALegacyBackupJoinsAnIdentifiedTitleOnlyWhenItIsTheOnlyOneWithThatNameAndURL() throws {
+        let one = details("repository-one/provider"), two = details("repository-two/provider")
+        let unknown = details(nil) // the same display name and URL as both
+        let legacyKey = LibraryIdentity.legacy(providerName: unknown.provider, url: unknown.url)
+        let history = BackupDocument.Episode(itemID: legacyKey, episodeData: "old-backup", season: 1, episode: 1,
+            positionSeconds: 50, durationSeconds: 100, watched: false, updatedAt: Date(timeIntervalSince1970: 100))
+        let legacy = LibraryStore.LibrarySnapshot(items: [entry(unknown, id: legacyKey)], episodes: [history], playback: [], formatVersion: 1)
+
+        let both = LibraryStore(inMemory: true)
+        try both.upsertLibraryEntry(details: one, watchType: .watching)
+        try both.upsertLibraryEntry(details: two, watchType: .planToWatch)
+        try both.importSnapshot(legacy, mode: .merge)
+        XCTAssertTrue(try both.episodeProgress(itemID: one.id).isEmpty, "two candidates: neither is guessed")
+        XCTAssertTrue(try both.episodeProgress(itemID: two.id).isEmpty)
+        XCTAssertEqual(try both.episodeProgress(itemID: legacyKey)["old-backup"]?.positionSeconds, 50, "kept, unresolved")
+        XCTAssertNil(try both.item(id: legacyKey)?.providerID)
+        XCTAssertEqual(try both.allEntries().count, 3)
+
+        let single = LibraryStore(inMemory: true)
+        try single.upsertLibraryEntry(details: one, watchType: .watching)
+        try single.importSnapshot(legacy, mode: .merge)
+        XCTAssertEqual(try single.episodeProgress(itemID: one.id)["old-backup"]?.positionSeconds, 50, "one candidate: merged")
+        XCTAssertEqual(try single.allEntries().count, 1)
+    }
+
     func testV2BackupAndDiskReopenPreserveIdentityAndLegacyV1StillDecodes() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("identity-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

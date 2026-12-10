@@ -196,7 +196,7 @@ window's view reports playing.
 | ENG-05 | DNS failures reported as "no data"; dead providers retried forever | Low | Confirmed | 4 | partly | Fixed (tests); back-off needs Mac |
 | ENG-13 | TLS handshake failures on some provider hosts (investigate) | Medium | Confirmed (symptom) | 4 | – | Step 1 done (tests); cause needs maintainer |
 | DATA-01 | Every automatic backup fails ("local download in portable backup") | High | Confirmed | 5 | yes | Fixed (needs Mac) |
-| DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Open |
+| DATA-02 | Legacy backup merge matches titles by display name | Medium | Confirmed | 5 | yes | Fixed (needs Mac) |
 | DATA-03 | Keychain fail-closed state persisted; profiles stay locked | Medium | Confirmed | 5 | yes | Open |
 | APP-01 | Quit/uninstall hangs when the engine can't be stopped | Medium | Confirmed | 5 | yes | Open |
 | APP-02 | A failed engine connection never re-verifies | Low | Confirmed | 5 | yes | Open |
@@ -1085,6 +1085,13 @@ time, so a fix here repairs them all.
 - **Tests:**
   - two providers sharing a display name and URL → no arbitrary merge;
   - exactly one match → merged.
+- **Fix:** the index holds every identified title per display name and URL;
+  a legacy entry joins one only when it is the only candidate. With two or
+  more, the entry is left unresolved under its own legacy key (with its
+  history), rather than failing the whole restore; the user can assign its
+  provider afterwards. The guard is the original one again, except for that
+  single match: a legacy entry can no longer reach any other identified
+  title. XCTest in `ProviderIdentityTests`.
 
 #### DATA-03: the Keychain fail-closed state is persisted
 

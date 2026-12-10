@@ -2473,12 +2473,12 @@ final class LibraryStore {
 
         var existingItems: [String: StoredMediaItem] = [:]
         var existingStableItems: [String: StoredMediaItem] = [:]
-        var existingByProviderAndURL: [String: StoredMediaItem] = [:]
+        var existingByProviderAndURL: [String: [StoredMediaItem]] = [:]
         if mode == .merge {
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) {
                 existingItems[item.id] = item
                 if item.id.hasPrefix("remote-v2:") {
-                    existingByProviderAndURL["\(item.providerName)|\(item.providerURL)"] = item
+                    existingByProviderAndURL["\(item.providerName)|\(item.providerURL)", default: []].append(item)
                 }
                 if let providerID = item.providerID, !providerID.isEmpty, item.mediaType != "Download" {
                     let stable = LibraryIdentity.remote(providerID: providerID, url: item.providerURL)
@@ -2492,9 +2492,14 @@ final class LibraryStore {
         var importedItemIDs: [String: String] = [:]
         var insertedFromBackup = Set<String>()
         for entry in snapshot.items where !entry.id.isEmpty {
+            // A legacy entry names its provider only by display name: it joins
+            // an identified title only when exactly one has that name and URL.
+            // Otherwise it stays unresolved under its own key (DATA-02).
+            let candidates = entry.providerID == nil ? existingByProviderAndURL["\(entry.providerName)|\(entry.providerURL)"] ?? [] : []
+            let legacyMatch = candidates.count == 1 ? candidates.first : nil
             let stableMatch = entry.providerID.flatMap {
                 existingStableItems[LibraryIdentity.remote(providerID: $0, url: entry.providerURL)]
-            } ?? (entry.providerID == nil ? existingByProviderAndURL["\(entry.providerName)|\(entry.providerURL)"] : nil)
+            } ?? legacyMatch
             // A backup's known installation cannot claim an unknown legacy
             // owner merely because their old display-name key is the same.
             var targetID = stableMatch?.id ?? entry.id
@@ -2504,7 +2509,7 @@ final class LibraryStore {
             }
             importedItemIDs[entry.id] = targetID
             if let item = existingItems[targetID] {
-                guard entry.providerID != nil || item.providerID == nil || item.id.hasPrefix("remote-v2:") else {
+                guard entry.providerID != nil || item.providerID == nil || item.id == legacyMatch?.id else {
                     throw ImportError.identityConflict("This legacy backup does not identify the provider owning an existing title. Its data cannot be merged into that identified title.")
                 }
                 guard item.providerURL == entry.providerURL,
