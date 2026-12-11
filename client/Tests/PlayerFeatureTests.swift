@@ -869,63 +869,10 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.activeLink?.name, "b", "then on as usual")
     }
 
-    /// PLAY-18: a short wait shows the bare spinner; a longer one says what
-    /// it waits on.
-    func testALongWaitSaysWhatItIsWaitingOn() async {
-        let vm = PlayerViewModel()
-        defer { vm.close() }
-        var solving = false
-        vm.isSolvingChallenge = { solving }
-        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
-        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
-        vm.loadDeadline = .seconds(30)
-        vm.silentSourceDeadline = .seconds(30)
-        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
-        await settle { feed != nil && vm.phase == .resolving }
-        let since = vm.waitingSince ?? .now
-        XCTAssertNil(vm.waitingCaption(at: since + .seconds(1)), "a short wait shows the bare spinner")
-        XCTAssertEqual(vm.waitingCaption(at: since + .seconds(4)), "Finding streams…")
-        solving = true
-        XCTAssertEqual(vm.waitingCaption(at: since + .seconds(4)), "Waiting for a site check…")
-        feed?.yield(LinksStreamEventDto(type: "link", link: link("a"), subtitle: nil, error: nil))
-        feed?.yield(LinksStreamEventDto(type: "link", link: link("b"), subtitle: nil, error: nil))
-        await settle { vm.phase == .loading }
-        await settle { vm.session?.links.count == 2 }
-        let loading = vm.waitingSince ?? .now
-        XCTAssertEqual(vm.waitingCaption(at: loading + .seconds(4)), "Checking source 1 of 2…")
-        vm.handlePlaybackRestart()
-        XCTAssertNil(vm.waitingCaption(at: loading + .seconds(4)), "playing: nothing to say")
-        feed?.finish()
-        play.cancel()
-    }
-
-    /// PLAY-19: with links in but the start waiting for a better one, Play
-    /// Now starts the best so far.
-    func testPlayNowStartsTheBestLinkFoundSoFar() async {
-        let vm = PlayerViewModel()
-        defer { vm.close() }
-        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
-        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
-        XCTAssertFalse(vm.canPlayNow)
-        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
-        await settle { feed != nil && vm.phase == .resolving }
-        XCTAssertFalse(vm.canPlayNow, "nothing to play yet")
-        // A Dolby Vision-only stream never starts at once: it waits for a better one.
-        let waiting = StreamLinkDto(url: "https://cdn.example/dv.m3u8", name: "Source DV", source: "src-dv", quality: 2160, type: "video")
-        feed?.yield(LinksStreamEventDto(type: "link", link: waiting, subtitle: nil, error: nil))
-        await settle { vm.canPlayNow }
-        vm.playNow()
-        XCTAssertEqual(vm.phase, .loading)
-        XCTAssertEqual(vm.activeLink?.url, waiting.url)
-        XCTAssertFalse(vm.canPlayNow)
-        feed?.finish()
-        play.cancel()
-    }
-
     /// PLAY-20: when the user's first-choice source was not among the
-    /// links, the start says so once it plays and the search is over; not
-    /// when the source was there.
-    func testANoticeSaysWhenTheUsualSourceWasNotAvailable() async {
+    /// links, the start carries on without a word on screen, whether or not
+    /// the source was there. The log keeps it (player.usual_source_missing).
+    func testAMissingUsualSourceShowsNoNotice() async {
         let preferences = UserPreferences.shared
         let saved = preferences.sourcePriority
         defer { preferences.sourcePriority = saved }
@@ -942,14 +889,10 @@ final class PlayerFeatureTests: XCTestCase {
             }
             await settle { vm.phase == .loading }
             vm.handlePlaybackRestart()
-            XCTAssertNil(vm.notice?.contains("usual source") == true ? vm.notice : nil, "not before the search is over")
             feed?.yield(LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil))
             await play.value
-            if offered.contains("src-usual") {
-                XCTAssertFalse(vm.notice?.contains("usual source") == true, vm.notice ?? "")
-            } else {
-                XCTAssertEqual(vm.notice?.contains("usual source wasn't available"), true, vm.notice ?? "no notice")
-            }
+            XCTAssertEqual(vm.phase, .ready)
+            XCTAssertNil(vm.notice, "offered \(offered): the player says nothing about sources")
             vm.close()
         }
     }

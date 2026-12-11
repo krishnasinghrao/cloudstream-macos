@@ -153,39 +153,16 @@ private struct PlayerStatusOverlay: View {
 
     var body: some View {
         if let accessibilityStatus {
-            VStack(spacing: 8) {
-                // Links are in but the start waits for a better one (PLAY-19).
-                if player.canPlayNow {
-                    Button("Play Now") { player.playNow() }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityHint("Starts the best source found so far")
-                }
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
-                // Re-buffering shows how far along it is, not a silent spinner.
-                if player.phase == .ready, let percent = player.bufferingPercent {
-                    Text("\(percent)%")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                // A wait of more than a few seconds says what it waits on (PLAY-18).
-                if player.phase == .resolving || player.phase == .loading {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        if let caption = player.waitingCaption(at: ContinuousClock.now) {
-                            Text(caption)
-                                .font(.callout)
-                                .foregroundStyle(.white.opacity(0.85))
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
-            }
-            // Keeps the spinner legible over bright frames while buffering.
-            .shadow(color: .black.opacity(0.5), radius: 6)
-            .allowsHitTesting(player.canPlayNow)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(player.bufferingPercent.map { "\(accessibilityStatus), \($0) percent" } ?? accessibilityStatus)
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+                // Keeps the spinner legible over bright frames while buffering.
+                .shadow(color: .black.opacity(0.5), radius: 6)
+                .allowsHitTesting(false)
+                // VoiceOver still hears what the wait is and how far along a
+                // re-buffer is; the screen shows only the spinner.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(player.bufferingPercent.map { "\(accessibilityStatus), \($0) percent" } ?? accessibilityStatus)
         }
     }
 }
