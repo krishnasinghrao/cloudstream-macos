@@ -4,7 +4,7 @@ All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org); a release is published by pushing
 a `v<version>` tag that matches `MARKETING_VERSION` in `client/project.yml`.
 
-## Unreleased
+## 1.2.0
 
 Fixes from the December 2026 audit ([master audit](docs/Master-Audit-2026-12.md)).
 Several undo regressions introduced in 1.1.1.
@@ -27,6 +27,13 @@ Several undo regressions introduced in 1.1.1.
   - Playback starts at once on a usable first link; a better one that
     arrives within 3 seconds replaces it before the first frame.
   - Closing the player while a stream is opening no longer stalls the app.
+  - A source whose stream hasn't opened after 10 seconds gives way to the
+    next one, instead of holding the start for 45 seconds.
+  - A link that expired before it was used is replaced with fresh links at
+    once, instead of trying the other links fetched at the same time.
+  - Offline, Play says so at once instead of blaming the sources, and just
+    after the Mac wakes a failed source is tried once more.
+  - A rare crash as the player's video closed is fixed.
 - **Episodes:** the next episode is prepared late enough to still be valid
   and its preparation is reused, and extensions are no longer restarted
   after almost every use.
@@ -54,9 +61,13 @@ Several undo regressions introduced in 1.1.1.
   can't be stopped, and a failed engine connection recovers without a
   relaunch.
 - **Challenges:** when a site's anti-bot check can't be passed, the
-  extension's request ends after the 30-second attempt instead of waiting
-  90 seconds and trying the same check twice more, and other sites' checks
-  no longer queue behind it.
+  extension's request ends after one attempt (18 seconds on a site that
+  hasn't passed one yet, 30 on one that has) instead of waiting 90 seconds
+  and trying the same check twice more. A site whose check failed is
+  skipped for 5 minutes, up to three sites' checks run at once, and a
+  check nobody waits for any more is stopped.
+- **Links:** a `cloudstreamapp://` link runs in the open window instead of
+  opening a new, empty one.
 - **Audio tracks:** split-audio track names keep their commas and
   semicolons, as in 1.1.0.
 - **Memory:** on Retina screens, posters are counted at their real size, so
@@ -71,11 +82,25 @@ Several undo regressions introduced in 1.1.1.
 - **Speed:** posters load from small thumbnails on disk (a 1 GB cache by
   default); Home and info pages show their saved copy at once and refresh
   in the background; each extension keeps its own HTTP cache.
+- **Faster starts:** when a show's page opens, the links for the episode
+  its Play button would play are found ahead of time and the show's
+  extension stays running, and an episode that is being prepared starts
+  from the links already in.
+- **While a video loads:** after 3 seconds the player says what it is
+  waiting for, **Play Now** starts with the best link found so far, and a
+  notice says when the source you usually use wasn't available.
+- **Learned sources:** the player learns which sources work for each show
+  and tries those first. The Quality & Mirrors picker marks a source
+  "Usually works" or "Often fails" and can reset what was learned for a
+  title; Settings ▸ Playback turns learning off.
 - **Settings ▸ Storage:** each cache's size, limit and Clear, and the sizes
   of downloads and the library.
 - **Diagnostics:** the app log records mirror failures, source switches,
   early stream ends, link refreshes and prefetches, without addresses or
-  titles.
+  titles. The logs, the Diagnostics viewer and Export Logs no longer name
+  the websites you stream from, and an extension's last error lines are
+  kept when it exits.
+- **Download:** the disk image is smaller (about 80 MB, was 95 MB).
 
 ## 1.1.1
 
