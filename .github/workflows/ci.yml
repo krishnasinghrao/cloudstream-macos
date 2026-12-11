@@ -64,7 +64,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Legacy extension APIs stay deleted (plan T2.6)
         run: |
           if grep -rnE 'getAllPlugins|findLoadedByInternalNameOrManifest|loadPluginFromCs3|pluginMetadataFor|isArtifactAuthorizedToLoad|catalogPluginForInstall|allKnownPlugins|markPluginRemoved|isPluginRemoved|loadedPluginsSha256OverrideForTest' engine/src/main client/Sources; then
@@ -137,7 +137,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Install xcodegen
         run: brew install xcodegen
       # libmpv/ffmpeg for the app's minimum macOS. The key covers everything
@@ -236,7 +236,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Live repository tests
         # Targets are repository variables (Settings ▸ Variables): the project
         # names no third-party repository. Unset variables skip their test.
@@ -292,7 +292,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Cache media stack
         id: media-cache
         uses: actions/cache@v4
