@@ -2121,6 +2121,13 @@ final class LibraryStore {
         return try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })).map(\.record)
     }
 
+    /// A title's learned sources and, for the head start, the same
+    /// extension's other titles'.
+    func learnedSourceContext(details: DetailsDto) throws -> (show: [SourceLearning.Record], others: [SourceLearning.Record]) {
+        let itemID = try persistedItemID(for: details)
+        return (try learnedSources(itemID: itemID), try learnedSources(providerKey: details.providerKey, excludingItemID: itemID))
+    }
+
     /// The same extension's learned sources in its other titles: the head
     /// start a source gets in a show it has not played in yet.
     func learnedSources(providerKey: String, excludingItemID itemID: String) throws -> [SourceLearning.Record] {

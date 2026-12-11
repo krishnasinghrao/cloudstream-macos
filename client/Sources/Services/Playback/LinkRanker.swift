@@ -68,22 +68,40 @@ enum LinkRanker {
 
     /// Stable: equal links keep provider/arrival order.
     static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences) -> [StreamLinkDto] {
+        rank(links, prefs, learned: [:])
+    }
+
+    /// With a show's learned scores by source key (3.5, PLAY-22): a higher
+    /// score goes first, above the global order; a source without one
+    /// counts as 0. Avoided sources stay last whatever they scored, as
+    /// avoiding one is the user's own choice.
+    static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences, learned: [String: Double]) -> [StreamLinkDto] {
         // Normalize source names and classify HDR once per link, rather than
         // repeating that work for every comparison in the sort.
-        links.enumerated().map { offset, link in
+        typealias First = (Int, Int, Double)
+        typealias Then = (Int, Int, Int, Int, Int)
+        let keyed: [(link: StreamLinkDto, first: First, then: Then)] = links.enumerated().map { offset, link in
             let tier = sourceTier(link, prefs)
+            let avoided = tier.0 == 2
+            let score: Double = avoided ? 0 : -(learned[sourceKey(link)] ?? 0)
             let quality = qualityRank(link.quality, cap: prefs.maxQuality)
-            let key = (isDolbyVisionOnly(link) ? 1 : 0, tier.0, tier.1, quality.0, quality.1, offset)
-            return (link: link, key: key)
-        }.sorted { $0.key < $1.key }.map(\.link)
+            let first: First = (isDolbyVisionOnly(link) ? 1 : 0, avoided ? 1 : 0, score)
+            let then: Then = (tier.0, tier.1, quality.0, quality.1, offset)
+            return (link: link, first: first, then: then)
+        }
+        return keyed.sorted { a, b in
+            if a.first != b.first { return a.first < b.first }
+            return a.then < b.then
+        }.map(\.link)
     }
 
     /// The ranked order with a title's remembered source moved to the front:
     /// its link of the remembered quality first, then its other links. An
     /// explicit pick for one title outranks the global order (even an avoided
     /// source); when the source is not offered the order is unchanged.
-    static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences, remembered: RememberedSource?) -> [StreamLinkDto] {
-        let ranked = rank(links, prefs)
+    static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences, remembered: RememberedSource?,
+                     learned: [String: Double] = [:]) -> [StreamLinkDto] {
+        let ranked = rank(links, prefs, learned: learned)
         guard let remembered else { return ranked }
         var exact: [StreamLinkDto] = []
         var sameSource: [StreamLinkDto] = []

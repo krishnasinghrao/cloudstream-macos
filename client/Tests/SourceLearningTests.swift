@@ -246,4 +246,47 @@ final class SourceLearningTests: XCTestCase {
         vm.handlePlaybackRestart()
         XCTAssertEqual(events(), [])
     }
+
+    // MARK: Using what was learned (PLAY-22)
+
+    func testTheTrustOrderIsHandPickThenLearnedThenGlobalOrder() {
+        let links = [link("src-a"), link("src-b"), link("src-c")]
+        var prefs = SourcePreferences()
+        prefs.priority = ["src-a"]
+        let learned = ["src-b": 6.0, "src-a": -9.0]
+        XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: nil, learned: learned).map(LinkRanker.sourceKey), ["src-b", "src-c", "src-a"],
+                       "learned above the global order; a source that kept failing below the unknown")
+        XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: RememberedSource(key: "src-a", quality: nil), learned: learned)
+            .map(LinkRanker.sourceKey).first, "src-a", "the title's hand-picked source always wins")
+        XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: nil, learned: [:]).map(LinkRanker.sourceKey), ["src-a", "src-b", "src-c"],
+                       "nothing learned: the order as before")
+        prefs.avoided = ["src-b"]
+        XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: nil, learned: learned).map(LinkRanker.sourceKey).last, "src-b",
+                       "an avoided source stays last whatever it scored")
+    }
+
+    func testASourceThatOftenFailsDoesNotStartAtOnce() {
+        let none = SourcePreferences()
+        let candidate = link("src-a")
+        XCTAssertTrue(PlayerViewModel.startsImmediately(candidate, remembered: nil, preferences: none, learnedScore: -2))
+        XCTAssertFalse(PlayerViewModel.startsImmediately(candidate, remembered: nil, preferences: none, learnedScore: -3))
+        XCTAssertTrue(PlayerViewModel.startsImmediately(candidate, remembered: RememberedSource(key: "src-a", quality: nil), preferences: none,
+                                                        learnedScore: -9), "unless the user picked it for this title")
+    }
+
+    func testAShowsLearnedRankingOrdersItsSourcesUnlessLearningIsOff() {
+        for learning in [true, false] {
+            let (vm, _) = player(learning: learning)
+            let now = Date()
+            vm.learnedSourceRecords = { _ in
+                (show: [self.record("src-b", [.playedToTheEnd, .playedToTheEnd, .fastStart], at: now),
+                        self.record("src-a", [.failed, .failed, .failed], at: now)], others: [])
+            }
+            start(vm, ["src-a", "src-b", "src-c"])
+            let order = vm.session?.links.map(LinkRanker.sourceKey)
+            XCTAssertEqual(order, learning ? ["src-b", "src-c", "src-a"] : ["src-a", "src-b", "src-c"])
+            XCTAssertEqual(vm.activeLink.map(LinkRanker.sourceKey), order?.first)
+            vm.close()
+        }
+    }
 }

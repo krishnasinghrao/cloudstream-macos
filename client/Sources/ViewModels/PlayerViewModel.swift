@@ -682,6 +682,7 @@ final class PlayerViewModel {
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })?.rememberedSource
             : nil
         let sourcePreferences = preferences.sourcePreferences
+        loadLearnedSources(details)
         resolution?.usualSource = remembered?.key ?? sourcePreferences.priority.first
         var firstRejection: String?
 
@@ -708,7 +709,8 @@ final class PlayerViewModel {
                     } else {
                         resolution?.links.append(link)
                         pendingLinkCount = resolution?.links.count ?? 0
-                        if Self.startsImmediately(link, remembered: remembered, preferences: sourcePreferences) {
+                        let learned = learnedScores(for: [link])[LinkRanker.sourceKey(link)]
+                        if Self.startsImmediately(link, remembered: remembered, preferences: sourcePreferences, learnedScore: learned) {
                             startResolvedSessionIfNeeded(generation: generation)
                         } else if graceTask == nil {
                             graceTask = Task { [weak self] in
@@ -774,10 +776,14 @@ final class PlayerViewModel {
     /// counts as below). A link that ranks higher and arrives soon after
     /// still replaces it before the first frame. A Dolby Vision-only stream
     /// waits, since every other stream ranks above it.
-    nonisolated static func startsImmediately(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences) -> Bool {
+    /// A source this show learned "often fails" waits too: a better one may
+    /// come (PLAY-22).
+    nonisolated static func startsImmediately(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences,
+                                              learnedScore: Double? = nil) -> Bool {
         guard !LinkRanker.isDolbyVisionOnly(link) else { return false }
         let key = LinkRanker.sourceKey(link)
         if let remembered, key == remembered.key, remembered.quality == nil || remembered.quality == link.quality { return true }
+        if let learnedScore, learnedScore <= SourceLearning.failsScore { return false }
         if key == preferences.priority.first { return true }
         return !preferences.avoided.contains(key) && (preferences.maxQuality == 0 || link.quality <= preferences.maxQuality)
     }
@@ -826,11 +832,11 @@ final class PlayerViewModel {
               let index = session.links.firstIndex(of: link), index > session.selectedLinkIndex else { return }
         let current = session.selectedLinkIndex
         let remembered = titlePrefs?.rememberedSource
-        guard LinkRanker.rank([session.links[current], link], preferences.sourcePreferences, remembered: remembered).first == link else { return }
+        guard rankLinks([session.links[current], link], remembered: remembered).first == link else { return }
         var links = session.links
         links.remove(at: index)
         links.insert(link, at: current)
-        let untried = LinkRanker.rank(Array(links[(current + 1)...]), preferences.sourcePreferences, remembered: remembered)
+        let untried = rankLinks(Array(links[(current + 1)...]), remembered: remembered)
         self.session?.links = Array(links[...current]) + untried
         DaemonLog.client("player.start_switched", fields: ["ms": String(Int((ContinuousClock.now - windowStart) / .milliseconds(1)))])
         failover(to: current, startAt: pending.resumeAt ?? 0)
@@ -899,8 +905,10 @@ final class PlayerViewModel {
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })
             : nil
         // User source priority + quality cap; stable for ties (Phase 4.4).
-        // The mirror picked for this title before goes first.
-        let ordered = LinkRanker.rank(links, preferences.sourcePreferences, remembered: titlePrefs?.rememberedSource)
+        // The mirror picked for this title before goes first, then what the
+        // show learned (PLAY-22).
+        loadLearnedSources(details, persistsProgress: persistsProgress)
+        let ordered = rankLinks(links, remembered: titlePrefs?.rememberedSource)
         // Trailers, extras and local files would fill the editor with names
         // nobody ranks (DATA-05).
         if persistsProgress, localResource == nil {
@@ -1668,7 +1676,7 @@ final class PlayerViewModel {
     /// links already tried keep their places.
     private func withFreshLinks(_ fresh: [StreamLinkDto], in links: [StreamLinkDto], after current: Int) -> [StreamLinkDto] {
         let split = min(current + 1, links.count)
-        let ranked = LinkRanker.rank(fresh, preferences.sourcePreferences, remembered: titlePrefs?.rememberedSource)
+        let ranked = rankLinks(fresh, remembered: titlePrefs?.rememberedSource)
         return Array(links[..<split]) + ranked + links[split...].filter { !ranked.contains($0) }
     }
 
@@ -2319,6 +2327,33 @@ final class PlayerViewModel {
             guard let self, self.loadRequestCounter == load, self.phase == .ready else { return }
             self.learn(.pickedByHand, link)
         }
+    }
+
+    // MARK: - Learned source ranking: using it (3.5, PLAY-22)
+
+    /// A title's learned records and the same extension's other titles'.
+    /// Tests replace it.
+    @ObservationIgnored var learnedSourceRecords: @MainActor (DetailsDto) -> (show: [SourceLearning.Record], others: [SourceLearning.Record]) = { details in
+        LibraryStore.shared.readForDisplay(or: ([], [])) { try LibraryStore.shared.learnedSourceContext(details: details) }
+    }
+
+    @ObservationIgnored private var learnedRecords: (show: [SourceLearning.Record], others: [SourceLearning.Record]) = ([], [])
+
+    /// Read once per start: what is learned during it counts from the next.
+    private func loadLearnedSources(_ details: DetailsDto, persistsProgress: Bool = true) {
+        learnedRecords = preferences.learnSourceRanking && persistsProgress ? learnedSourceRecords(details) : ([], [])
+    }
+
+    /// Learned score per source key for `links`; empty with learning off.
+    func learnedScores(for links: [StreamLinkDto]) -> [String: Double] {
+        guard preferences.learnSourceRanking, !learnedRecords.show.isEmpty || !learnedRecords.others.isEmpty else { return [:] }
+        return SourceLearning.scores(for: links, show: learnedRecords.show, otherShows: learnedRecords.others, now: Date())
+    }
+
+    /// Trust order: the title's hand-picked source, the show's learned
+    /// ranking, the global order, the extension's order.
+    func rankLinks(_ links: [StreamLinkDto], remembered: RememberedSource?) -> [StreamLinkDto] {
+        LinkRanker.rank(links, preferences.sourcePreferences, remembered: remembered, learned: learnedScores(for: links))
     }
 
     /// Played to near the end (90 %): counted once per load.
@@ -3027,7 +3062,7 @@ final class PlayerViewModel {
               ContinuousClock.now < prepared.expiresAt,
               session.links.indices.contains(session.selectedLinkIndex) else { return }
         let currentHeaders = session.links[session.selectedLinkIndex].headers
-        let ranked = LinkRanker.rank(prepared.links, preferences.sourcePreferences, remembered: titlePrefs?.rememberedSource)
+        let ranked = rankLinks(prepared.links, remembered: titlePrefs?.rememberedSource)
         // An encrypted stream needs its key as a per-file option, which a queued entry cannot carry.
         guard let best = ranked.first, best.headers == currentHeaders, best.drm == nil,
               (try? MediaResourcePolicy.validate(best)) != nil,
@@ -3297,8 +3332,7 @@ extension PlayerViewModel {
     private func appendCandidate(_ link: StreamLinkDto) {
         guard let session, !session.links.contains(link) else { return }
         let split = min(session.selectedLinkIndex + 1, session.links.count)
-        let untried = LinkRanker.rank(Array(session.links[split...]) + [link], preferences.sourcePreferences,
-                                      remembered: titlePrefs?.rememberedSource)
+        let untried = rankLinks(Array(session.links[split...]) + [link], remembered: titlePrefs?.rememberedSource)
         self.session?.links = Array(session.links[..<split]) + untried
         // Every earlier mirror failed and the card is up: this one may play.
         if phase == .failed, awaitingLateCandidate {
@@ -3429,8 +3463,7 @@ extension PlayerViewModel {
             guard model.recoveryBudget.takeLoad() else { expire(model); return }
             var index = model.session?.selectedLinkIndex ?? 0
             if !fresh.isEmpty {
-                model.session?.links = LinkRanker.rank(fresh, model.preferences.sourcePreferences,
-                                                       remembered: model.titlePrefs?.rememberedSource)
+                model.session?.links = model.rankLinks(fresh, remembered: model.titlePrefs?.rememberedSource)
                 index = 0
             } else if attempt > 0, model.hasNextMirror {
                 index += 1

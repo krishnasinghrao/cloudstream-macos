@@ -44,11 +44,16 @@ final class PlayerFeatureTests: XCTestCase {
     private var savedCountdown = 10
     private var savedContinuous = true
     private var savedStallAction = StallAction.ask
+    private var savedLearning = true
 
     override func setUp() async throws {
         savedCountdown = UserPreferences.shared.nextEpisodeCountdown
         savedContinuous = UserPreferences.shared.continuousPlayback
         savedStallAction = UserPreferences.shared.stallAction
+        // What one test's plays teach the shared store must not reorder the
+        // next test's links (PLAY-22); SourceLearningTests covers learning.
+        savedLearning = UserPreferences.shared.learnSourceRanking
+        UserPreferences.shared.learnSourceRanking = false
         UserPreferences.shared.nextEpisodeCountdown = 10
         UserPreferences.shared.continuousPlayback = true
         UserPreferences.shared.stallAction = .switchAutomatically
@@ -58,6 +63,7 @@ final class PlayerFeatureTests: XCTestCase {
         UserPreferences.shared.nextEpisodeCountdown = savedCountdown
         UserPreferences.shared.continuousPlayback = savedContinuous
         UserPreferences.shared.stallAction = savedStallAction
+        UserPreferences.shared.learnSourceRanking = savedLearning
     }
 
     private func episode(_ n: Int) -> EpisodeDto {

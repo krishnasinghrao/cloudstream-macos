@@ -294,6 +294,7 @@ checklist still need a Mac.
 | PLAY-19 | No way to start before the search settles on a link | Low | Plan | Mac | – | Done (tests) |
 | PLAY-20 | A start on another source does not say the usual one was missing | Low | Plan | Mac | – | Done (tests) |
 | PLAY-21 | Nothing remembers which sources work for a show | Medium | Plan | Mac | – | Done (tests) |
+| PLAY-22 | Sources are tried in the same order whatever worked before | Medium | Plan | Mac | – | Done (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -387,6 +388,7 @@ and final ones after this log).
 | PLAY-19 | this commit (see its subject) | Done (tests) |
 | PLAY-20 | this commit (see its subject) | Done (tests) |
 | PLAY-21 | this commit (see its subject) | Done (tests) |
+| PLAY-22 | this commit (see its subject) | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2123,6 +2125,30 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   `IdentityMigrationTests.testExplicitAssignmentResolvesOnlySelectedUnknownTitleAndPreservesDependents`
   (learned sources follow the title). They do not build without the
   change.
+
+#### PLAY-22: sources are tried in the same order whatever worked before
+
+- **Medium · Plan item (3.5, second part).**
+- **Where:** `LinkRanker.rank(_:_:learned:)`, `PlayerViewModel.rankLinks`
+  / `learnedScores` / `startsImmediately`, `LibraryStore.learnedSourceContext`.
+- **Problem:** with PLAY-21's records in place, nothing used them: a source
+  that failed for a show every time still came first.
+- **Change (done):** every ranking of a start's links (the first order,
+  late links, fresh links, the next episode's prepared links, a better
+  start) now uses the show's learned scores. The order of trust is the
+  title's hand-picked source first, then the learned score, then the
+  global source order, then the extension's order. Avoided sources stay
+  last whatever they scored, and Dolby Vision-only streams stay after the
+  rest. A source with no score of its own in this show gets a quarter of
+  its average across the same extension's other shows, capped at ±1. A
+  source this show learned "often fails" (score −3 or lower) no longer
+  starts at once: the start waits the grace period for a better one. A
+  source that works was already started at once (PLAY-08). The records
+  are read once per start, and with learning off nothing changes.
+- **Test:** `SourceLearningTests` (the trust order; an avoided source stays
+  last; nothing learned leaves the order as before; a source that often
+  fails waits unless hand-picked; a show's ranking orders its session,
+  and not with learning off). They do not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
