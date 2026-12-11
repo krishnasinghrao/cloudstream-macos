@@ -13,8 +13,6 @@ supersedes, for planning:
 
 Those documents keep the long-form evidence; this one holds the register, the
 fix for each item, how to test it and the order to do the work.
-[Master-Audit-Fix-Prompt.md](Master-Audit-Fix-Prompt.md) is the prompt for
-the session that fixes them.
 
 Third-party extensions are named by alias (Extension A, B…), as elsewhere in
 `docs/`. Extractors bundled in `library/` are named, as they are part of this

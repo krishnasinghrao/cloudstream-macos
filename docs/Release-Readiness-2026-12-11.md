@@ -1,6 +1,6 @@
 # Release readiness, 11 December 2026
 
-The result of the Mac session in [Mac-Session-Handoff.md](Mac-Session-Handoff.md):
+The result of the Mac session on 11 December:
 the December audit's fixes checked on the maintainer's Mac and library, the
 production-readiness review, and what is left. Branch
 `claude/zen-rubin-ghtt6v`; the numbers below are from builds of this branch.
