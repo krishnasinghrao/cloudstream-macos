@@ -640,7 +640,8 @@ final class ClientLogFile: @unchecked Sendable {
     }
 
     static func line(event: String, fields: [String: String], date: Date = Date()) -> String {
-        var object: [String: String] = fields
+        // No website names on disk (1.2.0): host fields are left out, URLs lose their site.
+        var object = fields.filter { !LogRedactor.namesSite($0.key) }.mapValues(LogRedactor.forgetSites)
         object["event"] = event
         object["ts"] = date.formatted(.iso8601)
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),

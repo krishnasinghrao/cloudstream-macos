@@ -97,7 +97,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         let host = url.host?.lowercased() ?? ""
         let agent = userAgent.flatMap { $0.isEmpty ? nil : $0 } ?? safariUserAgent
         if let reuse = clearances["\(host)|\(agent)"], reuse.until > Date() {
-            DaemonLog.client("solve.reused", fields: ["host": host])
+            DaemonLog.client("solve.reused")
             Task { try? await DaemonClient.shared.submitSolve(taskId: taskId, targetUrl: targetUrl, cookies: reuse.cookies) }
             return true
         }
@@ -106,7 +106,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         let attempt = Attempt(taskId: taskId, host: host, hostClass: Self.hostClass(host, passed: passedHosts),
                               targetUrl: targetUrl, agent: agent, deadline: Date().addingTimeInterval(timeout))
         attempts[attempt.id] = attempt
-        DaemonLog.client("solve.started", fields: ["host": host, "class": attempt.hostClass])
+        DaemonLog.client("solve.started", fields: ["class": attempt.hostClass])
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = attempt.store
@@ -166,7 +166,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         if outcome == "timeout" || outcome == "navigation_failed", !networkTrusted() { outcome = "offline" }
         if outcome == "cleared" { passedHosts.insert(attempt.host) }
         DaemonLog.client("solve.finished", fields: [
-            "host": attempt.host, "class": attempt.hostClass, "outcome": outcome,
+            "class": attempt.hostClass, "outcome": outcome,
             "seconds": String(Int(Date().timeIntervalSince(attempt.startedAt))),
         ])
         // A reset belongs to an engine generation that is gone; a clearance

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Removes secrets from log text before it is shown or exported.
+/// Removes secrets and website names from log text before it is shown or exported.
 enum LogRedactor {
     private static let patterns: [(NSRegularExpression, String)] = [
         (#"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"#, "$1<redacted>"),
@@ -11,9 +11,32 @@ enum LogRedactor {
         (try? NSRegularExpression(pattern: pattern)).map { ($0, template) }
     }
 
+    /// The website in a URL, and a host field's value (1.2.0).
+    private static let sitePatterns: [(NSRegularExpression, String)] = [
+        (#"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#"'<>]+"#, "$1<host>"),
+        (#"(?i)("(?:host|hostname|domain)"\s*:\s*")[^"]*(")"#, "$1<redacted>$2"),
+    ].compactMap { pattern, template in
+        (try? NSRegularExpression(pattern: pattern)).map { ($0, template) }
+    }
+
     static func redact(_ text: String) -> String {
+        replacing(patterns + sitePatterns, in: text)
+    }
+
+    /// Field names that hold a website: the client log leaves them out.
+    static func namesSite(_ key: String) -> Bool {
+        ["host", "hostname", "domain"].contains(key.lowercased())
+    }
+
+    /// The text without the websites it names. The sites a person streams
+    /// from are their browsing history, and logs get attached to public issues.
+    static func forgetSites(_ text: String) -> String {
+        replacing(sitePatterns, in: text)
+    }
+
+    private static func replacing(_ rules: [(NSRegularExpression, String)], in text: String) -> String {
         var result = text
-        for (regex, template) in patterns {
+        for (regex, template) in rules {
             let range = NSRange(result.startIndex..., in: result)
             result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: template)
         }

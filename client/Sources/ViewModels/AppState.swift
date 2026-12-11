@@ -590,7 +590,7 @@ final class AppState {
                 for task in pending where WebViewSolverService.shared.canStartAnother
                     && !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
                     if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
-                        DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId, "host": URL(string: task.targetUrl)?.host ?? "invalid"])
+                        DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
                         continue
                     }
                     WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent)
