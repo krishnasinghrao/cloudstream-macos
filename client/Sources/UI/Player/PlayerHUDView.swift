@@ -112,7 +112,7 @@ struct PlayerHUDView: View {
                 PlayerAspectPicker(player: player)
             }
             if session.links.count > 1 {
-                Menu("Quality & Mirrors") {
+                Menu("Quality & Sources") {
                     PlayerMirrorPicker(session: session, player: player)
                 }
             }
@@ -258,8 +258,8 @@ struct PlayerHUDView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Quality & Mirrors")
-                .accessibilityLabel("Quality and Mirrors")
+                .help("Quality & Sources")
+                .accessibilityLabel("Quality and Sources")
             }
 
             Menu {
@@ -521,15 +521,21 @@ struct PlayerMirrorPicker: View {
     let player: PlayerViewModel
 
     var body: some View {
-        Picker("Quality & Mirrors", selection: Binding(
+        Picker("Quality & Sources", selection: Binding(
             get: { session.selectedLinkIndex },
             set: { player.selectMirror($0) },
         )) {
             ForEach(Array(session.links.enumerated()), id: \.offset) { index, link in
-                Text("\(link.qualityLabel) — \(link.name)").tag(index)
+                // What this title learned about the source (PLAY-23).
+                let learned = player.learnedLabel(for: link).map { " · \($0)" } ?? ""
+                Text("\(link.qualityLabel) — \(link.name)\(learned)").tag(index)
             }
         }
         .pickerStyle(.inline)
+        if player.hasLearnedSources {
+            Divider()
+            Button("Reset Learned Sources for This Title") { player.resetLearnedSources() }
+        }
     }
 }
 

@@ -9,19 +9,19 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: High
 - **Confidence**: high
 - **Type**: race
-- **Location**: [MetalVideoView.swift:979](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L979) (and lines 974–979, 1061–1062, 1592–1606)
+- **Location**: [MetalVideoView.swift:979](../../../../client/Sources/UI/Player/MetalVideoView.swift#L979) (and lines 974–979, 1061–1062, 1592–1606)
 - **Trigger**: An mpv render-update callback fires on an mpv internal thread right as the user closes the player window or navigates away, triggering `performShutdown()` on the main thread.
 - **Trace**:
-  1. In [MetalVideoView.swift:946-960](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L946-L960), `markFrameAvailable()` schedules `scheduleUpdate()`.
-  2. Inside `scheduleUpdate()` ([lines 972-985](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L972-L985)), the block executes asynchronously on `renderQueue`.
+  1. In [MetalVideoView.swift:946-960](../../../../client/Sources/UI/Player/MetalVideoView.swift#L946-L960), `markFrameAvailable()` schedules `scheduleUpdate()`.
+  2. Inside `scheduleUpdate()` ([lines 972-985](../../../../client/Sources/UI/Player/MetalVideoView.swift#L972-L985)), the block executes asynchronously on `renderQueue`.
   3. The block acquires `renderLock`, reads `ctx = renderContext`, and releases `renderLock` at line 977.
-  4. Concurrently on the main thread, `performShutdown()` ([lines 1591-1613](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1591-L1613)) acquires `renderLock`, sets `glContext = nil`, and unlocks.
+  4. Concurrently on the main thread, `performShutdown()` ([lines 1591-1613](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1591-L1613)) acquires `renderLock`, sets `glContext = nil`, and unlocks.
   5. At line 979, `scheduleUpdate()` accesses `self.glContext` without acquiring `renderLock`:
      `if let gl = self.glContext { cs_gl_make_current(gl) }`
   6. This creates an unsynchronized read-write data race on `self.glContext`. Furthermore, if `performShutdown()` hands the GL context to `TeardownHandles` and destroys it via `cs_gl_destroy`, `scheduleUpdate()` may invoke `cs_gl_make_current` on an invalid/freed CGL context.
 - **Impact**: Undefined behavior, thread-sanitizer data race traps in Swift 6 concurrency mode, and potential crash during rapid window closure or mirror failover while OpenGL commands are active.
 - **Evidence**:
-  [MetalVideoView.swift:974-980](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L974-L980):
+  [MetalVideoView.swift:974-980](../../../../client/Sources/UI/Player/MetalVideoView.swift#L974-L980):
   ```swift
   self.renderLock.lock()
   self.isUpdatePending = false
@@ -31,7 +31,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   if let gl = self.glContext { cs_gl_make_current(gl) }
   let flags = mpv_render_context_update(ctx)
   ```
-  In contrast, [MetalVideoView.swift:1061-1069](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1061-L1069) explicitly documents and protects `glContext`:
+  In contrast, [MetalVideoView.swift:1061-1069](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1061-L1069) explicitly documents and protects `glContext`:
   ```swift
   // Read with the rest of the renderer state: teardown clears it under this lock.
   let gl = glContext
@@ -47,7 +47,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: High
 - **Confidence**: high
 - **Type**: logic
-- **Location**: [MediaResourcePolicy.swift:213-221](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/Services/Playback/MediaResourcePolicy.swift#L213-L221) (and lines 145–158)
+- **Location**: [MediaResourcePolicy.swift:213-221](../../../../client/Sources/Services/Playback/MediaResourcePolicy.swift#L213-L221) (and lines 145–158)
 - **Trigger**: Playback of a split (video-only + external audio tracks) stream (e.g. YouTube DASH or multi-track extractors) where an audio track's `label` or `language` contains a comma or semicolon (e.g., `"English, Descriptive"`, `"English (Original, 5.1)"`, or `"Commentary; Director"`).
 - **Trace**:
   1. `PlayerViewModel.loadPlan(for:)` generates an EDL resource via `PlaybackResource.split(video:orderedAudio:relayed:)`.
@@ -77,7 +77,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: High
 - **Confidence**: high
 - **Type**: corruption
-- **Location**: [ScrubPreviewGenerator.swift:173-177](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/ScrubPreviewGenerator.swift#L173-L177) (and lines 180, 213–215)
+- **Location**: [ScrubPreviewGenerator.swift:173-177](../../../../client/Sources/UI/Player/ScrubPreviewGenerator.swift#L173-L177) (and lines 180, 213–215)
 - **Trigger**: The user hovers over the progress bar to preview a frame. The network stalls or demuxing takes longer than `Self.seekTimeout` (8 seconds), timing out the first seek. The user then moves the cursor to scrub or hover over a different timestamp.
 - **Trace**:
   1. In `ScrubPreviewDecoder.render(job)`, mpv executes `seek <time1> absolute+keyframes`.
@@ -93,7 +93,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   11. `onFrame(job.source.id, job.key, ScrubPreviewFrame(image: image))` caches the `time1` image under the `time2` key.
 - **Impact**: Corrupted scrub preview thumbnails. Hovering over the timeline displays incorrect frames from earlier timestamps, and subsequent thumbnail requests remain desynchronized by one or more frames until the headless decoder process is torn down.
 - **Evidence**:
-  [ScrubPreviewGenerator.swift:173-177](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/ScrubPreviewGenerator.swift#L173-L177):
+  [ScrubPreviewGenerator.swift:173-177](../../../../client/Sources/UI/Player/ScrubPreviewGenerator.swift#L173-L177):
   ```swift
   let seek = Self.command(mpv, ["seek", String(format: "%.3f", job.seconds), "absolute+keyframes"])
   guard seek >= 0, wait(for: MPV_EVENT_PLAYBACK_RESTART, on: mpv, sourceID: job.source.id,
@@ -110,7 +110,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: High
 - **Confidence**: high
 - **Type**: logic
-- **Location**: [PlayerViewModel.swift:1964-1976](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1964-L1976), [lines 1187-1205](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1187-L1205), and [PlayerScreenView.swift:224-244](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/PlayerScreenView.swift#L224-L244)
+- **Location**: [PlayerViewModel.swift:1964-1976](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1964-L1976), [lines 1187-1205](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1187-L1205), and [PlayerScreenView.swift:224-244](../../../../client/Sources/UI/Player/PlayerScreenView.swift#L224-L244)
 - **Trigger**: During playback of Episode N, the user selects Episode N+1 from the HUD episode list or Up Next prompt. Episode N+1 fails stream resolution (e.g. extension error or no links found).
 - **Trace**:
   1. `playEpisode(nextEpisode)` is called. At lines 1968–1970, `phase = .resolving` and `pendingTitle` is set to Episode N+1.
@@ -129,10 +129,10 @@ This audit covers the native macOS media playback engine, hardware rendering pip
      }
      ```
      `failover(to:)` retries `session.links[session.selectedLinkIndex]`, which reloads Episode N!
-  10. Similarly, if the user clicks "Dismiss", `dismissError()` ([lines 1597-1604](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1597-L1604)) sets `phase = .ready`, resuming Episode N while the HUD permanently retains `pendingTitle` displaying Episode N+1.
+  10. Similarly, if the user clicks "Dismiss", `dismissError()` ([lines 1597-1604](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1597-L1604)) sets `phase = .ready`, resuming Episode N while the HUD permanently retains `pendingTitle` displaying Episode N+1.
 - **Impact**: Broken error recovery and severe state desynchronization. Users attempting to retry a failed episode transition inadvertently replay the previous episode, and dismissing the error displays mismatched titles and metadata over the old video.
 - **Evidence**:
-  [PlayerViewModel.swift:1597-1604](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1597-L1604):
+  [PlayerViewModel.swift:1597-1604](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1597-L1604):
   ```swift
   func dismissError() {
       error = nil
@@ -152,12 +152,12 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: Medium
 - **Confidence**: high
 - **Type**: platform
-- **Location**: [PlayerWindowController.swift:240-278](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/PlayerWindowController.swift#L240-L278) (and lines 219–226, 276–280)
+- **Location**: [PlayerWindowController.swift:240-278](../../../../client/Sources/UI/Player/PlayerWindowController.swift#L240-L278) (and lines 219–226, 276–280)
 - **Trigger**: The user enters full-screen on a multi-monitor setup (e.g. secondary external monitor) and closes the window via ⌘W while still in full-screen. The user later plays another title on a different display or in single-display mode and toggles full-screen.
 - **Trace**:
   1. When entering full-screen, `customWindowsToEnterFullScreen(for:)` saves `windowedFrame = window.frame` on the singleton `PlayerWindowController.shared`.
   2. The user closes the window while in full-screen.
-  3. `windowWillClose(_:)` ([lines 219-226](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/PlayerWindowController.swift#L219-L226)) executes:
+  3. `windowWillClose(_:)` ([lines 219-226](../../../../client/Sources/UI/Player/PlayerWindowController.swift#L219-L226)) executes:
      ```swift
      removeMonitor()
      player?.close(fromWindow: true)
@@ -171,7 +171,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   6. If the new window was presented directly in full-screen or if `windowDidFailToEnterFullScreen` fires, `window.setFrame(windowedFrame, display: true)` restores the stale frame from the previous closed window on the disconnected monitor.
 - **Impact**: The player window animates to off-screen coordinates or obsolete monitor bounds, becoming unreachable until the user invokes Exposé or restarts the application.
 - **Evidence**:
-  [PlayerWindowController.swift:276-280](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/PlayerWindowController.swift#L276-L280):
+  [PlayerWindowController.swift:276-280](../../../../client/Sources/UI/Player/PlayerWindowController.swift#L276-L280):
   ```swift
   func windowDidFailToEnterFullScreen(_ window: NSWindow) {
       if let windowedFrame {
@@ -188,11 +188,11 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: Medium
 - **Confidence**: high
 - **Type**: leak
-- **Location**: [MetalVideoView.swift:1591-1630](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1591-L1630) (and lines 1637–1668)
+- **Location**: [MetalVideoView.swift:1591-1630](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1591-L1630) (and lines 1637–1668)
 - **Trigger**: The user closes the player window or navigates back to the library during active video playback with high network or render queue latency.
 - **Trace**:
   1. Window closure invokes `performShutdown()` on `MetalVideoView`.
-  2. `performShutdown()` acquires `renderLock`, sets `mpvHandle = nil` and `self.core = nil`, unlocks, and detaches callbacks ([lines 1598-1625](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1598-L1625)).
+  2. `performShutdown()` acquires `renderLock`, sets `mpvHandle = nil` and `self.core = nil`, unlocks, and detaches callbacks ([lines 1598-1625](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1598-L1625)).
   3. `performShutdown()` does NOT pause mpv (`pause = yes`) or mute audio (`mute = yes`).
   4. The actual destruction sequence is queued asynchronously:
      - Step 2: `core.queue.async { core.stop(); finish() }`
@@ -201,7 +201,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   6. Because `mpvHandle` and `core` have already been set to `nil` on `MetalVideoView`, neither the UI, keyboard shortcuts, nor `NowPlayingService` can control or pause the playing audio.
 - **Impact**: "Ghost" audio continues playing for hundreds of milliseconds to several seconds after the window has visually closed, with no user mechanism to stop it short of quitting the app or waiting for queues to drain.
 - **Evidence**:
-  [MetalVideoView.swift:1620-1626](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1620-L1626):
+  [MetalVideoView.swift:1620-1626](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1620-L1626):
   ```swift
   if let mpv {
       mpv_set_wakeup_callback(mpv, nil, nil)
@@ -226,7 +226,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: Medium
 - **Confidence**: high
 - **Type**: crash
-- **Location**: [NowPlayingService.swift:145-156](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/Services/NowPlayingService.swift#L145-L156) (and `PlayerViewModel.swift:2214-2225`)
+- **Location**: [NowPlayingService.swift:145-156](../../../../client/Sources/Services/NowPlayingService.swift#L145-L156) (and `PlayerViewModel.swift:2214-2225`)
 - **Trigger**: Playing an unparsed stream, live HLS playlist without fixed duration, or corrupt media container where mpv emits `NaN` or `Double.infinity` for `duration`, `time-pos`, or `speed`.
 - **Trace**:
   1. `PlayerViewModel.updateNowPlaying()` passes `duration`, `elapsed`, and `rate` to `NowPlayingService.updateNowPlaying`.
@@ -241,7 +241,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   5. Serializing non-finite floating-point numbers (`NaN` / `+Inf` / `-Inf`) into property lists across Apple XPC serialization boundaries throws an `NSInvalidArgumentException` or causes `mediaremoted` to reject the client connection.
 - **Impact**: Crash or silent dropping of macOS Control Center Now Playing integration and broken media key controls.
 - **Evidence**:
-  [NowPlayingService.swift:145-150](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/Services/NowPlayingService.swift#L145-L150):
+  [NowPlayingService.swift:145-150](../../../../client/Sources/Services/NowPlayingService.swift#L145-L150):
   ```swift
   if !isLive { info[MPMediaItemPropertyPlaybackDuration] = duration }
   commandCenter.changePlaybackPositionCommand.isEnabled = canSeek
@@ -271,7 +271,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: Medium
 - **Confidence**: high
 - **Type**: corruption
-- **Location**: [PlayerViewModel.swift:1555-1563](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1555-L1563)
+- **Location**: [PlayerViewModel.swift:1555-1563](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1555-L1563)
 - **Trigger**: Hotkey adjustments (Z/X) or external inputs triggering `adjustSubtitleDelay(by:)` when `subtitleDelay` is in an indeterminate floating-point state, or programmatic invocation with `NaN`.
 - **Trace**:
   1. `adjustSubtitleDelay(by: delta)` computes `((subtitleDelay + delta) * 10).rounded() / 10` and calls `setSubtitleDelay(_:)`.
@@ -286,10 +286,10 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   3. No `guard seconds.isFinite` check exists.
   4. `subtitleDelay` is updated to `NaN`.
   5. `rememberForTitle` persists `NaN` to `TitlePlaybackPrefs.subtitleDelay` in the SwiftData store.
-  6. On future sessions for this title, `applySessionPreferences()` ([lines 768-774](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L768-L774)) reads `titlePrefs?.subtitleDelay ?? 0`. Because `NaN` is not `nil`, it sets `subtitleDelay = NaN` and sends `sub-delay = NaN` to mpv.
+  6. On future sessions for this title, `applySessionPreferences()` ([lines 768-774](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L768-L774)) reads `titlePrefs?.subtitleDelay ?? 0`. Because `NaN` is not `nil`, it sets `subtitleDelay = NaN` and sends `sub-delay = NaN` to mpv.
 - **Impact**: Permanent corruption of user preferences for that title, disabling proper subtitle synchronization and rendering.
 - **Evidence**:
-  Contrast with `setSpeed` at [PlayerViewModel.swift:1565-1567](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1565-L1567):
+  Contrast with `setSpeed` at [PlayerViewModel.swift:1565-1567](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1565-L1567):
   ```swift
   func setSpeed(_ speed: Double) {
       guard speed.isFinite, speed > 0 else { return }
@@ -304,10 +304,10 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: Medium
 - **Confidence**: high
 - **Type**: leak
-- **Location**: [PlayerViewModel.swift:2267-2277](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L2267-L2277) (and lines 2085–2113)
+- **Location**: [PlayerViewModel.swift:2267-2277](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L2267-L2277) (and lines 2085–2113)
 - **Trigger**: The application replaces or drops a `PlayerViewModel` reference, or an unexpected window dismissal/unmount occurs without an explicit call to `close(fromWindow:)`.
 - **Trace**:
-  1. When playback begins, `updateDisplaySleepAssertion()` is invoked ([PlayerViewModel.swift:2267-2277](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L2267-L2277)):
+  1. When playback begins, `updateDisplaySleepAssertion()` is invoked ([PlayerViewModel.swift:2267-2277](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L2267-L2277)):
      ```swift
      let shouldHold = isPlaying && session != nil
      if shouldHold, displaySleepActivity == nil {
@@ -322,7 +322,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   4. macOS continues tracking the active assertion for the process indefinitely.
 - **Impact**: The host Mac cannot enter display sleep, draining laptop battery and keeping screens awake indefinitely after playback has stopped.
 - **Evidence**:
-  [PlayerViewModel.swift:2267-2277](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L2267-L2277). No `deinit` exists in `PlayerViewModel.swift` to clean up `displaySleepActivity`.
+  [PlayerViewModel.swift:2267-2277](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L2267-L2277). No `deinit` exists in `PlayerViewModel.swift` to clean up `displaySleepActivity`.
 - **Recommended fix**: Implement `deinit` on `PlayerViewModel` to ensure `displaySleepActivity` is ended via `ProcessInfo.processInfo.endActivity` if non-nil.
 - **Guards considered**: `close()` explicitly ends the activity, but object deallocation paths bypass it.
 
@@ -376,7 +376,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: Medium
 - **Confidence**: high
 - **Type**: perf / platform
-- **Location**: [MetalVideoView.swift:1083-1087](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1083-L1087) and [lines 1124–1138](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1124-L1138)
+- **Location**: [MetalVideoView.swift:1083-1087](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1083-L1087) and [lines 1124–1138](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1124-L1138)
 - **Trigger**: Playback of high-frame-rate (60fps/120fps) media on Apple Silicon unified memory GPUs where OpenGL flush operations complete immediately.
 - **Trace**:
   1. In `MetalVideoView.renderFrame()`, a pending GPU frame from the previous tick is checked at lines 1082–1086:
@@ -400,7 +400,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   7. CAMetalLayer overrides Drawable 1 with Drawable 2 during the same vsync interval. Drawable 1 is instantly dropped without ever being displayed to the user, and `presentedFrames` is spuriously incremented twice.
 - **Impact**: Frame pacing jitter, 100% frame drops on frames that were fully decoded and rendered, wasted GPU/memory bandwidth, and potential drawable exhaustion under high load.
 - **Evidence**:
-  [MetalVideoView.swift:1086](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1086) presents the pending buffer, and [line 1133](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/UI/Player/MetalVideoView.swift#L1133) presents the current buffer in the same invocation of `renderFrame()`.
+  [MetalVideoView.swift:1086](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1086) presents the pending buffer, and [line 1133](../../../../client/Sources/UI/Player/MetalVideoView.swift#L1133) presents the current buffer in the same invocation of `renderFrame()`.
 - **Recommended fix**: If `case 1:` executes and presents `pending.buffer`, always queue the new frame into `pendingGPU.frame` for the *next* display link tick rather than synchronously presenting it when the fence is signaled.
 - **Guards considered**: In-flight semaphore bounds total queue allocation, but does not prevent multiple presents within a single tick.
 
@@ -410,7 +410,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
 - **Severity**: Low
 - **Confidence**: high
 - **Type**: corruption
-- **Location**: [PlayerViewModel.swift:1738-1754](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1738-L1754)
+- **Location**: [PlayerViewModel.swift:1738-1754](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1738-L1754)
 - **Trigger**: The user triggers "Set Intro Start/End Here" hotkeys while a stream is loading or recovering and `elapsed` is `NaN`.
 - **Trace**:
   1. `markIntro(start:)` reads `let position = elapsed`.
@@ -420,7 +420,7 @@ This audit covers the native macOS media playback engine, hardware rendering pip
   5. `rebuildSkipSegments()` sorts and filters segments using `skipSegments.sorted { $0.start < $1.start }`. In Swift, IEEE 754 `NaN < $0.start` comparisons violate strict weak ordering, corrupting chapter and skip segment boundaries.
 - **Impact**: Corrupted intro/credits skip segments; "Skip Intro" button either never appears or activates at incorrect times.
 - **Evidence**:
-  [PlayerViewModel.swift:1738-1741](file:///Users/krishnasinghrao/Desktop/Projects/CloudStream-macOS/client/Sources/ViewModels/PlayerViewModel.swift#L1738-L1741):
+  [PlayerViewModel.swift:1738-1741](../../../../client/Sources/ViewModels/PlayerViewModel.swift#L1738-L1741):
   ```swift
   func markIntro(start: Bool) {
       let position = elapsed

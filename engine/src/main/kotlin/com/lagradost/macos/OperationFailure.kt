@@ -64,7 +64,7 @@ internal object OperationFailures {
             "provider_no_data" -> "The provider returned no data for this operation."
             "capacity" -> "Too many extensions are busy right now. Try again shortly."
             "remote_http_failure" -> "The provider's server returned HTTP ${remote!!.status}."
-            "dns_failure" -> "The provider's server address could not be found. The site may be blocked on your network; try another DNS server in Settings ▸ Network, or a VPN."
+            "dns_failure" -> DNS_FAILURE_MESSAGE
             "tls_failure" -> "A secure connection to the provider's server could not be established. The site's certificate may be invalid, or your network may be blocking it; try another DNS server in Settings ▸ Network, or a VPN."
             "network_timeout" -> "The provider's server did not respond in time."
             "connection_refused" -> "The provider's server refused the connection. The site may be down."
@@ -82,7 +82,35 @@ internal object OperationFailures {
         return OperationException(OperationFailureDto(code, stage, UUID.randomUUID().toString(), message,
             retryable = code in RETRYABLE || remote?.status?.let { it == 429 || it >= 500 } == true,
             installationId = provider?.sourcePlugin, providerId = providerId,
-            redactedCause = symbol ?: thrown.javaClass.simpleName.take(80), remoteStatus = remote?.status, elapsedMs = elapsedMs.coerceAtLeast(0)), thrown)
+            redactedCause = symbol ?: (if (code == "tls_failure") tlsCause(causes) else null) ?: thrown.javaClass.simpleName.take(80),
+            remoteStatus = remote?.status, elapsedMs = elapsedMs.coerceAtLeast(0)), thrown)
+    }
+
+    /**
+     * ENG-13: what a TLS failure was, for logs and diagnostics, never the
+     * host: the classes from the TLS exception down its causes, the alert the
+     * server sent ("Received fatal alert: handshake_failure"), and the kind
+     * of failure when JSSE's message names one (as [ExtensionErrors] reads it
+     * for repositories). Only class names, a lowercase alert token and fixed
+     * words leave here.
+     */
+    internal fun tlsCause(causes: List<Throwable>): String? {
+        val start = causes.indexOfFirst { it is javax.net.ssl.SSLException }.takeIf { it >= 0 } ?: return null
+        val chain = causes.drop(start).take(4)
+        val text = chain.joinToString(" ") { it.message.orEmpty() }
+        val alert = Regex("""Received fatal alert: ([a-z_]{1,40})(?!\S)""").find(text)?.groupValues?.get(1)
+        val kind = when {
+            text.contains("Unsupported or unrecognized SSL message", true) || text.contains("plaintext connection", true) -> "plaintext"
+            chain.any { it is javax.net.ssl.SSLPeerUnverifiedException } || text.contains("No subject alternative", true) ||
+                text.contains("No name matching", true) -> "hostname_mismatch"
+            chain.any { it is java.security.cert.CertificateException || it is java.security.cert.CertPathValidatorException } ||
+                text.contains("PKIX path", true) -> "untrusted_certificate"
+            text.contains("terminated the handshake", true) || text.contains("peer shut down", true) -> "closed_by_peer"
+            text.contains("No appropriate protocol", true) || text.contains("protocol version", true) -> "no_common_protocol"
+            else -> null
+        }
+        val classes = chain.joinToString("<") { it.javaClass.simpleName.ifEmpty { it.javaClass.name.substringAfterLast('.') }.take(60) }
+        return listOfNotNull(classes, alert?.let { "alert=$it" }, kind?.let { "kind=$it" }).joinToString("; ").take(240)
     }
 
     /**
@@ -107,6 +135,20 @@ internal object OperationFailures {
             installationId = provider?.sourcePlugin, providerId = provider?.let(PluginBridge::providerId),
             redactedCause = reasons.sorted().joinToString(","), remoteStatus = null, elapsedMs = 0)
     }
+
+    /**
+     * ENG-05: a call during which the site's name didn't resolve reports a
+     * DNS failure, whatever the extension made of it (an extension that
+     * catches the error returns no data). An HTTP answer, a timeout or an
+     * incompatible extension keeps its own code; the cause stays for
+     * diagnostics.
+     */
+    fun unresolved(failure: OperationFailureDto): OperationFailureDto =
+        if (failure.code !in UNRESOLVED_OVERRIDES) failure
+        else failure.copy(code = "dns_failure", publicMessage = DNS_FAILURE_MESSAGE, retryable = true, remoteStatus = null)
+
+    private val UNRESOLVED_OVERRIDES = setOf("provider_no_data", "provider_failure", "network_failure")
+    private const val DNS_FAILURE_MESSAGE = "The provider's site address couldn't be found. The site may be down, or blocked by your DNS; try another DNS server in Settings ▸ Network, or a VPN."
 
     fun status(failure: OperationFailureDto): Int = when (failure.code) {
         in INCOMPATIBLE, "unsupported_capability", "rejected_media_resource", "unsupported_sources" -> 422

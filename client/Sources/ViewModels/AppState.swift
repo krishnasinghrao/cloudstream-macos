@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 /// Root navigation destinations (native macOS sidebar). Settings lives in the
@@ -82,6 +83,15 @@ enum DetailCoordinate: Hashable {
         case .libraryItem(_, _, _, let url): return url
         }
     }
+
+    /// The title's library identity: the key of its info page on disk (PERF-03).
+    var savedKey: String {
+        switch self {
+        case .result(let result): return result.id
+        case .libraryItem(_, let provider, let providerID, let url):
+            return LibraryIdentity.key(providerID: providerID, providerName: provider, url: url)
+        }
+    }
 }
 
 /// Application-scoped services, connection health, caches and player session.
@@ -93,6 +103,11 @@ final class AppState {
 
     var windowSession: WindowSession { WindowSessionRegistry.shared.routedSession }
     @ObservationIgnored private var detailsCache = DetailsCache()
+    /// Info pages saved on disk (PERF-03).
+    @ObservationIgnored private let detailsPages = DetailsPageStore(directory: DetailsPageStore.defaultDirectory())
+    @ObservationIgnored private var detailsSaveTask: Task<Void, Never>?
+    /// Advanced by Clear Cache, so a save already under way cannot bring a page back.
+    @ObservationIgnored private var detailsSaveGeneration: UInt64 = 0
     /// Advanced by provider setting changes made in this app (address,
     /// credentials, per-provider enable state).
     @ObservationIgnored private var providerSettingsGeneration: UInt64 = 0
@@ -111,6 +126,58 @@ final class AppState {
     /// engine/provider configuration or are older than the freshness window.
     func detailsAreStale(for coordinate: DetailCoordinate) -> Bool {
         detailsCache.isStale(coordinate, generation: detailsGeneration)
+    }
+
+    /// When the page held for `coordinate` was loaded, while it is not
+    /// current: saved on disk, from an earlier configuration or too old.
+    /// Nil for a current page (PERF-03).
+    func detailsSavedAt(for coordinate: DetailCoordinate) -> Date? {
+        detailsCache.savedAt(coordinate, generation: detailsGeneration)
+    }
+
+    /// A copy of `coordinate`'s info page to show at once while it loads
+    /// (PERF-03): the one held in memory, else the one saved on disk. Nil
+    /// when the held copy is current, which `loadDetails` returns at once.
+    func savedDetails(for coordinate: DetailCoordinate) async -> DetailsDto? {
+        if detailsCache.current(coordinate, generation: detailsGeneration) != nil { return nil }
+        if let snapshot = detailsCache.snapshot(coordinate) { return snapshot }
+        let store = detailsPages
+        let key = coordinate.savedKey
+        guard let page = await Task.detached(priority: .userInitiated, operation: { store.read(key) }).value else { return nil }
+        // A page loaded meanwhile wins.
+        if let snapshot = detailsCache.snapshot(coordinate) { return snapshot }
+        detailsCache.restore(page.details, for: coordinate, savedAt: page.savedAt,
+                             keeping: WindowSessionRegistry.shared.activeDetailKeys)
+        return page.details
+    }
+
+    private func saveDetails(_ details: DetailsDto, key: String) {
+        let previous = detailsSaveTask
+        let store = detailsPages
+        let generation = detailsSaveGeneration
+        detailsSaveTask = Task { [weak self] in
+            await previous?.value
+            guard let self, generation == self.detailsSaveGeneration else { return }
+            await Task.detached(priority: .utility) { store.write(details, key: key) }.value
+        }
+    }
+
+    /// Clear Cache: forgets every saved info page. Open pages stay.
+    func clearSavedDetails() {
+        detailsSaveGeneration &+= 1
+        let previous = detailsSaveTask
+        let store = detailsPages
+        detailsSaveTask = Task.detached(priority: .utility) {
+            await previous?.value
+            store.removeAll()
+        }
+    }
+
+    /// Bytes the saved info pages occupy on disk.
+    func savedDetailsBytes() async -> Int64 {
+        await detailsSaveTask?.value
+        let store = detailsPages
+        return await Task.detached(priority: .utility) { store.sizeBytes() }.value
     }
     func navigateTo(_ destination: AppDestination) { windowSession.navigateTo(destination) }
     func perform(_ route: DeepLinkRoute) { windowSession.perform(route) }
@@ -171,6 +238,9 @@ final class AppState {
             guard let self, self.isEngineBootstrapped, LibraryStore.shared.profileStoreHealth == .available else { return }
             self.reconcileLibraryIdentities()
         }
+        extensions.onExtensionsRemoved = { [weak self] removed, installed in
+            self?.preferences.pruneSources(removedProviders: removed, installedProviders: installed)
+        }
     }
 
     var isEngineReady: Bool { connection.isReady }
@@ -206,22 +276,39 @@ final class AppState {
     }
 
     private func verifyConnection(_ endpoint: DaemonEndpoint, generation: UInt64) async {
+        var generation = generation
+        var failures = 0
+        var health: HealthDto?
         // Transport ownership belongs to the supervisor. Verification never
         // writes an endpoint from a queued old event into the client actor.
-        var health: HealthDto?
-        var lastError: Error?
-        for attempt in 1...3 {
-            guard generation == engineGeneration, !Task.isCancelled else { return }
-            do { health = try await DaemonClient.shared.connectAndVerify(); break }
-            catch {
-                lastError = error
-                if attempt < 3 {
-                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+        while true {
+            health = nil
+            var lastError: Error?
+            for attempt in 1...3 {
+                guard generation == engineGeneration, !Task.isCancelled else { return }
+                do { health = try await DaemonClient.shared.connectAndVerify(); break }
+                catch {
+                    lastError = error
+                    if attempt < 3 {
+                        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                    }
                 }
             }
+            guard generation == engineGeneration, !Task.isCancelled,
+                  endpoint == DaemonSupervisor.shared.endpoint else { return }
+            guard health == nil, let lastError else { break }
+            connection.fail(lastError.localizedDescription, generation: generation)
+            // The supervisor still reports this engine ready: verify it again
+            // later instead of staying failed until a restart (APP-02). A new
+            // supervisor snapshot cancels this task.
+            failures += 1
+            do { try await Task.sleep(for: EngineConnection.reverifyDelay(after: failures)) } catch { return }
+            guard generation == engineGeneration, !Task.isCancelled, connection.isFailed,
+                  case .ready = DaemonSupervisor.shared.state, endpoint == DaemonSupervisor.shared.endpoint else { return }
+            DaemonLog.client("engine.reverify", fields: ["failures": String(failures)])
+            connection.beginVerification(endpoint)
+            generation = engineGeneration
         }
-        guard generation == engineGeneration, !Task.isCancelled,
-              endpoint == DaemonSupervisor.shared.endpoint else { return }
         if let health {
             guard connection.acceptHealth(health, generation: generation) else {
                 engineRecoveryError = health.recoveryError
@@ -234,8 +321,6 @@ final class AppState {
             startSolvePolling()
             startWebViewPolling()
             bootstrapTask = Task { [weak self] in await self?.bootstrap() }
-        } else if let lastError {
-            connection.fail(lastError.localizedDescription, generation: generation)
         }
     }
 
@@ -246,6 +331,8 @@ final class AppState {
         credentialRestoreErrors = [:]
         extensions.engineChanged()
         WebViewSolverService.shared.reset()
+        // Its pin went with the old engine (PERF-11).
+        TitleWarmup.shared.reset()
         MediaResolverService.shared.reset()
         WebViewSessionService.shared.reset()
         WebContentNetworkPolicy.shared.reset()
@@ -277,8 +364,8 @@ final class AppState {
         healthWatchTask = Task { [weak self] in
             guard let self else { return }
             defer { if generation == engineGeneration { healthWatchTask = nil } }
-            let deadline = ContinuousClock.now.advanced(by: .seconds(120))
-            while ContinuousClock.now < deadline {
+            var watch = EngineConnection.RestoreWatch(now: ContinuousClock.now)
+            while !watch.expired(at: ContinuousClock.now) {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
                 do {
                     let health = try await DaemonClient.shared.connectAndVerify()
@@ -287,6 +374,7 @@ final class AppState {
                         engineRecoveryError = health.recoveryError
                         return
                     }
+                    watch.note(health.extensions, at: ContinuousClock.now)
                     if connection.providersRestored {
                         await bootstrap()
                         guard generation == engineGeneration, !Task.isCancelled else { return }
@@ -369,11 +457,32 @@ final class AppState {
         return !providers.contains { $0.providerIds?.contains(providerID) == true }
     }
 
+    /// Provider IDs and names of the installed extensions, or nil while the
+    /// list is incomplete (DATA-05).
+    var installedProviderKeys: Set<String>? {
+        guard isEngineBootstrapped, extensions.refreshError == nil else { return nil }
+        return Set(providers.flatMap { ($0.providerIds ?? []) + $0.providers })
+    }
+
     /// Refreshes the authoritative saved state without remote repository sync.
+    /// The provider whose worker to start at launch: the Home Discover
+    /// provider, only while Home shows Discover and the app is unlocked. A
+    /// hidden Discover section never asks for it, so warming would start an
+    /// extension process for nothing (PERF-07).
+    static func homeWorkerToWarm(preferences: UserPreferences, locked: Bool) -> String? {
+        guard !locked, preferences.showDiscoverOnHome, !preferences.discoverProvider.isEmpty else { return nil }
+        return preferences.discoverProvider
+    }
+
     func bootstrap() async {
         guard isEngineReady else { return }
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
+        // The Home provider's worker starts during the steps below, not after
+        // them, so Home's first request finds it running (PERF-02).
+        if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
+            Task { await DaemonClient.shared.warmWorker(provider: provider) }
+        }
         if !preferences.repositoryMigrationComplete {
             do {
                 try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)
@@ -467,20 +576,28 @@ final class AppState {
                 }
                 let generation = self.engineGeneration
                 let pending: [SolvePendingDto]
-                do { pending = try await DaemonClient.shared.pendingSolves(waitMs: Self.longPollMilliseconds) }
+                // While attempts run, the list is asked for without holding
+                // the request, so a withdrawn task is noticed within about 2 s
+                // even when it was the last one (ENG-19).
+                let solving = WebViewSolverService.shared.isSolving
+                let askedAt = Date()
+                do { pending = try await DaemonClient.shared.pendingSolves(waitMs: solving ? 0 : Self.longPollMilliseconds) }
                 catch { try? await Task.sleep(for: .seconds(2)); continue }
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
+                WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: askedAt)
                 var started = false
-                for task in pending where !WebViewSolverService.shared.isSolving {
+                // Up to the solver's limit at once, never one task twice (PERF-10).
+                for task in pending where WebViewSolverService.shared.canStartAnother
+                    && !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
                     if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
-                        DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId, "host": URL(string: task.targetUrl)?.host ?? "invalid"])
+                        DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
                         continue
                     }
                     WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent)
                     started = true
                 }
                 // Tasks stay listed while they are being solved: do not spin.
-                if !pending.isEmpty && !started { try? await Task.sleep(for: .seconds(2)) }
+                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .seconds(2)) }
             }
         }
         mediaPollTask?.cancel()
@@ -551,6 +668,7 @@ final class AppState {
             // the request leaves this entry stale rather than authoritative.
             detailsCache.store(details, for: coordinate, generation: generation,
                                keeping: WindowSessionRegistry.shared.activeDetailKeys)
+            if details.localDownloadID == nil { saveDetails(details, key: coordinate.savedKey) }
             return .success(details)
         } catch {
             return .failure(error)
@@ -569,7 +687,8 @@ struct DetailsCache {
     }
     private struct Entry {
         let details: DetailsDto
-        let generation: Generation
+        /// Nil for a page read from disk (PERF-03): shown, never authoritative.
+        let generation: Generation?
         let loadedAt: Date
         var lastUsed: UInt64
     }
@@ -599,13 +718,149 @@ struct DetailsCache {
         return entry.generation != generation || now.timeIntervalSince(entry.loadedAt) >= Self.freshness
     }
 
+    /// When a held page that is not current was loaded (PERF-03).
+    func savedAt(_ key: DetailCoordinate, generation: Generation, now: Date = Date()) -> Date? {
+        isStale(key, generation: generation, now: now) ? entries[key]?.loadedAt : nil
+    }
+
+    /// A page saved on disk, held for display until it is revalidated. A
+    /// page already held is newer and stays.
+    mutating func restore(_ details: DetailsDto, for key: DetailCoordinate, savedAt: Date,
+                          keeping active: Set<DetailCoordinate> = []) {
+        guard entries[key] == nil else { return }
+        tick &+= 1
+        entries[key] = Entry(details: details, generation: nil, loadedAt: savedAt, lastUsed: tick)
+        evict(keeping: active, except: key)
+    }
+
     mutating func store(_ details: DetailsDto, for key: DetailCoordinate, generation: Generation,
                         keeping active: Set<DetailCoordinate> = [], now: Date = Date()) {
         tick &+= 1
         entries[key] = Entry(details: details, generation: generation, loadedAt: now, lastUsed: tick)
+        evict(keeping: active, except: key)
+    }
+
+    private mutating func evict(keeping active: Set<DetailCoordinate>, except key: DetailCoordinate) {
         // Open detail pages keep their entry; the rest go oldest-use first.
         let evictable = entries.filter { !active.contains($0.key) && $0.key != key }.sorted { $0.value.lastUsed < $1.value.lastUsed }
         for (candidate, _) in evictable.prefix(max(0, entries.count - Self.limit)) { entries[candidate] = nil }
+    }
+}
+
+/// Info pages on disk (PERF-03, D7): each page loaded from a provider, one
+/// file per title, at most 500 titles and 200 MB, least recently used first,
+/// none older than 7 days. Regenerable: Clear Cache removes them. Isolated
+/// runs (tests, UI tests) keep nothing.
+final class DetailsPageStore: Sendable {
+    struct Page: Codable, Sendable {
+        let savedAt: Date
+        let details: DetailsDto
+    }
+
+    static let maximumAge: TimeInterval = 7 * 24 * 60 * 60
+    /// A larger page (tens of thousands of episodes) is not saved.
+    static let maximumPageBytes = 16 * 1_048_576
+    private let directory: URL?
+    private let maximumPages: Int
+    private let maximumBytes: Int64
+
+    init(directory: URL?, maximumPages: Int = 500, maximumBytes: Int64 = 200 * 1_048_576) {
+        self.directory = directory
+        self.maximumPages = maximumPages
+        self.maximumBytes = maximumBytes
+    }
+
+    static func defaultDirectory() -> URL? {
+        guard !AppEnvironment.isIsolated() else { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("CloudStream", isDirectory: true)
+            .appendingPathComponent("Details", isDirectory: true)
+    }
+
+    private func file(for key: String) -> URL? {
+        directory?.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).hexString + ".json")
+    }
+
+    /// The saved page, unless it is older than 7 days. Reading counts as use.
+    func read(_ key: String, now: Date = Date()) -> Page? {
+        guard let file = file(for: key),
+              let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= Self.maximumPageBytes,
+              let data = try? Data(contentsOf: file),
+              let page = try? JSONDecoder().decode(Page.self, from: data) else { return nil }
+        guard now.timeIntervalSince(page.savedAt) < Self.maximumAge else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        return page
+    }
+
+    /// Atomic; then the store is pruned to its limits.
+    func write(_ details: DetailsDto, key: String, now: Date = Date()) {
+        guard let directory, let file = file(for: key),
+              let data = try? JSONEncoder().encode(Page(savedAt: now, details: Self.storable(details))),
+              data.count <= Self.maximumPageBytes else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard (try? data.write(to: file, options: .atomic)) != nil else { return }
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        prune(now: now)
+    }
+
+    /// Drops pages unused for 7 days, then the least recently used ones
+    /// until the rest fit the page and byte limits.
+    func prune(now: Date = Date()) {
+        guard let directory else { return }
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))) ?? []
+        var pages: [(url: URL, used: Date, size: Int64)] = []
+        for url in files where url.pathExtension == "json" {
+            let values = try? url.resourceValues(forKeys: keys)
+            let used = values?.contentModificationDate ?? .distantPast
+            guard now.timeIntervalSince(used) < Self.maximumAge else {
+                try? FileManager.default.removeItem(at: url)
+                continue
+            }
+            pages.append((url, used, Int64(values?.fileSize ?? 0)))
+        }
+        var count = 0
+        var bytes: Int64 = 0
+        for page in pages.sorted(by: { $0.used > $1.used }) {
+            count += 1
+            bytes += page.size
+            if count > maximumPages || bytes > maximumBytes { try? FileManager.default.removeItem(at: page.url) }
+        }
+    }
+
+    func removeAll() {
+        guard let directory else { return }
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func sizeBytes() -> Int64 {
+        guard let directory,
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+    }
+
+    /// What is written to disk: request headers can carry cookies or tokens,
+    /// so only `Referer` is kept.
+    static func storable(_ details: DetailsDto) -> DetailsDto {
+        var details = details
+        details.posterHeaders = refererOnly(details.posterHeaders)
+        details.recommendations = details.recommendations?.map { item in
+            var item = item
+            item.posterHeaders = refererOnly(item.posterHeaders)
+            return item
+        }
+        details.trailers = details.trailers?.map { trailer in
+            TrailerDto(url: trailer.url, referer: trailer.referer, raw: trailer.raw, headers: refererOnly(trailer.headers) ?? [:])
+        }
+        return details
+    }
+
+    private static func refererOnly(_ headers: [String: String]?) -> [String: String]? {
+        let referer = headers?.filter { $0.key.caseInsensitiveCompare("Referer") == .orderedSame }
+        return (referer?.isEmpty ?? true) ? nil : referer
     }
 }
 

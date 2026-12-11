@@ -302,7 +302,7 @@ internal object MediaRelay {
                 decoded == null || decoded == "." || decoded == ".." || '/' in decoded || '\\' in decoded
             }) return null
         val encodedRest = rest.replace("[", "%5B").replace("]", "%5D")
-        val encodedBase = base.replace("[", "%5B").replace("]", "%5D")
+        val encodedBase = ManifestRewriter.escapeBrackets(base)
         val target = runCatching { URI(encodedBase + encodedRest).normalize() }.getOrNull() ?: return null
         val resolved = target.toString()
         return resolved.takeIf { it.startsWith(encodedBase) && target.rawPath?.contains("/../") != true }

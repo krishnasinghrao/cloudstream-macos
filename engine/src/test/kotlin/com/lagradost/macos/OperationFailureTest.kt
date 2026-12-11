@@ -115,6 +115,38 @@ class OperationFailureTest {
         }
     }
 
+    @Test fun `a TLS failure records its causes and the server's alert, never the host (ENG-13)`() {
+        fun cause(error: Throwable) = OperationFailures.capture(null, "load", error).failure.also {
+            assertEquals("tls_failure", it.code)
+        }.redactedCause.orEmpty()
+
+        val alert = cause(javax.net.ssl.SSLHandshakeException("Received fatal alert: handshake_failure"))
+        assertEquals("SSLHandshakeException; alert=handshake_failure", alert)
+
+        val closed = cause(IllegalStateException("wrapped by the extension",
+            javax.net.ssl.SSLHandshakeException("Remote host terminated the handshake").apply {
+                initCause(java.io.EOFException("SSL peer shut down incorrectly"))
+            }))
+        assertEquals("SSLHandshakeException<EOFException; kind=closed_by_peer", closed)
+
+        val mismatch = cause(javax.net.ssl.SSLHandshakeException("No subject alternative DNS name matching secret.example found.").apply {
+            initCause(java.security.cert.CertificateException("No subject alternative DNS name matching secret.example found."))
+        })
+        assertEquals("SSLHandshakeException<CertificateException; kind=hostname_mismatch", mismatch)
+        assertFalse(mismatch.contains("secret"), "never the host")
+
+        val untrusted = cause(javax.net.ssl.SSLHandshakeException("PKIX path building failed: unable to find valid certification path").apply {
+            initCause(java.security.cert.CertPathValidatorException("Path does not chain with any of the trust anchors"))
+        })
+        assertEquals("SSLHandshakeException<CertPathValidatorException; kind=untrusted_certificate", untrusted)
+
+        assertEquals("SSLHandshakeException; kind=no_common_protocol",
+            cause(javax.net.ssl.SSLHandshakeException("No appropriate protocol (protocol is disabled or cipher suites are inappropriate)")))
+        assertEquals("SSLException; kind=plaintext", cause(javax.net.ssl.SSLException("Unsupported or unrecognized SSL message")))
+        // An alert name is only ever a lowercase token.
+        assertEquals("SSLHandshakeException", cause(javax.net.ssl.SSLHandshakeException("Received fatal alert: https://secret.example/")))
+    }
+
     @Test fun `network failures name their cause and stay retryable`() {
         fun failure(error: Throwable) = OperationFailures.capture(null, "search", error).failure
         assertEquals("dns_failure", failure(java.net.UnknownHostException("site.invalid")).code)

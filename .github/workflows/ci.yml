@@ -44,6 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # A release is published from a tag, and `package` waits for this job, so
       # a tag that disagrees with the app version stops here, before any build.
       - name: Release tag matches the app version
@@ -62,7 +64,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Legacy extension APIs stay deleted (plan T2.6)
         run: |
           if grep -rnE 'getAllPlugins|findLoadedByInternalNameOrManifest|loadPluginFromCs3|pluginMetadataFor|isArtifactAuthorizedToLoad|catalogPluginForInstall|allKnownPlugins|markPluginRemoved|isPluginRemoved|loadedPluginsSha256OverrideForTest' engine/src/main client/Sources; then
@@ -111,6 +113,8 @@ jobs:
       CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Select Xcode
         run: |
           set -euo pipefail
@@ -133,7 +137,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Install xcodegen
         run: brew install xcodegen
       # libmpv/ffmpeg for the app's minimum macOS. The key covers everything
@@ -226,11 +230,13 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Live repository tests
         # Targets are repository variables (Settings ▸ Variables): the project
         # names no third-party repository. Unset variables skip their test.
@@ -261,6 +267,8 @@ jobs:
       CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Configure keychain environment
         run: echo "CS_SIGNING_KEYCHAIN=$RUNNER_TEMP/cloudstream-signing.keychain-db" >> "$GITHUB_ENV"
       - name: Select Xcode
@@ -284,7 +292,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6 (pinned third-party action)
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
       - name: Cache media stack
         id: media-cache
         uses: actions/cache@v4
@@ -395,7 +403,7 @@ jobs:
             ${{ steps.checksum.outputs.sha256 }}
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/macos-v') || startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3 (pinned: runs after code signing in the release job)
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5 (pinned: runs after code signing in the release job)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -409,11 +417,14 @@ jobs:
             Native macOS client for CloudStream, built with Swift 6 and modern macOS design.
             
             #### First Launch (macOS Gatekeeper)
-            If macOS displays a security prompt on first launch for community builds:
+            If macOS refuses to open the app the first time (a build that isn't notarized):
             ```bash
             xattr -cr /Applications/CloudStream.app
             ```
-            Or right-click (`Control`-click) `CloudStream.app` in Finder and select **Open**.
+            Or open it once, then choose **Open Anyway** in System Settings ▸ Privacy & Security.
+
+            #### What's new
+            See [CHANGELOG.md](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md).
             
             #### Verification
             Verify downloaded disk image integrity via SHA-256:

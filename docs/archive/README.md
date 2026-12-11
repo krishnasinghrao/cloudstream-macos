@@ -52,6 +52,11 @@ The frozen inputs to the plans above: the
 [security audit](audit/macos-security-audit-2026-10.md), the
 [adversarial QA audit](audit/macos-adversarial-qa-audit-2026-10-04.md), the
 [extension runtime audit](audit/extension-runtime-2026-10-01/) and the
-[extensions repository audit](audit/extensions-repository/). Some of their
+[extensions repository audit](audit/extensions-repository/). From November
+and December: the [November QA audit and its sign-off](audit/qa-audit-2026-11/)
+(at `qa-audit/` in the repository root until 1.2.0), the
+[streaming and data audit of 9 December](audit/Audit-2026-12-09.md) and the
+[December adversarial audit](audit/Adversarial-Audit-2026-12.md), both merged
+into the [master audit](../Master-Audit-2026-12.md). Some of their
 evidence links point at files on the machine where the audit ran and do not
 open elsewhere.

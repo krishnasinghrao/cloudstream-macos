@@ -23,14 +23,59 @@ import WebKit
 final class WebViewSolverService: NSObject, WKNavigationDelegate {
     static let shared = WebViewSolverService()
 
-    private(set) var isSolving = false
-    private var webView: WKWebView?
-    private var deadline: Date?
-    private var websiteDataStore = WKWebsiteDataStore.nonPersistent()
-    private var attempt: UUID?
-    private var pollTask: Task<Void, Never>?
-    private var startedAt = Date()
-    private var host = ""
+    /// One challenge being solved, with its own offscreen page and cookie
+    /// store, so attempts never see each other's cookies.
+    @MainActor
+    private final class Attempt {
+        let id = UUID()
+        let taskId: String
+        let host: String
+        let hostClass: String
+        let targetUrl: String
+        let agent: String
+        let startedAt = Date()
+        let deadline: Date
+        let store = WKWebsiteDataStore.nonPersistent()
+        var webView: WKWebView?
+        var pollTask: Task<Void, Never>?
+
+        init(taskId: String, host: String, hostClass: String, targetUrl: String, agent: String, deadline: Date) {
+            (self.taskId, self.host, self.hostClass, self.targetUrl, self.agent, self.deadline) =
+                (taskId, host, hostClass, targetUrl, agent, deadline)
+        }
+    }
+
+    /// Up to this many challenges are solved at once, instead of one after
+    /// another behind a 30 s timeout (PERF-10).
+    var maxConcurrent = 3
+    private var attempts: [UUID: Attempt] = [:]
+    /// True while any attempt runs.
+    var isSolving: Bool { !attempts.isEmpty }
+    /// Whether another attempt may start now.
+    var canStartAnother: Bool { attempts.count < maxConcurrent }
+    /// Whether `taskId` is being solved now (the engine keeps listing it).
+    func isSolving(taskId: String) -> Bool { attempts.values.contains { $0.taskId == taskId } }
+    /// Attempts started (not reused clearances): a start counts the
+    /// challenges it waited through (PLAY-13).
+    private(set) var startedCount = 0
+    /// Hosts that gave a clearance before, in this run of the app. An
+    /// attempt is logged by class, never by host (PLAY-13).
+    private var passedHosts: Set<String> = []
+    /// An attempt at a site that has not given a clearance in this run is
+    /// cut short: nearly all such attempts time out (PERF-09). The one
+    /// clearance in the maintainer's log took 15 s, hence 18 s, not less.
+    var firstAttemptTimeout: TimeInterval = 18
+    /// A site that cleared before gets the full time.
+    var knownSiteTimeout: TimeInterval = 30
+    /// Tells the engine an attempt ended without a clearance, so the parked
+    /// request ends now instead of waiting out the engine's own 90 s deadline
+    /// and being handed back for another 30 s attempt (ENG-16). Tests replace it.
+    var reportFailure: @MainActor (_ taskId: String) -> Void = { taskId in
+        Task { await DaemonClient.shared.solveFailed(taskId: taskId) }
+    }
+    /// False while offline or just after waking from sleep: an attempt that
+    /// fails then says nothing about the site (PLAY-17). Tests replace it.
+    var networkTrusted: @MainActor () -> Bool = { ConnectivityMonitor.shared.isOnline && ConnectivityMonitor.shared.isSettled }
     /// Fresh clearances by "host|agent", reused instead of a new page load.
     private var clearances: [String: (cookies: String, until: Date)] = [:]
 
@@ -46,62 +91,61 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     }
 
     @discardableResult
-    func solve(taskId: String, targetUrl: String, userAgent: String? = nil, timeout: TimeInterval = 30) -> Bool {
-        guard !isSolving, canSolve(targetUrl: targetUrl), let url = URL(string: targetUrl) else { return false }
+    func solve(taskId: String, targetUrl: String, userAgent: String? = nil, timeout: TimeInterval? = nil) -> Bool {
+        guard canStartAnother, !isSolving(taskId: taskId), canSolve(targetUrl: targetUrl), let url = URL(string: targetUrl)
+        else { return false }
         let host = url.host?.lowercased() ?? ""
         let agent = userAgent.flatMap { $0.isEmpty ? nil : $0 } ?? safariUserAgent
         if let reuse = clearances["\(host)|\(agent)"], reuse.until > Date() {
-            DaemonLog.client("solve.reused", fields: ["host": host])
+            DaemonLog.client("solve.reused")
             Task { try? await DaemonClient.shared.submitSolve(taskId: taskId, targetUrl: targetUrl, cookies: reuse.cookies) }
             return true
         }
-        self.host = host
-        startedAt = Date()
-        DaemonLog.client("solve.started", fields: ["host": host])
-        let attempt = UUID()
-        self.attempt = attempt
-        websiteDataStore = WKWebsiteDataStore.nonPersistent()
-        isSolving = true
-        deadline = Date().addingTimeInterval(timeout)
+        startedCount += 1
+        let timeout = timeout ?? Self.attemptTimeout(host, passed: passedHosts, first: firstAttemptTimeout, known: knownSiteTimeout)
+        let attempt = Attempt(taskId: taskId, host: host, hostClass: Self.hostClass(host, passed: passedHosts),
+                              targetUrl: targetUrl, agent: agent, deadline: Date().addingTimeInterval(timeout))
+        attempts[attempt.id] = attempt
+        DaemonLog.client("solve.started", fields: ["class": attempt.hostClass])
 
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = websiteDataStore
+        configuration.websiteDataStore = attempt.store
 
         // The page loads only through the confined network (H1); the attempt
         // ends at once when that is unavailable.
-        pollForClearance(taskId: taskId, targetUrl: targetUrl, agent: agent, attempt: attempt)
+        pollForClearance(attempt)
         Task { [weak self] in
             guard await WebContentNetworkPolicy.shared.prepare(configuration) else {
-                self?.finish(attempt: attempt, outcome: "unconfined")
+                self?.finish(attempt.id, outcome: "unconfined")
                 return
             }
-            guard let self, self.attempt == attempt else { return }
+            guard let self, self.attempts[attempt.id] != nil else { return }
             let webView = WKWebView(frame: .init(x: 0, y: 0, width: 1280, height: 800), configuration: configuration)
             webView.navigationDelegate = self
-            webView.customUserAgent = agent
-            self.webView = webView
+            webView.customUserAgent = attempt.agent
+            attempt.webView = webView
             webView.load(URLRequest(url: url))
         }
         return true
     }
 
-    /// Polls the shared cookie store until a clearance cookie appears, then
-    /// reports it to the daemon and tears the (offscreen) web view down.
-    private func pollForClearance(taskId: String, targetUrl: String, agent: String, attempt: UUID) {
-        pollTask = Task { [weak self] in
-            while let self, self.attempt == attempt, !Task.isCancelled {
-                if let deadline = self.deadline, Date() > deadline {
-                    self.finish(attempt: attempt, outcome: "timeout")
+    /// Polls the attempt's cookie store until a clearance cookie appears,
+    /// then reports it to the daemon and tears the (offscreen) web view down.
+    private func pollForClearance(_ attempt: Attempt) {
+        attempt.pollTask = Task { [weak self] in
+            while let self, self.attempts[attempt.id] != nil, !Task.isCancelled {
+                if Date() > attempt.deadline {
+                    self.finish(attempt.id, outcome: "timeout")
                     return
                 }
-                let cookies = await self.clearanceCookies(for: targetUrl)
-                guard self.attempt == attempt, !Task.isCancelled else { return }
+                let cookies = await Self.clearanceCookies(for: attempt.targetUrl, in: attempt.store)
+                guard self.attempts[attempt.id] != nil, !Task.isCancelled else { return }
                 if let cookies, !cookies.isEmpty {
-                    self.clearances["\(self.host)|\(agent)"] = (cookies, Date().addingTimeInterval(4 * 60))
+                    self.clearances["\(attempt.host)|\(attempt.agent)"] = (cookies, Date().addingTimeInterval(4 * 60))
                     do {
-                        try await DaemonClient.shared.submitSolve(taskId: taskId, targetUrl: targetUrl, cookies: cookies)
+                        try await DaemonClient.shared.submitSolve(taskId: attempt.taskId, targetUrl: attempt.targetUrl, cookies: cookies)
                     } catch { /* The waiting daemon retains its own bounded deadline. */ }
-                    self.finish(attempt: attempt, outcome: "cleared")
+                    self.finish(attempt.id, outcome: "cleared")
                     return
                 }
                 do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
@@ -111,28 +155,59 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
 
     /// Engine generations cannot share a solve attempt or website data store.
     func reset() {
-        if let attempt { finish(attempt: attempt, outcome: "reset") }
+        for id in Array(attempts.keys) { finish(id, outcome: "reset") }
         clearances.removeAll()
-        websiteDataStore = WKWebsiteDataStore.nonPersistent()
+        passedHosts.removeAll()
     }
 
-    private func finish(attempt: UUID, outcome: String) {
-        guard self.attempt == attempt else { return }
-        DaemonLog.client("solve.finished", fields: ["host": host, "outcome": outcome, "seconds": String(Int(Date().timeIntervalSince(startedAt)))])
-        self.attempt = nil
-        pollTask?.cancel()
-        pollTask = nil
-        isSolving = false
-        webView?.navigationDelegate = nil
-        webView?.stopLoading()
-        webView = nil
-        deadline = nil
+    private func finish(_ id: UUID, outcome: String) {
+        guard let attempt = attempts.removeValue(forKey: id) else { return }
+        var outcome = outcome
+        if outcome == "timeout" || outcome == "navigation_failed", !networkTrusted() { outcome = "offline" }
+        if outcome == "cleared" { passedHosts.insert(attempt.host) }
+        DaemonLog.client("solve.finished", fields: [
+            "class": attempt.hostClass, "outcome": outcome,
+            "seconds": String(Int(Date().timeIntervalSince(attempt.startedAt))),
+        ])
+        // A reset belongs to an engine generation that is gone; a clearance
+        // completed the task. Anything else is a give-up the engine must hear.
+        if outcome != "cleared", outcome != "reset", outcome != "withdrawn", outcome != "offline" { reportFailure(attempt.taskId) }
+        attempt.pollTask?.cancel()
+        attempt.pollTask = nil
+        attempt.webView?.navigationDelegate = nil
+        attempt.webView?.stopLoading()
+        attempt.webView = nil
     }
 
-    private func clearanceCookies(for targetUrl: String) async -> String? {
+    /// Stops attempts whose task the engine no longer lists: nobody waits for
+    /// them any more (ENG-19). Only attempts started before the list was
+    /// asked for, so one started from a newer list is never stopped. Not a
+    /// failure: nothing is reported.
+    func withdraw(notListedIn listed: Set<String>, askedAt: Date) {
+        for (id, attempt) in attempts where !listed.contains(attempt.taskId) && attempt.startedAt < askedAt {
+            finish(id, outcome: "withdrawn")
+        }
+    }
+
+    /// The attempt whose page `webView` is.
+    private func attemptID(for webView: WKWebView) -> UUID? {
+        attempts.first { $0.value.webView === webView }?.key
+    }
+
+    /// How long an attempt at `host` may take (PERF-09).
+    nonisolated static func attemptTimeout(_ host: String, passed: Set<String>, first: TimeInterval, known: TimeInterval) -> TimeInterval {
+        passed.contains(host) ? known : first
+    }
+
+    /// "passed_before" for a host that gave a clearance before in this run, else "new".
+    nonisolated static func hostClass(_ host: String, passed: Set<String>) -> String {
+        passed.contains(host) ? "passed_before" : "new"
+    }
+
+    private static func clearanceCookies(for targetUrl: String, in dataStore: WKWebsiteDataStore) async -> String? {
         guard let url = URL(string: targetUrl) else { return nil }
         let host = url.host?.lowercased() ?? ""
-        let store = websiteDataStore.httpCookieStore
+        let store = dataStore.httpCookieStore
         let cookies = await store.allCookies()
         let chosen = cookies.filter { cookie in
             let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -168,15 +243,15 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         Task { @MainActor [weak self, weak webView] in
-            guard let self, self.webView === webView, let attempt = self.attempt else { return }
-            self.finish(attempt: attempt, outcome: "navigation_failed")
+            guard let self, let webView, let id = self.attemptID(for: webView) else { return }
+            self.finish(id, outcome: "navigation_failed")
         }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         Task { @MainActor [weak self, weak webView] in
-            guard let self, self.webView === webView, let attempt = self.attempt else { return }
-            self.finish(attempt: attempt, outcome: "navigation_failed")
+            guard let self, let webView, let id = self.attemptID(for: webView) else { return }
+            self.finish(id, outcome: "navigation_failed")
         }
     }
 

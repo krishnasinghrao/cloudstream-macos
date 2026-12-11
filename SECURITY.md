@@ -8,6 +8,10 @@ If you believe you have found a security vulnerability (such as a sandbox escape
 
 Instead, please report security vulnerabilities via **GitHub Private Vulnerability Reporting** on this repository, or contact the maintainers directly through private channels.
 
+## Supported Versions
+
+Security fixes go into the latest release only. If you are on an older version, update from **Settings ▸ General ▸ Check for Updates** or download the newest release before reporting.
+
 ---
 
 ## Security Model & Guarantees

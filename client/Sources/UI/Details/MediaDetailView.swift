@@ -109,7 +109,15 @@ struct MediaDetailView: View {
         // (Remediation 1.2).
         .task(id: LibraryStore.shared.version) {
             refreshLibraryState()
+            // Starts finding the links the Play button would need (PERF-12);
+            // not while the player is busy: it finds its own.
+            if !appState.player.isActive {
+                TitleWarmup.shared.findLinksEarly(details, data: details.isSeries ? nextPick?.episode.data : details.movieData)
+            }
         }
+        // Keeps the show's extension running while its page is open (PERF-11).
+        .onAppear { TitleWarmup.shared.pageOpened(details) }
+        .onDisappear { TitleWarmup.shared.pageClosed(details) }
         .userActivity(UserActivityType.viewTitle) { activity in
             activity.title = details.name
             activity.isEligibleForHandoff = true

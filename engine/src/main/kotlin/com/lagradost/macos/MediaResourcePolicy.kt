@@ -18,6 +18,66 @@ internal object MediaResourcePolicy {
         return raw
     }
 
+    /**
+     * PLAY-06: percent-encodes what a URL's path, query and fragment may not
+     * contain (spaces, `" < > ^ ` { | } [ ]`, non-ASCII as UTF-8, a `%` that
+     * starts no escape) and reads a path's backslash as a slash, as OkHttp
+     * does before it sends a request, so `…/[Group] Show - 01.mkv` plays as it
+     * does on Android instead of being rejected. Valid escapes, reserved
+     * delimiters and the order of the query's bytes are kept, so signatures
+     * still match. Surrounding whitespace is dropped, again as OkHttp does.
+     * The scheme and the authority are never touched, and anything else is
+     * left for [remoteURL] to refuse as before: control characters, other
+     * schemes, user-info, an empty host. Idempotent.
+     */
+    fun normalizedURL(raw: String): String {
+        val url = raw.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' || it == '\u000C' }
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0 || url.substring(0, schemeEnd).lowercase(Locale.ROOT) !in remoteSchemes) return raw
+        val authorityEnd = url.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3).let { if (it < 0) url.length else it }
+        if ((authorityEnd until url.length).any { url[it].isISOControl() }) return raw
+        val out = StringBuilder(url.length + 16).append(url, 0, authorityEnd)
+        var part = PATH
+        var index = authorityEnd
+        while (index < url.length) {
+            val char = url[index]
+            when {
+                char == '?' && part == PATH -> { part = QUERY; out.append(char) }
+                char == '#' && part != FRAGMENT -> { part = FRAGMENT; out.append(char) }
+                char == '\\' && part == PATH -> out.append('/')
+                char == '%' -> if (index + 2 < url.length && url[index + 1].isHexDigit() && url[index + 2].isHexDigit()) {
+                    out.append(char)
+                } else {
+                    out.append("%25")
+                }
+                char.code < 0x80 -> if (char in illegalInURL || char == '#') out.appendEscaped(char.code) else out.append(char)
+                else -> {
+                    val codePoint = url.codePointAt(index)
+                    // A lone surrogate has no UTF-8 spelling: leave the URL for the policy to judge.
+                    if (Character.isSurrogate(char) && Character.charCount(codePoint) == 1) return raw
+                    String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).forEach { out.appendEscaped(it.toInt() and 0xFF) }
+                    index += Character.charCount(codePoint) - 1
+                }
+            }
+            index++
+        }
+        return out.toString()
+    }
+
+    private const val PATH = 0
+    private const val QUERY = 1
+    private const val FRAGMENT = 2
+    private val remoteSchemes = setOf("http", "https")
+    /** ASCII a path, query or fragment may not contain as is (strict `java.net.URI`, OkHttp's path set). */
+    private const val illegalInURL = " \"<>\\^`{|}[]"
+    private const val hexDigits = "0123456789ABCDEF"
+
+    private fun Char.isHexDigit() = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+    private fun StringBuilder.appendEscaped(byte: Int) {
+        append('%').append(hexDigits[byte shr 4]).append(hexDigits[byte and 0xF])
+    }
+
     private val forbiddenHeaders = setOf("host", "content-length", "transfer-encoding", "connection",
         "proxy-connection", "upgrade", "trailer", "te", "proxy-authorization")
     private val tokenPunctuation = "!#$%&'*+-.^_`|~"

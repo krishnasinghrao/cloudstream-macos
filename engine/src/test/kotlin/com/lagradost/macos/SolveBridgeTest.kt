@@ -78,6 +78,57 @@ class SolveBridgeTest {
         assertEquals(null, SolveBridge.cookieHeaderFor("https://original.example:8443/path"))
     }
 
+    /** ENG-16: the app's solver gave up; the parked request ends now, not after 90 s, and is not offered again. */
+    @Test fun `a failed solve ends the parked request at once and leaves the list`() = runBlocking {
+        val started = System.currentTimeMillis()
+        val answer = async { SolveBridge.solveForWorker("https://gave-up.example/page") }
+        val task = kotlinx.coroutines.withTimeout(5_000) {
+            var found: SolveBridge.PendingTask? = null
+            while (found == null) { found = SolveBridge.listPending().firstOrNull { it.targetUrl == "https://gave-up.example/page" }; kotlinx.coroutines.delay(10) }
+            found
+        }
+        assertTrue(SolveBridge.fail(task.taskId))
+        kotlin.test.assertNull(kotlinx.coroutines.withTimeout(5_000) { answer.await() }, "unsolved, not a cancellation")
+        assertTrue(System.currentTimeMillis() - started < 5_000)
+        assertFalse(SolveBridge.listPending().any { it.taskId == task.taskId }, "not handed to the solver again")
+        assertFalse(SolveBridge.fail(task.taskId), "an ended task is unknown")
+        assertFalse(SolveBridge.complete(task.taskId, null, "cf_clearance=late"), "a late clearance cannot revive it")
+    }
+
+    @Test fun `a site whose challenge just failed is not parked again until its back-off ends (ENG-18)`() = runBlocking<Unit> {
+        val saved = SolveBridge.failedForMs
+        try {
+            SolveBridge.failedForMs = 400
+            suspend fun parked(url: String): SolveBridge.PendingTask = kotlinx.coroutines.withTimeout(5_000) {
+                var found: SolveBridge.PendingTask? = null
+                while (found == null) { found = SolveBridge.listPending().firstOrNull { it.targetUrl == url }; kotlinx.coroutines.delay(10) }
+                found
+            }
+            val first = async { SolveBridge.solveForWorker("https://backoff.example/a") }
+            assertTrue(SolveBridge.fail(parked("https://backoff.example/a").taskId))
+            kotlin.test.assertNull(first.await())
+
+            // Same site, another page: ends at once, nothing handed to the solver.
+            val started = System.currentTimeMillis()
+            kotlin.test.assertNull(kotlinx.coroutines.withTimeout(2_000) { SolveBridge.solveForWorker("https://backoff.example/b") })
+            assertTrue(System.currentTimeMillis() - started < 1_000)
+            assertFalse(SolveBridge.listPending().any { it.targetUrl.startsWith("https://backoff.example/") })
+
+            // Another site is unaffected.
+            val other = async { SolveBridge.solveForWorker("https://elsewhere.example/") }
+            SolveBridge.fail(parked("https://elsewhere.example/").taskId)
+            other.await()
+
+            // After the back-off the site is tried again.
+            kotlinx.coroutines.delay(450)
+            val again = async { SolveBridge.solveForWorker("https://backoff.example/c") }
+            SolveBridge.fail(parked("https://backoff.example/c").taskId)
+            again.await()
+        } finally {
+            SolveBridge.failedForMs = saved
+        }
+    }
+
     @Test fun `cancelled waits immediately release pending tasks`() = runBlocking {
         val task = SolveBridge.newTask("https://cancel.example/")
         kotlinx.coroutines.withTimeoutOrNull(10) { SolveBridge.awaitSolution(task) }

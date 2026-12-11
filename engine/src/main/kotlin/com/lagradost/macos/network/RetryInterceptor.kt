@@ -35,7 +35,7 @@ class RetryInterceptor(
                 attempt++
                 com.lagradost.macos.DaemonLog.info(
                     "network.retry",
-                    mapOf("host" to request.url.host, "attempt" to attempt, "error" to (e.javaClass.simpleName)),
+                    mapOf("attempt" to attempt, "error" to (e.javaClass.simpleName)),
                 )
                 sleeper(Random.nextLong(backoffMs.first, backoffMs.last + 1))
             }

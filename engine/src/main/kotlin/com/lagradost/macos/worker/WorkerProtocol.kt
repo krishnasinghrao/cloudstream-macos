@@ -116,6 +116,8 @@ internal object Op {
     const val PREFS_GET = "prefs_get"
     const val PREFS_SET = "prefs_set"
     const val NETWORK = "network"
+    /** Empties the worker's HTTP cache; answers the cache's limit in bytes (PERF-04). */
+    const val HTTP_CACHE_CLEAR = "http_cache_clear"
     const val CANCEL = "cancel"
     const val SHUTDOWN = "shutdown"
     const val SOLVE = "solve"

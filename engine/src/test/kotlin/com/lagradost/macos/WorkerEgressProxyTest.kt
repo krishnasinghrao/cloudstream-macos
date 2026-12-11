@@ -3,6 +3,7 @@ package com.lagradost.macos
 import com.lagradost.macos.worker.EgressSettings
 import com.lagradost.macos.worker.WorkerEgressProxy
 import java.io.DataInputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -97,6 +98,23 @@ class WorkerEgressProxyTest {
         return socket
     }
 
+    /**
+     * A tunnel once a slot is free. The proxy frees a closed tunnel's slot just
+     * after its client sees the close, so the next one may be refused for a
+     * moment; a slot that is never freed refuses every attempt.
+     */
+    private fun tunnelWhenAdmitted(settings: EgressSettings, port: Int): Socket {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (true) {
+            try {
+                return tunnel(settings, port)
+            } catch (refused: IOException) {
+                if (System.nanoTime() > deadline) throw refused
+                Thread.sleep(20)
+            }
+        }
+    }
+
     /** An origin that accepts and then, per connection, runs [behaviour]. */
     private fun origin(behaviour: (Socket) -> Unit): ServerSocket = ServerSocket(0, 16, InetAddress.getLoopbackAddress()).also { server ->
         Thread {
@@ -107,6 +125,56 @@ class WorkerEgressProxyTest {
         }.apply { isDaemon = true }.start()
     }
 
+    @Test fun `a client that hangs up mid-handshake raises nothing and frees its slot`() {
+        // ENG-15: an EOF during the greeting escaped serve() as an uncaught
+        // exception on a "worker-egress" thread (daemon-stderr.log).
+        val uncaught = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            if (thread.name == "worker-egress") uncaught += error else previous?.uncaughtException(thread, error)
+        }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, maxConnections = 1)
+        try {
+            val settings = proxy.settings
+            // Greeting cut short. The hang-up reaches the proxy late, as it
+            // can on a slow machine, so its only slot stays taken a while.
+            val first = Socket(settings.host, settings.port)
+            first.getOutputStream().write(byteArrayOf(5)); first.getOutputStream().flush()
+            Thread { Thread.sleep(300); first.close() }.start()
+            // Credentials cut short, once the proxy has a slot again (until
+            // then it closes new connections at once).
+            val until = System.currentTimeMillis() + 5_000
+            var answered = false
+            do {
+                answered = runCatching {
+                    Socket(settings.host, settings.port).use { socket ->
+                        socket.soTimeout = 5_000
+                        socket.getOutputStream().write(byteArrayOf(5, 1, 2)); socket.getOutputStream().flush()
+                        if (socket.getInputStream().readNBytes(2).size < 2) return@use false
+                        socket.getOutputStream().write(byteArrayOf(1)); socket.getOutputStream().flush()
+                        true
+                    }
+                }.getOrDefault(false)
+                if (!answered) Thread.sleep(50)
+            } while (!answered && System.currentTimeMillis() < until)
+            assertTrue(answered, "the proxy answered the second greeting once its slot was free")
+            // The only slot is free again, and a full exchange still works.
+            var reply = -1 to ""
+            val deadline = System.currentTimeMillis() + 5_000
+            while (System.currentTimeMillis() < deadline) {
+                reply = runCatching { socks(settings, "origin.example", null, echo.localPort) }.getOrDefault(-1 to "")
+                if (reply.first == 0) break
+                Thread.sleep(50)
+            }
+            assertEquals(0 to "hello-from-origin", reply)
+            Thread.sleep(200)
+            assertEquals(emptyList(), uncaught.map { it::class.simpleName }, "no uncaught exception on the proxy's threads")
+        } finally {
+            proxy.close()
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+        }
+    }
+
     @Test fun `an idle tunnel to a silent upstream is closed and frees its slot`() {
         // Accepts, then neither sends nor closes: a peer that vanished without a FIN.
         val silent = origin { Thread.sleep(30_000) }
@@ -115,7 +183,7 @@ class WorkerEgressProxyTest {
             val first = tunnel(proxy.settings, silent.localPort)
             first.use { assertEquals(-1, it.getInputStream().read(), "the proxy closed the idle tunnel") }
             // The only slot is free again: a new tunnel is admitted.
-            tunnel(proxy.settings, silent.localPort).close()
+            tunnelWhenAdmitted(proxy.settings, silent.localPort).close()
         } finally {
             proxy.close(); silent.close()
         }
@@ -133,6 +201,43 @@ class WorkerEgressProxyTest {
             }
         } finally {
             proxy.close(); ticking.close()
+        }
+    }
+
+    /** ENG-12: a worker that half-closes after its request still gets the whole reply. */
+    @Test fun `a client that half-closes still receives the full response`() {
+        val reply = "reply-after-the-request-ended".repeat(2_000)
+        // Answers only once it has read the request to its end, as a peer that waits for EOF does.
+        val origin = origin { socket ->
+            socket.getInputStream().readAllBytes()
+            Thread.sleep(300)
+            socket.getOutputStream().apply { write(reply.toByteArray()); flush() }
+        }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, idleTimeoutMs = 5_000)
+        try {
+            tunnel(proxy.settings, origin.localPort).use { socket ->
+                socket.getOutputStream().apply { write("request".toByteArray()); flush() }
+                socket.shutdownOutput()
+                assertEquals(reply, String(socket.getInputStream().readAllBytes()))
+            }
+        } finally {
+            proxy.close(); origin.close()
+        }
+    }
+
+    /** ENG-12: waiting for the reply after a half-close is still bounded by the idle timeout. */
+    @Test fun `a half-closed tunnel to a silent upstream is closed when idle`() {
+        val silent = origin { socket -> socket.getInputStream().readAllBytes(); Thread.sleep(30_000) }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, maxConnections = 1, idleTimeoutMs = 300)
+        try {
+            tunnel(proxy.settings, silent.localPort).use { socket ->
+                socket.getOutputStream().apply { write("request".toByteArray()); flush() }
+                socket.shutdownOutput()
+                assertEquals(-1, socket.getInputStream().read(), "the proxy closed the idle tunnel")
+            }
+            tunnelWhenAdmitted(proxy.settings, silent.localPort).close()
+        } finally {
+            proxy.close(); silent.close()
         }
     }
 

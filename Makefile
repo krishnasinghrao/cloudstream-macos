@@ -13,6 +13,15 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -e -o pipefail -c
 
+# Local builds run Gradle and jlink on the project's own JDK 17 (fetched once
+# into client/build/vendor-jdk), whatever JAVA_HOME the shell has. CI sets
+# its own; CS_KEEP_JAVA_HOME=1 keeps the shell's.
+ifeq ($(CI)$(CS_KEEP_JAVA_HOME),)
+ifneq ($(filter-out help clean info,$(or $(MAKECMDGOALS),all)),)
+export JAVA_HOME := $(shell ./scripts/fetch_vendor_jdk.sh >&2 && head -1 client/build/vendor-jdk/java-home.txt)
+endif
+endif
+
 all: build
 
 help:

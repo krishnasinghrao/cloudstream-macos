@@ -6,6 +6,26 @@ import XCTest
 /// Real loopback transport tests, including UTF-8 splits and batch fallback.
 @MainActor
 final class DaemonClientTests: XCTestCase {
+    /// What the app shows for an engine error is plain: no "daemon", "IPC"
+    /// or raw engine text, except a sentence the engine wrote for the user.
+    func testEngineErrorsReadPlainly() {
+        typealias E = DaemonClient.DaemonError
+        let plain: [E] = [.notReady, .badURL("x/y"), .badResponse, .appLocked, .ipcVersionMismatch(found: 3),
+                          .http(statusCode: 500, detail: "Plugin installation failed"), .http(statusCode: 429, detail: "rate limited"),
+                          .http(statusCode: 404, detail: nil)]
+        for error in plain {
+            let text = error.errorDescription ?? ""
+            XCTAssertFalse(text.isEmpty)
+            for word in ["Daemon", "daemon", "IPC", "Malformed", "Plugin installation failed", "rate limited"] {
+                XCTAssertFalse(text.contains(word), "\(error): \(text)")
+            }
+        }
+        XCTAssertEqual(E.http(statusCode: 500, detail: nil).errorDescription, "The engine couldn't complete that request (error 500).")
+        XCTAssertEqual(E.http(statusCode: 422, detail: "This provider is turned off.").errorDescription, "This provider is turned off.")
+        XCTAssertEqual(E.http(statusCode: 400, detail: "The DNS address must start with https://").errorDescription,
+                       "The DNS address must start with https://")
+    }
+
     func testDaemonClientValidateExtractsErrorWhenDetailIsNil() {
         let json = "{\"error\":\"Plugin installation failed\"}".data(using: .utf8)!
         let response = HTTPURLResponse(url: URL(string: "http://127.0.0.1/test")!, statusCode: 500, httpVersion: nil, headerFields: nil)!

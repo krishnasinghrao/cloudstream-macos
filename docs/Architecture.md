@@ -273,6 +273,7 @@ Every request requires the `Authorization: Bearer <ephemeral_token>` header.
 | `/details` | `GET` | `?plugin=<id>&url=<url>` | Fetches seasons, episodes, plot, and cover art. |
 | `/links` | `GET` | `?plugin=<id>&data=<data>` | Resolves stream URLs, quality options, HTTP headers, and subtitles. |
 | `/solve-callback`| `POST` | `{ "taskId": "...", "cookies": "..." }` | Receives anti-bot solution from Swift's `WKWebView`. |
+| `/solve-failed`| `POST` | `{ "taskId": "..." }` | The `WKWebView` solver gave up; the parked request ends at once (ENG-16). |
 
 ---
 

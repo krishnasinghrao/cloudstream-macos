@@ -84,3 +84,49 @@ enum LibraryIdentityMigration {
         return report
     }
 }
+
+extension LibraryIdentityMigration {
+    /// An installed provider that may serve titles saved from another
+    /// (DATA-04). Only ever offered; the user picks.
+    struct Candidate: Sendable, Equatable, Identifiable {
+        enum Reason: Sendable, Equatable { case nameAndSite, name, site }
+        let provider: Provider
+        let reason: Reason
+        var id: String { provider.id }
+    }
+
+    /// Providers with the saved provider's name (any case) or serving the
+    /// saved address's site, the ones matching both first. `sites` maps a
+    /// provider ID to its site's host.
+    static func candidates(providerName: String, host: String?, catalog: [Provider],
+                           sites: [String: String]) -> [Candidate] {
+        func site(_ host: String?) -> String? {
+            guard let host = host?.lowercased(), !host.isEmpty else { return nil }
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        let wanted = site(host)
+        var seen = Set<String>()
+        let found: [Candidate] = catalog.compactMap { provider in
+            guard !provider.id.isEmpty, seen.insert(provider.id).inserted else { return nil }
+            let sameName = provider.name.caseInsensitiveCompare(providerName) == .orderedSame
+            let sameSite = wanted != nil && site(sites[provider.id]) == wanted
+            switch (sameName, sameSite) {
+            case (true, true): return Candidate(provider: provider, reason: .nameAndSite)
+            case (true, false): return Candidate(provider: provider, reason: .name)
+            case (false, true): return Candidate(provider: provider, reason: .site)
+            case (false, false): return nil
+            }
+        }
+        func rank(_ reason: Candidate.Reason) -> Int {
+            switch reason {
+            case .nameAndSite: return 0
+            case .name: return 1
+            case .site: return 2
+            }
+        }
+        return found.sorted {
+            rank($0.reason) != rank($1.reason) ? rank($0.reason) < rank($1.reason)
+                : $0.provider.name != $1.provider.name ? $0.provider.name < $1.provider.name : $0.id < $1.id
+        }
+    }
+}

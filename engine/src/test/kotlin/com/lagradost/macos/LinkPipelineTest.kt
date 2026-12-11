@@ -45,6 +45,17 @@ class LinkPipelineTest {
         assertFalse(response.skipped.toString().contains("magnet:"), "skipped links never carry their URL")
     }
 
+    @Test fun `a file name with spaces and brackets is played, not skipped (PLAY-06)`() = runBlocking<Unit> {
+        val emitted = mutableListOf<StreamLinkDto>()
+        val response = ProviderExecutor.loadLinksStreaming(provider { callback, subtitles ->
+            callback(newExtractorLink("Host", "File", "https://files.invalid/[Group] Show - 01 (1080p).mkv"))
+            subtitles(newSubtitleFile("English", "https://files.invalid/[Group] Show - 01.srt"))
+        }, "fixture", emitted::add, {})
+        assertEquals(listOf("https://files.invalid/%5BGroup%5D%20Show%20-%2001%20(1080p).mkv"), emitted.map { it.url })
+        assertEquals(listOf("https://files.invalid/%5BGroup%5D%20Show%20-%2001.srt"), response.subtitles.map { it.url })
+        assertTrue(response.skipped.isEmpty())
+    }
+
     @Test fun `an extension's own User-Agent is kept and a host without session cookies gets none`() {
         val url = "https://no-session.invalid/v.mp4"
         val own = LinkIntake.withSessionHeaders(url, mapOf("user-agent" to "Extension/1.0", "Referer" to "https://p.invalid/"))

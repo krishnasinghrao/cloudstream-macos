@@ -115,6 +115,11 @@ final class UserPreferences {
         didSet { defaults.set(rememberPlaybackPerTitle, forKey: "rememberPlaybackPerTitle") }
     }
 
+    /// Learn which sources work for each show and try those first (3.5).
+    var learnSourceRanking: Bool {
+        didSet { defaults.set(learnSourceRanking, forKey: "learnSourceRanking") }
+    }
+
     /// Thumbnails above the timeline while hovering or dragging. Each new
     /// position fetches a little of the stream over a second connection.
     var showScrubPreviews: Bool {
@@ -130,6 +135,11 @@ final class UserPreferences {
         didSet { defaults.set(playbackMaxQuality, forKey: "playbackMaxQuality") }
     }
 
+    /// What playback does when a source keeps buffering (PLAY-01).
+    var stallAction: StallAction {
+        didSet { defaults.set(stallAction.rawValue, forKey: "stallAction") }
+    }
+
     /// Preferred sources (normalised keys), most preferred first.
     var sourcePriority: [String] {
         didSet { defaults.set(sourcePriority, forKey: "sourcePriority") }
@@ -140,10 +150,11 @@ final class UserPreferences {
         didSet { defaults.set(avoidedSources, forKey: "avoidedSources") }
     }
 
-    /// Display names of every source seen in resolved links, so the priority
-    /// editor can offer them. Capped.
-    var knownSources: [String] {
-        didSet { defaults.set(knownSources, forKey: "knownSources") }
+    /// Sources seen in real provider sessions, most recently used first, so
+    /// the priority editor can offer them. Capped; the least recently used
+    /// goes first (DATA-05).
+    var knownSources: [KnownSource] {
+        didSet { Self.storeKnownSources(knownSources, in: defaults) }
     }
 
     var screenshotDirectory: URL {
@@ -187,20 +198,137 @@ final class UserPreferences {
 
     static let knownSourcesLimit = 200
 
-    /// Remembers source names from resolved links (most recent first).
-    func noteSources(_ names: [String]) {
-        var current = knownSources
-        var changed = false
-        for name in names {
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let key = LinkRanker.sourceKey(trimmed)
-            if !current.contains(where: { LinkRanker.sourceKey($0) == key }) {
-                current.insert(trimmed, at: 0)
-                changed = true
-            }
+    /// Remembers the sources of a real provider session and when they were
+    /// last used (DATA-05). The caller leaves out trailers and local files.
+    func noteSources(_ links: [StreamLinkDto], providerID: String, now: Date = Date()) {
+        let seen = links.compactMap { link -> KnownSource? in
+            guard let name = Self.sourceName(of: link) else { return nil }
+            return KnownSource(key: LinkRanker.sourceKey(name), displayName: name, lastSeen: now,
+                               providerIDs: providerID.isEmpty ? [] : [providerID])
         }
-        if changed { knownSources = Array(current.prefix(Self.knownSourcesLimit)) }
+        guard !seen.isEmpty else { return }
+        let merged = Self.mergingSources(knownSources, seen)
+        if merged != knownSources { knownSources = merged }
+    }
+
+    /// The name a link is ranked by, or nil when it is not worth listing: a
+    /// link without a source is ranked by its name, which is often a file
+    /// name or a title, so only a short name that reads like a server counts.
+    static func sourceName(of link: StreamLinkDto) -> String? {
+        if !link.source.isEmpty {
+            let source = link.source.trimmingCharacters(in: .whitespacesAndNewlines)
+            return source.isEmpty ? nil : source
+        }
+        let name = link.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 24, !looksLikeFileName(name) else { return nil }
+        return name
+    }
+
+    static func looksLikeFileName(_ name: String) -> Bool {
+        name.contains("/") || name.contains("\\")
+            || name.range(of: #"\.[A-Za-z0-9]{2,4}$"#, options: .regularExpression) != nil
+            || name.range(of: #"(?i)\b\d{3,4}p\b|\bS\d{1,2}\s?E\d{1,4}\b"#, options: .regularExpression) != nil
+    }
+
+    /// Adds or refreshes sources by key: the newest use sets the date and
+    /// the name, providers accumulate (newest first). Most recently used
+    /// first; beyond the cap the least recently used are dropped.
+    static func mergingSources(_ current: [KnownSource], _ incoming: [KnownSource]) -> [KnownSource] {
+        var byKey: [String: KnownSource] = [:]
+        var order: [String] = []
+        for source in current + incoming {
+            let key = LinkRanker.sourceKey(source.key)
+            guard !key.isEmpty else { continue }
+            guard var existing = byKey[key] else {
+                var added = source
+                added.key = key
+                added.providerIDs = Array(source.providerIDs.prefix(KnownSource.providerLimit))
+                byKey[key] = added
+                order.append(key)
+                continue
+            }
+            if source.lastSeen >= existing.lastSeen {
+                existing.lastSeen = source.lastSeen
+                existing.displayName = source.displayName
+                existing.providerIDs = source.providerIDs + existing.providerIDs.filter { !source.providerIDs.contains($0) }
+            } else {
+                let known = existing.providerIDs
+                existing.providerIDs = known + source.providerIDs.filter { !known.contains($0) }
+            }
+            existing.providerIDs = Array(existing.providerIDs.prefix(KnownSource.providerLimit))
+            byKey[key] = existing
+        }
+        let sorted = order.enumerated().compactMap { index, key in byKey[key].map { (index, $0) } }
+            .sorted { $0.1.lastSeen != $1.1.lastSeen ? $0.1.lastSeen > $1.1.lastSeen : $0.0 < $1.0 }
+            .map { $0.1 }
+        return Array(sorted.prefix(knownSourcesLimit))
+    }
+
+    /// Names only, as builds before DATA-05 kept them: they become sources
+    /// last used at `seen`, from no known extension.
+    static func sourcesFromNames(_ names: [String], seen: Date) -> [KnownSource] {
+        mergingSources([], names.compactMap { name -> KnownSource? in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : KnownSource(key: LinkRanker.sourceKey(trimmed), displayName: trimmed, lastSeen: seen, providerIDs: [])
+        })
+    }
+
+    static func loadKnownSources(_ defaults: UserDefaults, now: Date = Date()) -> [KnownSource] {
+        if let json = defaults.string(forKey: "knownSourceRecords"), let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([KnownSource].self, from: data) {
+            return decoded
+        }
+        let names = defaults.stringArray(forKey: "knownSources") ?? []
+        guard !names.isEmpty else { return [] }
+        let migrated = sourcesFromNames(names, seen: now)
+        storeKnownSources(migrated, in: defaults)
+        return migrated
+    }
+
+    /// JSON text, so it travels in backups like any other string; the names
+    /// stay under the old key for older builds.
+    private static func storeKnownSources(_ sources: [KnownSource], in defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(sources), let json = String(data: data, encoding: .utf8) {
+            defaults.set(json, forKey: "knownSourceRecords")
+        }
+        defaults.set(sources.map(\.displayName), forKey: "knownSources")
+    }
+
+    /// Forgets these sources everywhere: the list, Preferred and Avoided.
+    func removeSources(_ keys: Set<String>) {
+        guard !keys.isEmpty else { return }
+        if knownSources.contains(where: { keys.contains($0.key) }) { knownSources.removeAll { keys.contains($0.key) } }
+        if sourcePriority.contains(where: keys.contains) { sourcePriority.removeAll { keys.contains($0) } }
+        if avoidedSources.contains(where: keys.contains) { avoidedSources.removeAll { keys.contains($0) } }
+    }
+
+    /// After extensions were uninstalled: forgets Default sources that one
+    /// of them offered and no installed extension offers. Preferred and
+    /// Avoided sources stay; the editor marks them.
+    func pruneSources(removedProviders removed: Set<String>, installedProviders installed: Set<String>) {
+        let ranked = Set(sourcePriority + avoidedSources)
+        let kept = knownSources.filter { source in
+            ranked.contains(source.key) || !source.providerIDs.contains(where: removed.contains)
+                || source.providerIDs.contains(where: installed.contains)
+        }
+        if kept.count != knownSources.count { knownSources = kept }
+    }
+
+    /// Groups of library titles without a source the user kept as they
+    /// are, by profile ID (DATA-04). The Library banner leaves them out.
+    var keptUnresolvedGroups: [String: [String]] {
+        didSet { defaults.set(keptUnresolvedGroups, forKey: "keptUnresolvedGroups") }
+    }
+
+    func keptGroups(for profileID: UUID) -> Set<String> {
+        Set(keptUnresolvedGroups[profileID.uuidString] ?? [])
+    }
+
+    func keepUnresolvedGroup(_ groupID: String, for profileID: UUID) {
+        var kept = keptUnresolvedGroups[profileID.uuidString] ?? []
+        guard !kept.contains(groupID) else { return }
+        kept.append(groupID)
+        keptUnresolvedGroups[profileID.uuidString] = kept
     }
 
     /// Provider whose homepage Home shows (Phase 6).
@@ -268,13 +396,17 @@ final class UserPreferences {
         self.seekStepSeconds = (defaults.object(forKey: "seekStepSeconds") as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 10
         self.manualSkipSeconds = (defaults.object(forKey: "manualSkipSeconds") as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 85
         self.rememberPlaybackPerTitle = defaults.object(forKey: "rememberPlaybackPerTitle") as? Bool ?? true
+        self.learnSourceRanking = defaults.object(forKey: "learnSourceRanking") as? Bool ?? true
         self.showScrubPreviews = defaults.object(forKey: "showScrubPreviews") as? Bool ?? true
         self.lastVolume = min(100, max(0, defaults.object(forKey: "lastVolume") as? Double ?? 100))
         self.playbackMaxQuality = defaults.integer(forKey: "playbackMaxQuality")
+        // "ask" (before 1.2.0) is no longer a choice: it reads as the default.
+        self.stallAction = StallAction(rawValue: defaults.string(forKey: "stallAction") ?? "") ?? .switchAutomatically
         self.sourcePriority = defaults.stringArray(forKey: "sourcePriority") ?? []
         self.avoidedSources = defaults.stringArray(forKey: "avoidedSources") ?? []
-        self.knownSources = defaults.stringArray(forKey: "knownSources") ?? []
+        self.knownSources = Self.loadKnownSources(defaults)
         self.discoverProvider = defaults.string(forKey: "discoverProvider") ?? ""
+        self.keptUnresolvedGroups = defaults.dictionary(forKey: "keptUnresolvedGroups") as? [String: [String]] ?? [:]
         self.checkForNewEpisodes = defaults.object(forKey: "checkForNewEpisodes") as? Bool ?? true
         self.autoBackupEnabled = defaults.object(forKey: "autoBackupEnabled") as? Bool ?? true
         self.requireUnlock = defaults.bool(forKey: "requireUnlock")
@@ -282,6 +414,9 @@ final class UserPreferences {
         self.showMenuBarExtra = defaults.object(forKey: "showMenuBarExtra") as? Bool ?? true
         self.showDockBadge = defaults.object(forKey: "showDockBadge") as? Bool ?? true
         self.lockAfterMinutes = max(0, defaults.object(forKey: "lockAfterMinutes") as? Int ?? 15)
+        let artworkLimit = (defaults.object(forKey: "artworkCacheLimitBytes") as? NSNumber)?.int64Value
+        self.artworkCacheLimitBytes = artworkLimit.flatMap { Self.artworkCacheLimitOptions.contains($0) ? $0 : nil }
+            ?? Self.defaultArtworkCacheLimitBytes
         self.notifyNewEpisodes = defaults.object(forKey: "notifyNewEpisodes") as? Bool ?? true
         self.showDiscoverOnHome = defaults.object(forKey: "showDiscoverOnHome") as? Bool ?? true
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
@@ -385,11 +520,17 @@ final class UserPreferences {
         if let v = double("seekStepSeconds"), v > 0, v <= 300 { seekStepSeconds = v }
         if let v = double("manualSkipSeconds"), v > 0, v <= 600 { manualSkipSeconds = v }
         if let v = bool("rememberPlaybackPerTitle") { rememberPlaybackPerTitle = v }
+        if let v = bool("learnSourceRanking") { learnSourceRanking = v }
         if let v = bool("showScrubPreviews") { showScrubPreviews = v }
         if let v = int("playbackMaxQuality"), v >= 0 { playbackMaxQuality = v }
+        if let v = string("stallAction").flatMap(StallAction.init(rawValue:)) { stallAction = v }
         if let v = strings("sourcePriority") { sourcePriority = v.map(LinkRanker.sourceKey) }
         if let v = strings("avoidedSources") { avoidedSources = v.map(LinkRanker.sourceKey) }
-        if let v = strings("knownSources") { noteSources(v) }
+        if let records = string("knownSourceRecords").flatMap({ Self.sourcesFromBackup($0) }) {
+            knownSources = Self.mergingSources(knownSources, records)
+        } else if let v = strings("knownSources") {
+            knownSources = Self.mergingSources(knownSources, Self.sourcesFromNames(v, seen: Date()))
+        }
         if let v = bool("autoSelectSubtitles") { autoSelectSubtitles = v }
         if let v = strings("preferredSubtitleLanguages") { preferredSubtitleLanguages = v }
         if let v = string("subtitleFont") { subtitleFont = v }
@@ -406,6 +547,19 @@ final class UserPreferences {
         if let v = bool("showDockBadge") { showDockBadge = v }
     }
 
+    /// Sources a backup carries; dates past now are taken as now.
+    static func sourcesFromBackup(_ json: String) -> [KnownSource]? {
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([KnownSource].self, from: data) else { return nil }
+        let now = Date()
+        return decoded.map { source in
+            var source = source
+            source.displayName = String(source.displayName.prefix(200))
+            source.lastSeen = min(source.lastSeen, now)
+            return source
+        }
+    }
+
     /// Require Touch ID / password to open the app (Phase 7.3).
     var requireUnlock: Bool {
         didSet {
@@ -414,6 +568,18 @@ final class UserPreferences {
             if oldValue != requireUnlock { spotlightPreferenceChanged?() }
         }
     }
+
+    /// Artwork disk cache limit, one of `artworkCacheLimitOptions`
+    /// (Settings ▸ Storage, PERF-05, D2). Not part of backups: it is this Mac's.
+    var artworkCacheLimitBytes: Int64 {
+        didSet { defaults.set(artworkCacheLimitBytes, forKey: "artworkCacheLimitBytes") }
+    }
+
+    /// The artwork limits Settings ▸ Storage offers (decision D2) and the
+    /// default (PERF-01). Here, not in `ImageCache`, so the preference
+    /// policy builds without the UI.
+    nonisolated static let artworkCacheLimitOptions: [Int64] = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000]
+    nonisolated static let defaultArtworkCacheLimitBytes: Int64 = 1_000_000_000
 
     /// Re-lock after the app was in the background this long; 0 = only on
     /// launch, sleep and user switch.
@@ -469,6 +635,61 @@ final class UserPreferences {
     }
 }
 
+/// A source the priority editor offers (DATA-05).
+struct KnownSource: Codable, Sendable, Hashable {
+    static let providerLimit = 16
+
+    /// `LinkRanker.sourceKey`.
+    var key: String
+    var displayName: String
+    var lastSeen: Date
+    /// Providers (`providerKey`) whose links offered it, newest first; empty
+    /// for sources kept from before this was recorded.
+    var providerIDs: [String]
+}
+
+/// What Settings ▸ Playback ▸ Source priority ▸ Clean Up… offers to remove
+/// (DATA-05): sources only uninstalled extensions offered, and Default
+/// sources not used for 90 days. Preferred and Avoided sources are listed
+/// but start unticked.
+enum SourceCleanup {
+    static let unusedAfter: TimeInterval = 90 * 24 * 60 * 60
+
+    enum Reason: Sendable, Equatable {
+        case uninstalled, unused
+    }
+
+    struct Candidate: Identifiable, Sendable, Equatable {
+        let key: String
+        let name: String
+        let ranked: Bool
+        let reason: Reason
+        var id: String { key }
+    }
+
+    /// `installedProviders` is nil while the extension list is incomplete;
+    /// then no source counts as uninstalled.
+    static func candidates(sources: [KnownSource], ranked: Set<String>, installedProviders: Set<String>?,
+                           now: Date) -> [Candidate] {
+        sources.compactMap { source in
+            let isRanked = ranked.contains(source.key)
+            if let installedProviders, !source.providerIDs.isEmpty,
+               !source.providerIDs.contains(where: installedProviders.contains) {
+                return Candidate(key: source.key, name: source.displayName, ranked: isRanked, reason: .uninstalled)
+            }
+            if !isRanked, now.timeIntervalSince(source.lastSeen) >= unusedAfter {
+                return Candidate(key: source.key, name: source.displayName, ranked: false, reason: .unused)
+            }
+            return nil
+        }
+    }
+
+    /// What starts ticked: every candidate that is not ranked.
+    static func defaultSelection(_ candidates: [Candidate]) -> Set<String> {
+        Set(candidates.filter { !$0.ranked }.map(\.key))
+    }
+}
+
 enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
     /// Android's resume dialog: "Resume from 34:12 / Start Over".
     case ask
@@ -482,6 +703,23 @@ enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
         case .ask: return "Ask Every Time"
         case .alwaysResume: return "Always Resume"
         case .alwaysStartOver: return "Always Start Over"
+        }
+    }
+}
+
+/// Settings ▸ Playback ▸ "When a source keeps buffering" (PLAY-01).
+/// The player never asks: it moves to the next source on its own, or, with
+/// Do Nothing, stays where it is.
+enum StallAction: String, CaseIterable, Identifiable, Sendable {
+    case switchAutomatically
+    case never
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .switchAutomatically: return "Switch Automatically"
+        case .never: return "Do Nothing"
         }
     }
 }

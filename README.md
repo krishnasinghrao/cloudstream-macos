@@ -101,8 +101,8 @@ Easily add community repository URLs, browse extensions, and configure playback 
 
 > [!TIP]
 > **macOS Gatekeeper First-Launch Note:**
-> Because community open-source releases are ad-hoc signed, macOS may show a developer verification prompt on first launch. To clear this:
-> * Either **Right-click** (or Control-click) `CloudStream.app` in Finder and select **Open**.
+> A release that isn't notarized is ad-hoc signed, so macOS may refuse to open it the first time. To clear this:
+> * Either open it once, then go to **System Settings ▸ Privacy & Security** and choose **Open Anyway** (on macOS 15 and later, Control-click ▸ **Open** no longer does this).
 > * Or run this one-line command in Terminal:
 >   ```bash
 >   xattr -cr /Applications/CloudStream.app

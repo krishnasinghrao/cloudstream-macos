@@ -19,9 +19,13 @@ import com.lagradost.macos.models.MediaRelayRevokeRequestDto
 import com.lagradost.macos.models.VerifierStartRequestDto
 import com.lagradost.macos.models.VerifierStartResponseDto
 import com.lagradost.macos.models.VerifierStopRequestDto
+import com.lagradost.macos.models.WorkerPinRequestDto
+import com.lagradost.macos.models.WorkerPinResponseDto
+import com.lagradost.macos.models.WorkerUnpinRequestDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.SearchStreamEventDto
 import com.lagradost.macos.models.SolveCallbackRequestDto
+import com.lagradost.macos.models.SolveFailedRequestDto
 import com.lagradost.macos.models.SolvePendingDto
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -115,9 +119,12 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             call.withConnectionCancellation {
-                val jobs = providers.map { provider ->
+                // ENG-03: running workers and recently used providers first, and
+                // at most FAN_OUT_WORKER_STARTS searches on workers that had to start.
+                val starts = ProviderExecutor.fanOutStarts()
+                val jobs = ProviderExecutor.fanOutOrder(providers).map { providers[it] }.map { provider ->
                     async(Dispatchers.IO) {
-                        val result = ProviderExecutor.searchOne(provider, query)
+                        val result = ProviderExecutor.searchOne(provider, query, starts)
                         val event = if (result.error == null) {
                             SearchStreamEventDto(type = "provider_result", provider = result.provider, providerId = result.providerId, results = result.results)
                         } else {
@@ -327,7 +334,7 @@ internal fun Route.mediaRoutes() {
     // extractorData while a download/playback uses them (VerifierJobs).
     post("/links/verify/start") {
         Metrics.recordRequest("links/verify/start")
-        if (!RateLimiter.check("links")) {
+        if (!RateLimiter.check("media")) {
             call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
             return@post
         }
@@ -342,10 +349,36 @@ internal fun Route.mediaRoutes() {
         call.respond(mapOf("status" to "ok"))
     }
 
+    // POST /workers/pin|unpin — the player keeps its provider's worker
+    // running while it is open (ENG-02).
+    post("/workers/pin") {
+        Metrics.recordRequest("workers/pin")
+        val request = call.receive<WorkerPinRequestDto>()
+        val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
+        call.respond(WorkerPinResponseDto(pinId = handle?.let { com.lagradost.macos.worker.WorkerPool.pin(it) }))
+    }
+
+    // POST /workers/warm — starts the Home provider's worker while the app
+    // is still starting, so the first Home request finds it running (PERF-02).
+    post("/workers/warm") {
+        Metrics.recordRequest("workers/warm")
+        val request = call.receive<WorkerPinRequestDto>()
+        val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
+        val warming = handle?.let { com.lagradost.macos.worker.WorkerPool.warm(it) } ?: false
+        call.respond(mapOf("status" to if (warming) "starting" else "unchanged"))
+    }
+
+    post("/workers/unpin") {
+        Metrics.recordRequest("workers/unpin")
+        val request = call.receive<WorkerUnpinRequestDto>()
+        com.lagradost.macos.worker.WorkerPool.unpin(request.pinId)
+        call.respond(mapOf("status" to "ok"))
+    }
+
     // ---- Split-stream transport (audit A35): per-resource headers for one playback session.
 
     post("/media/inspect") {
-        if (!RateLimiter.check("links")) {
+        if (!RateLimiter.check("media")) {
             call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
             return@post
         }
@@ -355,7 +388,7 @@ internal fun Route.mediaRoutes() {
 
     post("/media/relay") {
         Metrics.recordRequest("media/relay")
-        if (!RateLimiter.check("links")) {
+        if (!RateLimiter.check("media")) {
             call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
             return@post
         }
@@ -421,6 +454,19 @@ internal fun Route.mediaRoutes() {
         val request = call.receive<SolveCallbackRequestDto>()
         val completed = SolveBridge.complete(request.taskId, request.targetUrl, request.cookies)
         if (completed) {
+            call.respond(mapOf("status" to "ok"))
+        } else {
+            call.respond(
+                HttpStatusCode.NotFound,
+                ErrorResponseDto(error = "unknown task", detail = "no pending solve task '${request.taskId}'"),
+            )
+        }
+    }
+
+    post("/solve-failed") {
+        Metrics.recordRequest("solve-failed")
+        val request = call.receive<SolveFailedRequestDto>()
+        if (SolveBridge.fail(request.taskId)) {
             call.respond(mapOf("status" to "ok"))
         } else {
             call.respond(
@@ -520,6 +566,8 @@ internal fun Route.mediaRoutes() {
     post("/settings/network/clearCache") {
         Metrics.recordRequest("settings/network/clearCache")
         NetworkSetup.clearCache()
+        // Every worker keeps its own cache (PERF-04).
+        com.lagradost.macos.worker.WorkerPool.clearHttpCaches()
         ProviderExecutor.invalidateCaches()
         call.respond(networkSettingsDto())
     }
@@ -586,8 +634,8 @@ private fun networkSettingsDto(): NetworkSettingsDto {
         httpCacheMb = current.httpCacheMb,
         retryOnNetworkError = current.retryOnNetworkError,
         githubMirror = current.githubMirror,
-        resolvers = com.lagradost.macos.network.DohProvider.entries.map { ResolverOptionDto(it.id, it.label) },
-        cacheSizeBytes = NetworkSetup.cacheSizeBytes(),
+        resolvers = com.lagradost.macos.network.DohProvider.entries.map { ResolverOptionDto(it.id, it.label, it.filtering) },
+        cacheSizeBytes = NetworkSetup.cacheSizeBytes() + com.lagradost.macos.worker.WorkerPool.httpCacheBytes(),
     )
 }
 

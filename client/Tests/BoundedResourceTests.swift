@@ -212,6 +212,154 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    /// PERF-01: a card is served from its own small file after a relaunch,
+    /// without the original or the network; the original serves full size.
+    @MainActor
+    func testACachedThumbnailServesWithoutTheOriginal() async throws {
+        let cache = ImageCache(directory: directory)
+        server.set("/large.png", .init(body: try png(width: 1600, height: 2400), contentType: "image/png"))
+        let url = server.url("/large.png")
+        let loaded = await cache.image(for: url, rendition: .thumbnail)
+        let card = try XCTUnwrap(loaded)
+        XCTAssertEqual(pixelsHigh(card), 640)
+        await cache.flushGeometryMetadata()
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let original = try XCTUnwrap(files.first { $0.pathExtension == "img" })
+        let thumbnail = try XCTUnwrap(files.first { $0.pathExtension == "thumb" })
+        XCTAssertEqual(original.deletingPathExtension().lastPathComponent, thumbnail.deletingPathExtension().lastPathComponent)
+
+        try FileManager.default.removeItem(at: original)
+        try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: thumbnail.path)
+        let requests = server.requests.count
+        let relaunched = ImageCache(directory: directory)
+        let reloaded = await relaunched.image(for: url, rendition: .thumbnail)
+        let served = try XCTUnwrap(reloaded)
+        XCTAssertEqual(pixelsHigh(served), 640)
+        XCTAssertEqual(server.requests.count, requests, "served from the thumbnail file alone")
+        let used = try FileManager.default.attributesOfItem(atPath: thumbnail.path)[.modificationDate] as? Date
+        XCTAssertGreaterThan(used ?? .distantPast, Date().addingTimeInterval(-60), "a served thumbnail counts as recently used")
+
+        // Full size never comes from the thumbnail.
+        let fullSize = await relaunched.image(for: url, rendition: .full)
+        let full = try XCTUnwrap(fullSize)
+        XCTAssertEqual(pixelsHigh(full), 2400)
+        XCTAssertEqual(server.requests.count, requests + 1)
+
+        // Artwork that is already card-sized gets no second file.
+        server.set("/small.png", .init(body: try png(width: 64, height: 96), contentType: "image/png"))
+        _ = await relaunched.image(for: server.url("/small.png"), rendition: .thumbnail)
+        let thumbnails = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasSuffix(".thumb") }
+        XCTAssertEqual(thumbnails.count, 1)
+
+        relaunched.clearAll()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    /// PERF-01, D2: originals and thumbnails share one limit, least recently used first.
+    func testDiskCacheKeepsItsLimitLeastRecentlyUsedFirst() throws {
+        XCTAssertEqual(ImageCache.defaultMaxDiskBytes, 1_000_000_000)
+        let now = Date()
+        for (name, hoursAgo) in [("a.img", 3.0), ("b.thumb", 2.0), ("c.img", 1.0)] {
+            let file = directory.appendingPathComponent(name)
+            try Data(repeating: 1, count: 400).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3600 * hoursAgo)], ofItemAtPath: file.path)
+        }
+        try Data(repeating: 1, count: 4000).write(to: directory.appendingPathComponent("artwork-layout.json"))
+        let names = { try FileManager.default.contentsOfDirectory(atPath: self.directory.path).sorted() }
+
+        ImageCache.pruneDisk(at: directory, limit: 1200)
+        XCTAssertEqual(try names(), ["a.img", "artwork-layout.json", "b.thumb", "c.img"], "within the limit nothing is removed")
+        ImageCache.pruneDisk(at: directory, limit: 900)
+        XCTAssertEqual(try names(), ["artwork-layout.json", "b.thumb", "c.img"])
+        ImageCache.pruneDisk(at: directory, limit: 400)
+        XCTAssertEqual(try names(), ["artwork-layout.json", "c.img"])
+    }
+
+    /// PERF-05, D2: Settings ▸ Storage changes the artwork limit at once and remembers it.
+    @MainActor
+    func testANewArtworkLimitPrunesAtOnceAndIsRemembered() async throws {
+        let cache = ImageCache(directory: directory, maxDiskBytes: 10_000)
+        let now = Date()
+        for (name, hoursAgo) in [("a.img", 2.0), ("b.thumb", 1.0)] {
+            let file = directory.appendingPathComponent(name)
+            try Data(repeating: 1, count: 600).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3600 * hoursAgo)], ofItemAtPath: file.path)
+        }
+        await cache.setMaxDiskBytes(800)
+        XCTAssertEqual(cache.maxDiskBytes, 800)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("a.img").path), "least recently used first")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("b.thumb").path))
+
+        XCTAssertEqual(ImageCache.diskLimitOptions, [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000])
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults("cs-artwork-limit-\(UUID().uuidString)"))
+        XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, ImageCache.defaultMaxDiskBytes)
+        let preferences = UserPreferences(defaults: suite)
+        preferences.artworkCacheLimitBytes = 2_000_000_000
+        XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, 2_000_000_000)
+        suite.set(Int64(3_000_000_000), forKey: "artworkCacheLimitBytes")
+        XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, ImageCache.defaultMaxDiskBytes, "only an offered limit is used")
+    }
+
+    /// PERF-05: the Storage pane lists downloads and every profile's library, read-only.
+    func testStorageSizesCountDownloadsAndLibraryStoresOnly() throws {
+        let video = directory.appendingPathComponent("Episode 1.mp4")
+        try Data(repeating: 1, count: 1_000).write(to: video)
+        try Data(repeating: 1, count: 100).write(to: video.appendingPathExtension("part"))
+        try Data(repeating: 1, count: 5_000).write(to: directory.appendingPathComponent("Unrelated.mov"))
+        XCTAssertEqual(AppCaches.downloadFilesBytes(for: [video, directory.appendingPathComponent("Missing.mp4")]), 1_100)
+
+        let support = directory.appendingPathComponent("support", isDirectory: true)
+        let hidden = support.appendingPathComponent(".CloudStreamMac_SUPPORT", isDirectory: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+        for (name, bytes) in [("CloudStreamMac.store", 300), ("CloudStreamMac.store-wal", 20),
+                              ("CloudStreamMac-Profile-00000000-0000-0000-0000-000000000001.store", 40),
+                              (".CloudStreamMac_SUPPORT/blob", 5), ("Other.store", 7_000), ("CloudStream", 9_000)] {
+            try Data(repeating: 1, count: bytes).write(to: support.appendingPathComponent(name))
+        }
+        XCTAssertEqual(AppCaches.libraryStoreBytes(in: support), 365)
+    }
+
+    /// The decoded image's own pixels: an `NSImage(cgImage:)` representation
+    /// reports pixels at the screen's backing scale on a Retina Mac.
+    private func pixelsHigh(_ image: NSImage) -> Int? {
+        image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.height
+    }
+
+    /// PERF-06: a decoded poster costs its own pixels, not the screen's
+    /// backing scale (on Retina the representation reports twice each side).
+    func testDecodedCostCountsTheImagesOwnPixels() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 100, height: 150, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let decoded = try XCTUnwrap(context.makeImage())
+        let image = NSImage(cgImage: decoded, size: NSSize(width: 100, height: 150))
+        XCTAssertEqual(ImageMemoryBox.decodedCost(of: image), 100 * 150 * 4)
+        // An image with no pixels yet is costed by its size.
+        XCTAssertEqual(ImageMemoryBox.decodedCost(of: NSImage(size: NSSize(width: 20, height: 10))), 20 * 10 * 4)
+    }
+
+    /// PERF-01, D3: the background keeps 128 MB of artwork; memory pressure
+    /// trims to 48 MB, oldest first.
+    @MainActor
+    func testDeactivationKeeps128MBAndMemoryPressureTrimsTo48MB() {
+        let cache = ImageCache(directory: directory)
+        let megabyte = 1_048_576
+        // 16 MB of decoded pixels each, counted without allocating them.
+        for index in 0..<16 {
+            cache.memory.set(NSImage(size: NSSize(width: 2048, height: 2048)), forKey: "art-\(index)")
+        }
+        XCTAssertEqual(cache.memory.totalCost, 256 * megabyte)
+
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertEqual(cache.memory.totalCost, 128 * megabyte)
+        XCTAssertNil(cache.memory.object(forKey: "art-7"))
+        XCTAssertNotNil(cache.memory.object(forKey: "art-15"))
+
+        cache.trimForMemoryPressure()
+        XCTAssertEqual(cache.memory.totalCost, 48 * megabyte)
+        XCTAssertNil(cache.memory.object(forKey: "art-12"))
+        XCTAssertNotNil(cache.memory.object(forKey: "art-15"))
+    }
+
     @MainActor
     func testGeometryIndexSurvivesRelaunchWithoutImagesOrExtraNetworkRequests() async throws {
         let cache = ImageCache(directory: directory)

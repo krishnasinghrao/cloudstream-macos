@@ -84,4 +84,31 @@ struct EngineConnection: Sendable {
         phase = .failed(message)
         endpoint = nil
     }
+
+    /// A verification that failed while the supervisor still reports the
+    /// engine ready at the same endpoint runs again after this long: 2, 4, 8
+    /// and 16 seconds, then every 30 seconds (APP-02).
+    static func reverifyDelay(after failures: Int) -> Duration {
+        .seconds(min(30, 1 << min(max(failures, 1), 5)))
+    }
+
+    /// Extension restore fails only after it has made no progress for
+    /// `stallLimit`, not after a fixed time, so a large set of extensions can
+    /// take as long as it keeps moving (APP-02).
+    struct RestoreWatch: Sendable {
+        static let stallLimit: Duration = .seconds(120)
+        private(set) var deadline: ContinuousClock.Instant
+        private var settled = -1
+
+        init(now: ContinuousClock.Instant) { deadline = now.advanced(by: Self.stallLimit) }
+
+        mutating func note(_ extensions: ExtensionHealthDto?, at now: ContinuousClock.Instant) {
+            let count = extensions.map { $0.restored + $0.failed + $0.quarantined } ?? 0
+            guard count > settled else { return }
+            settled = count
+            deadline = now.advanced(by: Self.stallLimit)
+        }
+
+        func expired(at now: ContinuousClock.Instant) -> Bool { now >= deadline }
+    }
 }

@@ -785,6 +785,9 @@ final class DirectFileJobTests: XCTestCase {
         let body = randomVideoBytes(3 * 1_048_576)
         var route = RangeHTTPServer.Route(body: body, contentType: "video/mp4")
         route.cutAfterBytes = 1_048_576
+        // Paced, so bytes reach the job before the early close does: sent at
+        // once over loopback, URLSession can drop them all at the close.
+        route.chunkDelay = 0.01
         server.set("/v.mp4", route)
         let part = directory.appendingPathComponent("b.part")
 
@@ -1851,7 +1854,10 @@ final class DownloadQueueEndToEndTests: XCTestCase {
 
     func testSubtitleSidecarsAreSavedAndDiscoverable() async throws {
         server.set("/v.mp4", .init(body: randomVideoBytes(700_000)))
-        server.set("/en.vtt", .init(body: Data("WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n".utf8), contentType: "text/vtt"))
+        // Over 64 KB, so the server pauses mid-file: the subtitle arrives well
+        // after the video is committed, as on a slow runner.
+        let vtt = "WEBVTT\n\nNOTE " + String(repeating: "x", count: 70_000) + "\n\n00:00.000 --> 00:01.000\nHi\n"
+        server.set("/en.vtt", .init(body: Data(vtt.utf8), contentType: "text/vtt", chunkDelay: 1))
         let previousLanguage = UserPreferences.shared.subtitleLanguage
         UserPreferences.shared.subtitleLanguage = "en"
         defer { UserPreferences.shared.subtitleLanguage = previousLanguage }
@@ -1865,6 +1871,11 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         await waitFor(item) { $0.state.isFinished }
 
         XCTAssertEqual(item.state, .completed)
+        // Sidecars follow the committed video, so they can land after it.
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, DownloadService.sidecarSubtitles(for: item.destinationURL).isEmpty {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         let sidecars = DownloadService.sidecarSubtitles(for: item.destinationURL)
         XCTAssertEqual(sidecars.map(\.language), ["en"])
         DownloadService.shared.deleteCompleted(item)

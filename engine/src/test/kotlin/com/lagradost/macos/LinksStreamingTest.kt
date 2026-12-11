@@ -7,10 +7,20 @@ import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -50,6 +60,87 @@ class LinksStreamingTest {
         }
     }
 
+    /** Reports one link and a subtitle, then holds its resolution open until released. */
+    private class GatedApi(override var name: String) : MainAPI() {
+        override var mainUrl = "https://gated.example"
+        override val supportedTypes = setOf(TvType.Movie)
+        val calls = AtomicInteger()
+        val firstSent = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val cancelled = AtomicBoolean(false)
+
+        override suspend fun loadLinks(
+            data: String,
+            isCasting: Boolean,
+            subtitleCallback: (SubtitleFile) -> Unit,
+            callback: (ExtractorLink) -> Unit,
+        ): Boolean {
+            calls.incrementAndGet()
+            callback(newExtractorLink("first", "First", "https://cdn.example/first.mp4", ExtractorLinkType.VIDEO) { quality = 720 })
+            subtitleCallback(newSubtitleFile("English", "https://subs.example/en.vtt"))
+            firstSent.complete(Unit)
+            try {
+                release.await()
+            } catch (cancel: CancellationException) {
+                cancelled.set(true)
+                throw cancel
+            }
+            callback(newExtractorLink("second", "Second", "https://cdn.example/second.mp4", ExtractorLinkType.VIDEO) { quality = 1080 })
+            return true
+        }
+    }
+
+    @Test
+    fun `identical requests in flight share one resolution and each receives every link (ENG-07)`() = runBlocking {
+        val api = GatedApi("Shared-${System.nanoTime()}")
+        val firstLinks = Collections.synchronizedList(mutableListOf<String>())
+        val secondLinks = Collections.synchronizedList(mutableListOf<String>())
+        val secondSubtitles = Collections.synchronizedList(mutableListOf<String>())
+        val first = async(Dispatchers.IO) {
+            ProviderExecutor.loadLinksStreaming(api, "episode-shared", onLink = { firstLinks += it.source }, onSubtitle = {})
+        }
+        api.firstSent.await()
+        val second = async(Dispatchers.IO) {
+            ProviderExecutor.loadLinksStreaming(api, "episode-shared", onLink = { secondLinks += it.source },
+                onSubtitle = { secondSubtitles += it.url })
+        }
+        withTimeout(5_000) { while (secondLinks.isEmpty()) delay(10) }
+        assertEquals(listOf("first"), secondLinks.toList(), "what was found so far is replayed")
+        api.release.complete(Unit)
+        val shared = first.await()
+        val joined = second.await()
+        assertEquals(1, api.calls.get(), "the extension ran once")
+        assertEquals(listOf("first", "second"), firstLinks.toList())
+        assertEquals(listOf("first", "second"), secondLinks.toList(), "then it follows live")
+        assertEquals(listOf("https://subs.example/en.vtt"), secondSubtitles.toList())
+        assertEquals(shared.links.map { it.source }, joined.links.map { it.source })
+        assertEquals(listOf("second", "first"), joined.links.map { it.source }, "the complete response is quality-sorted")
+    }
+
+    @Test
+    fun `cancelling one request leaves the shared resolution running, cancelling the last stops it (ENG-07)`() = runBlocking {
+        val api = GatedApi("Cancel-${System.nanoTime()}")
+        val kept = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-cancel", onLink = {}, onSubtitle = {}) }
+        api.firstSent.await()
+        val joined = CompletableDeferred<Unit>()
+        val leaving = async(Dispatchers.IO) {
+            ProviderExecutor.loadLinksStreaming(api, "episode-cancel", onLink = { joined.complete(Unit) }, onSubtitle = {})
+        }
+        withTimeout(5_000) { joined.await() }
+        leaving.cancelAndJoin()
+        delay(100)
+        assertFalse(api.cancelled.get(), "the other request still needs the resolution")
+        api.release.complete(Unit)
+        assertEquals(listOf("second", "first"), kept.await().links.map { it.source })
+        assertEquals(1, api.calls.get())
+
+        val alone = GatedApi("Alone-${System.nanoTime()}")
+        val only = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(alone, "episode-alone", onLink = {}, onSubtitle = {}) }
+        alone.firstSent.await()
+        only.cancelAndJoin()
+        withTimeout(5_000) { while (!alone.cancelled.get()) delay(10) }
+    }
+
     @Test
     fun `links are reported progressively before resolution completes`() = runBlocking {
         val api = StagedApi("Staged-${System.nanoTime()}")
@@ -64,7 +155,10 @@ class LinksStreamingTest {
         )
 
         assertEquals(listOf("fast", "slow"), arrivals.map { it.first })
-        assertTrue(arrivals[0].second < 200, "first link must be emitted immediately, not after the slow extractor")
+        // Measured between the two links, not from the start: one-time class
+        // loading in a fresh JVM lands before the first link (PROC-03).
+        val gap = arrivals[1].second - arrivals[0].second
+        assertTrue(gap >= 250, "first link must be emitted before the slow extractor's 300 ms, not with it (gap $gap ms)")
         assertTrue(arrivals[1].second >= 250, "second link arrives after its extractor delay")
         assertEquals(listOf(1080, 480), response.links.map { it.quality }, "complete response is quality-sorted")
     }

@@ -4,6 +4,116 @@ All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org); a release is published by pushing
 a `v<version>` tag that matches `MARKETING_VERSION` in `client/project.yml`.
 
+## 1.2.0
+
+Fixes from the December 2026 audit ([master audit](docs/Master-Audit-2026-12.md)).
+Several undo regressions introduced in 1.1.1.
+
+### Fixed
+
+- **Links:** extensions find links again on sites that pack their scripts
+  or use JW Player setups with quoted keys, and a timeout in one place no
+  longer ends the whole link search. The extension API's AES, HLS key IV
+  and sync-redirect helpers behave as upstream CloudStream again, and an
+  address with a line break keeps its scheme and host, as on Android.
+- **Playback:**
+  - A slow source that keeps playing is no longer swapped for a worse one:
+    sources switch only when playback starves.
+  - A stream that breaks off mid-file reconnects where it stopped instead
+    of ending.
+  - When every mirror fails, and on Try Again after a long pause, the app
+    fetches fresh links.
+  - Links with spaces or brackets in their address play.
+  - Playback starts at once on a usable first link; a better one that
+    arrives within 3 seconds replaces it before the first frame.
+  - Closing the player while a stream is opening no longer stalls the app.
+  - A source whose stream hasn't opened after 10 seconds gives way to the
+    next one, instead of holding the start for 45 seconds.
+  - A link that expired before it was used is replaced with fresh links at
+    once, instead of trying the other links fetched at the same time.
+  - Offline, Play says so at once instead of blaming the sources, and just
+    after the Mac wakes a failed source is tried once more.
+  - A rare crash as the player's video closed is fixed.
+- **Episodes:** the next episode is prepared late enough to still be valid
+  and its preparation is reused, and extensions are no longer restarted
+  after almost every use.
+- **Extensions and engine:** cancelling a request no longer stops the
+  extension; identical link requests share one resolution; a search starts
+  at most four extensions at once; a possible deadlock in provider lookup
+  is gone; streams on IPv6 addresses play through the relay again; stream
+  checks no longer use up link loading's rate limit; an extension's
+  connection no longer loses the end of a reply; less noise in the log.
+- **Network:** answers from encrypted DNS are kept instead of being retried
+  with the system resolver, and filtering resolvers are marked in the
+  picker; a site that no longer exists is reported as such and checked less
+  often; TLS failures record their cause for diagnostics.
+- **Data:**
+  - Automatic backups no longer fail after a downloaded file is deleted.
+  - Restoring an old backup no longer merges two providers' titles that
+    share a name.
+  - Profiles locked because the Keychain couldn't be read no longer stay
+    locked for good.
+  - The source priority list remembers when each source was last used, and
+    sources can be removed; a removal applies at once.
+  - Library titles whose provider is gone are listed in one place, to
+    search other providers or remove.
+- **App:** quitting or deleting CloudStream no longer hangs when the engine
+  can't be stopped, and a failed engine connection recovers without a
+  relaunch.
+- **Challenges:** when a site's anti-bot check can't be passed, the
+  extension's request ends after one attempt (18 seconds on a site that
+  hasn't passed one yet, 30 on one that has) instead of waiting 90 seconds
+  and trying the same check twice more. A site whose check failed is
+  skipped for 5 minutes, up to three sites' checks run at once, and a
+  check nobody waits for any more is stopped.
+- **Links:** a `cloudstreamapp://` link runs in the open window instead of
+  opening a new, empty one.
+- **Audio tracks:** split-audio track names keep their commas and
+  semicolons, as in 1.1.0.
+- **Memory:** on Retina screens, posters are counted at their real size, so
+  the artwork cache keeps as many as intended instead of a quarter.
+- **Launch:** the provider homepage's extension is started early only when
+  Home shows Discover.
+- **Engine log:** a worker that disconnects mid-handshake no longer prints
+  an error.
+
+### Changed
+
+- **Speed:** posters load from small thumbnails on disk (a 1 GB cache by
+  default); Home and info pages show their saved copy at once and refresh
+  in the background; each extension keeps its own HTTP cache.
+- **Faster starts:** when a show's page opens, the links for the episode
+  its Play button would play are found ahead of time and the show's
+  extension stays running, and an episode that is being prepared starts
+  from the links already in.
+- **A quieter player:** while a video loads, the player shows only a
+  spinner. Source switches, fresh links and reconnects happen without a
+  note on screen, and a source that keeps buffering is left for the next
+  one without asking (Settings ▸ Playback can turn that off). When a video
+  can't play, the card says so in one line and offers **Try Again**, which
+  tries a source that hasn't failed yet first, and **Close**. The details
+  are in the log.
+- **Learned sources:** the player learns which sources work for each show
+  and tries those first. The Quality & Sources picker marks a source
+  "Usually works" or "Often fails" and can reset what was learned for a
+  title; Settings ▸ Playback turns learning off.
+- **Settings ▸ Storage:** each cache's size, limit and Clear, and the sizes
+  of downloads and the library.
+- **Diagnostics:** the app log records mirror failures, source switches,
+  early stream ends, link refreshes and prefetches, without addresses or
+  titles. The logs, the Diagnostics viewer and Export Logs no longer name
+  the websites you stream from, and an extension's last error lines are
+  kept when it exits.
+- **Download:** the disk image is smaller (about 80 MB, was 95 MB).
+
+### Security
+
+- **Engine:** Ktor 3.5.3 and Netty 4.2.22, which fix the advisories
+  published for the engine's HTTP server since 1.1.1. dex2jar 2.4.39,
+  which translates extensions more accurately.
+- **Media:** FFmpeg 9.0.3, fribidi 1.0.18 and HarfBuzz 14.6.0, which fix
+  out-of-bounds reads and writes on malformed video, subtitles and fonts.
+
 ## 1.1.1
 
 Hardening and stability release addressing 68 defects identified during a comprehensive two-pass adversarial QA audit across the player, persistence, engine daemon, scraper library, and client UI lifecycle.

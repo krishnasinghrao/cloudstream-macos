@@ -29,9 +29,10 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] 4K source on a 4K or 5K display: Show Stream Info reports the source size and fine detail and subtitle edges are sharp, not a stretched 1080p picture.
 - [ ] Live channel: opens at the live position (no resume), shows **Live**, has no remaining time; Now Playing in Control Centre shows Live.
 - [ ] Live seeking: ←/→ and the scrubber move only inside the drawn (downloaded) part; pausing or seeking shows **Replay** and **Go Live**, which returns to the broadcast.
-- [ ] Live reconnect: cut the network for a few seconds, then for a minute. The first reconnects by itself; the second ends in an error with **Retry**. Pausing during a reconnect stops it; play resumes it.
+- [ ] Live reconnect: cut the network for a few seconds, then for a minute. The first reconnects by itself; the second ends in an error with **Try Again**. Pausing during a reconnect stops it; play resumes it.
 - [ ] Live history: the channel is in History with no percentage and not in Continue Watching.
-- [ ] Error card: **Retry** loads the same source again; **Try Next Mirror** appears only when another source exists.
+- [ ] Error card: one plain line, **Try Again** and **Close**. Try Again plays a source that has not failed yet, else the same one again; Close closes the player.
+- [ ] Quiet player: while a video loads or re-buffers only the spinner shows; a failed source, fresh links or a reconnect put no note on screen; a source that keeps buffering is left without a question.
 
 ## Library & Home
 
@@ -43,7 +44,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
-- [ ] A source picked in the player's Quality & Mirrors menu is tried first the next time that title plays; automatic failover does not change it.
+- [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).
 
 ## Search
@@ -91,7 +92,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Toggle/uninstall/sync failures surface as an error banner (test: stop engine, toggle).
 - [ ] Uninstall / remove repository ask for confirmation.
 - [ ] Sync shows a spinner while running.
-- [ ] Settings ▸ Clear Cache clears disk *and* memory cache (posters reload).
+- [ ] Settings ▸ Storage ▸ Clear All clears disk *and* memory cache (posters reload); each cache's own Clear empties only that cache and its size drops to zero.
 
 ## Watch history & playback (Offline-Features Phases 1, 4, 5)
 

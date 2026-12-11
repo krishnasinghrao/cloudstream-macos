@@ -1,3 +1,4 @@
+import SwiftData
 import Synchronization
 import XCTest
 @testable import CloudStream
@@ -802,5 +803,171 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNotNil(reloadedProfile)
         // Keychain must enforce that requiresUnlock is restored to true
         XCTAssertTrue(reloadedProfile?.requiresUnlock == true, "Keychain security record must restore requiresUnlock")
+    }
+
+    // MARK: DATA-03: a lock forced by an unreadable Keychain is never saved
+
+    func testALockForcedByAnUnreadableKeychainIsNeverSaved() throws {
+        let suiteName = "cs-profiles-failclosed-\(UUID().uuidString)"
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        var keychain: Set<UUID> = []
+        var writes = 0
+        let first = ProfileStore(defaults: suite, lockStatus: { .unlocked(keychain) }, recordLocks: { keychain = $0; writes += 1 })
+        let open = try first.add(name: "Open", symbol: ViewerProfile.symbols[1])
+        let locked = try first.add(name: "Locked", symbol: ViewerProfile.symbols[2], requiresUnlock: true)
+        XCTAssertEqual(keychain, [locked.id])
+
+        // The Keychain can't be read: every other profile is locked, for this run only.
+        let blind = ProfileStore(defaults: suite, lockStatus: { .inaccessible }, recordLocks: { keychain = $0; writes += 1 })
+        XCTAssertEqual(blind.profiles.first { $0.id == open.id }?.requiresUnlock, true, "fail-closed")
+        let before = writes
+        let added = try blind.add(name: "New", symbol: ViewerProfile.symbols[3])
+        XCTAssertEqual(writes, before, "the lock record is not rewritten while it can't be read")
+
+        let later = ProfileStore(defaults: suite, lockStatus: { .unlocked(keychain) }, recordLocks: { keychain = $0 })
+        XCTAssertEqual(later.profiles.first { $0.id == open.id }?.requiresUnlock, false, "the user's own setting is back")
+        XCTAssertEqual(later.profiles.first { $0.id == locked.id }?.requiresUnlock, true)
+        XCTAssertEqual(later.profiles.first { $0.id == added.id }?.requiresUnlock, false)
+        XCTAssertEqual(keychain, [locked.id])
+    }
+
+    // MARK: DATA-01: deleted downloads never break a backup
+
+    private func diskStore() -> (LibraryStore, URL) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("data01-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return (LibraryStore(storeDirectory: root), root)
+    }
+
+    private func addDownload(_ store: LibraryStore, _ id: UUID) throws -> String {
+        let path = "/fixture/\(id.uuidString).mkv"
+        try store.upsertDownloadRecord(id: id, title: "Local", episodeLabel: "", provider: "P",
+            episodeData: "", destinationPath: path, statusRaw: 4)
+        try store.markDownloaded(downloadID: id, provider: "P", url: path, title: "Local")
+        return path
+    }
+
+    func testRowsADeletedDownloadLeftBehindStayOutOfTheBackup() throws {
+        let (store, _) = diskStore()
+        store.autoUpdateLibraryStatusOverride = false
+        try store.upsertLibraryEntry(details: series(), watchType: .watching)
+        _ = try addDownload(store, UUID())
+        let context = try XCTUnwrap(store.container).mainContext
+        // History and settings of a download that no longer exists.
+        let gone = LibraryIdentity.localDownload(UUID())
+        let progress = EpisodeProgress(movieItemID: gone)
+        progress.positionSeconds = 60
+        context.insert(progress)
+        context.insert(TitlePlaybackPrefs(itemID: gone))
+        // A title in the local namespace under another media type.
+        context.insert(StoredMediaItem(id: LibraryIdentity.localDownload(UUID()), title: "Odd", providerName: "P",
+                                       providerURL: "/fixture/odd.mkv", mediaType: "Movie"))
+        try context.save()
+
+        let snapshot = try store.exportSnapshot()
+        XCTAssertEqual(snapshot.items.map(\.id), [LibraryStore.itemID(for: series())])
+        XCTAssertFalse((snapshot.episodes.map(\.itemID) + snapshot.playback.map(\.itemID)).contains(where: LibraryIdentity.isLocalDownload))
+        let document = BackupDocument(createdAt: Date(), appVersion: "test", items: snapshot.items, episodes: snapshot.episodes,
+                                      playback: snapshot.playback, preferences: [:], repositories: [], disabledProviders: [])
+        XCTAssertNoThrow(try document.validate(), "the backup is accepted")
+    }
+
+    /// DATA-05: Forget Remembered Sources clears only the mirror.
+    func testForgettingRememberedSourcesKeepsTheOtherTitleSettings() throws {
+        let (store, _) = diskStore()
+        try store.updatePlaybackPrefs(itemID: "p|https://example.com/one") {
+            $0.source = "alpha"
+            $0.sourceQuality = 1080
+            $0.audioLanguage = "ja"
+            $0.speed = 1.25
+        }
+        try store.updatePlaybackPrefs(itemID: "p|https://example.com/two") { $0.speed = 1.5 }
+        XCTAssertEqual(try store.forgetRememberedSources(), 1)
+        let one = try XCTUnwrap(store.playbackPrefs(itemID: "p|https://example.com/one"))
+        XCTAssertNil(one.rememberedSource)
+        XCTAssertNil(one.sourceQuality)
+        XCTAssertEqual(one.audioLanguage, "ja")
+        XCTAssertEqual(one.speed, 1.25)
+        XCTAssertEqual(try store.playbackPrefs(itemID: "p|https://example.com/two")?.speed, 1.5)
+        XCTAssertEqual(try store.forgetRememberedSources(), 0)
+    }
+
+    func testDeletingADownloadDeletesItsHistoryAndSettings() throws {
+        let (store, _) = diskStore()
+        let id = UUID()
+        let path = try addDownload(store, id)
+        let local = LibraryIdentity.localDownload(id)
+        let item = try XCTUnwrap(store.item(id: local))
+        try store.recordProgress(details: store.detailsPreview(for: item), episode: nil, progressSeconds: 60, totalDurationSeconds: 600)
+        try store.updatePlaybackPrefs(itemID: local) { $0.speed = 1.5 }
+        XCTAssertFalse(try store.episodeProgress(itemID: local).isEmpty)
+
+        try store.removeDownloadedEntry(downloadID: id, provider: "P", url: path)
+        XCTAssertNil(try store.item(id: local))
+        XCTAssertTrue(try store.episodeProgress(itemID: local).isEmpty)
+        XCTAssertNil(try store.playbackPrefs(itemID: local))
+    }
+
+    func testOpeningALibraryRemovesRowsOfDownloadsThatNoLongerExistOnce() throws {
+        let (store, root) = diskStore()
+        let kept = UUID()
+        _ = try addDownload(store, kept)
+        let context = try XCTUnwrap(store.container).mainContext
+        let gone = LibraryIdentity.localDownload(UUID())
+        context.insert(EpisodeProgress(movieItemID: gone))
+        context.insert(TitlePlaybackPrefs(itemID: gone))
+        context.insert(TitlePlaybackPrefs(itemID: LibraryIdentity.localDownload(kept)))
+        // A library from before this cleanup existed.
+        let name = LibraryStore.downloadOrphansMigrationName
+        for marker in try context.fetch(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == name })) {
+            context.delete(marker)
+        }
+        try context.save()
+
+        let reopened = LibraryStore(storeDirectory: root)
+        XCTAssertTrue(try reopened.episodeProgress(itemID: gone).isEmpty)
+        XCTAssertNil(try reopened.playbackPrefs(itemID: gone))
+        XCTAssertNotNil(try reopened.playbackPrefs(itemID: LibraryIdentity.localDownload(kept)), "an existing download keeps its settings")
+
+        // Once: a later orphan is left to the export filter.
+        let later = try XCTUnwrap(reopened.container).mainContext
+        later.insert(TitlePlaybackPrefs(itemID: gone))
+        try later.save()
+        XCTAssertNotNil(try LibraryStore(storeDirectory: root).playbackPrefs(itemID: gone))
+    }
+
+    func testRepeatedAutomaticBackupFailuresAreReportedOnce() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("data01-notice-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "data01-notice-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let store = LibraryStore(storeDirectory: root.appendingPathComponent("stores"))
+        let profiles = ProfileStore(defaults: suite)
+        let preferences = UserPreferences(defaults: suite)
+        preferences.autoBackupEnabled = true
+        let service = BackupService(defaults: suite)
+        service.backupsDirectoryOverride = root.appendingPathComponent("Backups")
+        var notices: [String] = []
+        service.reportAutoBackupFailure = { notices.append($0) }
+        try store.upsertLibraryEntry(details: series("u/default"), watchType: .watching)
+        store.persistenceFault = { if $0 == .snapshotRead { throw URLError(.cannotOpenFile) } }
+
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func run(_ hour: Double) -> [UUID] {
+            service.runDueBackups(now: start.addingTimeInterval(hour * 3600), store: store, profiles: profiles, preferences: preferences)
+        }
+        XCTAssertTrue(run(0).isEmpty)
+        XCTAssertTrue(run(1).isEmpty)
+        XCTAssertTrue(notices.isEmpty, "two failures are not yet reported")
+        XCTAssertTrue(run(2).isEmpty)
+        XCTAssertEqual(notices.count, 1)
+        XCTAssertTrue(notices.first?.hasPrefix("Automatic backups have failed three times in a row: ") == true, notices.first ?? "")
+        XCTAssertTrue(notices.first?.hasSuffix("Export Backup… in Settings ▸ General.") == true, notices.first ?? "")
+        XCTAssertTrue(run(3).isEmpty)
+        XCTAssertEqual(notices.count, 1, "reported once")
+        store.persistenceFault = nil
+        XCTAssertEqual(run(4), [ViewerProfile.defaultID])
     }
 }

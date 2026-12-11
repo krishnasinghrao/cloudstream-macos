@@ -68,6 +68,10 @@ final class ExtensionsStore {
     @ObservationIgnored private var providerFingerprint: [String] = []
     /// Called after `plugins` holds a changed provider set.
     @ObservationIgnored var onProvidersChanged: (@MainActor () -> Void)?
+    /// Called after an uninstall or a repository removal took extensions
+    /// away, with the provider IDs and names they registered and those of
+    /// the extensions still installed (DATA-05).
+    @ObservationIgnored var onExtensionsRemoved: (@MainActor (_ removed: Set<String>, _ installed: Set<String>) -> Void)?
 
     /// Posts the automatic-update summary; replaceable in tests.
     @ObservationIgnored var notifyAutoUpdates: @MainActor ([String]) -> Void = ExtensionsStore.postAutoUpdateNotification
@@ -192,9 +196,11 @@ final class ExtensionsStore {
     }
 
     func removeRepository(_ repo: RepositoryDto, removeExtensions: Bool = true) async {
-        await perform(key: "repo:\(repo.url)", activity: "Removing…", repository: repo.url) {
+        let removing = removeExtensions ? plugins.filter { $0.repositoryUrl == repo.url } : []
+        let removed = await perform(key: "repo:\(repo.url)", activity: "Removing…", repository: repo.url) {
             try await self.api.removeRepo(repo.url, deleteDownloadedPlugins: removeExtensions)
         }
+        if removed { reportRemoved(removing) }
     }
 
     /// Community repositories need explicit consent before installation.
@@ -293,7 +299,18 @@ final class ExtensionsStore {
     }
 
     func uninstall(_ plugin: PluginDto) async {
-        await perform(key: plugin.id, activity: "Uninstalling…") { try await self.api.uninstallPlugin(plugin.id) }
+        let removed = await perform(key: plugin.id, activity: "Uninstalling…") { try await self.api.uninstallPlugin(plugin.id) }
+        if removed { reportRemoved([plugin]) }
+    }
+
+    /// Only from a complete list read after the removal, and only for
+    /// extensions that list no longer has.
+    private func reportRemoved(_ candidates: [PluginDto]) {
+        guard refreshError == nil else { return }
+        let gone = candidates.filter { old in !plugins.contains { $0.id == old.id } }
+        guard !gone.isEmpty else { return }
+        func keys(_ plugin: PluginDto) -> [String] { (plugin.providerIds ?? []) + plugin.providers }
+        onExtensionsRemoved?(Set(gone.flatMap(keys)), Set(plugins.flatMap(keys)))
     }
 
     func setEnabled(_ enabled: Bool, plugin: PluginDto) async {

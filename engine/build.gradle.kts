@@ -60,7 +60,7 @@ dependencies {
     // Security patch levels inside the lines already resolved (triage in
     // docs/Dependency-Review.md). Local to the daemon: the Android app's
     // catalog, and the Jackson 2.13 ABI extensions are compiled against, stay.
-    implementation(platform("io.netty:netty-bom:4.2.18.Final"))
+    implementation(platform("io.netty:netty-bom:4.2.22.Final"))
     constraints {
         implementation("com.fasterxml.jackson.core:jackson-databind:2.13.5")
         implementation("com.fasterxml.jackson.core:jackson-core:2.13.5")
@@ -81,7 +81,7 @@ dependencies {
     implementation("io.ktor:ktor-serialization-kotlinx-json:$ktorVersion")
 
     // .dex -> .jar translation for community .cs3 plugins (SEC-08 pipeline)
-    implementation("de.femtopedia.dex2jar:dex-tools:2.4.38")
+    implementation("de.femtopedia.dex2jar:dex-tools:2.4.39")
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlinx.coroutines.test)

@@ -16,7 +16,8 @@ import kotlin.concurrent.withLock
  * rotation (5 MB, 3 rotated files). Secrets are redacted before serialization:
  * values under sensitive keys entirely, and every other value through the
  * diagnostics redactor (URL secrets, auth headers, key=value tokens), so
- * nothing written here needs a second pass (L1). Files are owner-only.
+ * nothing written here needs a second pass (L1). No website is named: host
+ * fields are left out and URLs lose their host (1.2.0). Files are owner-only.
  * The native client tees raw process stdout into the same directory.
  */
 object DaemonLog {
@@ -40,7 +41,7 @@ object DaemonLog {
     internal fun redactedValue(key: String, value: Any?): String? = when {
         value == null -> null
         DiagnosticsExport.sensitiveKey.containsMatchIn(key) -> "[REDACTED]"
-        else -> DiagnosticsExport.redactText(value.toString())
+        else -> DiagnosticsExport.redactLogText(value.toString())
     }
 
     fun debug(event: String, fields: Map<String, Any?> = emptyMap()) = log(Level.DEBUG, event, fields)
@@ -54,7 +55,9 @@ object DaemonLog {
             }
         })
 
-    private fun log(level: Level, event: String, fields: Map<String, Any?>) {
+    private fun log(level: Level, event: String, allFields: Map<String, Any?>) {
+        // No website names: a field that holds one is left out (1.2.0).
+        val fields = allFields.filterKeys { !DiagnosticsExport.hostKey.matches(it) }
         val entry: JsonObject = buildJsonObject {
             put("ts", Instant.now().toString())
             put("level", level.name)

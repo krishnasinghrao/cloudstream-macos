@@ -32,17 +32,21 @@ actor DaemonClient {
 
         var errorDescription: String? {
             switch self {
-            case .notReady: return "Daemon is not running"
-            case .badURL(let path): return "Malformed IPC path: \(path)"
-            case .badResponse: return "Malformed daemon response"
-            case .appLocked: return "Application is locked"
-            case .ipcVersionMismatch(let found):
-                return "Daemon IPC version \(found) does not match client version \(HealthDto.expectedIpcVersion) — update CloudStream"
-            // A 422 carries a sentence written for the user (provider unavailable).
-            case .http(422, let detail?):
+            // Plain words: what went wrong inside is in the log.
+            case .notReady: return "The engine isn't running yet."
+            case .badURL: return "CloudStream couldn't send that request to the engine."
+            case .badResponse: return "The engine sent an answer CloudStream couldn't read."
+            case .appLocked: return "CloudStream is locked."
+            case .ipcVersionMismatch:
+                return "This copy of CloudStream doesn't match its engine. Install CloudStream again."
+            // A 422 carries a sentence written for the user (provider unavailable),
+            // and a 400 a setting the engine refused and why.
+            case .http(422, let detail?), .http(400, let detail?):
                 return detail
-            case .http(let statusCode, let detail):
-                return "Daemon returned \(statusCode)\(detail.map { ": \($0)" } ?? "")"
+            case .http(429, _):
+                return "Too many requests at once. Try again in a few seconds."
+            case .http(let statusCode, _):
+                return "The engine couldn't complete that request (error \(statusCode))."
             case .extensionFailure(_, let message):
                 return message
             case .operationFailure(let failure):
@@ -340,6 +344,26 @@ actor DaemonClient {
         let _: Acknowledgement? = try? await post("links/verify/stop", body: VerifierStopRequestDto(jobId: jobId))
     }
 
+    /// Keeps `provider`'s extension worker running while the player uses it
+    /// (ENG-02). Returns the pin's ID, or nil when nothing was pinned.
+    func pinWorker(provider: String) async throws -> String? {
+        let response: WorkerPinResponseDto = try await post("workers/pin", body: WorkerPinRequestDto(provider: provider))
+        return response.pinId
+    }
+
+    /// Starts `provider`'s extension worker in the background so the first
+    /// Home request finds it running (PERF-02). Failures are irrelevant: the
+    /// request itself starts the worker as before.
+    func warmWorker(provider: String) async {
+        let _: Acknowledgement? = try? await post("workers/warm", body: WorkerPinRequestDto(provider: provider))
+    }
+
+    /// Releases a pin; failures are irrelevant (the engine caps every pin's
+    /// lifetime and drops them all when the app locks).
+    func unpinWorker(pinId: String) async {
+        let _: Acknowledgement? = try? await post("workers/unpin", body: WorkerUnpinRequestDto(pinId: pinId))
+    }
+
     /// A registered set of relayed resources: `urls` are loopback addresses in
     /// request order, valid until the session is revoked or the engine exits.
     struct MediaRelaySession: Sendable, Equatable {
@@ -412,6 +436,12 @@ actor DaemonClient {
             "solve-callback",
             body: ["taskId": taskId, "targetUrl": targetUrl as String?, "cookies": cookies]
         )
+    }
+
+    /// The solver gave up on a task: the engine ends its parked request now
+    /// (ENG-16). Failures are irrelevant: the engine's own deadline still ends it.
+    func solveFailed(taskId: String) async {
+        let _: Acknowledgement? = try? await post("solve-failed", body: ["taskId": taskId])
     }
 
     // MARK: - Native JavaScript media resolution (plan RT-11)
@@ -555,6 +585,7 @@ actor DaemonClient {
             if errorObj?.error == "locked" { throw DaemonError.appLocked }
             if let failure = errorObj?.failure { throw DaemonError.operationFailure(failure) }
             let detail = errorObj?.detail ?? errorObj?.error ?? data.flatMap { String(data: $0, encoding: .utf8) }
+            DaemonLog.client("ipc.http_error", fields: ["status": String(http.statusCode), "error": errorObj?.error ?? ""])
             throw DaemonError.http(statusCode: http.statusCode, detail: detail)
         }
     }

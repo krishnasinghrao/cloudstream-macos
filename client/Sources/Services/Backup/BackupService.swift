@@ -39,6 +39,12 @@ final class BackupService {
     @ObservationIgnored private var schedule: Task<Void, Never>?
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private weak var scheduledAppState: AppState?
+    /// Automatic-backup failures in a row, per profile; the user is told once
+    /// per run of the app (DATA-01). Tests replace where the notice goes.
+    @ObservationIgnored private var autoBackupFailures: [UUID: Int] = [:]
+    @ObservationIgnored private var autoBackupFailureReported = false
+    @ObservationIgnored var reportAutoBackupFailure: (@MainActor (String) -> Void)?
+    static let autoBackupFailuresBeforeNotice = 3
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = AppEnvironment.defaults) {
@@ -427,12 +433,29 @@ final class BackupService {
                 // An empty library has nothing to protect and is not a backup.
                 guard try writeBackup(document, profileID: profile.id, reason: "daily") != nil else { continue }
                 preferences.setLastAutoBackup(now, for: profile.id)
+                autoBackupFailures[profile.id] = nil
                 written.append(profile.id)
             } catch {
                 DaemonLog.client("backup.auto_failed", fields: ["error": error.localizedDescription, "active": String(profile.id == profiles.activeID)])
+                let failures = (autoBackupFailures[profile.id] ?? 0) + 1
+                autoBackupFailures[profile.id] = failures
+                if failures >= Self.autoBackupFailuresBeforeNotice, !autoBackupFailureReported {
+                    autoBackupFailureReported = true
+                    let message = Self.autoBackupFailureNotice(error)
+                    if let report = reportAutoBackupFailure { report(message) } else { scheduledAppState?.presentError(message) }
+                }
             }
         }
         return written
+    }
+
+    /// Shown once when automatic backups keep failing (DATA-01); they used to
+    /// fail silently.
+    static func autoBackupFailureNotice(_ error: Error) -> String {
+        var reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !reason.hasSuffix(".") { reason += "." }
+        return "Automatic backups have failed three times in a row: \(reason) Your library is unchanged. "
+            + "To save a copy now, use Export Backup… in Settings ▸ General."
     }
 
     /// Writes a rolling backup of the active profile. Returns nil — without

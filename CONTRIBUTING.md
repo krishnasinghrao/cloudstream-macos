@@ -66,6 +66,26 @@ make package
 make clean
 ```
 
+### Common setup problems
+
+* **Java:** `make` targets fetch and use the project's own JDK 17
+  (`client/build/vendor-jdk`), whatever `JAVA_HOME` the shell has; set
+  `CS_KEEP_JAVA_HOME=1` to use the shell's. Running `./gradlew` directly
+  still uses the shell's `JAVA_HOME`.
+* **Xcode is installed but not selected:** if `xcode-select -p` shows the
+  Command Line Tools, run builds with
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, or select
+  Xcode once with `sudo xcode-select -s /Applications/Xcode.app`.
+* **A checkout in Desktop or Documents:** the test host can't read files
+  there, so tests that launch the engine stage the jar and a JDK in a
+  temporary folder; `make test-client-full` does this for you. When running
+  them another way, set `CS_LIVE_ENGINE_JAR` and `CS_DAEMON_JAVA` to copies
+  outside those folders.
+* **UI tests:** they drive the real app. Run them with the Mac otherwise
+  idle; the first run asks for automation access, which
+  `sudo automationmodetool enable-automationmode-without-authentication`
+  allows once. CI runs only the unit tests.
+
 ### Working in Xcode
 The Xcode project is generated from `client/project.yml`. Do not edit `.xcodeproj` files directly:
 ```bash

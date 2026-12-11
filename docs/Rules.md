@@ -40,6 +40,8 @@ To ensure this application remains an ultra-lightweight desktop alternative to b
 | **Uncompressed App Bundle** | `< 180 MB` | Total `.app` bundle (SwiftUI + stripped JRE + mpv + ffmpeg) |
 | **Compressed DMG Installer** | `< 95 MB` | Final `.dmg` release artifact for distribution |
 
+Decoded artwork counts against the idle RAM budget only after macOS reports memory pressure: the cache keeps up to 256 MB while the app is in use, trims to 128 MB when the app is in the background, and to 48 MB under memory pressure. Card-sized thumbnails on disk make the trimmed artwork cheap to bring back (decision D3 in `docs/Master-Audit-2026-12.md`).
+
 ---
 
 ## 4. Code Architecture & Modularity Standards

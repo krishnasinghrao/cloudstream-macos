@@ -163,6 +163,99 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertTrue(WebViewSolverService.shared.canSolve(targetUrl: "https://example.com/"))
     }
 
+    /// ENG-16: an attempt that ends without a clearance (timeout, page or
+    /// network failure) tells the engine, so its parked request ends at once.
+    @MainActor
+    func testASolveThatGivesUpIsReportedToTheEngine() async throws {
+        let solver = WebViewSolverService.shared
+        let original = solver.reportFailure
+        defer { solver.reportFailure = original }
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        let taskId = UUID().uuidString
+        XCTAssertTrue(solver.solve(taskId: taskId, targetUrl: "https://solver-gives-up.example/", timeout: 0.5))
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertEqual(reported, [taskId])
+    }
+
+    func testAFirstAttemptAtASiteIsCutShortAndAKnownSiteGetsTheFullTime() async throws {
+        XCTAssertEqual(WebViewSolverService.attemptTimeout("new.example", passed: [], first: 18, known: 30), 18)
+        XCTAssertEqual(WebViewSolverService.attemptTimeout("known.example", passed: ["known.example"], first: 18, known: 30), 30)
+        let solver = WebViewSolverService.shared
+        let (original, first, known) = (solver.reportFailure, solver.firstAttemptTimeout, solver.knownSiteTimeout)
+        defer { solver.reportFailure = original; solver.firstAttemptTimeout = first; solver.knownSiteTimeout = known }
+        XCTAssertLessThan(first, known, "the shipped first attempt is the shorter one")
+        solver.reportFailure = { _ in }
+        solver.firstAttemptTimeout = 0.5
+        solver.knownSiteTimeout = 60
+        let started = ContinuousClock.now
+        XCTAssertTrue(solver.solve(taskId: UUID().uuidString, targetUrl: "https://first-attempt.example/"))
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "ended at the first-attempt limit, not the full time")
+    }
+
+    /// PERF-10: challenges for different tasks run side by side, up to the
+    /// limit, and one task is never solved twice at once.
+    @MainActor
+    func testSeveralChallengesRunAtOnceUpToTheLimit() async throws {
+        let solver = WebViewSolverService.shared
+        let (original, limit) = (solver.reportFailure, solver.maxConcurrent)
+        defer { solver.reportFailure = original; solver.maxConcurrent = limit }
+        XCTAssertGreaterThan(limit, 1, "the shipped limit allows more than one")
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        solver.maxConcurrent = 3
+        let tasks = (0..<4).map { _ in UUID().uuidString }
+        XCTAssertTrue(solver.solve(taskId: tasks[0], targetUrl: "https://one.example/", timeout: 1))
+        XCTAssertFalse(solver.solve(taskId: tasks[0], targetUrl: "https://one.example/", timeout: 1), "same task twice")
+        XCTAssertTrue(solver.solve(taskId: tasks[1], targetUrl: "https://two.example/", timeout: 1))
+        XCTAssertTrue(solver.solve(taskId: tasks[2], targetUrl: "https://three.example/", timeout: 1))
+        XCTAssertTrue(solver.isSolving(taskId: tasks[1]))
+        XCTAssertFalse(solver.canStartAnother)
+        XCTAssertFalse(solver.solve(taskId: tasks[3], targetUrl: "https://four.example/", timeout: 1), "over the limit")
+        let started = ContinuousClock.now
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(4), "they ran together, not one after another")
+        XCTAssertEqual(Set(reported), Set(tasks.prefix(3)))
+        XCTAssertTrue(solver.canStartAnother)
+    }
+
+    /// ENG-19: an attempt whose task the engine withdrew (nobody waits for
+    /// it) stops without reporting a failure; one started from a newer list,
+    /// or still listed, carries on.
+    @MainActor
+    func testAnAttemptWhoseTaskWasWithdrawnStopsWithoutReportingAFailure() async throws {
+        let solver = WebViewSolverService.shared
+        let original = solver.reportFailure
+        defer { solver.reportFailure = original; solver.reset() }
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        let (gone, kept) = (UUID().uuidString, UUID().uuidString)
+        XCTAssertTrue(solver.solve(taskId: gone, targetUrl: "https://gone.example/", timeout: 30))
+        XCTAssertTrue(solver.solve(taskId: kept, targetUrl: "https://kept.example/", timeout: 30))
+        solver.withdraw(notListedIn: [kept], askedAt: Date.distantPast)
+        XCTAssertTrue(solver.isSolving(taskId: gone), "a list asked for before the attempt began says nothing about it")
+        solver.withdraw(notListedIn: [kept], askedAt: Date())
+        XCTAssertFalse(solver.isSolving(taskId: gone))
+        XCTAssertTrue(solver.isSolving(taskId: kept))
+        XCTAssertEqual(reported, [], "a withdrawn task is not a failure")
+    }
+
+    /// PLAY-17: a challenge that fails while offline or just after waking is
+    /// not reported, so the site is not put in the back-off (ENG-18).
+    @MainActor
+    func testAnAttemptThatFailsWhileTheNetworkIsDownIsNotHeldAgainstTheSite() async throws {
+        let solver = WebViewSolverService.shared
+        let (original, trusted) = (solver.reportFailure, solver.networkTrusted)
+        defer { solver.reportFailure = original; solver.networkTrusted = trusted }
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        solver.networkTrusted = { false }
+        XCTAssertTrue(solver.solve(taskId: UUID().uuidString, targetUrl: "https://offline.example/", timeout: 0.5))
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertEqual(reported, [])
+    }
+
     private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

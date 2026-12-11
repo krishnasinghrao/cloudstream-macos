@@ -21,6 +21,24 @@ final class LibraryDiscoveryTests: XCTestCase {
 
     // MARK: Discover
 
+    /// PERF-07: the Home provider's worker is started at launch only when Home
+    /// shows Discover, a provider is chosen and the app is unlocked.
+    func testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover() throws {
+        let suiteName = "warm-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let preferences = UserPreferences(defaults: suite)
+        preferences.discoverProvider = "P"
+        preferences.showDiscoverOnHome = true
+        XCTAssertEqual(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "P")
+        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: true), "never while locked")
+        preferences.showDiscoverOnHome = false
+        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "Discover hidden: nothing asks for it")
+        preferences.showDiscoverOnHome = true
+        preferences.discoverProvider = ""
+        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false))
+    }
+
     func testMergeAppendsPagesIntoSameShelfWithoutDuplicates() {
         let page1 = [HomePageListDto(name: "Trending", isHorizontal: false, items: [result("A"), result("B")])]
         let page2 = [
@@ -126,6 +144,128 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(store.rows.flatMap(\.items).map(\.name), ["B"])
     }
 
+    // MARK: Saved Home pages (PERF-02)
+
+    private func savedPagesFile() -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("home-pages-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory.appendingPathComponent("HomePages.json")
+    }
+
+    private func shown(_ store: DiscoverStore) -> [String] { store.rows.flatMap(\.items).map(\.name) }
+
+    func testASavedHomeShowsBeforeTheProviderAnswersAndIsThenReplaced() async {
+        let file = savedPagesFile()
+        let gate = HomeGate()
+        let first = DiscoverStore(loadHome: gate.loader, savedPages: HomePageStore(file: file))
+        first.load(provider: "P")
+        await settle { gate.isWaiting("P", 1) }
+        gate.finish("P", 1, HomePageDto(provider: "Fixture Provider", page: 1, hasNext: true,
+                                        lists: [HomePageListDto(name: "Shelf", isHorizontal: false, items: [result("A"), result("B")])]))
+        await settle { first.state == .loaded }
+        await first.flushSaved()
+
+        // The next launch shows it before the engine is ready.
+        let next = HomeGate()
+        let relaunched = DiscoverStore(loadHome: next.loader, savedPages: HomePageStore(file: file))
+        await relaunched.showSaved(provider: "P")
+        XCTAssertEqual(shown(relaunched), ["A", "B"])
+        let savedAt = relaunched.updatedAt
+        XCTAssertNotNil(savedAt)
+        XCTAssertEqual(relaunched.displayName(for: "P"), "Fixture Provider", "named from the saved page while the provider list is unknown")
+
+        relaunched.load(provider: "P")
+        XCTAssertEqual(relaunched.state, .loading)
+        XCTAssertEqual(shown(relaunched), ["A", "B"], "still shown while the provider is asked")
+        await settle { next.isWaiting("P", 1) }
+        next.finish("P", 1, home("P", page: 1, ["C"]))
+        await settle { relaunched.state == .loaded }
+        XCTAssertEqual(shown(relaunched), ["C"])
+        XCTAssertGreaterThan(relaunched.updatedAt ?? .distantPast, savedAt ?? .distantFuture)
+
+        // Clear Cache forgets the saved pages.
+        relaunched.clearSaved()
+        await relaunched.flushSaved()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let cleared = DiscoverStore(loadHome: HomeGate().loader, savedPages: HomePageStore(file: file))
+        await cleared.showSaved(provider: "P")
+        XCTAssertTrue(cleared.rows.isEmpty)
+    }
+
+    func testAFailedRefreshKeepsTheSavedPage() async {
+        let file = savedPagesFile()
+        let gate = HomeGate()
+        let first = DiscoverStore(loadHome: gate.loader, savedPages: HomePageStore(file: file))
+        first.load(provider: "P")
+        await settle { gate.isWaiting("P", 1) }
+        gate.finish("P", 1, home("P", page: 1, ["A"]))
+        await settle { first.state == .loaded }
+        await first.flushSaved()
+
+        let next = HomeGate()
+        let relaunched = DiscoverStore(loadHome: next.loader, savedPages: HomePageStore(file: file))
+        await relaunched.showSaved(provider: "P")
+        let savedAt = relaunched.updatedAt
+        relaunched.load(provider: "P")
+        await settle { next.isWaiting("P", 1) }
+        next.fail("P", 1)
+        await settle { if case .failed = relaunched.state { return true }; return false }
+        XCTAssertEqual(shown(relaunched), ["A"], "the saved page stays, with a notice instead of a full-page error")
+        XCTAssertEqual(relaunched.updatedAt, savedAt, "its age is still the saved one")
+    }
+
+    func testASectionThatDoesNotLoadKeepsItsEarlierCopyInPlace() async {
+        let file = savedPagesFile()
+        let gate = HomeGate()
+        let store = DiscoverStore(loadHome: gate.loader, savedPages: HomePageStore(file: file))
+        store.load(provider: "P")
+        await settle { gate.isWaiting("P", 1) }
+        gate.finish("P", 1, HomePageDto(provider: "P", page: 1, hasNext: false, lists: [
+            HomePageListDto(name: "Top", isHorizontal: false, items: [result("A")]),
+            HomePageListDto(name: "New", isHorizontal: false, items: [result("B")]),
+            HomePageListDto(name: "Last", isHorizontal: false, items: [result("C")]),
+        ]))
+        await settle { store.state == .loaded }
+
+        store.load(provider: "P", force: true)
+        await settle { gate.isWaiting("P", 1) }
+        gate.finish("P", 1, HomePageDto(provider: "P", page: 1, hasNext: false, lists: [
+            HomePageListDto(name: "Top", isHorizontal: false, items: [result("D")]),
+            HomePageListDto(name: "Last", isHorizontal: false, items: [result("E")]),
+        ], outcome: "partial", failedSections: ["New", "Extra", "New"]))
+        await settle { store.state == .loaded }
+        XCTAssertEqual(store.rows.map(\.name), ["Top", "New", "Last"], "the earlier copy keeps its place")
+        XCTAssertEqual(shown(store), ["D", "B", "E"])
+        XCTAssertEqual(store.staleSections, ["New"])
+        XCTAssertEqual(store.failedSections, ["Extra"], "a section with nothing to show is listed once")
+
+        await store.flushSaved()
+        let relaunched = DiscoverStore(loadHome: HomeGate().loader, savedPages: HomePageStore(file: file))
+        await relaunched.showSaved(provider: "P")
+        XCTAssertEqual(relaunched.rows.map(\.name), ["Top", "Last"], "only what the provider returned is saved")
+    }
+
+    func testSavedPagesKeepTheNewest20ProvidersAndNoCredentials() throws {
+        let file = savedPagesFile()
+        let store = HomePageStore(file: file)
+        var item = result("A")
+        item.posterHeaders = ["Referer": "https://example.com/", "Cookie": "session=fixture-secret"]
+        var pages: [String: HomePageStore.Page] = [:]
+        for index in 0..<25 {
+            pages["P\(index)"] = HomePageStore.Page(providerName: "Provider \(index)", savedAt: Date(timeIntervalSince1970: Double(1_700_000_000 + index)),
+                                                     lists: [HomePageListDto(name: "Top", isHorizontal: false, items: [item])])
+        }
+        store.write(pages)
+        let read = store.read()
+        XCTAssertEqual(Set(read.keys), Set((5..<25).map { "P\($0)" }))
+        XCTAssertEqual(read["P24"]?.lists.first?.items.first?.posterHeaders, ["Referer": "https://example.com/"])
+        XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains("fixture-secret"))
+        XCTAssertGreaterThan(store.sizeBytes(), 0)
+        store.remove()
+        XCTAssertTrue(store.read().isEmpty)
+        XCTAssertEqual(store.sizeBytes(), 0)
+    }
+
     // MARK: Details cache (audit A38)
 
     func testDetailsCacheIsAuthoritativeOnlyForItsGenerationAndFreshness() {
@@ -165,6 +305,95 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertNotNil(cache.snapshot(keys[0]), "recently used")
         XCTAssertNotNil(cache.snapshot(open), "an open page keeps its entry")
         XCTAssertNil(cache.snapshot(keys[2]), "the least recently used closed page was evicted")
+    }
+
+    // MARK: Saved info pages (PERF-03)
+
+    func testASavedInfoPageShowsAtOnceAndIsReplacedByTheLoadedOne() {
+        var cache = DetailsCache()
+        let key = DetailCoordinate.result(result("A"))
+        let generation = DetailsCache.Generation(engine: 1, extensions: 1, settings: 0)
+        let savedAt = Date().addingTimeInterval(-3_600)
+        cache.restore(series([episode(1)], url: "u/saved"), for: key, savedAt: savedAt)
+        XCTAssertEqual(cache.snapshot(key)?.url, "u/saved", "shown at once")
+        XCTAssertNil(cache.current(key, generation: generation), "never authoritative: the page is loaded anyway")
+        XCTAssertTrue(cache.isStale(key, generation: generation), "a usable engine revalidates it")
+        XCTAssertEqual(cache.savedAt(key, generation: generation), savedAt)
+
+        cache.store(series([episode(1), episode(2)], url: "u/loaded"), for: key, generation: generation)
+        XCTAssertEqual(cache.current(key, generation: generation)?.url, "u/loaded")
+        XCTAssertNil(cache.savedAt(key, generation: generation), "a current page is not marked")
+        cache.restore(series([episode(1)], url: "u/saved"), for: key, savedAt: savedAt)
+        XCTAssertEqual(cache.snapshot(key)?.url, "u/loaded", "a saved copy never replaces a loaded page")
+
+        // A provider change marks the loaded page as not current.
+        let changed = DetailsCache.Generation(engine: 1, extensions: 2, settings: 0)
+        XCTAssertTrue(cache.isStale(key, generation: changed))
+        XCTAssertNotNil(cache.savedAt(key, generation: changed))
+    }
+
+    private func detailsDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("details-pages-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    func testInfoPagesOnDiskSurviveARelaunchWithoutCredentials() throws {
+        let directory = detailsDirectory()
+        var details = series([episode(1)], url: "u/a")
+        details.posterHeaders = ["Referer": "https://example.com/", "Cookie": "session=fixture-secret"]
+        details.trailers = [TrailerDto(url: "https://example.com/t.m3u8", referer: nil, raw: false,
+                                       headers: ["Authorization": "Bearer fixture-secret", "referer": "https://example.com/"])]
+        var recommended = result("R")
+        recommended.posterHeaders = ["Cookie": "fixture-secret"]
+        details.recommendations = [recommended]
+        let now = Date()
+        DetailsPageStore(directory: directory).write(details, key: "k", now: now)
+
+        let relaunched = DetailsPageStore(directory: directory)
+        let page = try XCTUnwrap(relaunched.read("k", now: now.addingTimeInterval(60)))
+        XCTAssertEqual(page.details.url, "u/a")
+        XCTAssertEqual(page.details.episodes.count, 1)
+        XCTAssertEqual(page.savedAt.timeIntervalSince1970, now.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(page.details.posterHeaders, ["Referer": "https://example.com/"])
+        XCTAssertEqual(page.details.trailers?.first?.headers, ["referer": "https://example.com/"])
+        XCTAssertNil(page.details.recommendations?.first?.posterHeaders)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 1)
+        XCTAssertFalse(try String(contentsOf: files[0], encoding: .utf8).contains("fixture-secret"))
+        XCTAssertFalse(files[0].lastPathComponent.contains("k."), "files are named by a digest of the title")
+        XCTAssertNil(relaunched.read("other"))
+
+        // Seven days after it was saved the copy is gone.
+        XCTAssertNil(relaunched.read("k", now: now.addingTimeInterval(DetailsPageStore.maximumAge)))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).isEmpty)
+    }
+
+    func testInfoPagesOnDiskKeepTheirLimitsLeastRecentlyUsedFirst() throws {
+        let directory = detailsDirectory()
+        let store = DetailsPageStore(directory: directory, maximumPages: 3)
+        let start = Date()
+        for index in 0..<3 {
+            store.write(series([episode(1)], url: "u/\(index)"), key: "k\(index)", now: start.addingTimeInterval(Double(index)))
+        }
+        // Reading k0 makes it the most recently used.
+        XCTAssertNotNil(store.read("k0", now: start.addingTimeInterval(10)))
+        store.write(series([episode(1)], url: "u/3"), key: "k3", now: start.addingTimeInterval(20))
+        XCTAssertNotNil(store.read("k0", now: start.addingTimeInterval(21)))
+        XCTAssertNil(store.read("k1", now: start.addingTimeInterval(21)), "the least recently used page went first")
+        XCTAssertNotNil(store.read("k2", now: start.addingTimeInterval(21)))
+        XCTAssertNotNil(store.read("k3", now: start.addingTimeInterval(21)))
+        XCTAssertGreaterThan(store.sizeBytes(), 0)
+
+        // The byte limit holds the same way.
+        let small = DetailsPageStore(directory: detailsDirectory(), maximumBytes: 1)
+        small.write(series([episode(1)]), key: "k", now: start)
+        XCTAssertNil(small.read("k", now: start))
+
+        store.removeAll()
+        XCTAssertEqual(store.sizeBytes(), 0)
+        XCTAssertNil(store.read("k0"))
+        XCTAssertNil(DetailsPageStore(directory: nil).read("k0"), "isolated runs keep nothing")
     }
 
     func testCategoryMapping() {
@@ -670,6 +899,75 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(requests, 0)
     }
 
+    // MARK: ENG-05: background back-off after DNS failures
+
+    private func dnsFailure() -> DaemonClient.DaemonError {
+        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details", requestId: "r-1",
+            publicMessage: "The provider's site address couldn't be found.", retryable: true, installationId: nil,
+            providerId: "P", redactedCause: nil, remoteStatus: nil, elapsedMs: 0))
+    }
+
+    func testProviderBackoffIsOneHourThenSixThenTwentyFour() {
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        let backoff = ProviderBackoff(now: { now })
+        func failThenExpectPause(hours: TimeInterval, line: UInt = #line) {
+            backoff.recordFailure("P", error: dnsFailure())
+            let start = now
+            now = start.addingTimeInterval(hours * 3600 - 60)
+            XCTAssertTrue(backoff.isPaused("P"), "still paused a minute before \(hours) h", line: line)
+            now = start.addingTimeInterval(hours * 3600 + 1)
+            XCTAssertFalse(backoff.isPaused("P"), "asked again after \(hours) h", line: line)
+        }
+        XCTAssertFalse(backoff.isPaused("P"))
+        failThenExpectPause(hours: 1)
+        failThenExpectPause(hours: 6)
+        failThenExpectPause(hours: 24)
+        failThenExpectPause(hours: 24) // the pause stays at a day
+        XCTAssertFalse(backoff.isPaused("Q"), "per provider")
+
+        backoff.recordFailure("P", error: DaemonClient.DaemonError.extensionFailure(code: "provider_no_data", message: "x"))
+        XCTAssertFalse(backoff.isPaused("P"), "only a DNS failure pauses")
+        backoff.recordSuccess("P")
+        failThenExpectPause(hours: 1) // an answer starts the schedule over
+    }
+
+    func testEpisodeCheckLeavesAProviderAloneAfterADNSFailure() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: series([episode(1)], url: "u/a"), watchType: .watching)
+        try store.upsertLibraryEntry(details: series([episode(1)], url: "u/b"), watchType: .watching)
+        let preferences = UserPreferences(defaults: AppEnvironment.scratchDefaults(UUID().uuidString)!)
+        preferences.checkForNewEpisodes = true
+        let backoff = ProviderBackoff()
+        var requests = 0
+        let checker = EpisodeUpdateChecker(library: store, preferences: preferences, backoff: backoff, spacing: .zero,
+            authorization: { 0 }, loadDetails: { _, _ in
+                requests += 1
+                throw self.dnsFailure()
+            })
+        await checker.runOnce(canCheck: { true }, engineGeneration: { 1 }, reportError: { XCTFail($0) })
+        XCTAssertEqual(requests, 1, "the second title of a provider whose site doesn't resolve is not asked")
+        XCTAssertTrue(backoff.isPaused("P"))
+        XCTAssertTrue(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).isEmpty,
+                      "both titles wait for the next check instead of crowding out others")
+    }
+
+    func testHydratorLeavesAProviderAloneAfterADNSFailure() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: series([], url: "u/x"), watchType: .watching)
+        try store.upsertLibraryEntry(details: series([], url: "u/y"), watchType: .watching)
+        let backoff = ProviderBackoff()
+        var requests = 0
+        let hydrator = LibraryMetadataHydrator(library: store, backoff: backoff, spacing: .zero, authorization: { 0 },
+            loadDetails: { _, _ in
+                requests += 1
+                throw self.dnsFailure()
+            })
+        await hydrator.runOnce(canRun: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(requests, 1)
+        XCTAssertTrue(backoff.isPaused("P"))
+        XCTAssertEqual(hydrator.attempted.count, 2, "the skipped title is not picked again in this session")
+    }
+
     func testLibrarySortsByReleaseYearAndDirection() throws {
         let store = LibraryStore(inMemory: true)
         func movie(_ url: String, year: Int?) -> DetailsDto {
@@ -805,6 +1103,11 @@ private final class HomeGate {
     func finish(_ provider: String, _ page: Int, _ home: HomePageDto) {
         guard var queue = waiting["\(provider)#\(page)"], !queue.isEmpty else { return XCTFail("no pending \(provider) page \(page)") }
         queue.removeFirst().resume(returning: home)
+        waiting["\(provider)#\(page)"] = queue
+    }
+    func fail(_ provider: String, _ page: Int) {
+        guard var queue = waiting["\(provider)#\(page)"], !queue.isEmpty else { return XCTFail("no pending \(provider) page \(page)") }
+        queue.removeFirst().resume(throwing: URLError(.timedOut))
         waiting["\(provider)#\(page)"] = queue
     }
 }

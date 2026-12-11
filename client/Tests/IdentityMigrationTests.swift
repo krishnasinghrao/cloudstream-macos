@@ -307,6 +307,7 @@ final class IdentityMigrationTests: XCTestCase {
         ]
         XCTAssertEqual(try store.identityMigrationPlan(providers: providers).unresolved.count, 1)
         let oldID = legacy(nil).id
+        try store.recordSourceSignal(.fastStart, itemID: oldID, providerKey: "P", sourceKey: "src-a", host: nil, quality: nil)
         let report = try store.reassignProvider(itemID: oldID, providerID: "second", providers: providers)
         XCTAssertEqual(report.changes.count, 1)
         let newID = LibraryIdentity.remote(providerID: "second", url: legacy(nil).providerURL)
@@ -315,6 +316,8 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.item(id: newID)?.userNote, "Private note")
         XCTAssertEqual(try store.episodeProgress(itemID: newID)["episode"]?.positionSeconds, 100)
         XCTAssertEqual(try store.playbackPrefs(itemID: newID)?.speed, 1.5)
+        XCTAssertEqual(try store.learnedSources(itemID: newID).map(\.sourceKey), ["src-a"], "learned sources follow the title (PLAY-21)")
+        XCTAssertTrue(try store.learnedSources(itemID: oldID).isEmpty)
         XCTAssertThrowsError(try store.reassignProvider(itemID: newID, providerID: "first", providers: providers))
     }
 
@@ -352,6 +355,70 @@ final class IdentityMigrationTests: XCTestCase {
         let bound = LibraryIdentity.remote(providerID: "first", url: a1.providerURL)
         XCTAssertThrowsError(try store.reassignProvider(itemIDs: [b1.id, bound], providerID: "second", providers: providers))
         XCTAssertNil(try XCTUnwrap(store.item(id: b1.id)).providerID)
+    }
+
+    /// DATA-04: candidates come from the saved name or site, best first.
+    func testCandidatesForTitlesWithoutASourceComeFromTheNameOrTheSite() {
+        let catalog: [LibraryIdentityMigration.Provider] = [
+            .init(id: "same-site", name: "Other"), .init(id: "same-name", name: "p"), .init(id: "both", name: "P"),
+            .init(id: "unrelated", name: "Q"), .init(id: "", name: "P"), .init(id: "both", name: "P"),
+        ]
+        let sites = ["same-site": "www.a.example.com", "both": "a.example.com", "unrelated": "b.example.com"]
+        let found = LibraryIdentityMigration.candidates(providerName: "P", host: "A.example.com", catalog: catalog, sites: sites)
+        XCTAssertEqual(found.map(\.id), ["both", "same-name", "same-site"])
+        XCTAssertEqual(found.map(\.reason), [.nameAndSite, .name, .site])
+        let byName = LibraryIdentityMigration.candidates(providerName: "P", host: nil, catalog: catalog, sites: sites)
+        XCTAssertEqual(byName.map(\.id), ["both", "same-name"])
+        XCTAssertEqual(byName.map(\.reason), [.name, .name])
+        XCTAssertTrue(LibraryIdentityMigration.candidates(providerName: "Gone", host: "c.example.com",
+                                                          catalog: catalog, sites: sites).isEmpty)
+    }
+
+    /// DATA-04: the Library banner's groups, and Remove.
+    func testLibraryTitlesWithoutASourceAreGroupedByNameAndHost() throws {
+        let store = LibraryStore(inMemory: true)
+        func row(_ url: String, title: String, name: String = "P", providerID: String? = nil,
+                 inLibrary: Bool = true) -> BackupDocument.Item {
+            var item = legacy(providerID, id: providerID.map { LibraryIdentity.remote(providerID: $0, url: url) } ?? "\(name)|\(url)")
+            item.providerName = name
+            item.providerURL = url
+            item.title = title
+            item.lastEpisodeData = nil
+            if providerID != nil {
+                item.identityVersion = 2
+                item.identityResolution = "resolved"
+            }
+            if !inLibrary {
+                item.watchTypeRaw = -1
+                item.isFavorite = false
+            }
+            return item
+        }
+        let a1 = row("https://a.example.com/1", title: "Beta")
+        let a2 = row("https://a.example.com/2", title: "alpha")
+        let b1 = row("https://b.example.com/1", title: "Gamma")
+        let historyOnly = row("https://a.example.com/3", title: "Watched once", inLibrary: false)
+        let gone = row("https://c.example.com/1", title: "Delta", name: "R", providerID: "removed-install")
+        let working = row("https://c.example.com/2", title: "Epsilon", name: "R", providerID: "installed")
+        let primary = row("https://d.example.com/1", title: "Zeta")
+        var mergedSource = row("https://c.example.com/3", title: "Zeta", name: "R", providerID: "installed", inLibrary: false)
+        mergedSource.mergedIntoID = primary.id
+        try store.importSnapshot(.init(items: [a1, a2, b1, historyOnly, gone, working, primary, mergedSource],
+                                       episodes: [], playback: []), mode: .replace)
+        let providers: [LibraryIdentityMigration.Provider] = [.init(id: "installed", name: "R")]
+
+        let groups = try store.unresolvedGroups(providers: providers)
+        XCTAssertEqual(groups.map(\.providerName), ["P", "P", "R"])
+        XCTAssertEqual(groups.map(\.host), ["a.example.com", "b.example.com", "c.example.com"])
+        XCTAssertEqual(groups.map { $0.titles.map(\.name) }, [["alpha", "Beta"], ["Gamma"], ["Delta"]],
+                       "only library titles, and not one a merged source still serves")
+
+        try store.removeFromLibrary(itemIDs: groups[0].titles.map(\.id))
+        XCTAssertEqual(try store.unresolvedGroups(providers: providers).map(\.host), ["b.example.com", "c.example.com"])
+        let removed = try XCTUnwrap(store.item(id: a1.id))
+        XCTAssertNil(removed.watchType)
+        XCTAssertFalse(removed.isFavorite)
+        XCTAssertEqual(removed.userNote, "Private note", "Remove keeps notes and history")
     }
 
     func testTitleWhoseInstallationWasRemovedCanBeReassignedAndLaterChangesResolveLegacyTitles() throws {

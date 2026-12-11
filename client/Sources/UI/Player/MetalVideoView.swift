@@ -177,6 +177,11 @@ final class MetalVideoView: NSView {
     /// Fired on MPV_END_FILE_REASON_ERROR for the current file — drives
     /// automatic mirror failover.
     var onPlaybackFailed: (() -> Void)?
+    /// Why the last file failed, read by `onPlaybackFailed`'s receiver for
+    /// `player.mirror_failed` (OBS-01): a short code, never a URL.
+    private(set) var lastFailureReason = "unknown"
+    /// `MpvCore.failureReason` for the END_FILE error that follows it.
+    private var endFileFailure: String?
     /// The engine itself could not start (create, initialize, render
     /// context, shader). Another mirror cannot fix that, so it is reported
     /// separately from a failed file.
@@ -186,9 +191,14 @@ final class MetalVideoView: NSView {
     private var commandSequence: UInt64 = 0
     private var pendingScreenshots: [UInt64: URL] = [:]
 
+    private func reportPlaybackFailure(_ reason: String) {
+        lastFailureReason = reason
+        onPlaybackFailed?()
+    }
+
     private func reportEngineFailure(_ stage: String) {
         NSLog("%@", "[mpv:error] engine setup failed: \(stage)")
-        if let onEngineFailed { onEngineFailed(stage) } else { onPlaybackFailed?() }
+        if let onEngineFailed { onEngineFailed(stage) } else { reportPlaybackFailure("engine_setup") }
     }
 
     private func nextCommandTag(_ kind: MpvCommandReply.Kind) -> UInt64 {
@@ -201,7 +211,7 @@ final class MetalVideoView: NSView {
         if kind == .load {
             // mpv refused the load itself: nothing will ever start, so this
             // is a failed mirror now rather than after the load deadline.
-            if error != nil { onPlaybackFailed?() }
+            if error != nil { reportPlaybackFailure("load_refused") }
             return
         }
         let url = kind == .screenshot ? pendingScreenshots.removeValue(forKey: userdata) : nil
@@ -216,6 +226,8 @@ final class MetalVideoView: NSView {
     /// Fired when playback actually (re)starts — after the initial load and
     /// after every seek (MPV_EVENT_PLAYBACK_RESTART).
     var onPlaybackRestart: (() -> Void)?
+    /// Fired when mpv has opened a file (MPV_EVENT_FILE_LOADED), before its first frame.
+    var onFileLoaded: (() -> Void)?
     /// Trackpad/mouse wheel gestures (D11): relative seek seconds / volume delta.
     var onScrollSeek: ((Double) -> Void)?
     var onScrollVolume: ((Double) -> Void)?
@@ -278,7 +290,7 @@ final class MetalVideoView: NSView {
         do {
             setup(resource: try .remote(streamURL), headers: headers,
                 subtitles: try subtitles.map(PlaybackSubtitle.remote), audioTracks: try audioTracks.map(PlaybackAudio.remote), startAt: seconds)
-        } catch { onPlaybackFailed?() }
+        } catch { reportPlaybackFailure("rejected_input") }
     }
 
     func setup(
@@ -290,7 +302,7 @@ final class MetalVideoView: NSView {
         decryption: ClearKeyDto? = nil,
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
-        catch { onPlaybackFailed?(); return }
+        catch { reportPlaybackFailure("rejected_input"); return }
         guard !isInitialized else { return }
         guard let mpv = mpv_create() else { reportEngineFailure("could not create the player core"); return }
         renderLock.lock()
@@ -346,7 +358,7 @@ final class MetalVideoView: NSView {
             guard setOption(mpv, name, value) else {
                 mpv_destroy(mpv)
                 mpvHandle = nil
-                onPlaybackFailed?()
+                reportPlaybackFailure("engine_setup")
                 return
             }
         }
@@ -356,7 +368,10 @@ final class MetalVideoView: NSView {
         setOption(mpv, "demuxer-max-bytes", "128MiB")
         setOption(mpv, "demuxer-max-back-bytes", "32MiB")
         setOption(mpv, "demuxer-readahead-secs", "30")
-        setOption(mpv, "cache-pause-wait", "1")
+        // After an underrun, resume with 4 s buffered (PLAY-01, decision D1):
+        // with 1 s, a connection slower than the stream produced many short
+        // stalls instead of one refill.
+        setOption(mpv, "cache-pause-wait", "4")
         setOption(mpv, "network-timeout", "20")
         // Bounded range requests (`request_size`) instead of one open-ended
         // GET: CDNs such as googlevideo throttle open-ended downloads to
@@ -410,7 +425,10 @@ final class MetalVideoView: NSView {
                     case .eof:
                         self?.reportEndOfFile()
                     case .error:
-                        self?.onPlaybackFailed?()
+                        guard let self else { return }
+                        let reason = self.endFileFailure ?? "unknown"
+                        self.endFileFailure = nil
+                        self.reportPlaybackFailure(reason)
                     case .stop, .quit, .redirect, .other:
                         break
                     }
@@ -429,6 +447,9 @@ final class MetalVideoView: NSView {
                 },
                 onCommandReply: { [weak self] userdata, error in
                     self?.handleCommandReply(userdata: userdata, error: error)
+                },
+                onEndFileFailure: { [weak self] reason in
+                    self?.endFileFailure = reason
                 },
             ),
         )
@@ -464,7 +485,7 @@ final class MetalVideoView: NSView {
         do {
             loadStream(resource: try .remote(url), headers: headers,
                 subtitles: try subtitles.map(PlaybackSubtitle.remote), audioTracks: try audioTracks.map(PlaybackAudio.remote), startAt: startAt)
-        } catch { onPlaybackFailed?() }
+        } catch { reportPlaybackFailure("rejected_input") }
     }
 
     func loadStream(
@@ -477,9 +498,9 @@ final class MetalVideoView: NSView {
         decryption: ClearKeyDto? = nil,
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
-        catch { onPlaybackFailed?(); return }
+        catch { reportPlaybackFailure("rejected_input"); return }
         if let decryption, !MediaResourcePolicy.isHexKey(decryption.key) || !(decryption.kid.map(MediaResourcePolicy.isHexKey) ?? true) {
-            onPlaybackFailed?(); return
+            reportPlaybackFailure("rejected_key"); return
         }
         guard mpvHandle != nil, let core else { return }
         pendingAudioTracks = audioTracks
@@ -606,6 +627,7 @@ final class MetalVideoView: NSView {
     private func handleFileLoaded() {
         guard let mpv = mpvHandle else { return }
         fileLoaded = true
+        onFileLoaded?()
         // A preloaded entry carried its own small cap as a file-local option;
         // now that it is the playing file it gets the full buffer.
         Self.setStringAsync(mpv, "demuxer-max-bytes", Self.playbackBufferBytes)
@@ -839,6 +861,12 @@ final class MetalVideoView: NSView {
             ("demuxer-cache-state", MPV_FORMAT_NODE),
             ("track-list", MPV_FORMAT_NODE),
             ("chapter-list", MPV_FORMAT_NODE),
+            // Download rate (bytes/s) against the stream's bitrate (bits/s):
+            // the stall policy's test for starvation (PLAY-01). mpv converts
+            // integer properties to double.
+            ("cache-speed", MPV_FORMAT_DOUBLE),
+            ("video-bitrate", MPV_FORMAT_DOUBLE),
+            ("audio-bitrate", MPV_FORMAT_DOUBLE),
         ]
         for (name, format) in properties {
             mpv_observe_property(mpv, 0, name, format)
@@ -1189,12 +1217,17 @@ final class MetalVideoView: NSView {
         encoder.endEncoding()
 
         // The pixel buffer returns to the pool only once the GPU finished
-        // sampling it — the texture keeps it alive until then (R2).
-        let retained = FrameResources(texture: cvTexture, buffer: buffer)
+        // sampling it — the texture keeps it alive until then (R2). The frame
+        // also keeps the texture cache alive, and lets go of it on the render
+        // queue, the only place the cache is used: the view's teardown may
+        // drop its own reference while frames are still on the GPU, and the
+        // texture returned its buffer to a cache already freed (PLAY-16).
+        let retained = FrameResources(texture: cvTexture, buffer: buffer, cache: textureCache)
         let semaphore = inFlightFrames
+        let renderQueue = renderQueue
         commandBuffer.addCompletedHandler { _ in
-            retained.release()
             semaphore.signal()
+            renderQueue.async { retained.release() }
         }
         frameSubmitted = true
         commandBuffer.present(drawable)
@@ -1619,10 +1652,13 @@ final class MetalVideoView: NSView {
         // from this generation cannot update a replacement session/view.
         core?.sink.invalidate()
 
-        // 1. No new events or render requests from mpv's threads.
+        // 1. No new events or render requests from mpv's threads. Pause and
+        //    mute are queued, not waited for: a synchronous set waits for
+        //    mpv's core, which can be busy opening a stream, and this runs on
+        //    the main thread when the player closes (PLAY-11).
         if let mpv {
-            _ = mpv_set_property_string(mpv, "pause", "yes")
-            _ = mpv_set_property_string(mpv, "mute", "yes")
+            Self.setFlagAsync(mpv, "pause", true)
+            Self.setFlagAsync(mpv, "mute", true)
             mpv_set_wakeup_callback(mpv, nil, nil)
         }
         if let ctx {
@@ -1887,15 +1923,20 @@ private final class PendingGPUFrame: @unchecked Sendable {
 private final class FrameResources: @unchecked Sendable {
     private var texture: CVMetalTexture?
     private var buffer: CVPixelBuffer?
+    private var cache: CVMetalTextureCache?
 
-    init(texture: CVMetalTexture, buffer: CVPixelBuffer) {
+    init(texture: CVMetalTexture, buffer: CVPixelBuffer, cache: CVMetalTextureCache) {
         self.texture = texture
         self.buffer = buffer
+        self.cache = cache
     }
 
+    /// The texture goes first, then its buffer, and the cache it came from
+    /// last (PLAY-16).
     func release() {
         texture = nil
         buffer = nil
+        cache = nil
     }
 }
 

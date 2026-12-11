@@ -122,24 +122,111 @@ class WorkerAdmissionTest {
         val call = async { busy.call("gated-call", JsonNull, Boolean.serializer(), 10_000) }
         until { File(home(2), "call-active").isFile }
         WorkerPool.maxIdleResidentBytes = 1024
-        WorkerPool.residentBytes = { 10L * 1024 * 1024 * 1024 } // Every worker "uses" 10 GB.
-        WorkerPool.reapIdle()
+        WorkerPool.residentBytes = { pids -> pids.associateWith { 10L * 1024 * 1024 * 1024 } } // Every worker "uses" 10 GB.
+        WorkerPool.reapIdle(inThreeMinutes()) // past the grace after its last call (ENG-02)
         until { !alive(1) }
         assertTrue(alive(2), "a worker with a call in progress is never recycled")
         File(home(2), "allow-call").writeText("ready")
         assertTrue(call.await())
         // The recycled worker starts again on its next use.
-        WorkerPool.residentBytes = { 1L }
+        WorkerPool.residentBytes = { pids -> pids.associateWith { 1L } }
         idle.ensure()
         until { alive(1) }
     }
 
-    @Test fun `the real resident-size probe reads a live process`() {
+    private fun mb(n: Long) = n * 1024 * 1024
+    private fun inThreeMinutes() = System.currentTimeMillis() + 3 * 60_000
+
+    @Test fun `an idle worker under 512 MB is kept, and none is recycled within two minutes of its last call (ENG-02)`() = runBlocking<Unit> {
+        allow(1)
+        val worker = handle(1)
+        worker.ensure()
+        WorkerPool.residentBytes = { pids -> pids.associateWith { mb(400) } } // what a JVM worker holds once it has done some work
+        assertEquals(emptyList(), WorkerPool.reapIdle(inThreeMinutes()), "400 MB is under the threshold")
+        WorkerPool.residentBytes = { pids -> pids.associateWith { mb(600) } }
+        assertEquals(emptyList(), WorkerPool.reapIdle(System.currentTimeMillis() + 60_000), "over it, but used a minute ago")
+        assertEquals(listOf(worker.installationId), WorkerPool.reapIdle(inThreeMinutes()), "over it and unused for two minutes")
+        until { !alive(1) }
+    }
+
+    @Test fun `a pinned worker is never idle-stopped, recycled or evicted, and unpinning restores reaping (ENG-02)`() = runBlocking<Unit> {
+        WorkerPool.maxRunning = 1
+        allow(1); allow(2)
+        val playback = handle(1)
+        playback.ensure()
+        val pin = assertNotNull(WorkerPool.pin(playback))
+        WorkerPool.residentBytes = { pids -> pids.associateWith { mb(10_000) } }
+        val pastIdleStop = System.currentTimeMillis() + WorkerPool.idleStopMs + 60_000
+        assertEquals(emptyList(), WorkerPool.reapIdle(pastIdleStop), "pinned: neither idle-stopped nor recycled")
+        handle(2).ensure() // the pool is full: another worker runs beside it instead of evicting it
+        assertTrue(alive(1), "a pinned worker is not evicted")
+        WorkerPool.unpin(pin)
+        assertTrue(playback.installationId in WorkerPool.reapIdle(pastIdleStop), "unpinned: reaped as usual")
+        until { !alive(1) }
+    }
+
+    @Test fun `warming starts a worker in the background once, and never a retired one (PERF-02)`() = runBlocking<Unit> {
+        val home = handle(1)
+        assertTrue(WorkerPool.warm(home), "a stopped worker is started")
+        until { alive(1) }
+        assertFalse(home.running, "the start runs in the background: the caller does not wait for initialization")
+        allow(1)
+        until { home.running }
+        assertFalse(WorkerPool.warm(home), "a running worker is left as it is")
+        val retired = handle(2)
+        retired.retire()
+        assertFalse(WorkerPool.warm(retired), "a replaced or removed extension is not started")
+        delay(200)
+        assertNull(pid(2))
+    }
+
+    @Test fun `pins are bounded in number and lifetime, and locking the app drops them (ENG-02)`() = runBlocking<Unit> {
+        allow(1)
+        val playback = handle(1)
+        playback.ensure()
+        val pastIdleStop = System.currentTimeMillis() + WorkerPool.idleStopMs + 60_000
+        repeat(WorkerPool.MAX_PINS) { assertNotNull(WorkerPool.pin(playback)) }
+        assertNull(WorkerPool.pin(playback), "no more than ${WorkerPool.MAX_PINS}")
+        val expired = System.currentTimeMillis() + WorkerPool.PIN_LIFETIME_MS + 60_000
+        assertEquals(emptyList(), WorkerPool.reapIdle(pastIdleStop), "pinned")
+        assertNotNull(WorkerPool.pin(playback, now = expired), "expired pins make room")
+        WorkerPool.unpinAll()
+        assertNotNull(WorkerPool.pin(playback))
+        DaemonLock.setLocked(true)
+        try {
+            assertTrue(playback.installationId in WorkerPool.reapIdle(pastIdleStop), "the lock dropped the pin")
+        } finally {
+            DaemonLock.setLocked(false)
+        }
+        until { !alive(1) }
+    }
+
+    @Test fun `the real resident-size probe reads live processes in one call`() {
         WorkerPool.resetForTest()
-        val probe = WorkerPool.residentBytes(ProcessHandle.current().pid())
-        assertNotNull(probe)
-        assertTrue(probe > 1024 * 1024, "a JVM uses more than a megabyte: $probe")
-        assertNull(WorkerPool.residentBytes(Long.MAX_VALUE / 2))
+        val child = ProcessBuilder("/bin/sleep", "30").start()
+        try {
+            val self = ProcessHandle.current().pid()
+            val gone = ProcessBuilder("/usr/bin/true").start().also { it.waitFor() }.pid()
+            val sizes = WorkerPool.residentBytes(listOf(self, child.pid(), gone))
+            assertTrue(assertNotNull(sizes[self]) > 1024 * 1024, "a JVM uses more than a megabyte: $sizes")
+            assertNotNull(sizes[child.pid()], "both live processes are measured by the one call")
+            assertNull(sizes[gone], "an exited process is absent")
+            assertEquals(emptyMap(), WorkerPool.residentBytes(listOf(gone)))
+            assertEquals(emptyMap(), WorkerPool.residentBytes(listOf(Long.MAX_VALUE / 2)), "a PID ps can't take")
+        } finally {
+            child.destroyForcibly()
+        }
+    }
+
+    /** ENG-09: one probe per reap for every idle worker, not a process per worker. */
+    @Test fun `the idle reaper measures every idle worker with one probe`() = runBlocking<Unit> {
+        allow(1); allow(2)
+        val workers = listOf(handle(1), handle(2)).onEach { it.ensure() }
+        val probes = java.util.Collections.synchronizedList(mutableListOf<List<Long>>())
+        WorkerPool.residentBytes = { pids -> probes += pids; pids.associateWith { mb(100) } }
+        assertEquals(emptyList(), WorkerPool.reapIdle(inThreeMinutes()))
+        assertEquals(1, probes.size, "one probe: $probes")
+        assertEquals(workers.mapNotNull { it.pid }.toSet(), probes.single().toSet())
     }
 
     @Test fun `caller cancellation preserves shared startup but retirement kills it`() = runBlocking<Unit> {
@@ -210,6 +297,44 @@ class WorkerAdmissionTest {
         assertEquals(0, provider.awaitingOrActiveCalls)
     }
 
+    /** ENG-03, D5: a search across 13 extensions starts at most four workers at once and stays within maxRunning. */
+    @Test fun `a search fan-out starts at most four workers at once and never reserves more than maxRunning`() = runBlocking<Unit> {
+        WorkerPool.maxRunning = 8
+        // A worker busy outside the search, as the player's provider is.
+        val busy = handle(0)
+        allow(0)
+        val busyCall = async { busy.call("gated-call", JsonNull, Boolean.serializer(), 30_000) }
+        until { File(home(0), "call-active").isFile }
+        val providers = (1..13).map { index ->
+            allow(index)
+            RemoteProvider(handle(index), ProviderDescriptor("Fixture $index", "https://example.com"))
+        }
+        val maxReserved = AtomicInteger()
+        val watcher = launch(Dispatchers.Default) {
+            while (isActive) { maxReserved.accumulateAndGet(WorkerPool.reservedCount(), ::maxOf); delay(5) }
+        }
+        val searching = { (1..13).count { File(home(it), "call-active").isFile } }
+        val search = async(Dispatchers.Default) { ProviderExecutor.searchAll("query", providers) }
+        until { searching() >= 4 }
+        delay(500)
+        assertEquals(4, searching(), "four searches start their workers; the rest wait for them")
+        (1..13).forEach { File(home(it), "allow-call").writeText("ready") }
+        withTimeout(60_000) { search.await() }
+        assertEquals(13, searching(), "every provider was searched")
+        watcher.cancelAndJoin()
+        assertTrue(maxReserved.get() <= 8, "reserved at most maxRunning, was ${maxReserved.get()}")
+        File(home(0), "allow-call").writeText("ready")
+        assertTrue(busyCall.await())
+    }
+
+    @Test fun `a fan-out asks providers with a running worker first, then the most recently used`() {
+        val providers = (0..4).map { index -> object : com.lagradost.cloudstream3.MainAPI() { override var name = "p$index" } }
+        val running = setOf("p3", "p1")
+        val lastUsed = mapOf("p1" to 10L, "p3" to 20L, "p2" to 30L, "p4" to 5L)
+        val order = ProviderExecutor.fanOutOrder(providers, running = { it.name in running }, lastUsed = { lastUsed[it.name] ?: 0L })
+        assertEquals(listOf("p3", "p1", "p2", "p4", "p0"), order.map { providers[it].name })
+    }
+
     @Test fun `startup deadline is independent and releases only after child exit`() = runBlocking<Unit> {
         val blocked = handle(1, mode = "ignore-shutdown", timeout = 400)
         assertFailsWith<TimeoutCancellationException> { blocked.ensure() }
@@ -259,7 +384,7 @@ class WorkerAdmissionTest {
                 else:
                     with open(os.path.join(home, 'call-active'), 'w') as file: file.write('ready')
                     wait('allow-call')
-                    payload = True
+                    payload = {'results': []} if op == 'search' else True
                 data = json.dumps({'id': frame['id'], 'type': 'result', 'payload': payload, 'protocolVersion': 2}).encode()
                 sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
                 sys.stdout.buffer.flush()

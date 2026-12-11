@@ -312,6 +312,21 @@ Every later item is judged against this baseline, not against source estimates.
   the always-running pulse animation on Home (`HomeView.swift`), glass effects
   over playing video, and the number of running extension workers.
 
+  **Trace taken (Mac session, 11 December 2026, 1.1.1+branch build,
+  macOS 27.2.1).** Time Profiler, 60 s attached to the app while an episode
+  played and the maintainer used the app (trace kept outside the repo).
+  Main-thread work follows input: about 1,000–1,500 samples per 5 s while
+  events arrive (SwiftUI layout and hit-testing), falling to about 15 per
+  second (≈1.5 % of a core) once input stops. App CPU averaged 29 % over the
+  minute with input; one extension worker ran (0.4 %); the engine was idle.
+  Idle afterwards: app 0–0.4 % CPU, app and engine about 100 MB together,
+  no workers. No steady background cost was found, and the Home pulse is
+  bounded (40 pulses, loading only). Library queries in view bodies
+  (`LibraryStore.unresolvedGroups`, `watchStats`) took about 0.4 s of main
+  thread per minute of interaction: worth caching if Library feels slow.
+  Not measured: the 4K playback budget (no 4K HEVC stream on hand) and an
+  Energy Log.
+
 ---
 
 ## Order and milestones

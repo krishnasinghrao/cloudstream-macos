@@ -38,7 +38,13 @@ record rather than editing an accepted one.
 
 [Remaining-Work](Remaining-Work.md) is the single list of what is left to do,
 in order. Active working plans in progress remain at the root until finished:
-- [Compatibility-Fix-Plan](Compatibility-Fix-Plan.md) — compatibility, playback, and UI fixes
+- [Master-Audit-2026-12](Master-Audit-2026-12.md): the December audit register,
+  with each item's fix and the Mac checks
+- [Release-Readiness-2026-12-11](Release-Readiness-2026-12-11.md): the Mac
+  session's results and what is left before a tagged release
+- [Next-Work-2026-12-11](Next-Work-2026-12-11.md): what was decided or left open after that session
+- [Compatibility-Fix-Plan](Compatibility-Fix-Plan.md): compatibility, playback
+  and UI fixes
 
 A new piece of work gets a plan while it is in progress, and the plan moves to
 the archive when it is done.

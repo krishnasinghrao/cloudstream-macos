@@ -26,6 +26,25 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(clean.contains("\"event\":\"x\""))
     }
 
+    func testLogsNameNoWebsite() throws {
+        // Written now: a host field is left out, and a URL loses its site.
+        let line = ClientLogFile.line(event: "solve.finished", fields: [
+            "host": "site-one.invalid", "class": "new", "reason": "GET https://site-two.invalid/v/1.m3u8 failed",
+        ])
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: String])
+        XCTAssertNil(object["host"])
+        XCTAssertEqual(object["class"], "new")
+        XCTAssertEqual(object["reason"], "GET https://<host>/v/1.m3u8 failed")
+
+        // Written by an older build, then shown or exported.
+        let old = #"{"class":"new","event":"solve.started","host":"site-three.invalid"} {"fields":{"host":"site-four.invalid"}} see http://site-five.invalid/a"#
+        let clean = LogRedactor.redact(old)
+        for site in ["site-three", "site-four", "site-five"] {
+            XCTAssertFalse(clean.contains(site), "named \(site) in \(clean)")
+        }
+        XCTAssertTrue(clean.contains(#""event":"solve.started""#))
+    }
+
     func testLogTailReadsOnlyTheEnd() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("tail-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: url) }

@@ -26,8 +26,15 @@ import com.lagradost.cloudstream3.EpisodeResponse
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.models.SubtitleDto
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -99,6 +106,30 @@ object ProviderExecutor {
     /** Bounded fan-out so one query cannot occupy every IO worker. */
     private val searchPermits = kotlinx.coroutines.sync.Semaphore(8)
 
+    /**
+     * ENG-03, D5: of one fan-out's searches, at most this many run on a
+     * worker that had to be started, so a search across many extensions
+     * doesn't start a dozen worker JVMs (about 300 MB each) and push out the
+     * ones in use.
+     */
+    const val FAN_OUT_WORKER_STARTS = 4
+
+    /** One per fan-out (a search across providers); see [FAN_OUT_WORKER_STARTS]. */
+    fun fanOutStarts() = kotlinx.coroutines.sync.Semaphore(FAN_OUT_WORKER_STARTS)
+
+    /**
+     * ENG-03: the order a fan-out asks providers in, as indices into
+     * [providers]: those whose worker is running first, then the most
+     * recently used. Ties keep their listed order.
+     */
+    internal fun fanOutOrder(
+        providers: List<MainAPI>,
+        running: (MainAPI) -> Boolean = { (it as? RemoteProvider)?.handle?.running == true },
+        lastUsed: (MainAPI) -> Long = { (it as? RemoteProvider)?.handle?.lastUsed ?: 0L },
+    ): List<Int> = providers.indices.sortedWith(
+        compareByDescending<Int> { running(providers[it]) }.thenByDescending { lastUsed(providers[it]) },
+    )
+
     // ------------------------------------------------------------------ search
 
     /**
@@ -108,12 +139,14 @@ object ProviderExecutor {
      */
     suspend fun searchAll(query: String, providers: List<MainAPI>): List<SearchResultDto> =
         coroutineScope {
-            usable(providers)
-                .map { provider ->
-                    async(Dispatchers.IO) { searchOne(provider, query) }
-                }
-                .awaitAll()
-                .flatMap { it.results }
+            val listed = usable(providers)
+            val starts = fanOutStarts()
+            // Asked in fan-out order (ENG-03); results keep the listed order.
+            val searches = arrayOfNulls<Deferred<ProviderSearchResult>>(listed.size)
+            for (index in fanOutOrder(listed)) {
+                searches[index] = async(Dispatchers.IO) { searchOne(listed[index], query, starts) }
+            }
+            searches.map { it!!.await() }.flatMap { it.results }
         }
 
     /** Outcome of one provider's search for the streaming endpoint. */
@@ -129,9 +162,17 @@ object ProviderExecutor {
      * Searches a single provider with the full barrier treatment — used by the
      * NDJSON streaming endpoint so faster providers surface first.
      */
-    suspend fun searchOne(provider: MainAPI, query: String): ProviderSearchResult {
-        searchPermits.acquire()
-        return try { executeSearch(provider, query) } finally { searchPermits.release() }
+    suspend fun searchOne(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore? = null): ProviderSearchResult {
+        // ENG-03: a search whose worker must start first takes one of its
+        // fan-out's start slots, for the whole search, before a search permit.
+        val start = starts?.takeIf { provider is RemoteProvider && !provider.handle.running }
+        start?.acquire()
+        try {
+            searchPermits.acquire()
+            return try { executeSearch(provider, query) } finally { searchPermits.release() }
+        } finally {
+            start?.release()
+        }
     }
 
     private suspend fun executeSearch(provider: MainAPI, query: String): ProviderSearchResult {
@@ -179,11 +220,11 @@ object ProviderExecutor {
         }
         val completed = java.util.concurrent.ConcurrentHashMap<Int, com.lagradost.cloudstream3.HomePageResponse>()
         val failures = java.util.concurrent.CopyOnWriteArrayList<OperationFailureDto>()
+        val shelves = provider.mainPage
         try {
             safeProvider(provider, "getMainPage") {
                 withTimeout(budget) {
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        val shelves = provider.mainPage
                         require(shelves.size <= 64) { "Provider declares too many homepage requests" }
                         if (page > 1) {
                             val elapsed = (System.currentTimeMillis() - provider.lastHomepageRequest).coerceAtLeast(0)
@@ -220,10 +261,14 @@ object ProviderExecutor {
         if (failures.isEmpty()) Metrics.recordProviderSuccess(provider.name, System.currentTimeMillis() - start)
         else Metrics.recordProviderFailure(provider.name, failures.first().code)
         recordHealth(provider, OperationHealth.Stage.HOME, failures, produced = responses.isNotEmpty())
+        // A section that returned nothing, failed or was cut off by the budget did not load.
+        val failedSections = if (failures.isEmpty()) emptyList()
+            else shelves.indices.filter { !completed.containsKey(it) }.map { shelves[it].name }.take(64)
         return HomePageDto(provider = provider.name, providerId = PluginBridge.providerId(provider), page = page,
             hasNext = responses.any { it.hasNext },
             lists = responses.flatMap { response -> response.items.map { toListDto(it, provider) } },
-            failures = failures.toList(), outcome = if (failures.isEmpty()) "success" else if (responses.isEmpty()) "failure" else "partial")
+            failures = failures.toList(), outcome = if (failures.isEmpty()) "success" else if (responses.isEmpty()) "failure" else "partial",
+            failedSections = failedSections)
     }
 
     private fun toListDto(list: HomePageList, provider: MainAPI): HomePageListDto = HomePageListDto(
@@ -446,7 +491,101 @@ object ProviderExecutor {
             cached.subtitles.forEach(onSubtitle)
             return cached
         }
+        if (refresh) return resolveLinks(provider, data, onLink, onSubtitle, refresh = true, budgetMs = budgetMs, revision = revision)
+        return joinLinksFlight(provider, data, onLink, onSubtitle, budgetMs, revision)
+    }
 
+    /**
+     * One resolution shared by identical requests in flight (ENG-07): the
+     * same provider, data and budget, without `refresh`. A request that
+     * arrives while one runs joins it: it receives every link and subtitle
+     * found so far, in order, then follows live, and gets the same complete
+     * response. The resolution runs outside any one caller, so a caller that
+     * leaves (cancelled, disconnected) doesn't stop it while another still
+     * waits; the last one to leave stops it, as a lone caller always did.
+     */
+    private class LinksFlight {
+        /** Links and subtitles reported so far, in order. Guarded by [linksFlights]. */
+        val reported = mutableListOf<Any>()
+        val subscribers = mutableListOf<Channel<Any>>()
+        val result = CompletableDeferred<LinksResponseDto>()
+        var job: Job? = null
+        var done = false
+    }
+
+    private val linksFlights = HashMap<String, LinksFlight>()
+    private val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun report(flight: LinksFlight, item: Any) = synchronized(linksFlights) {
+        if (flight.done) return@synchronized
+        flight.reported += item
+        flight.subscribers.forEach { it.trySend(item) }
+    }
+
+    private suspend fun joinLinksFlight(
+        provider: MainAPI,
+        data: String,
+        onLink: (StreamLinkDto) -> Unit,
+        onSubtitle: (SubtitleDto) -> Unit,
+        budgetMs: Long?,
+        revision: Long,
+    ): LinksResponseDto {
+        val key = "${linksCacheKey(provider, data)}\u0000${budgetMs ?: ""}"
+        // Unlimited, so reporting never waits on a slow caller.
+        val channel = Channel<Any>(Channel.UNLIMITED)
+        val flight = synchronized(linksFlights) {
+            val running = linksFlights[key]?.takeIf { !it.done }
+            val flight = running ?: LinksFlight().also { linksFlights[key] = it }
+            flight.reported.forEach { channel.trySend(it) }
+            flight.subscribers += channel
+            if (running == null) {
+                flight.job = flightScope.launch {
+                    try {
+                        flight.result.complete(resolveLinks(provider, data, refresh = false, budgetMs = budgetMs, revision = revision,
+                            onLink = { report(flight, it) }, onSubtitle = { report(flight, it) }))
+                    } catch (failure: Throwable) {
+                        flight.result.completeExceptionally(failure)
+                    } finally {
+                        synchronized(linksFlights) {
+                            flight.done = true
+                            flight.subscribers.forEach { it.close() }
+                            flight.subscribers.clear()
+                            if (linksFlights[key] === flight) linksFlights.remove(key)
+                        }
+                    }
+                }
+            }
+            flight
+        }
+        try {
+            for (item in channel) {
+                when (item) {
+                    is StreamLinkDto -> onLink(item)
+                    is SubtitleDto -> onSubtitle(item)
+                }
+            }
+            return flight.result.await()
+        } finally {
+            val abandoned = synchronized(linksFlights) {
+                flight.subscribers.remove(channel)
+                if (flight.subscribers.isEmpty() && !flight.done) {
+                    if (linksFlights[key] === flight) linksFlights.remove(key)
+                    flight.job
+                } else null
+            }
+            abandoned?.cancel()
+        }
+    }
+
+    private suspend fun resolveLinks(
+        provider: MainAPI,
+        data: String,
+        onLink: (StreamLinkDto) -> Unit,
+        onSubtitle: (SubtitleDto) -> Unit,
+        refresh: Boolean,
+        budgetMs: Long?,
+        revision: Long,
+    ): LinksResponseDto {
         val links = mutableListOf<StreamLinkDto>()
         val subtitles = LinkedHashMap<String, SubtitleDto>()
         val intake = LinkIntake()
@@ -575,7 +714,10 @@ object ProviderExecutor {
             trailers = response.trailers
                 .filter { it.extractorUrl.startsWith("http", ignoreCase = true) }
                 .take(MAX_TRAILERS)
-                .map { TrailerDto(url = URLSanitizer.sanitizeStream(it.extractorUrl), referer = it.referer, raw = it.raw, headers = it.headers) }
+                .map {
+                    TrailerDto(url = URLSanitizer.sanitizeStream(MediaResourcePolicy.normalizedURL(it.extractorUrl)),
+                        referer = it.referer, raw = it.raw, headers = it.headers)
+                }
                 .ifEmpty { null },
             showStatus = (response as? EpisodeResponse)?.showStatus?.name,
             nextAiring = (response as? EpisodeResponse)?.nextAiring?.let {

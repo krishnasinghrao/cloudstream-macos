@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// Settings ▸ Network (Offline-Features-Plan Phase 3): DNS-over-HTTPS
-/// resolver, HTTP cache and retries — all applied inside the daemon, where
-/// every provider request is made — plus a per-provider reachability test.
+/// resolver and retries — all applied inside the daemon, where every
+/// provider request is made — plus a per-provider reachability test. The
+/// HTTP cache is in Settings ▸ Storage (PERF-05).
 struct NetworkSettingsView: View {
     @Environment(AppState.self) private var appState
 
@@ -16,13 +17,10 @@ struct NetworkSettingsView: View {
     @State private var testResults: [ConnectivityResultDto] = []
     @State private var testError: String?
 
-    private static let cacheSizes = [0, 25, 50, 100, 200, 500]
-
     var body: some View {
         Form {
             if let draft {
                 resolverSection(draft)
-                cacheSection(draft)
                 testSection
             } else if let loadError {
                 Section {
@@ -48,7 +46,7 @@ struct NetworkSettingsView: View {
         Section {
             Picker("DNS resolver", selection: binding(\.dns)) {
                 ForEach(draft.resolvers) { option in
-                    Text(option.id == "system" ? "System Default" : option.label).tag(option.id)
+                    Text(Self.resolverLabel(option)).tag(option.id)
                 }
             }
 
@@ -94,28 +92,8 @@ struct NetworkSettingsView: View {
         } header: {
             Text("Resolver")
         } footer: {
-            Text("DNS-over-HTTPS resolves provider sites through an encrypted resolver, which gets around many ISP-level blocks. If the resolver can't be reached, the system resolver is used.")
+            Text(Self.resolverFooter(selected: draft.resolvers.first { $0.id == draft.dns }))
                 .foregroundStyle(.secondary)
-        }
-    }
-
-    private func cacheSection(_ draft: NetworkSettingsDto) -> some View {
-        Section("HTTP Cache") {
-            Picker("Cache size", selection: binding(\.httpCacheMb)) {
-                ForEach(Self.cacheSizes, id: \.self) { size in
-                    Text(size == 0 ? "Off" : "\(size) MB").tag(size)
-                }
-            }
-            LabeledContent("In use") {
-                HStack(spacing: 10) {
-                    Text(Int64(saved?.cacheSizeBytes ?? 0).formatted(.byteCount(style: .file)))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Button("Clear") { Task { await clearCache() } }
-                        .disabled((saved?.cacheSizeBytes ?? 0) == 0)
-                }
-            }
-            .help("Cached provider pages and API responses. Sites decide what may be cached.")
         }
     }
 
@@ -181,7 +159,6 @@ struct NetworkSettingsView: View {
     private var hasChanges: Bool {
         guard let saved, let current = effectiveDraft else { return false }
         return current.dns != saved.dns
-            || current.httpCacheMb != saved.httpCacheMb
             || current.retryOnNetworkError != saved.retryOnNetworkError
             || current.githubMirror != saved.githubMirror
             || (current.dns == "custom" && current.customDohUrl != saved.customDohUrl)
@@ -190,6 +167,22 @@ struct NetworkSettingsView: View {
     private var isDraftValid: Bool {
         guard let draft else { return false }
         return draft.dns != "custom" || Self.isValidDoHURL(customURL)
+    }
+
+    /// The picker row: filtering resolvers say so (ENG-04).
+    static func resolverLabel(_ option: ResolverOptionDto) -> String {
+        if option.id == "system" { return "System Default" }
+        return option.filtering == true ? "\(option.label) (may block streaming sites)" : option.label
+    }
+
+    /// The resolver footer. The system resolver is asked only when the
+    /// encrypted one can't be reached, never to second-guess its answer.
+    static func resolverFooter(selected: ResolverOptionDto?) -> String {
+        var text = "DNS-over-HTTPS resolves provider sites through an encrypted resolver, which gets around many ISP-level blocks. The system resolver is used only if the encrypted resolver can't be reached, not when it blocks a site or says the site doesn't exist."
+        if let selected, selected.filtering == true {
+            text += " \(selected.label) blocks some sites, which can include streaming sites. If a provider stops loading, choose Cloudflare or System Default."
+        }
+        return text
     }
 
     static func isValidDoHURL(_ text: String) -> Bool {
@@ -207,7 +200,7 @@ struct NetworkSettingsView: View {
 
     private func load() async {
         guard appState.isEngineReady else {
-            loadError = "The scraper engine isn't running yet."
+            loadError = "The engine isn't running yet."
             return
         }
         do {
@@ -222,10 +215,12 @@ struct NetworkSettingsView: View {
     }
 
     private func save() async {
-        guard let request = effectiveDraft, isDraftValid else { return }
+        guard var request = effectiveDraft, isDraftValid else { return }
         isSaving = true
         defer { isSaving = false }
         do {
+            // The HTTP cache size is set in Storage (PERF-05): keep the current one.
+            request.httpCacheMb = try await DaemonClient.shared.networkSettings().httpCacheMb
             let applied = try await DaemonClient.shared.updateNetworkSettings(request)
             saved = applied
             draft = applied
@@ -234,14 +229,6 @@ struct NetworkSettingsView: View {
             testResults = []
         } catch {
             saveError = error.localizedDescription
-        }
-    }
-
-    private func clearCache() async {
-        do {
-            saved = try await DaemonClient.shared.clearHTTPCache()
-        } catch {
-            appState.presentError("Couldn't clear the HTTP cache: \(error.localizedDescription)")
         }
     }
 

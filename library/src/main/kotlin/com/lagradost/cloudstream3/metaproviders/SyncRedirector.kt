@@ -43,9 +43,11 @@ object SyncRedirector {
         // This goes through all sync ids and finds supported id by said provider
         return syncIds.firstNotNullOfOrNull { (syncName, syncRegex) ->
             if (providerApi.supportedSyncNames.contains(syncName)) {
-                syncRegex.find(url)?.groupValues?.getOrNull(1)?.let { id ->
+                // Upstream passes the whole match ("anilist.co/anime/1234"), and
+                // extensions written for it read the ID from that (LIB-06).
+                syncRegex.find(url)?.value?.let {
                     safeAsync {
-                        providerApi.getLoadUrl(syncName, id)
+                        providerApi.getLoadUrl(syncName, it)
                     }
                 }
             } else null

@@ -81,7 +81,9 @@ class WorkerPipeTest {
             for (verbose in listOf(false, true)) {
                 WorkerClient.verboseStderr = verbose
                 val exited = CompletableDeferred<Unit>()
-                WorkerClient("stderr-$verbose", listOf("/bin/sh", "-c", "echo 'printing mark-$verbose' >&2; exit 0"), home,
+                // The line comes after the worker's own exit (a child still
+                // holds stderr): exit handling must not drop what is unread.
+                WorkerClient("stderr-$verbose", listOf("/bin/sh", "-c", "(sleep 0.3; echo 'printing mark-$verbose' >&2) & exit 0"), home,
                     solve = { null }, onExit = { _, _, _ -> exited.complete(Unit) })
                 withTimeout(5_000) { exited.await() }
             }

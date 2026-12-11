@@ -93,7 +93,7 @@ struct RootView: View {
                         }
                         .transition(bannerTransition)
                     } else if case .error(let message) = appState.daemonState {
-                        ErrorBanner(message: "Engine error — \(message)", isTransient: false,
+                        ErrorBanner(message: message, isTransient: false,
                                     actionTitle: "Retry") { DaemonSupervisor.shared.restart() }
                             .transition(bannerTransition)
                     }
@@ -128,6 +128,10 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.22), value: ConnectivityMonitor.shared.isOnline)
         .animation(.easeInOut(duration: 0.22), value: LibraryStore.shared.readFailure ?? LibraryStore.shared.pendingProgressFailure ?? LibraryStore.shared.identityMigrationFailure)
         .onOpenURL(perform: handleOpenURL)
+        // An open window takes the app's links instead of SwiftUI opening a
+        // new one for each (APP-03). Only link schemes: "*" also matches the
+        // launch, which then opens a second window.
+        .handlesExternalEvents(preferring: Self.linkSchemes, allowing: Self.linkSchemes)
         // Spotlight result → its title page.
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard !AppLock.shared.isLocked else { return }
@@ -195,11 +199,13 @@ struct RootView: View {
         }
     }
 
+    static let linkSchemes: Set<String> = ["cloudstreamapp", "cloudstreamplayer", "cloudstream", "cloudstreamrepo"]
+
+    /// SwiftUI hands a link to one window; it runs in the window the user
+    /// last used, whichever window received it (APP-03).
     private func handleOpenURL(_ url: URL) {
         guard !AppLock.shared.isLocked else { return }
-        let activeID = WindowSessionRegistry.shared.activeID
-        guard activeID == nil || windowSession.id == activeID else { return }
-        windowSession.handleDeepLink(url)
+        WindowSessionRegistry.shared.routedSession.handleDeepLink(url)
     }
 }
 
@@ -211,6 +217,11 @@ struct DetailsDestinationView: View {
     @State private var details: DetailsDto?
     @State private var loadError: String?
     @State private var reloadToken = 0
+    /// When the shown page was loaded, while it is a saved copy (PERF-03).
+    @State private var savedAt: Date?
+    /// The saved copy shown could not be updated.
+    @State private var updateFailed = false
+    @State private var isUpdating = false
 
     private func refresh() {
         reloadToken += 1
@@ -236,6 +247,7 @@ struct DetailsDestinationView: View {
         Group {
             if let details {
                 MediaDetailView(details: details, onRefresh: refresh, artworkReloadToken: reloadToken)
+                    .overlay(alignment: .bottomTrailing) { savedNotice }
             } else if let loadError {
                 ContentUnavailableView {
                     Label("Couldn't Load Details", systemImage: "exclamationmark.triangle")
@@ -275,12 +287,30 @@ struct DetailsDestinationView: View {
         }
         .task(id: reloadToken) {
             loadError = nil
-            switch await appState.loadDetails(for: coordinate, refresh: reloadToken > 0 && details != nil) {
+            updateFailed = false
+            if details == nil {
+                // A saved copy shows at once and is replaced below (PERF-03).
+                if let saved = await appState.savedDetails(for: coordinate) {
+                    details = saved
+                    savedAt = appState.detailsSavedAt(for: coordinate)
+                }
+            }
+            isUpdating = true
+            let result = await appState.loadDetails(for: coordinate, refresh: reloadToken > 0 && details != nil)
+            if !Task.isCancelled { isUpdating = false }
+            switch result {
             case .success(let loaded):
                 details = loaded
-                LibraryStore.shared.perform { try LibraryStore.shared.acknowledgeEpisodes(details: loaded) }
+                savedAt = appState.detailsSavedAt(for: coordinate)
+                // Only a current page counts as having seen its episodes.
+                if savedAt == nil {
+                    LibraryStore.shared.perform { try LibraryStore.shared.acknowledgeEpisodes(details: loaded) }
+                }
             case .failure(let error):
-                if details != nil {
+                if details != nil, savedAt != nil {
+                    // The saved copy stays, marked as not updated.
+                    updateFailed = true
+                } else if details != nil {
                     // A failed reload keeps the page; say why instead of
                     // swapping it for an error screen.
                     appState.presentError("Couldn't reload: \(error.localizedDescription)")
@@ -288,6 +318,32 @@ struct DetailsDestinationView: View {
                     loadError = error.localizedDescription
                 }
             }
+        }
+    }
+}
+
+extension DetailsDestinationView {
+    /// Marks a saved copy: its age, and whether it is being updated (PERF-03).
+    @ViewBuilder
+    private var savedNotice: some View {
+        if let savedAt {
+            let age = savedAt.formatted(.relative(presentation: .named))
+            HStack(spacing: 8) {
+                if updateFailed {
+                    Text("Saved \(age). Couldn't update.")
+                    Button("Retry") { reloadToken += 1 }
+                } else if isUpdating {
+                    Text("Saved \(age). Updating…")
+                } else {
+                    Text("Saved \(age).")
+                    Button("Update") { reloadToken += 1 }
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: Capsule())
+            .padding(20)
         }
     }
 }

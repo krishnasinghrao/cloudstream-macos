@@ -47,6 +47,26 @@ internal object DiagnosticsExport {
         return out
     }
 
+    /** Fields that name a website: logs leave them out (1.2.0). */
+    internal val hostKey = Regex("(?i)^(host|hostname|domain)$")
+    /** A `"host":"…"` pair inside an already written log line. */
+    private val hostField = Regex("""(?i)("(?:host|hostname|domain)"\s*:\s*)"[^"]*"""")
+
+    /**
+     * Log text: [redactText], then the website out of every URL and any host
+     * field. The sites a person streams from are their browsing history, and
+     * logs get attached to public issues; the support bundle's repository
+     * list keeps its addresses.
+     */
+    fun redactLogText(text: String): String {
+        val out = url.replace(redactText(text)) { match ->
+            val rest = match.groupValues[2]
+            val authorityEnd = rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it }
+            match.groupValues[1] + "[host]" + rest.substring(authorityEnd)
+        }
+        return hostField.replace(out) { "${it.groupValues[1]}\"[REDACTED]\"" }
+    }
+
     /** Keeps the host and ordinary path names; replaces token-like segments (`/file/<token>/video.mp4`). */
     private fun redactPathSegments(hostAndPath: String): String {
         val slash = hostAndPath.indexOf('/')
@@ -120,7 +140,7 @@ internal object DiagnosticsExport {
                 put("chainVerified", AuditLog.verify())
                 put("entries", JsonArray(AuditLog.recent(200).map(::JsonPrimitive)))
             })
-            put("log", JsonArray(recentLogLines().map(::JsonPrimitive)))
+            put("log", JsonArray(recentLogLines().map { JsonPrimitive(redactLogText(it)) }))
         }
         return redact(raw) as JsonObject
     }

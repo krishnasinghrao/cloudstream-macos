@@ -23,10 +23,7 @@ internal object WorkerEgress {
 
     fun install(settings: EgressSettings) {
         val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress(settings.host, settings.port))
-        ProxySelector.setDefault(object : ProxySelector() {
-            override fun select(uri: URI?): List<Proxy> = listOf(proxy)
-            override fun connectFailed(uri: URI?, address: SocketAddress?, failure: IOException?) {}
-        })
+        ProxySelector.setDefault(Selector(proxy))
         Authenticator.setDefault(object : Authenticator() {
             override fun getPasswordAuthentication(): PasswordAuthentication? =
                 if (requestingProtocol == "SOCKS5" && requestingPort == settings.port && requestingHost == settings.host)
@@ -34,4 +31,29 @@ internal object WorkerEgress {
         })
         installed = settings
     }
+
+    /** Connections the proxy refused because their name didn't resolve, since this worker started (ENG-05). */
+    val unresolved = java.util.concurrent.atomic.AtomicLong()
+
+    /** Sends every connection to [proxy]. OkHttp and URLConnection report each failed connect here. */
+    internal class Selector(private val proxy: Proxy) : ProxySelector() {
+        override fun select(uri: URI?): List<Proxy> = listOf(proxy)
+        override fun connectFailed(uri: URI?, address: SocketAddress?, failure: IOException?) {
+            if (isUnresolved(failure)) unresolved.incrementAndGet()
+        }
+    }
+
+    /**
+     * The JDK's SOCKS client reports the proxy's "host unreachable" reply,
+     * which [WorkerEgressProxy] sends only for a name that didn't resolve,
+     * with this message.
+     */
+    internal fun isUnresolved(failure: Throwable?): Boolean =
+        failure is java.net.SocketException && failure.message == "SOCKS: Host unreachable"
+}
+
+/** Whether a name failed to resolve since this watch began: one per worker call (ENG-05). */
+internal class EgressWatch {
+    private val start = WorkerEgress.unresolved.get()
+    val unresolved: Boolean get() = WorkerEgress.unresolved.get() != start
 }

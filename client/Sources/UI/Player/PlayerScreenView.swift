@@ -148,22 +148,16 @@ private struct PlayerStatusOverlay: View {
 
     var body: some View {
         if let accessibilityStatus {
-            VStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
-                // Re-buffering shows how far along it is, not a silent spinner.
-                if player.phase == .ready, let percent = player.bufferingPercent {
-                    Text("\(percent)%")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-            }
-            // Keeps the spinner legible over bright frames while buffering.
-            .shadow(color: .black.opacity(0.5), radius: 6)
-            .allowsHitTesting(false)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(player.bufferingPercent.map { "\(accessibilityStatus), \($0) percent" } ?? accessibilityStatus)
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+                // Keeps the spinner legible over bright frames while buffering.
+                .shadow(color: .black.opacity(0.5), radius: 6)
+                .allowsHitTesting(false)
+                // VoiceOver still hears what the wait is and how far along a
+                // re-buffer is; the screen shows only the spinner.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(player.bufferingPercent.map { "\(accessibilityStatus), \($0) percent" } ?? accessibilityStatus)
         }
     }
 }
@@ -202,45 +196,31 @@ struct PlayerTopTitleView: View {
 
 // MARK: - Error Card
 
-/// Playback failure with the actions that can actually fix it (D9).
+/// Playback failure: one plain line, Try Again and Close (D9). What went
+/// wrong in detail is in the log, not on screen.
 struct PlayerErrorCard: View {
     let message: String
     let player: PlayerViewModel
 
     var body: some View {
-        VStack(spacing: 12) {
-            Label {
-                Text(message)
-                    .font(.callout)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.yellow)
-            }
-            .labelStyle(.titleAndIcon)
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.circle")
+                .font(.title2)
+                .foregroundStyle(.white.opacity(0.7))
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 10) {
-                if player.hasNextMirror {
-                    Button("Try Next Mirror") {
-                        player.tryNextMirror()
-                    }
-                    .keyboardShortcut(.defaultAction)
+                // The sources not tried yet first, then the same one again.
+                if player.canRetry {
+                    Button("Try Again") { player.retryPlayback() }
+                        .keyboardShortcut(.defaultAction)
                 }
-                // The same source again: a dropped connection or an expired
-                // address often works the second time.
-                if player.session != nil {
-                    if player.hasNextMirror {
-                        Button("Retry") { player.retryPlayback() }
-                    } else {
-                        Button("Retry") { player.retryPlayback() }
-                            .keyboardShortcut(.defaultAction)
-                    }
-                }
-                Button(player.session == nil ? "Close" : "Dismiss") {
-                    player.dismissError()
-                }
-                .keyboardShortcut(.cancelAction)
+                Button("Close") { player.closeAfterError() }
+                    .keyboardShortcut(.cancelAction)
             }
             .controlSize(.regular)
         }

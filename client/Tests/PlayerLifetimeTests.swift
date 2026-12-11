@@ -62,4 +62,17 @@ final class PlayerLifetimeTests: XCTestCase {
         sink.clear()
         XCTAssertNil(sink.onProperty)
     }
+
+    /// OBS-01: a failed file is logged by mpv's error name and the HTTP
+    /// status ffmpeg reported, never by anything a URL could be in.
+    func testAFailedFileIsDescribedByItsMpvErrorAndHTTPStatusOnly() {
+        XCTAssertEqual(MpvCore.httpStatus(inLog: "HTTP error 403 Forbidden\n"), 403)
+        XCTAssertEqual(MpvCore.httpStatus(inLog: "http: HTTP error 503 Service Unavailable"), 503)
+        XCTAssertNil(MpvCore.httpStatus(inLog: "HTTP error 200 OK"))
+        XCTAssertNil(MpvCore.httpStatus(inLog: "HTTP error 40"))
+        XCTAssertNil(MpvCore.httpStatus(inLog: "Failed to open https://media.example.com/v.mp4."))
+        XCTAssertEqual(MpvCore.failureReason(mpvError: "loading failed", httpStatus: 403), "loading_failed/http_403")
+        XCTAssertEqual(MpvCore.failureReason(mpvError: "unrecognized file format", httpStatus: nil), "unrecognized_file_format")
+        XCTAssertEqual(MpvCore.failureReason(mpvError: nil, httpStatus: nil), "unknown")
+    }
 }

@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -52,11 +54,15 @@ internal class WorkerClient(
     },
     /** Called once when the process exits; [expected] is false for crashes and kills. */
     private val onExit: (client: WorkerClient, expected: Boolean, reason: String) -> Unit,
+    /** Called when the worker is marked for recycling and has no call left (ENG-01). */
+    private val onRecycleDue: () -> Unit = {},
 ) {
     private class Pending(val deferred: CompletableDeferred<JsonElement>, val onEvent: ((JsonElement) -> Unit)?,
         /** Monotonic deadline of the call. */
         val deadlineAt: Long) {
         @Volatile var abandonedAt = 0L
+        /** The caller stopped waiting: the worker was asked to cancel and its answer is discarded. */
+        @Volatile var callerCancelled = false
     }
 
     private fun monotonicMs() = System.nanoTime() / 1_000_000
@@ -64,7 +70,7 @@ internal class WorkerClient(
     /** Time left on the latest-ending live call: work a worker starts on its own (a challenge) must fit in it (RT-10). */
     private fun liveCallRemainingMs(): Long {
         val now = monotonicMs()
-        return pending.values.filter { it.abandonedAt == 0L }.maxOfOrNull { it.deadlineAt - now } ?: 0L
+        return pending.values.filter { it.abandonedAt == 0L && !it.callerCancelled }.maxOfOrNull { it.deadlineAt - now } ?: 0L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -76,6 +82,8 @@ internal class WorkerClient(
     private val ids = AtomicLong(0)
     private val stopping = AtomicBoolean(false)
     private val solvesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Challenges this worker is waiting on, withdrawn when no caller is left to use them (ENG-19). */
+    private val activeSolves = java.util.concurrent.ConcurrentHashMap.newKeySet<kotlinx.coroutines.Deferred<String?>>()
     private val extractsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     private val exited = AtomicBoolean(false)
     private val killRequested = AtomicBoolean(false)
@@ -85,12 +93,17 @@ internal class WorkerClient(
         private set
     @Volatile var lastUsed: Long = System.currentTimeMillis()
         private set
+    private val recycle = AtomicBoolean(false)
+    /** More than [MAX_ABANDONED_CALLS] calls were left running by their callers: stop once idle. */
+    val recycleRequested: Boolean get() = recycle.get()
 
     /** Calls in flight (including abandoned calls still being cancelled). */
     val activeCalls: Int get() = pending.size
     val alive: Boolean get() = process.isAlive && !exited.get()
     val acceptingCalls: Boolean get() = alive && !stopping.get() && !killRequested.get()
     val pid: Long get() = process.pid()
+
+    private val stderrPump: Thread
 
     init {
         process = ProcessBuilder(command).directory(workingDirectory).apply {
@@ -100,14 +113,15 @@ internal class WorkerClient(
         output = FrameWriter(process.outputStream, "worker-in-${installationId.take(8)}",
             onFailure = { kill("Protocol write failed: ${it.javaClass.simpleName}") })
         Thread({ readLoop() }, "worker-out-${installationId.take(8)}").apply { isDaemon = true }.start()
-        Thread({ pumpStderr() }, "worker-err-${installationId.take(8)}").apply { isDaemon = true }.start()
+        stderrPump = Thread({ pumpStderr() }, "worker-err-${installationId.take(8)}").apply { isDaemon = true; start() }
         process.onExit().thenAccept { handleExit() }
     }
 
     /**
      * Sends a request and waits for its result. On deadline the call fails with
      * [WorkerFailure.Kind.TIMEOUT]; the worker is asked to cancel and is killed
-     * if it has not answered within [CANCEL_GRACE_MS].
+     * if it has not answered within [CANCEL_GRACE_MS]. A caller that stops
+     * waiting only asks the worker to cancel (see [cancelForCaller]).
      */
     suspend fun call(type: String, payload: JsonElement, timeoutMs: Long, onEvent: ((JsonElement) -> Unit)? = null): JsonElement {
         require(timeoutMs > 0) { "Worker call deadline must be positive" }
@@ -143,13 +157,53 @@ internal class WorkerClient(
             finished = true
             return result
         } catch (cancelled: CancellationException) {
-            if (!finished) abandon(id, entry, "cancelled")
+            if (!finished) cancelForCaller(id, entry)
             throw cancelled
         } finally {
-            deadline.cancel()
+            // A call its caller left keeps its deadline: overrunning it still kills.
+            if (!entry.callerCancelled) deadline.cancel()
             lastUsed = System.currentTimeMillis()
-            if (finished || entry.abandonedAt == 0L) pending.remove(id, entry)
+            if (finished || (entry.abandonedAt == 0L && !entry.callerCancelled)) pending.remove(id, entry)
+            noteCallEnded()
         }
+    }
+
+    /**
+     * The caller stopped waiting (the player closed, the episode changed, a
+     * search was left). The worker is asked to stop the call, which may still
+     * finish; its answer is then discarded. It is never killed for this, so
+     * the worker's other calls carry on and the exit is not counted against
+     * the extension (ENG-01). The call stays busy until it ends, and its own
+     * deadline still applies: a call that overruns it is killed as before.
+     * Past [MAX_ABANDONED_CALLS] such calls the worker is recycled once idle.
+     */
+    private fun cancelForCaller(id: Long, entry: Pending) {
+        synchronized(entry) {
+            if (pending[id] !== entry || entry.abandonedAt != 0L || entry.callerCancelled) return
+            entry.callerCancelled = true
+        }
+        if (pending.values.count { it.callerCancelled } > MAX_ABANDONED_CALLS && recycle.compareAndSet(false, true)) {
+            DaemonLog.info("worker.recycle_requested", mapOf("installation" to installationId, "reason" to "abandoned_calls"))
+        }
+        runCatching { send(Frame(0, Op.CANCEL, FrameCodec.json.encodeToJsonElement(CancelRequest.serializer(), CancelRequest(id)))) }
+        withdrawUnusedSolves()
+    }
+
+    /**
+     * ENG-19: once no caller waits on any of this worker's calls (the user
+     * skipped on, the player closed), its parked challenges serve nobody: the
+     * call that raised them keeps running only to finish (ENG-01). They are
+     * withdrawn, so the app's solver slots go to challenges someone wants;
+     * the worker is told "unsolved" at once and its call ends sooner.
+     */
+    private fun withdrawUnusedSolves() {
+        if (activeSolves.isEmpty() || liveCallRemainingMs() > 0) return
+        val withdrawn = activeSolves.count { it.cancel(); true }
+        DaemonLog.info("solve.withdrawn", mapOf("installation" to installationId, "count" to withdrawn))
+    }
+
+    private fun noteCallEnded() {
+        if (recycle.get() && pending.isEmpty() && !stopping.get()) onRecycleDue()
     }
 
     /** Asks the worker to stop [id]; kills the process if it keeps running past the grace period. */
@@ -205,7 +259,7 @@ internal class WorkerClient(
                     frame.type == Op.EXTRACT && frame.id < 0 -> scope.launch { answerExtract(frame) }
                     frame.type == Op.MEDIA && frame.id < 0 -> scope.launch { answerMedia(frame) }
                     frame.type == Op.WEBVIEW && frame.id < 0 -> scope.launch { answerWebView(frame) }
-                    frame.type == Op.EVENT -> pending[frame.id]?.takeIf { it.abandonedAt == 0L }?.onEvent?.let { handler ->
+                    frame.type == Op.EVENT -> pending[frame.id]?.takeIf { it.abandonedAt == 0L && !it.callerCancelled }?.onEvent?.let { handler ->
                         runCatching { handler(frame.payload) }.onFailure {
                             if (it is com.lagradost.macos.RejectedMediaResourceException) {
                                 // Preserve the terminal resource rejection before
@@ -216,9 +270,15 @@ internal class WorkerClient(
                             kill("Invalid event from extension: ${it.javaClass.simpleName}")
                         }
                     }
-                    frame.type == Op.RESULT -> pending.remove(frame.id)?.deferred?.complete(frame.payload)
-                    frame.type == Op.ERROR -> pending.remove(frame.id)?.deferred?.completeExceptionally(
-                        WorkerFailure(WorkerFailure.Kind.ERROR, frame.failure?.publicMessage ?: frame.error?.take(2000) ?: "Extension error", frame.code, frame.failure))
+                    frame.type == Op.RESULT -> {
+                        pending.remove(frame.id)?.deferred?.complete(frame.payload)
+                        noteCallEnded()
+                    }
+                    frame.type == Op.ERROR -> {
+                        pending.remove(frame.id)?.deferred?.completeExceptionally(
+                            WorkerFailure(WorkerFailure.Kind.ERROR, frame.failure?.publicMessage ?: frame.error?.take(2000) ?: "Extension error", frame.code, frame.failure))
+                        noteCallEnded()
+                    }
                     else -> kill("Unexpected frame '${frame.type.take(32)}'")
                 }
             }
@@ -240,7 +300,7 @@ internal class WorkerClient(
             // A challenge outliving every call that could use it would only hold a solver slot.
             val budget = liveCallRemainingMs()
             val cookies = if (request == null || budget < MIN_SOLVE_BUDGET_MS) null else try {
-                withTimeoutOrNull(budget) { solve(request) }
+                withTimeoutOrNull(budget) { awaitWithdrawable(request) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
@@ -249,6 +309,19 @@ internal class WorkerClient(
             throw cancelled
         } catch (_: Exception) {
         } finally { solvesInFlight.decrementAndGet() }
+    }
+
+    /** [solve], unless it is withdrawn ([withdrawUnusedSolves]): then null, as for an unsolved challenge. */
+    private suspend fun awaitWithdrawable(request: SolveRequest): String? = kotlinx.coroutines.coroutineScope {
+        val attempt = async { solve(request) }
+        activeSolves += attempt
+        try {
+            // A caller that left before the challenge was even parked.
+            if (liveCallRemainingMs() <= 0) attempt.cancel()
+            try { attempt.await() } catch (cancelled: CancellationException) {
+                if (attempt.isCancelled && isActive) null else throw cancelled
+            }
+        } finally { activeSolves -= attempt }
     }
 
     /** Pages resolved at once for this worker; further requests wait their turn within their deadline. */
@@ -375,6 +448,9 @@ internal class WorkerClient(
         deadlines.cancel()
         runCatching { output.close() }
         runCatching { process.inputStream.close() }
+        // Lines still in the pipe at exit are the ones that explain a crash:
+        // let the pump drain them (bounded: a child may hold stderr open).
+        runCatching { stderrPump.join(STDERR_DRAIN_MS) }
         runCatching { process.errorStream.close() }
         onExit(this, expected, reason)
     }
@@ -386,12 +462,15 @@ internal class WorkerClient(
          */
         @Volatile var verboseStderr: Boolean = System.getProperty("cs.extensionLogs") == "verbose"
         const val CANCEL_GRACE_MS = 3_000L
+        /** Calls left running by their callers before the worker is recycled once idle (decision D9). */
+        const val MAX_ABANDONED_CALLS = 4
         /** 128 + SIGTERM: how the JVM reports termination by that signal. */
         internal const val SIGTERM_EXIT = 143
         /** How the JVM exits under `-XX:+ExitOnOutOfMemoryError`. */
         internal const val OUT_OF_MEMORY_EXIT = 3
         private const val STOP_WAIT_MS = 2_000L
         private const val STDERR_LINES_PER_MINUTE = 60L
+        private const val STDERR_DRAIN_MS = 1_000L
         private const val MAX_SOLVES = 4
         private const val MIN_SOLVE_BUDGET_MS = 2_000L
         /** Nested extractions one worker may have in flight (RT-12). */

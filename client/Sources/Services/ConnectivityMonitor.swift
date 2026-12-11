@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Network
 
@@ -20,6 +21,24 @@ final class ConnectivityMonitor {
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var pendingChange: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var wakeObserver: NSObjectProtocol?
+    /// When the Mac last woke from sleep (PLAY-17).
+    @ObservationIgnored private(set) var lastWake: ContinuousClock.Instant?
+
+    /// Just after waking, the network often answers before it works: for
+    /// this long, failures are not held against a source or site (PLAY-17).
+    static let wakeGrace: Duration = .seconds(20)
+
+    /// Online and not just woken from sleep.
+    var isSettled: Bool {
+        guard let lastWake else { return true }
+        return ContinuousClock.now - lastWake >= Self.wakeGrace
+    }
+
+    /// Internal for tests.
+    func noteWake(at instant: ContinuousClock.Instant = .now) {
+        lastWake = instant
+    }
 
     /// Offline must persist this long before the app reacts.
     static let offlineDebounce: Duration = .seconds(2)
@@ -27,6 +46,11 @@ final class ConnectivityMonitor {
     func start() {
         guard !started else { return }
         started = true
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main,
+        ) { [weak self] _ in
+            Task { @MainActor in self?.noteWake() }
+        }
         let monitor = NWPathMonitor()
         self.monitor = monitor
         let current = UUID()

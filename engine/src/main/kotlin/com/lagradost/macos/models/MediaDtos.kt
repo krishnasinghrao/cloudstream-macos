@@ -224,6 +224,23 @@ data class VerifierStopRequestDto(
     val jobId: String,
 )
 
+/** POST /workers/pin — keep a provider's extension worker running while the player uses it (ENG-02). */
+@Serializable
+data class WorkerPinRequestDto(
+    val provider: String,
+)
+
+@Serializable
+data class WorkerPinResponseDto(
+    /** Null when the provider runs in no worker or the pin limit is reached. */
+    val pinId: String? = null,
+)
+
+@Serializable
+data class WorkerUnpinRequestDto(
+    val pinId: String,
+)
+
 /** One resource of a relayed split stream: its URL and the headers only it receives. */
 @Serializable
 data class MediaRelayResourceDto(
@@ -273,6 +290,11 @@ data class HomePageDto(
     val outcome: String = "success",
     /** Links left out because the Mac app cannot play them (at most [MAX_SKIPPED]). */
     val skipped: List<SkippedLinkDto> = emptyList(),
+    /**
+     * Names of the provider's homepage sections that did not load, in the
+     * provider's order, so the app can show each one's error in place (PERF-02).
+     */
+    val failedSections: List<String> = emptyList(),
 ) {
     companion object { const val MAX_SKIPPED = 64 }
 }

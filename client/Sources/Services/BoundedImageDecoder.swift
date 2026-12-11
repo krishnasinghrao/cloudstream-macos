@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import UniformTypeIdentifiers
 
 /// Decodes artwork without letting its pixel dimensions decide memory use.
 enum BoundedImageDecoder {
@@ -43,5 +44,19 @@ enum BoundedImageDecoder {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, rendition) else { return nil }
         return Rendition(image: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)),
                          pixelWidth: image.width, pixelHeight: image.height)
+    }
+
+    /// A small file for a decoded rendition: JPEG at quality 0.8, or PNG when
+    /// the image has transparency. nil when it cannot be encoded.
+    static func encode(_ image: NSImage) -> Data? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let opaque = [CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(cgImage.alphaInfo)
+        let data = NSMutableData()
+        let type = (opaque ? UTType.jpeg : UTType.png).identifier as CFString
+        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type, 1, nil) else { return nil }
+        let properties: [CFString: Any] = opaque ? [kCGImageDestinationLossyCompressionQuality: 0.8] : [:]
+        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 }

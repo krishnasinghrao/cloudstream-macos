@@ -170,6 +170,7 @@ final class LibraryStore {
         }
         do { try backfillEpisodeProgressIfNeeded() }
         catch { profileStoreHealth = .failed(error.localizedDescription) }
+        if container != nil { removeDownloadOrphansLogged() }
         loadProgressJournal()
     }
 
@@ -180,6 +181,7 @@ final class LibraryStore {
         DownloadRecord.self,
         EpisodeProgress.self,
         TitlePlaybackPrefs.self,
+        LearnedSource.self,
         LibraryMigrationRecord.self,
         LibraryPage.self,
         LibraryPageEntry.self,
@@ -219,6 +221,7 @@ final class LibraryStore {
         StoredMediaItem.self,
         EpisodeProgress.self,
         TitlePlaybackPrefs.self,
+        LearnedSource.self,
         LibraryMigrationRecord.self,
         LibraryPage.self,
         LibraryPageEntry.self,
@@ -267,6 +270,7 @@ final class LibraryStore {
             version += 1
             adoptUnownedProgress()
             mergeStrongMatchesLogged()
+            removeDownloadOrphansLogged()
         } catch {
             // Retain the previous store/context until a replacement opens.
             profileContainer = previousContainer
@@ -419,8 +423,10 @@ final class LibraryStore {
         let id = LibraryIdentity.localDownload(downloadID)
         do {
             try withOwnedProfileContext(storeName: storeName) { context in
-                guard let item = try mutationItem(id: id, in: context) else { return }
-                context.delete(item)
+                let item = try mutationItem(id: id, in: context)
+                let removed = try Self.deleteLocalDownloadRows(itemID: id, in: context)
+                guard item != nil || removed > 0 else { return }
+                if let item { context.delete(item) }
                 try persistenceFault?(.mutationCommit)
                 try context.save()
             }
@@ -562,12 +568,37 @@ final class LibraryStore {
             let legacyID = allowLegacy ? "\(provider)|local:\(url)" : id
             let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id || $0.id == legacyID })
             let matches = (try context.fetch(descriptor))
-            guard !matches.isEmpty else { return }
+            let removed = try Self.deleteLocalDownloadRows(itemID: id, in: context)
+            guard !matches.isEmpty || removed > 0 else { return }
             for item in matches {
                 context.delete(item)
             }
             try save(context: context)
         }
+    }
+
+    /// Deletes a local download's history, playback settings and page
+    /// entries: they belong to the file and go with it. Left behind, they
+    /// made every backup fail validation (DATA-01).
+    private static func deleteLocalDownloadRows(itemID: String, in context: ModelContext) throws -> Int {
+        var removed = 0
+        for row in try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        for row in try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        for row in try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        return removed
     }
 
     func deleteDownloadRecord(id: UUID) throws {
@@ -1758,6 +1789,66 @@ final class LibraryStore {
         return batch
     }
 
+    /// Library titles that need a source (DATA-04): titles in a collection
+    /// or Favorites whose provider is unknown or no longer installed,
+    /// grouped like `reassignmentGroup` by the provider name and host they
+    /// were saved from. A title one of whose merged sources still works is
+    /// left out. Largest groups first.
+    struct UnresolvedGroup: Sendable, Equatable, Identifiable {
+        struct Title: Sendable, Equatable, Identifiable {
+            var id: String
+            var name: String
+        }
+        var providerName: String
+        var host: String?
+        var titles: [Title]
+        var id: String { "\(providerName)\u{1F}\(host ?? "")" }
+    }
+
+    func unresolvedGroups(providers: [LibraryIdentityMigration.Provider]) throws -> [UnresolvedGroup] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>())
+        let served = Set(rows.compactMap { Self.isReassignable($0, providers: providers) ? nil : $0.mergedIntoID })
+        var groups: [String: UnresolvedGroup] = [:]
+        for row in rows where row.mergedIntoID == nil && (row.watchType != nil || row.isFavorite)
+            && Self.isReassignable(row, providers: providers) && !served.contains(row.id) {
+            let host = URLComponents(string: row.providerURL)?.host?.lowercased()
+            var group = UnresolvedGroup(providerName: row.providerName, host: host, titles: [])
+            group = groups[group.id] ?? group
+            group.titles.append(.init(id: row.id, name: row.title))
+            groups[group.id] = group
+        }
+        return groups.values.map { group in
+            var group = group
+            group.titles.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            return group
+        }.sorted { $0.titles.count != $1.titles.count ? $0.titles.count > $1.titles.count : $0.id < $1.id }
+    }
+
+    /// Takes these titles out of every collection and Favorites in one
+    /// save; history, notes and settings stay (DATA-04's Remove).
+    func removeFromLibrary(itemIDs: [String]) throws {
+        try withMutation(shared: false) { context in
+            var changed = false
+            for itemID in itemIDs {
+                guard let row = try mutationItem(id: itemID, in: context) else { continue }
+                let title = try titleEntry(row, in: context)
+                if title.watchType != nil {
+                    title.watchType = nil
+                    stamp(title, \.watchTypeUpdatedAt)
+                    changed = true
+                }
+                if title.isFavorite {
+                    title.isFavorite = false
+                    stamp(title, \.favoriteUpdatedAt)
+                    changed = true
+                }
+            }
+            if changed { try save(context: context) }
+        }
+    }
+
     private func performIdentityMigration(providers: [LibraryIdentityMigration.Provider], assignments: [String: LibraryIdentityMigration.Provider] = [:]) throws -> LibraryIdentityMigration.Report {
         guard !isImporting else { throw ImportError.restoreInProgress }
         try flushPendingProgress()
@@ -1807,6 +1898,20 @@ final class LibraryStore {
         }
         for row in try transaction.fetch(FetchDescriptor<TitlePlaybackPrefs>()) {
             if let itemID = mapping[row.itemID] { row.itemID = itemID }
+        }
+        // Learned sources follow their title; one that would collide is
+        // dropped, as use relearns it (PLAY-21).
+        var learnedKeys = Set<String>()
+        for row in try transaction.fetch(FetchDescriptor<LearnedSource>()) {
+            let itemID = mapping[row.itemID] ?? row.itemID
+            guard learnedKeys.insert("\(itemID)|\(row.sourceKey)").inserted else {
+                transaction.delete(row)
+                continue
+            }
+            if itemID != row.itemID {
+                row.itemID = itemID
+                row.id = "\(itemID)|\(row.sourceKey)"
+            }
         }
         let renamed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
         var seenPageEntryKeys = Set<String>()
@@ -1930,6 +2035,7 @@ final class LibraryStore {
     }
 
     static let historyMigrationName = "history-backfill-v2"
+    static let downloadOrphansMigrationName = "download-orphans-v1"
     private static let seriesMediaTypes: Set<String> = ["tvseries", "anime", "cartoon", "asiandrama", "ova"]
 
     /// One-time history migration per profile store. Its marker commits with
@@ -1961,6 +2067,112 @@ final class LibraryStore {
             context.insert(LibraryMigrationRecord(name: name))
             try save(context: context, notify: false)
             if created > 0 { DaemonLog.client("store.history_backfill", fields: ["count": String(created)]) }
+        }
+    }
+
+    /// One-time cleanup per profile store (DATA-01): history, playback
+    /// settings and page entries of downloads that no longer exist, left
+    /// behind before deleting a download deleted them too. Housekeeping: a
+    /// failure is logged, retried at the next opening, and never blocks
+    /// opening a library.
+    private func removeDownloadOrphansLogged() {
+        do {
+            let downloads = Set(try downloadRecords().map(\.id))
+            try withMutation(shared: false) { context in
+                let name = Self.downloadOrphansMigrationName
+                guard try context.fetchCount(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == name })) == 0 else { return }
+                func orphaned(_ itemID: String) -> Bool {
+                    guard LibraryIdentity.isLocalDownload(itemID) else { return false }
+                    guard let download = LibraryIdentity.downloadID(from: itemID) else { return true }
+                    return !downloads.contains(download)
+                }
+                var removed = 0
+                for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) where orphaned(row.itemID) {
+                    context.delete(row)
+                    removed += 1
+                }
+                for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) where orphaned(row.itemID) {
+                    context.delete(row)
+                    removed += 1
+                }
+                for row in try context.fetch(FetchDescriptor<LibraryPageEntry>()) where orphaned(row.itemID) {
+                    context.delete(row)
+                    removed += 1
+                }
+                context.insert(LibraryMigrationRecord(name: name))
+                try save(context: context, notify: removed > 0)
+                if removed > 0 { DaemonLog.client("store.download_orphans_removed", fields: ["count": String(removed)]) }
+            }
+        } catch {
+            DaemonLog.client("store.download_orphans_failed", fields: ["error": error.localizedDescription])
+        }
+    }
+
+    // MARK: - Learned source ranking (3.5, PLAY-21)
+
+    /// A title's learned sources.
+    func learnedSources(details: DetailsDto) throws -> [SourceLearning.Record] {
+        try learnedSources(itemID: persistedItemID(for: details))
+    }
+
+    func learnedSources(itemID: String) throws -> [SourceLearning.Record] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })).map(\.record)
+    }
+
+    /// A title's learned sources and, for the head start, the same
+    /// extension's other titles'.
+    func learnedSourceContext(details: DetailsDto) throws -> (show: [SourceLearning.Record], others: [SourceLearning.Record]) {
+        let itemID = try persistedItemID(for: details)
+        return (try learnedSources(itemID: itemID), try learnedSources(providerKey: details.providerKey, excludingItemID: itemID))
+    }
+
+    /// The same extension's learned sources in its other titles: the head
+    /// start a source gets in a show it has not played in yet.
+    func learnedSources(providerKey: String, excludingItemID itemID: String) throws -> [SourceLearning.Record] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let rows = try context.fetch(FetchDescriptor<LearnedSource>(
+            predicate: #Predicate { $0.providerKey == providerKey && $0.itemID != itemID }))
+        return rows.map(\.record)
+    }
+
+    /// Counts one play event for a title's source. Silent: nothing a
+    /// library view shows changes.
+    func recordSourceSignal(_ signal: SourceLearning.Signal, details: DetailsDto, sourceKey: String, host: String?,
+                            quality: Int?, now: Date = Date()) throws {
+        try recordSourceSignal(signal, itemID: persistedItemID(for: details), providerKey: details.providerKey,
+                               sourceKey: sourceKey, host: host, quality: quality, now: now)
+    }
+
+    func recordSourceSignal(_ signal: SourceLearning.Signal, itemID: String, providerKey: String, sourceKey: String,
+                            host: String?, quality: Int?, now: Date = Date()) throws {
+        let id = "\(itemID)|\(sourceKey)"
+        try withMutation(shared: false) { context in
+            let existing = try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.id == id })).first
+            let row = existing ?? LearnedSource(itemID: itemID, providerKey: providerKey, sourceKey: sourceKey)
+            if existing == nil { context.insert(row) }
+            let next = SourceLearning.recording(signal, into: existing?.record, sourceKey: sourceKey, host: host,
+                                                quality: quality, now: now)
+            row.host = next.host
+            row.quality = next.quality
+            row.score = next.score
+            row.events = next.events
+            row.updatedAt = next.updatedAt
+            try save(context: context, notify: false)
+        }
+    }
+
+    /// "Reset learned sources" for one title. Returns how many it had.
+    @discardableResult
+    func resetLearnedSources(details: DetailsDto) throws -> Int {
+        let itemID = try persistedItemID(for: details)
+        return try withMutation(shared: false) { context in
+            let rows = try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID }))
+            rows.forEach(context.delete)
+            if !rows.isEmpty { try save(context: context, notify: false) }
+            return rows.count
         }
     }
 
@@ -2000,6 +2212,25 @@ final class LibraryStore {
             row.sourceQuality = snapshot.sourceQuality
             row.updatedAt = min(.distantFuture, max(mutationClock(), row.updatedAt.addingTimeInterval(0.001)))
             try save(context: context, notify: false)
+        }
+    }
+
+    /// Forgets the mirror remembered for every title of this profile; the
+    /// source order in Settings applies again (DATA-05). Audio, subtitles
+    /// and speed stay. Returns how many titles had one.
+    @discardableResult
+    func forgetRememberedSources() throws -> Int {
+        try withMutation(shared: false) { context in
+            let now = mutationClock()
+            var cleared = 0
+            for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) where row.source != nil || row.sourceQuality != nil {
+                row.source = nil
+                row.sourceQuality = nil
+                row.updatedAt = min(.distantFuture, max(now, row.updatedAt.addingTimeInterval(0.001)))
+                cleared += 1
+            }
+            if cleared > 0 { try save(context: context, notify: false) }
+            return cleared
         }
     }
 
@@ -2205,10 +2436,12 @@ final class LibraryStore {
 
     private static func snapshot(in context: ModelContext) throws -> LibrarySnapshot {
         let stored = try context.fetch(FetchDescriptor<StoredMediaItem>())
-        // History and settings of local downloads stay on this Mac with them.
+        // History and settings of local downloads stay on this Mac with them,
+        // including rows a deleted download left behind (DATA-01).
         let local = Set(stored.filter { $0.mediaType == "Download" }.map(\.id))
+        func isLocal(_ itemID: String) -> Bool { local.contains(itemID) || LibraryIdentity.isLocalDownload(itemID) }
         let items = stored
-            .filter { $0.mediaType != "Download" }
+            .filter { $0.mediaType != "Download" && !LibraryIdentity.isLocalDownload($0.id) }
             .map { item in
                 BackupDocument.Item(
                     id: item.id, title: item.title, posterURL: item.posterURL, bannerURL: item.bannerURL,
@@ -2227,14 +2460,14 @@ final class LibraryStore {
                     mergedIntoID: item.mergedIntoID,
                 )
             }
-        let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !local.contains($0.itemID) }.map { row in
+        let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !isLocal($0.itemID) }.map { row in
             BackupDocument.Episode(
                 itemID: row.itemID, episodeData: row.episodeData, season: row.season, episode: row.episode,
                 positionSeconds: row.positionSeconds, durationSeconds: row.durationSeconds, watched: row.watched,
                 updatedAt: row.updatedAt, kind: row.kind, audio: row.audio,
             )
         }
-        let playback = (try context.fetch(FetchDescriptor<TitlePlaybackPrefs>())).filter { !local.contains($0.itemID) }.map { row in
+        let playback = (try context.fetch(FetchDescriptor<TitlePlaybackPrefs>())).filter { !isLocal($0.itemID) }.map { row in
             BackupDocument.Playback(
                 itemID: row.itemID, audioLanguage: row.audioLanguage, subtitleLanguage: row.subtitleLanguage,
                 subtitlesOff: row.subtitlesOff, subtitleDelay: row.subtitleDelay, speed: row.speed,
@@ -2248,7 +2481,7 @@ final class LibraryStore {
     /// Pages with their portable entries; downloaded files stay on this Mac.
     private static func pageSnapshot(in context: ModelContext) throws -> [BackupDocument.Page] {
         let entries = Dictionary(grouping: try context.fetch(FetchDescriptor<LibraryPageEntry>(sortBy: [SortDescriptor(\.addedAt), SortDescriptor(\.id)]))
-            .filter { $0.mediaType != "Download" }, by: \.pageID)
+            .filter { $0.mediaType != "Download" && !LibraryIdentity.isLocalDownload($0.itemID) }, by: \.pageID)
         return try context.fetch(pageOrder).map { page in
             BackupDocument.Page(id: page.id, name: page.name, createdAt: page.createdAt, sortPosition: page.sortPosition,
                 entries: (entries[page.id] ?? []).map { entry in
@@ -2396,6 +2629,8 @@ final class LibraryStore {
             // roll the whole restore back.
             for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) { context.delete(row) }
             for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) { context.delete(row) }
+            // Not in backups: what was learned about the replaced library goes with it.
+            for row in try context.fetch(FetchDescriptor<LearnedSource>()) { context.delete(row) }
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) where item.mediaType != "Download" {
                 context.delete(item)
             }
@@ -2407,12 +2642,12 @@ final class LibraryStore {
 
         var existingItems: [String: StoredMediaItem] = [:]
         var existingStableItems: [String: StoredMediaItem] = [:]
-        var existingByProviderAndURL: [String: StoredMediaItem] = [:]
+        var existingByProviderAndURL: [String: [StoredMediaItem]] = [:]
         if mode == .merge {
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) {
                 existingItems[item.id] = item
                 if item.id.hasPrefix("remote-v2:") {
-                    existingByProviderAndURL["\(item.providerName)|\(item.providerURL)"] = item
+                    existingByProviderAndURL["\(item.providerName)|\(item.providerURL)", default: []].append(item)
                 }
                 if let providerID = item.providerID, !providerID.isEmpty, item.mediaType != "Download" {
                     let stable = LibraryIdentity.remote(providerID: providerID, url: item.providerURL)
@@ -2426,9 +2661,14 @@ final class LibraryStore {
         var importedItemIDs: [String: String] = [:]
         var insertedFromBackup = Set<String>()
         for entry in snapshot.items where !entry.id.isEmpty {
+            // A legacy entry names its provider only by display name: it joins
+            // an identified title only when exactly one has that name and URL.
+            // Otherwise it stays unresolved under its own key (DATA-02).
+            let candidates = entry.providerID == nil ? existingByProviderAndURL["\(entry.providerName)|\(entry.providerURL)"] ?? [] : []
+            let legacyMatch = candidates.count == 1 ? candidates.first : nil
             let stableMatch = entry.providerID.flatMap {
                 existingStableItems[LibraryIdentity.remote(providerID: $0, url: entry.providerURL)]
-            } ?? (entry.providerID == nil ? existingByProviderAndURL["\(entry.providerName)|\(entry.providerURL)"] : nil)
+            } ?? legacyMatch
             // A backup's known installation cannot claim an unknown legacy
             // owner merely because their old display-name key is the same.
             var targetID = stableMatch?.id ?? entry.id
@@ -2438,7 +2678,7 @@ final class LibraryStore {
             }
             importedItemIDs[entry.id] = targetID
             if let item = existingItems[targetID] {
-                guard entry.providerID != nil || item.providerID == nil || item.id.hasPrefix("remote-v2:") else {
+                guard entry.providerID != nil || item.providerID == nil || item.id == legacyMatch?.id else {
                     throw ImportError.identityConflict("This legacy backup does not identify the provider owning an existing title. Its data cannot be merged into that identified title.")
                 }
                 guard item.providerURL == entry.providerURL,

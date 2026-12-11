@@ -1013,7 +1013,7 @@ final class DownloadService {
             // 2. Choose the mirror: the current one when retrying it,
             //    otherwise the first not yet given up on.
             guard let (link, mirrorKey) = selectMirror(for: item) else {
-                fail(item, item.lastFailure ?? .unknown("all mirrors exhausted"))
+                fail(item, item.lastFailure ?? .unknown("None of the sources could be downloaded."))
                 return
             }
             if mirrorKey != item.currentMirrorKey {
@@ -1077,7 +1077,7 @@ final class DownloadService {
                     item.retriedCurrentMirror = false
                     item.useMatroska = false
                     item.forceResolve = true
-                    item.statusDetail = "Trying next mirror…"
+                    item.statusDetail = "Trying another source…"
                 }
                 item.state = .resolving
                 guard upsertRecord(for: item) else { return }

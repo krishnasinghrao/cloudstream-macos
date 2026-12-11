@@ -446,3 +446,162 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(PlayerHUDView.seekSymbol("goforward", 7), "goforward")
     }
 }
+
+/// DATA-05: the source list remembers when and where each source was used,
+/// and can forget.
+@MainActor
+final class SourceListTests: XCTestCase {
+    private let day = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func preferences() -> (UserPreferences, UserDefaults) {
+        let suite = AppEnvironment.scratchDefaults("cs-sources-\(UUID().uuidString)")!
+        return (UserPreferences(defaults: suite), suite)
+    }
+
+    private func link(name: String = "Link", source: String) -> StreamLinkDto {
+        StreamLinkDto(url: "https://example.com/\(UUID().uuidString).mp4", name: name, source: source, quality: 1080, type: "video")
+    }
+
+    private func source(_ key: String, seen: Date, providers: [String]) -> KnownSource {
+        KnownSource(key: key, displayName: key.capitalized, lastSeen: seen, providerIDs: providers)
+    }
+
+    func testNotingSkipsFileNamesAndRefreshesTheLastUse() {
+        let (prefs, _) = preferences()
+        prefs.noteSources([
+            link(name: "A", source: "Alpha"),
+            link(name: "Episode.1.1080p.mkv", source: ""),
+            link(name: "Server 2", source: ""),
+            link(name: "Show S01E02 720p", source: ""),
+            link(name: "A very long link name that is surely a title", source: ""),
+        ], providerID: "provider-1", now: day)
+        XCTAssertEqual(prefs.knownSources.map(\.key), ["alpha", "server 2"])
+
+        prefs.noteSources([link(source: " ALPHA ")], providerID: "provider-2", now: day.addingTimeInterval(60))
+        XCTAssertEqual(prefs.knownSources.first?.key, "alpha")
+        XCTAssertEqual(prefs.knownSources.first?.displayName, "ALPHA")
+        XCTAssertEqual(prefs.knownSources.first?.lastSeen, day.addingTimeInterval(60))
+        XCTAssertEqual(prefs.knownSources.first?.providerIDs, ["provider-2", "provider-1"])
+        XCTAssertEqual(prefs.knownSources.count, 2)
+    }
+
+    func testTheCapDropsTheLeastRecentlyUsed() {
+        let (prefs, _) = preferences()
+        for index in 0..<UserPreferences.knownSourcesLimit {
+            prefs.noteSources([link(source: "s\(index)")], providerID: "p", now: day.addingTimeInterval(Double(index)))
+        }
+        prefs.noteSources([link(source: "s0")], providerID: "p", now: day.addingTimeInterval(1_000))
+        for index in 0..<5 {
+            prefs.noteSources([link(source: "new\(index)")], providerID: "p", now: day.addingTimeInterval(2_000 + Double(index)))
+        }
+        let keys = Set(prefs.knownSources.map(\.key))
+        XCTAssertEqual(prefs.knownSources.count, UserPreferences.knownSourcesLimit)
+        XCTAssertTrue(keys.contains("s0"), "a source used again is kept")
+        for index in 1...5 { XCTAssertFalse(keys.contains("s\(index)")) }
+        XCTAssertTrue(keys.contains("s6"))
+        XCTAssertEqual(prefs.knownSources.first?.key, "new4")
+    }
+
+    func testRemoveDropsASourceFromEveryBucket() {
+        let (prefs, suite) = preferences()
+        prefs.noteSources([link(source: "A"), link(source: "B"), link(source: "C")], providerID: "p", now: day)
+        prefs.sourcePriority = ["a", "c"]
+        prefs.avoidedSources = ["b"]
+        prefs.removeSources(["a", "b"])
+        XCTAssertEqual(prefs.knownSources.map(\.key), ["c"])
+        XCTAssertEqual(prefs.sourcePriority, ["c"])
+        XCTAssertEqual(prefs.avoidedSources, [])
+        let reopened = UserPreferences(defaults: suite)
+        XCTAssertEqual(reopened.knownSources.map(\.key), ["c"])
+        XCTAssertEqual(reopened.sourcePriority, ["c"])
+    }
+
+    func testCleanUpOffersExactlyTheExpectedSources() {
+        let now = day
+        let old = now.addingTimeInterval(-91 * 86_400)
+        let recent = now.addingTimeInterval(-10 * 86_400)
+        let sources = [
+            source("gone", seen: recent, providers: ["removed"]),
+            source("gone-ranked", seen: recent, providers: ["removed"]),
+            source("stale", seen: old, providers: ["kept"]),
+            source("stale-ranked", seen: old, providers: ["kept"]),
+            source("shared", seen: recent, providers: ["removed", "kept"]),
+            source("legacy", seen: recent, providers: []),
+            source("fresh", seen: recent, providers: ["kept"]),
+        ]
+        let ranked: Set<String> = ["gone-ranked", "stale-ranked"]
+        let candidates = SourceCleanup.candidates(sources: sources, ranked: ranked, installedProviders: ["kept"], now: now)
+        XCTAssertEqual(candidates.map(\.key), ["gone", "gone-ranked", "stale"])
+        XCTAssertEqual(candidates.map(\.reason), [.uninstalled, .uninstalled, .unused])
+        XCTAssertEqual(candidates.map(\.ranked), [false, true, false])
+        XCTAssertEqual(SourceCleanup.defaultSelection(candidates), ["gone", "stale"], "a ranked source is removed only when ticked")
+
+        let unknown = SourceCleanup.candidates(sources: sources, ranked: ranked, installedProviders: nil, now: now)
+        XCTAssertEqual(unknown.map(\.key), ["stale"], "an incomplete extension list makes nothing look uninstalled")
+    }
+
+    func testUninstallPrunesOnlyDefaultSources() {
+        let (prefs, _) = preferences()
+        prefs.knownSources = [
+            source("only-removed", seen: day, providers: ["x"]),
+            source("ranked-removed", seen: day, providers: ["x"]),
+            source("avoided-removed", seen: day, providers: ["x"]),
+            source("also-installed", seen: day, providers: ["x", "y"]),
+            source("other", seen: day, providers: ["z"]),
+            source("legacy", seen: day, providers: []),
+        ]
+        prefs.sourcePriority = ["ranked-removed"]
+        prefs.avoidedSources = ["avoided-removed"]
+        prefs.pruneSources(removedProviders: ["x"], installedProviders: ["y"])
+        XCTAssertEqual(prefs.knownSources.map(\.key), ["ranked-removed", "avoided-removed", "also-installed", "other", "legacy"])
+        XCTAssertEqual(prefs.sourcePriority, ["ranked-removed"])
+        XCTAssertEqual(prefs.avoidedSources, ["avoided-removed"])
+        let detail = SourcePriorityEditor.detail(for: prefs.knownSources[0], ranked: true, installed: ["y"], names: [:])
+        XCTAssertTrue(detail.hasPrefix("Not offered by any installed extension"), detail)
+        let named = SourcePriorityEditor.detail(for: prefs.knownSources[2], ranked: false, installed: ["y"], names: ["y": "Ext Y"])
+        XCTAssertTrue(named.hasPrefix("From Ext Y · last used "), named)
+    }
+
+    func testTheOldListMigratesOnceAndKeepsTheRankings() {
+        let suite = AppEnvironment.scratchDefaults("cs-sources-\(UUID().uuidString)")!
+        suite.set(["Alpha", "Beta", "gamma"], forKey: "knownSources")
+        suite.set(["beta"], forKey: "sourcePriority")
+        suite.set(["gamma"], forKey: "avoidedSources")
+        let before = Date()
+        let prefs = UserPreferences(defaults: suite)
+        XCTAssertEqual(prefs.knownSources.map(\.key), ["alpha", "beta", "gamma"])
+        XCTAssertEqual(prefs.knownSources.map(\.displayName), ["Alpha", "Beta", "gamma"])
+        XCTAssertTrue(prefs.knownSources.allSatisfy { $0.providerIDs.isEmpty && $0.lastSeen >= before })
+        XCTAssertEqual(prefs.sourcePriority, ["beta"])
+        XCTAssertEqual(prefs.avoidedSources, ["gamma"])
+        XCTAssertEqual(prefs.sourcePreferences.priority, ["beta"])
+
+        let migratedAt = prefs.knownSources[0].lastSeen
+        let reopened = UserPreferences(defaults: suite)
+        XCTAssertEqual(reopened.knownSources.map(\.key), ["alpha", "beta", "gamma"])
+        XCTAssertEqual(reopened.knownSources[0].lastSeen.timeIntervalSince1970, migratedAt.timeIntervalSince1970, accuracy: 0.001,
+                       "the migration date is kept, not renewed at every launch")
+    }
+
+    func testBackupsMergeSourceRecordsAndOldBackupsMapToNames() throws {
+        let (exporter, _) = preferences()
+        exporter.noteSources([link(source: "Alpha")], providerID: "provider-1", now: day)
+        let values = exporter.backupValues()
+        XCTAssertNotNil(values["knownSourceRecords"])
+        XCTAssertEqual(values["knownSources"], BackupValue.strings(["Alpha"]), "older builds still read the names")
+
+        let (target, _) = preferences()
+        target.noteSources([link(source: "alpha")], providerID: "provider-2", now: day.addingTimeInterval(-100))
+        try target.applyBackupValues(values)
+        XCTAssertEqual(target.knownSources.count, 1)
+        let merged = try XCTUnwrap(target.knownSources.first)
+        XCTAssertEqual(merged.displayName, "Alpha", "the newer use names it")
+        XCTAssertEqual(merged.lastSeen.timeIntervalSince1970, day.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(Set(merged.providerIDs), ["provider-1", "provider-2"])
+
+        let (old, _) = preferences()
+        try old.applyBackupValues(["knownSources": .strings(["Beta"])])
+        XCTAssertEqual(old.knownSources.map(\.key), ["beta"])
+        XCTAssertEqual(old.knownSources.first?.providerIDs, [])
+    }
+}

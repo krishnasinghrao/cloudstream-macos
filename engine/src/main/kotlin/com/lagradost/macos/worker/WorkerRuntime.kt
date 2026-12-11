@@ -122,7 +122,8 @@ internal class WorkerHandle(
                     WorkerPool.release(slot)
                     if (exited.outOfMemory) WorkerPool.raiseHeap(record.id)
                     if (!expected && !retired) WorkerPool.recordCrash(record.id, reason)
-                }).also { started = it }
+                },
+                onRecycleDue = { WorkerPool.recycleIfIdle(this) }).also { started = it }
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
             val request = InitRequest(record, artifact.canonicalPath, reuseTranslation || record.jarHashes.isNotEmpty(),
                 NetworkSetup.current, ProviderOverrides.workerConfig(record.id), egress = WorkerEgressProxy.active.settings)
@@ -237,12 +238,17 @@ internal object WorkerPool {
     /**
      * An idle worker whose resident memory has grown past this is restarted
      * (Remediation 5.2): long sessions with many loaded classes and caches
-     * otherwise keep it. Never while a call is running or waiting.
+     * otherwise keep it. Never while a call is running or waiting, nor within
+     * [RECYCLE_GRACE_MS] of its last call. A JVM worker that has done any work
+     * holds 260–360 MB, so the old 256 MB stopped it after almost every use
+     * (ENG-02, D4).
      */
     @Volatile var maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
-    const val DEFAULT_MAX_IDLE_RESIDENT_BYTES = 256L * 1024 * 1024
-    /** Resident bytes of a process, or null when unknown (tests replace it). */
-    @Volatile internal var residentBytes: (Long) -> Long? = ::processResidentBytes
+    const val DEFAULT_MAX_IDLE_RESIDENT_BYTES = 512L * 1024 * 1024
+    /** A worker that answered this recently is likely to be asked again. */
+    const val RECYCLE_GRACE_MS = 2 * 60_000L
+    /** Resident bytes of each process by PID, measured together; unknown ones are absent (tests replace it). */
+    @Volatile internal var residentBytes: (List<Long>) -> Map<Long, Long> = ::processResidentBytes
     const val OVERFLOW = 4
     /**
      * How long a start may wait for a busy worker to finish before capacity is
@@ -316,7 +322,8 @@ internal object WorkerPool {
                         return Reservation(handle).also { reservations[handle] = it }
                     }
                     victim = reservations.values.filter {
-                        it.state == State.RUNNING && it.calls == 0 && it.handle.awaitingOrActiveCalls == 0 && it.client?.activeCalls == 0
+                        it.state == State.RUNNING && it.calls == 0 && it.handle.awaitingOrActiveCalls == 0 && it.client?.activeCalls == 0 &&
+                            !isPinned(it.handle)
                     }.minByOrNull { it.client?.lastUsed ?: 0L }
                     if (victim != null) {
                         victim.state = State.STOPPING
@@ -390,6 +397,25 @@ internal object WorkerPool {
     fun releaseCall(slot: Reservation) {
         synchronized(poolLock) { slot.calls-- }
         capacityChanged.update { it + 1 }
+        if (slot.client?.recycleRequested == true) recycleIfIdle(slot.handle)
+    }
+
+    /** Running, with no call admitted, waiting or still running in the worker (abandoned calls included). */
+    private fun isIdle(slot: Reservation) =
+        slot.state == State.RUNNING && slot.calls == 0 && slot.handle.awaitingOrActiveCalls == 0 && slot.client?.activeCalls == 0
+
+    /**
+     * A worker marked for recycling (callers left too many calls running in
+     * it, ENG-01) stops as soon as it is idle: a planned stop, never a kill,
+     * so it is not counted against the extension.
+     */
+    fun recycleIfIdle(handle: WorkerHandle) {
+        val slot = synchronized(poolLock) {
+            reservations[handle]?.takeIf { isIdle(it) && !isPinned(it.handle) && it.client?.recycleRequested == true }
+                ?.also { it.state = State.STOPPING }
+        } ?: return
+        DaemonLog.info("worker.recycled", mapOf("installation" to handle.installationId, "reason" to "abandoned_calls"))
+        slot.handle.stop()
     }
 
     private fun snapshot(): List<Reservation> = synchronized(poolLock) { reservations.values.toList() }
@@ -409,17 +435,102 @@ internal object WorkerPool {
 
     fun runningCount(): Int = snapshot().count { it.client?.alive == true }
 
-    internal fun reapIdle(now: Long = System.currentTimeMillis()) {
-        fun idle(it: Reservation) =
-            it.state == State.RUNNING && it.calls == 0 && it.handle.awaitingOrActiveCalls == 0 && it.client?.activeCalls == 0
+    /** Every worker home's HTTP cache directory (PERF-04, D8: each worker keeps the configured size). */
+    private fun httpCacheDirs(): List<File> =
+        File(CloudDirs.home, "workers").listFiles()?.filter { it.isDirectory }?.map { File(it, "cache/http") }.orEmpty()
+
+    /** Bytes every worker's HTTP cache holds, counted as OkHttp counts them: entries, not journals. */
+    fun httpCacheBytes(): Long = httpCacheDirs().sumOf { dir ->
+        dir.listFiles()?.filter { it.isFile && !it.name.startsWith("journal") }?.sumOf { it.length() } ?: 0L
+    }
+
+    /**
+     * Empties every worker's HTTP cache: a running worker clears its own, which
+     * stays open; a home without a worker loses its cache directory. A worker
+     * that is starting or stopping is left alone.
+     */
+    suspend fun clearHttpCaches() {
+        val running = snapshot().filter { it.state == State.RUNNING }
+        kotlinx.coroutines.coroutineScope {
+            running.map { slot ->
+                async {
+                    runCatching { slot.handle.call(Op.HTTP_CACHE_CLEAR, kotlinx.serialization.json.JsonNull, Long.serializer(), 10_000) }
+                        .onFailure { DaemonLog.warn("worker.cache_clear_failed", mapOf("installation" to slot.handle.installationId)) }
+                }
+            }.forEach { it.await() }
+        }
+        val active = activeInstallationIds()
+        File(CloudDirs.home, "workers").listFiles()?.filter { it.isDirectory && it.name !in active }
+            ?.forEach { File(it, "cache/http").deleteRecursively() }
+    }
+
+    /**
+     * Pins keep the worker of the extension the player is using running while
+     * the player is open (ENG-02): a pinned worker is never idle-stopped,
+     * recycled or evicted. Each pin lasts at most [PIN_LIFETIME_MS], at most
+     * [MAX_PINS] exist, and locking the app drops them all (the player closes).
+     */
+    const val MAX_PINS = 4
+    const val PIN_LIFETIME_MS = 6 * 60 * 60_000L
+    private class Pin(val handle: WorkerHandle, val expiresAt: Long)
+    /** Guarded by [poolLock]. */
+    private val pins = HashMap<String, Pin>()
+
+    /** Returns the pin's id, or null when the pin limit is reached. */
+    fun pin(handle: WorkerHandle, now: Long = System.currentTimeMillis()): String? {
+        val id = synchronized(poolLock) {
+            pins.values.removeAll { it.expiresAt <= now || it.handle.retired }
+            if (pins.size >= MAX_PINS || handle.retired) return null
+            java.util.UUID.randomUUID().toString().also { pins[it] = Pin(handle, now + PIN_LIFETIME_MS) }
+        }
+        DaemonLog.info("worker.pinned", mapOf("installation" to handle.installationId))
+        return id
+    }
+
+    fun unpin(id: String) {
+        val pin = synchronized(poolLock) { pins.remove(id) } ?: return
+        DaemonLog.info("worker.unpinned", mapOf("installation" to pin.handle.installationId))
+    }
+
+    /**
+     * Starts [handle]'s worker in the background so the first request finds it
+     * running (PERF-02: the Home provider while the app starts). A retired
+     * handle, a running worker or a pool that is shutting down is left alone.
+     */
+    fun warm(handle: WorkerHandle): Boolean {
+        if (handle.retired || handle.running || shuttingDown) return false
+        scope.launch { runCatching { handle.ensure() } }
+        DaemonLog.info("worker.warm", mapOf("installation" to handle.installationId))
+        return true
+    }
+
+    fun unpinAll() {
+        val dropped = synchronized(poolLock) { pins.values.toList().also { pins.clear() } }
+        dropped.forEach { DaemonLog.info("worker.unpinned", mapOf("installation" to it.handle.installationId, "reason" to "all")) }
+    }
+
+    /** The caller holds [poolLock]. */
+    private fun isPinned(handle: WorkerHandle, now: Long = System.currentTimeMillis()) =
+        pins.values.any { it.handle === handle && it.expiresAt > now }
+
+    /** Stops idle workers that are due; returns their installation ids. */
+    internal fun reapIdle(now: Long = System.currentTimeMillis()): List<String> {
+        fun idle(it: Reservation) = isIdle(it) && !isPinned(it.handle, now)
         // Measured outside the pool lock: a process probe may take a moment.
         val candidates = synchronized(poolLock) { reservations.values.filter(::idle).map { it to it.client?.pid } }
-        val oversized = candidates.mapNotNull { (slot, pid) ->
-            val bytes = pid?.let(residentBytes) ?: return@mapNotNull null
+        // One probe for every idle worker past its grace period (ENG-09).
+        val due = candidates.mapNotNull { (slot, pid) ->
+            if (pid == null || now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) null else slot to pid
+        }
+        val sizes = if (due.isEmpty()) emptyMap() else residentBytes(due.map { it.second })
+        val oversized = due.mapNotNull { (slot, pid) ->
+            val bytes = sizes[pid] ?: return@mapNotNull null
             if (bytes > maxIdleResidentBytes) slot to bytes else null
         }.toMap()
         val victims = synchronized(poolLock) {
-            reservations.values.filter { idle(it) && (now - (it.client?.lastUsed ?: now) > idleStopMs || it in oversized) }
+            reservations.values.filter {
+                idle(it) && (now - (it.client?.lastUsed ?: now) > idleStopMs || it in oversized || it.client?.recycleRequested == true)
+            }
                 .onEach { it.state = State.STOPPING }
         }
         victims.forEach {
@@ -428,15 +539,28 @@ internal object WorkerPool {
             else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
             it.handle.stop()
         }
+        return victims.map { it.handle.installationId }
     }
 
-    /** `ps` reports resident size in KiB; the engine itself is not sandboxed. */
-    private fun processResidentBytes(pid: Long): Long? = runCatching {
-        val process = ProcessBuilder("/bin/ps", "-o", "rss=", "-p", pid.toString()).redirectErrorStream(true).start()
-        val text = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); return@runCatching null }
-        text.toLongOrNull()?.times(1024)
-    }.getOrNull()
+    /**
+     * `ps` reports resident size in KiB; one call covers every PID (ENG-09),
+     * instead of a process per worker each minute. The engine itself is not
+     * sandboxed. PIDs that are gone are absent from the result.
+     */
+    private fun processResidentBytes(pids: List<Long>): Map<Long, Long> = runCatching {
+        // One PID ps can't take would fail the whole call.
+        val valid = pids.filter { it in 1..Int.MAX_VALUE }
+        if (valid.isEmpty()) return@runCatching emptyMap()
+        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
+        val text = process.inputStream.bufferedReader().use { it.readText() }
+        if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); return@runCatching emptyMap() }
+        text.lineSequence().mapNotNull { line ->
+            val fields = line.trim().split(Regex("\\s+"))
+            val pid = fields.getOrNull(0)?.toLongOrNull()
+            val kib = fields.getOrNull(1)?.toLongOrNull()
+            if (pid != null && kib != null && pid in valid) pid to kib * 1024 else null
+        }.toMap()
+    }.getOrDefault(emptyMap())
 
     /**
      * Engine shutdown: recorded before workers are stopped, so their exits —
@@ -483,6 +607,7 @@ internal object WorkerPool {
         runBlocking { withTimeout(10_000) { owned.forEach { it.released.await() } } }
         crashes.clear()
         raisedHeap.clear()
+        synchronized(poolLock) { pins.clear() }
         shuttingDown = false
         maxRunning = 8
         idleStopMs = 5 * 60_000L
@@ -537,7 +662,8 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     suspend fun remoteHome(page: Int, timeoutMs: Long): HomePageDto {
         val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs)
         return home.copy(provider = name, providerId = providerId, page = page,
-            lists = home.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) })
+            lists = home.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) },
+            failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) })
     }
 
     suspend fun remoteDetails(url: String, timeoutMs: Long): DetailsDto? {
@@ -582,10 +708,18 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     private fun clean(subtitle: SubtitleDto) = cleanSubtitle(subtitle)
 
     companion object {
-        /** Reject before cleanup: trimming cannot grant a malformed URL authority. */
+        /**
+         * Reject before cleanup: trimming cannot grant a malformed URL authority.
+         * URLs are normalised first (PLAY-06), which encodes characters in their
+         * path, query and fragment and never touches scheme or host.
+         */
         fun cleanLink(raw: StreamLinkDto): StreamLinkDto {
-            val link = raw.copy(headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(raw.headers),
-                audioTracks = raw.audioTracks.map { it.copy(headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(it.headers)) })
+            val normalize = com.lagradost.macos.MediaResourcePolicy::normalizedURL
+            val link = raw.copy(url = normalize(raw.url), playlist = raw.playlist.map(normalize),
+                headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(raw.headers),
+                audioTracks = raw.audioTracks.map {
+                    it.copy(url = normalize(it.url), headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(it.headers))
+                })
             com.lagradost.macos.MediaResourcePolicy.link(link)
             return link.copy(
                 url = URLSanitizer.sanitizeStream(link.url),
@@ -595,13 +729,15 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         }
 
         fun cleanSubtitle(subtitle: SubtitleDto): SubtitleDto {
-            com.lagradost.macos.MediaResourcePolicy.remoteURL(subtitle.url, "subtitle.url")
-            return subtitle.copy(url = URLSanitizer.sanitizeStream(subtitle.url))
+            val url = com.lagradost.macos.MediaResourcePolicy.normalizedURL(subtitle.url)
+            com.lagradost.macos.MediaResourcePolicy.remoteURL(url, "subtitle.url")
+            return subtitle.copy(url = URLSanitizer.sanitizeStream(url))
         }
 
         const val MAX_RESULTS = 500
         const val MAX_SHELVES = 64
         const val MAX_SHELF_ITEMS = 200
+        const val MAX_SECTION_NAME = 200
         const val MAX_EPISODES = 20_000
         const val MAX_LINKS = 500
         const val MAX_SUBTITLES = 200

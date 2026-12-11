@@ -24,7 +24,8 @@ abstract class Uri : Comparable<Uri> {
         companion object {
             fun from(raw: String): Impl {
                 var rest = raw
-                val schemeMatch = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$").matchEntire(rest)
+                // DOT_MATCHES_ALL: a trailing line break must not drop the scheme (ENG-11).
+                val schemeMatch = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(rest)
                 val scheme = schemeMatch?.groupValues?.get(1)
                 val isHierarchical = schemeMatch != null && schemeMatch.groupValues[2].startsWith("//")
                 if (scheme != null) {

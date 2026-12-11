@@ -4,6 +4,9 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
 import java.util.Collections
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -16,6 +19,7 @@ class M3u8HelperTest {
     private lateinit var host: String
     private val requestedPaths: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private val segment = ByteArray(256) { (it or 0x80).toByte() }
+    private val routes: MutableMap<String, ByteArray> = Collections.synchronizedMap(mutableMapOf())
 
     @BeforeTest
     fun setUp() {
@@ -29,7 +33,7 @@ class M3u8HelperTest {
                 "/a/b/encrypted.m3u8" -> playlist(key = "/keys/k.bin").encodeToByteArray()
                 "/a/b/seg0.ts", "/root/seg1.ts", "/proto/seg2.ts" -> segment
                 "/keys/k.bin" -> ByteArray(16)
-                else -> null
+                else -> routes[path]
             }
             val bytes = body ?: "404 not found".encodeToByteArray()
             exchange.sendResponseHeaders(if (body == null) 404 else 200, bytes.size.toLong())
@@ -84,5 +88,63 @@ class M3u8HelperTest {
         )
 
         assertTrue("/keys/k.bin" in requestedPaths, "requested: $requestedPaths")
+    }
+
+    // LIB-05: the IV is the hex after IV= (left-padded to 16 bytes) whatever
+    // follows it; without one, segment i of a playlist whose
+    // EXT-X-MEDIA-SEQUENCE is S uses S + i (RFC 8216 §5.2).
+
+    private val aesKey = ByteArray(16) { 0x2A }
+
+    private fun encrypted(iv: ByteArray): ByteArray =
+        Cipher.getInstance("AES/CBC/PKCS5Padding").run {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
+            doFinal(segment)
+        }
+
+    private fun sequenceIv(n: Long) = ByteArray(16) { i -> if (i < 8) 0 else (n ushr (8 * (15 - i))).toByte() }
+
+    /** Serves `/enc/<name>.m3u8` with two segments, the first encrypted with [ivs] (0) and the second with (1). */
+    private fun encryptedPlaylist(name: String, keyAttributes: String, ivs: List<ByteArray>, mediaSequence: Long? = null): String {
+        routes["/enc/key.bin"] = aesKey
+        routes["/enc/$name.m3u8"] = buildString {
+            appendLine("#EXTM3U")
+            appendLine("#EXT-X-TARGETDURATION:10")
+            if (mediaSequence != null) appendLine("#EXT-X-MEDIA-SEQUENCE:$mediaSequence")
+            appendLine("#EXT-X-KEY:METHOD=AES-128,URI=\"/enc/key.bin\"$keyAttributes")
+            ivs.forEachIndexed { i, iv ->
+                routes["/enc/$name-$i.ts"] = encrypted(iv)
+                appendLine("#EXTINF:10.0,")
+                appendLine("$name-$i.ts")
+            }
+            appendLine("#EXT-X-ENDLIST")
+        }.encodeToByteArray()
+        return "http://$host/enc/$name.m3u8"
+    }
+
+    private fun assertDecrypts(url: String) = runBlocking {
+        val data = M3u8Helper2.hslLazy(M3u8Helper.M3u8Stream(url), requireAudio = false)
+        assertEquals(2, data.size)
+        for (index in 0 until data.size) {
+            assertContentEquals(segment, data.resolveLink(index), "segment $index")
+        }
+    }
+
+    @Test
+    fun anIvFollowedByOtherAttributesIsRead() {
+        val iv = ByteArray(16) { it.toByte() }
+        assertDecrypts(encryptedPlaylist("keyformat", ",IV=0x000102030405060708090A0B0C0D0E0F,KEYFORMAT=\"identity\"", listOf(iv, iv)))
+    }
+
+    @Test
+    fun aShortIvIsLeftPadded() {
+        val iv = ByteArray(16).also { it[15] = 0x1F }
+        assertDecrypts(encryptedPlaylist("short", ",IV=0x1f", listOf(iv, iv)))
+    }
+
+    @Test
+    fun withoutAnIvEachSegmentUsesItsMediaSequenceNumber() {
+        assertDecrypts(encryptedPlaylist("sequence", "", listOf(sequenceIv(5), sequenceIv(6)), mediaSequence = 5))
+        assertDecrypts(encryptedPlaylist("first", "", listOf(sequenceIv(0), sequenceIv(1))))
     }
 }

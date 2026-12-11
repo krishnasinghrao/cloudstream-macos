@@ -53,6 +53,34 @@ final class EnginePolicyTests: XCTestCase {
         XCTAssertEqual(policy.recordFailure(at: 300).delay, 0.5)
     }
 
+    func testAFailedVerificationIsRetriedWithBackoffAndCanBecomeUsable() {
+        XCTAssertEqual((1...7).map { EngineConnection.reverifyDelay(after: $0) }, [2, 4, 8, 16, 30, 30, 30].map { Duration.seconds($0) })
+        var connection = EngineConnection()
+        let endpoint = DaemonEndpoint(port: 50_001, token: "fixture")
+        connection.beginVerification(endpoint)
+        connection.fail("The engine didn't answer", generation: connection.generation)
+        XCTAssertTrue(connection.isFailed)
+        // The supervisor still reports the engine ready: verification starts again.
+        connection.beginVerification(endpoint)
+        var health = HealthDto(status: "ok", version: "fixture", ipcVersion: HealthDto.expectedIpcVersion, uptimeMs: 1, providersLoaded: 1)
+        health.extensions = .init(phase: "ready", restored: 1, failed: 0, quarantined: 0)
+        XCTAssertTrue(connection.acceptHealth(health, generation: connection.generation))
+        XCTAssertTrue(connection.markUsable(generation: connection.generation))
+        XCTAssertTrue(connection.isUsable, "usable again without a restart")
+    }
+
+    func testRestoreFailsOnlyAfterItStopsMakingProgress() {
+        let start = ContinuousClock.now
+        let limit = EngineConnection.RestoreWatch.stallLimit
+        var watch = EngineConnection.RestoreWatch(now: start)
+        watch.note(.init(phase: "restoring", restored: 0, failed: 0, quarantined: 0), at: start)
+        XCTAssertFalse(watch.expired(at: start.advanced(by: limit - .seconds(1))))
+        watch.note(.init(phase: "restoring", restored: 5, failed: 1, quarantined: 0), at: start.advanced(by: limit - .seconds(1)))
+        XCTAssertFalse(watch.expired(at: start.advanced(by: limit + .seconds(60))), "progress moves the deadline")
+        watch.note(.init(phase: "restoring", restored: 5, failed: 1, quarantined: 0), at: start.advanced(by: limit + .seconds(60)))
+        XCTAssertTrue(watch.expired(at: start.advanced(by: limit * 2)), "no progress for the whole limit")
+    }
+
     func testReadinessRequiresVerifiedIPCCompletedRestoreAndCurrentGeneration() {
         var connection = EngineConnection()
         let endpoint = DaemonEndpoint(port: 50_001, token: "fixture")

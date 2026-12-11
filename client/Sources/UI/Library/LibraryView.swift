@@ -8,6 +8,8 @@ struct LibraryView: View {
     @Environment(WindowSession.self) private var windowSession
     @Environment(AppState.self) private var appState
     @State private var providerAssignment: ProviderAssignment?
+    @State private var showUnresolved = false
+    @State private var unresolved = UnresolvedSummary()
     /// Non-nil while bulk-selecting.
     @State private var selection: Set<String>?
     @State private var confirmBulkRemove = false
@@ -96,6 +98,39 @@ struct LibraryView: View {
     /// Observation hook — see LibraryStore.version.
     private var storeVersion: UInt64 { LibraryStore.shared.version }
 
+    /// Library titles without a working source, read once per library,
+    /// provider or profile change (DATA-04).
+    @MainActor
+    final class UnresolvedSummary {
+        struct Key: Equatable {
+            var version: UInt64
+            var profileGeneration: UInt64
+            var providers: UInt64
+            var ready: Bool
+        }
+        private var key: Key?
+        private(set) var groups: [LibraryStore.UnresolvedGroup] = []
+
+        func update(_ key: Key, read: () -> [LibraryStore.UnresolvedGroup]) {
+            guard key != self.key else { return }
+            groups = read()
+            self.key = key
+        }
+    }
+
+    /// Outside the groups the user kept as they are.
+    private func unresolvedCount() -> Int {
+        let ready = appState.installedProviderKeys != nil
+        unresolved.update(.init(version: storeVersion, profileGeneration: LibraryStore.shared.profileGeneration,
+                                providers: appState.extensions.providerGeneration, ready: ready)) {
+            guard ready else { return [] }
+            let catalog = LibraryIdentityMigration.catalog(plugins: appState.providers)
+            return LibraryStore.shared.readForDisplay(or: []) { try LibraryStore.shared.unresolvedGroups(providers: catalog) }
+        }
+        let kept = appState.preferences.keptGroups(for: ProfileStore.shared.activeID)
+        return unresolved.groups.filter { !kept.contains($0.id) }.reduce(0) { $0 + $1.titles.count }
+    }
+
     var body: some View {
         // At most one store read per library change: the menu, the filters
         // and every card's context menu share it.
@@ -108,6 +143,7 @@ struct LibraryView: View {
         let rearrangeable = canRearrange(in: all)
         let items = Self.applying(dragOrder, to: arrangement.arranged)
         let searchQuery = windowSession.libraryFilter
+        let needsSource = unresolvedCount()
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 20) {
@@ -121,6 +157,18 @@ struct LibraryView: View {
                         selection = selection == nil ? [] : nil
                     }
                     .disabled(items.isEmpty && selection == nil)
+                }
+
+                if needsSource > 0 {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("\(needsSource) \(needsSource == 1 ? "title needs" : "titles need") a source")
+                        Spacer()
+                        Button("Review…") { showUnresolved = true }
+                    }
+                    .padding(10)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 if let selection {
@@ -175,6 +223,9 @@ struct LibraryView: View {
         }
         .sheet(item: $providerAssignment) { assignment in
             ProviderAssignmentSheet(assignment: assignment)
+        }
+        .sheet(isPresented: $showUnresolved) {
+            UnresolvedTitlesSheet(profileID: ProfileStore.shared.activeID, owner: LibraryStore.shared.identityOwnerToken)
         }
         .onExitCommand { selection = nil }
         .confirmationDialog(
@@ -693,5 +744,210 @@ struct ProviderAssignmentSheet: View {
             try store.reassignProvider(itemIDs: batch, providerID: providerID, providers: providers)
             dismiss()
         } catch { failure = error.localizedDescription }
+    }
+}
+
+/// "N titles need a source" (DATA-04): each group of library titles saved
+/// from a provider that is unknown or no longer installed, with the
+/// installed providers that may serve it. Nothing is picked for the user;
+/// a choice goes through the same checked, snapshot-backed rekey as
+/// Choose Provider….
+struct UnresolvedTitlesSheet: View {
+    let profileID: UUID
+    let owner: ObjectIdentifier?
+    @Environment(AppState.self) private var appState
+    @Environment(WindowSession.self) private var windowSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var groups: [LibraryStore.UnresolvedGroup] = []
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Titles Without a Source").font(.title2)
+            Text("These titles were saved from providers that aren't installed. Choose a provider for each group, keep the titles as they are, or remove them from the library. Their history and notes stay.")
+                .foregroundStyle(.secondary)
+            if groups.isEmpty {
+                Text("Every library title has a source.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                List(groups) { group in
+                    UnresolvedGroupRow(group: group, profileID: profileID, owner: owner,
+                                       onSearch: search, onFailure: { failure = $0 })
+                }
+            }
+            if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 640, height: 560)
+        .onAppear(perform: reload)
+        .onChange(of: LibraryStore.shared.version) { _, _ in reload() }
+        .onChange(of: appState.preferences.keptUnresolvedGroups) { _, _ in reload() }
+        .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { dismiss() } }
+        .onChange(of: ProfileStore.shared.activeID) { _, _ in dismiss() }
+        .onChange(of: LibraryStore.shared.identityOwnerToken) { _, _ in dismiss() }
+    }
+
+    private func reload() {
+        guard appState.installedProviderKeys != nil else { groups = []; return }
+        let catalog = LibraryIdentityMigration.catalog(plugins: appState.providers)
+        let kept = appState.preferences.keptGroups(for: profileID)
+        groups = LibraryStore.shared.readForDisplay(or: []) { try LibraryStore.shared.unresolvedGroups(providers: catalog) }
+            .filter { !kept.contains($0.id) }
+    }
+
+    private func search(_ title: String) {
+        dismiss()
+        windowSession.search(for: title)
+    }
+}
+
+private struct UnresolvedGroupRow: View {
+    let group: LibraryStore.UnresolvedGroup
+    let profileID: UUID
+    let owner: ObjectIdentifier?
+    let onSearch: (String) -> Void
+    let onFailure: (String?) -> Void
+    @Environment(AppState.self) private var appState
+    @State private var selectedID = ""
+    /// The provider whose check failed; using it anyway is the user's call.
+    @State private var uncheckedID: String?
+    @State private var isChecking = false
+    @State private var showTitles = false
+    @State private var confirmRemove = false
+
+    private static let changed = "The library changed. Close this window and open it again."
+
+    private var catalog: [LibraryIdentityMigration.Provider] {
+        let catalog = LibraryIdentityMigration.catalog(plugins: appState.providers)
+        var seen = Set<String>()
+        return catalog.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+            .sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+    }
+
+    /// Site host by provider ID.
+    private var sites: [String: String] {
+        var sites: [String: String] = [:]
+        for provider in DiscoverStore.shared.providers {
+            if let id = provider.providerId, let host = URLComponents(string: provider.mainUrl)?.host { sites[id] = host }
+        }
+        return sites
+    }
+
+    private var isCurrent: Bool {
+        !AppLock.shared.isLocked && appState.isEngineBootstrapped
+            && profileID == ProfileStore.shared.activeID && owner == LibraryStore.shared.identityOwnerToken
+    }
+
+    var body: some View {
+        let installed = catalog
+        let candidates = LibraryIdentityMigration.candidates(providerName: group.providerName, host: group.host,
+                                                             catalog: installed, sites: sites)
+        let others = installed.filter { provider in !candidates.contains { $0.id == provider.id } }
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(group.providerName.isEmpty ? "Unknown provider" : group.providerName)
+                    .font(.headline)
+                Text([group.host, "\(group.titles.count) \(group.titles.count == 1 ? "title" : "titles")"]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Picker("Provider", selection: $selectedID) {
+                    Text(candidates.isEmpty ? "No match. Choose a provider" : "Choose a provider").tag("")
+                    ForEach(candidates) { candidate in
+                        Text("\(candidate.provider.name) (\(Self.reason(candidate.reason)))").tag(candidate.id)
+                    }
+                    if !others.isEmpty {
+                        Divider()
+                        ForEach(others, id: \.id) { provider in
+                            Text(provider.name).tag(provider.id)
+                        }
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 260)
+                Button(uncheckedID == selectedID && !selectedID.isEmpty ? "Use Anyway" : "Use") {
+                    Task { await use() }
+                }
+                .disabled(selectedID.isEmpty || isChecking || !isCurrent)
+                if isChecking { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Keep as Is") { appState.preferences.keepUnresolvedGroup(group.id, for: profileID) }
+                    .help("Hide these titles from this list; Choose Provider… on a title still works")
+                Button("Remove…", role: .destructive) { confirmRemove = true }
+            }
+            DisclosureGroup("Titles", isExpanded: $showTitles) {
+                ForEach(group.titles) { title in
+                    HStack {
+                        Text(title.name).lineLimit(1)
+                        Spacer()
+                        Button("Search Other Providers") { onSearch(title.name) }
+                            .buttonStyle(.link)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .confirmationDialog(
+            "Remove \(group.titles.count) \(group.titles.count == 1 ? "title" : "titles") from the library?",
+            isPresented: $confirmRemove
+        ) {
+            Button("Remove", role: .destructive) { remove() }
+        } message: {
+            Text("They leave every collection and Favorites. Their history, notes and playback settings stay.")
+        }
+    }
+
+    static func reason(_ reason: LibraryIdentityMigration.Candidate.Reason) -> String {
+        switch reason {
+        case .nameAndSite: return "same name and site"
+        case .name: return "same name"
+        case .site: return "same site"
+        }
+    }
+
+    private func use() async {
+        let providerID = selectedID
+        guard isCurrent, let first = group.titles.first else { onFailure(Self.changed); return }
+        let store = LibraryStore.shared
+        let siblings: LibraryStore.ReassignmentGroup
+        do { siblings = try store.reassignmentGroup(itemID: first.id, providers: catalog) }
+        catch { onFailure(error.localizedDescription); return }
+        // As in Choose Provider…: the provider must load one of these titles
+        // first, and a second click uses it anyway.
+        if uncheckedID != providerID, !siblings.url.isEmpty {
+            isChecking = true
+            defer { isChecking = false }
+            do {
+                _ = try await DaemonClient.shared.details(provider: providerID, url: siblings.url)
+            } catch {
+                guard selectedID == providerID else { return }
+                uncheckedID = providerID
+                onFailure("This provider couldn't load “\(first.name)”: \(error.localizedDescription) Choose another provider, or use it anyway.")
+                return
+            }
+            guard selectedID == providerID, isCurrent else { onFailure(Self.changed); return }
+        }
+        do {
+            let batch = try store.reassignableBatch(itemID: first.id, siblings: siblings.siblings, providerID: providerID)
+            try store.reassignProvider(itemIDs: batch, providerID: providerID, providers: catalog)
+            onFailure(nil)
+        } catch { onFailure(error.localizedDescription) }
+    }
+
+    private func remove() {
+        guard profileID == ProfileStore.shared.activeID, owner == LibraryStore.shared.identityOwnerToken,
+              !AppLock.shared.isLocked else { onFailure(Self.changed); return }
+        do {
+            try LibraryStore.shared.removeFromLibrary(itemIDs: group.titles.map(\.id))
+            onFailure(nil)
+        } catch { onFailure("Couldn't remove the titles: \(error.localizedDescription)") }
     }
 }

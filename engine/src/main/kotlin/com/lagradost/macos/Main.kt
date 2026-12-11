@@ -48,7 +48,22 @@ private var stdinToken: String? = null
 @Volatile
 private var stdinOptions: String? = null
 
+/**
+ * ENG-10: some libraries log through SLF4J, which the engine doesn't use
+ * (it writes DaemonLog). With no provider on the class path SLF4J warns on
+ * stderr at every launch, in the engine and in each worker. Name its own
+ * no-op provider, and keep its notices to warnings and errors. A value set
+ * on the command line wins.
+ */
+internal fun quietSlf4j() {
+    if (System.getProperty("slf4j.provider") == null) {
+        System.setProperty("slf4j.provider", "org.slf4j.helpers.NOP_FallbackServiceProvider")
+    }
+    if (System.getProperty("slf4j.internal.verbosity") == null) System.setProperty("slf4j.internal.verbosity", "WARN")
+}
+
 fun main(args: Array<String>) {
+    quietSlf4j()
     if (args.firstOrNull() == "--worker") {
         // One extension's sandboxed worker process (ADR-0016); never the control plane.
         com.lagradost.macos.worker.WorkerMain.run()
