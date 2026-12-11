@@ -111,10 +111,10 @@ of that file for the list, the M0 catalog numbers and what is left.
 | RT-11, RT-15, RT-02/03/05/09/10 | Deferred | Only when an extension needs them (as the plan says). |
 | M0 catalog baseline | Done | 32 repositories, 765 extensions: 537 install, 195 fail to load, 15 untrusted, 14 blocked, 2 unsupported; 219 searches answer, 113 link requests return links. W3 waits on the missing Android UI classes. |
 | M4 W3, M5 X1 | Deferred | W3 waits for the M0 numbers below; X1 is deferred by its ADR. |
-| Notarization, tag, release | Maintainer | Developer ID and the decision to ship. |
+| Notarization, tag, release | Maintainer | Developer ID and the decision to ship. The app is versioned 1.2.0 (`7b7b8d5`), so a `v1.2.0` tag passes CI's version check. |
 | GH-16 reply, GH-17, ENG-13 step 2, Dependabot PRs | Maintainer | Left to the maintainer by the audit. |
 | App entitlements | Maintainer | The app process has `allow-jit` and `allow-unsigned-executable-memory`; nothing in the app process appears to need them (the JVM has its own). Removing them is a hardening step that needs a test on a notarized build. |
-| Hostnames in logs | Maintainer | Solve and network events name the provider's host. Not a credential, but it is browsing history in an exported log: decide whether Export Logs should drop it. |
+| Hostnames in logs | Done | Decided: logs drop them. No engine or app log line names a website, and Export Logs cleans older lines (`ce0f90a`, `7383383`). |
 
 ## Environment notes for this Mac
 
