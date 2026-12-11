@@ -6,7 +6,7 @@ production-readiness review, and what is left. Branch
 `claude/zen-rubin-ghtt6v`; the numbers below are from builds of this branch.
 
 **Recommendation: no-go for a tagged release yet, go once the four
-blockers below are closed.** No defect found here blocks the code: every
+blockers below that remain open are closed.** No defect found here blocks the code: every
 suite passes, and each problem found this session was reproduced, fixed and
 tested. The blockers are checks and decisions that need the maintainer.
 
@@ -16,11 +16,11 @@ tested. The blockers are checks and decisions that need the maintainer.
    branch was not pushed and CI was not run from this session. Run
    `gh auth login`, push the branch, and dispatch CI; the release needs a
    green run on the head commit.
-2. **Commit authorship.** 64 of the branch's 75 commits (from before this
-   session) are authored "Claude" and carry `Co-Authored-By` trailers,
-   against this repository's rule of anonymous commits with no attribution.
-   Rewriting them means a force push of the branch: the maintainer's call
-   before it is merged.
+2. **Commit authorship (done).** 64 of the branch's commits from before
+   this session were authored "Claude" with `Co-Authored-By` trailers. At
+   the maintainer's request the branch was rewritten to the anonymous author
+   without trailers (trees unchanged) and force-pushed; the commit hashes
+   in the audit's fix log were updated to match.
 3. **First frame on cold starts (PLAY-08).** 8.4–26.9 s this session
    against a 2–4 s target (1.1.1: 0.1–56 s). Preloaded episode changes take
    under 0.2 s. Decide whether this blocks the release; finding where the
@@ -55,13 +55,13 @@ the audit.
 
 | Item | Commit | What |
 |---|---|---|
-| ENG-15 | `ed38363` | A worker hanging up mid-handshake no longer throws an uncaught exception in the egress proxy |
-| PERF-06 | `c883ef1` | Posters count their own pixels against the memory budget (Retina counted four times over) |
-| PLAY-12 | `eb52082` | Split-audio track names keep commas and semicolons |
-| PERF-07 | `1bdd2ee` | The Discover provider's worker starts at launch only when Home shows Discover |
-| ENG-16 | `421b685` | A challenge the app gives up on ends its request at once instead of holding it 90 s and retrying it twice |
-| PROC-06 | `4e55d57` | The full client run gives engine tests the build's own JDK |
-| APP-03 | `e33a734` | A deep link runs in the open window instead of opening an empty one |
+| ENG-15 | `bd8391a` | A worker hanging up mid-handshake no longer throws an uncaught exception in the egress proxy |
+| PERF-06 | `e1a904b` | Posters count their own pixels against the memory budget (Retina counted four times over) |
+| PLAY-12 | `375b3d1` | Split-audio track names keep commas and semicolons |
+| PERF-07 | `5cc18b2` | The Discover provider's worker starts at launch only when Home shows Discover |
+| ENG-16 | `d4ff455` | A challenge the app gives up on ends its request at once instead of holding it 90 s and retrying it twice |
+| PROC-06 | `08df9ed` | The full client run gives engine tests the build's own JDK |
+| APP-03 | `8bceeee` | A deep link runs in the open window instead of opening an empty one |
 
 Also: the changelog's Unreleased section, CONTRIBUTING's setup problems,
 the U4 trace (no steady background cost during playback), and the §8

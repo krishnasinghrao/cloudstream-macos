@@ -114,7 +114,7 @@ No other test failed or was skipped. Any later difference from the clean row
 is the fixing session's to explain.
 
 **Phase 2 checkpoint (CI, 10 December 2026).** Workflow run 48485368767 on
-`7fc7a21`: the engine job and the live-repositories job passed. The client
+`64854c6`: the engine job and the live-repositories job passed. The client
 job built under Swift 6 with complete strict concurrency, passed its isolated
 harnesses, and ran 731 XCTests: 53 skipped, 1 failure. The failure was in a
 test, not the code: `testAnEndFarFromTheDurationIsPremature` expected 1,409 s
@@ -124,7 +124,7 @@ corrects the test values and checks each branch of the rule. The client job
 has not run again since, and the manual §8 checks still need a Mac.
 
 **Phase 3 checkpoint (CI, 10 December 2026).** Workflow run 48493546801 on
-`6976509`: the live-repositories job passed; the engine job stopped while
+`9ad851f`: the live-repositories job passed; the engine job stopped while
 downloading dependencies (Maven Central answered 429 Too Many Requests), not
 in a test. The client job built under Swift 6 with complete strict
 concurrency and ran 738 XCTests: 53 skipped, 3 failures, all three in the
@@ -143,7 +143,7 @@ queue, sets the lifetime as each fetch returns, and pauses again when the
 window's view reports playing.
 
 **Phase 4 checkpoint (CI, 10 December 2026).** Workflow run 48497866560 on
-`61899d4`: the engine and live-repositories jobs passed. The client job ran
+`85d3b33`: the engine and live-repositories jobs passed. The client job ran
 742 XCTests: the three tests above passed, and three others failed that
 touch nothing changed since the Phase 3 run, where they passed: two
 `EngineLifecycleTests` that start real processes against 0.25 s deadlines
@@ -154,28 +154,28 @@ same commit passed (attempt 2), so they are recorded as runner timing, not
 defects.
 
 **Phase 5 checkpoint (CI, 10 December 2026).** Workflow run 48533311063 on
-`2770a4f`: the engine and live-repositories jobs passed; the client job
+`aac50ea`: the engine and live-repositories jobs passed; the client job
 failed the same two `EngineLifecycleTests` as the Phase 4 run's first
 attempt. Failing twice, they are no longer recorded as runner timing but as
 PROC-04 (the tests timed a Python fixture's first start, and one let a
-health probe pass before the fixture ran), fixed in `9b4bc1a`. Run
-48537328602 on `9b4bc1a` (with PERF-01) passed every job; the client job ran
+health probe pass before the fixture ran), fixed in `dae6779`. Run
+48537328602 on `dae6779` (with PERF-01) passed every job; the client job ran
 766 XCTests: 53 skipped, 0 failures. The manual §8 checks still need a Mac.
 
 **Phase 6 checkpoint (CI, 10 December 2026).** Run 48542614919 on
-`ccff3a8` failed in the client job's backup suite, which compiles
+`8438183` failed in the client job's backup suite, which compiles
 `UserPreferences.swift` without the UI: the artwork limit read
-`ImageCache`'s constants. Fixed in `d07b197`. Run 48543771009 on `d07b197`
+`ImageCache`'s constants. Fixed in `f40bb39`. Run 48543771009 on `f40bb39`
 failed two XCTests: `LibraryDiscoveryTests` (a stale cached file size,
-fixed in `9ea0db7`, PERF-02) and `DownloadReliabilityTests` (loopback
-timing, PROC-05, `3624ca1`). Run 48590303989 on `35f4312` (Phase 6, the
+fixed in `25cd7c5`, PERF-02) and `DownloadReliabilityTests` (loopback
+timing, PROC-05, `bd8fed9`). Run 48590303989 on `ac2d1dc` (Phase 6, the
 Phase 7 engine and library items, PLAY-08 and PLAY-11) passed every job;
 the client job ran 777 XCTests: 53 skipped, 0 failures. The manual §8
 checks still need a Mac.
 
 **Phase 7 and final checkpoints (CI, 10 December 2026).** Run 48595041569
-on `f5cdaba` (Phase 7) passed every job; the client job ran 777 XCTests:
-53 skipped, 0 failures. Run 48597819942 on `2893ac3` (Phase 8 and the
+on `459c026` (Phase 7) passed every job; the client job ran 777 XCTests:
+53 skipped, 0 failures. Run 48597819942 on `bcfd9d6` (Phase 8 and the
 records) passed every job; the client job ran 778 XCTests, including
 OBS-01's new test: 53 skipped, 0 failures. The manual checks in §8's final
 checklist still need a Mac.
@@ -284,70 +284,70 @@ effect can only be confirmed on the built app.
 ### Fix log (fix session, branch `claude/zen-rubin-ghtt6v`)
 
 The commits that close or record each item, from `7ee0434`. The session
-also added the audit (`324bed9`), its test baseline (`3169488`) and the
-CI checkpoint records (`d37f057`, `8ba8e58`, `05eee40`, then the Phase 7
+also added the audit (`1d44b14`), its test baseline (`9c4a6f0`) and the
+CI checkpoint records (`0943e8b`, `4901341`, `c476081`, then the Phase 7
 and final ones after this log).
 
 | ID | Commits | Status |
 |---|---|---|
-| LIB-01 | `277f0aa` | Fixed (tests) |
-| LIB-02 | `4454f9d` | Fixed (tests) |
-| LIB-03 | `f589fec` | Fixed (tests) |
-| LIB-04 | `1adf22c` | Fixed (tests) |
-| LIB-05 | `0b63747` | Fixed (tests) |
-| LIB-06 | `74a932a` | Fixed (tests) |
-| PLAY-01 | `de6e170` | Fixed (needs Mac) |
-| PLAY-02 | `564c1be`, `af07e9f` | Fixed (needs Mac) |
-| PLAY-03 | `a0c9afd` | Fixed (verified) |
-| PLAY-04 | `2a5cb96`, `399df15` | Fixed (verified) |
-| PLAY-05 | `98d4f36` | Fixed (verified) |
-| PLAY-06 | `3407ffa` | Fixed (tests) |
-| PLAY-07 | `2085ec6` (record only) | Not reproducible |
-| PLAY-08 | `35f4312` | Fixed (verified); 2–4 s target not met on cold starts |
-| PLAY-10 | `746af6f` (record only) | Awaits maintainer (Mac) |
-| PLAY-11 | `21a967e` | Fixed (verified) |
-| ENG-01 | `08bef33` | Fixed (tests) |
-| ENG-02 | `5af7f4f` | Fixed (verified) |
-| ENG-03 | `a61ef43` | Fixed (tests) |
-| ENG-04 | `eb26bfc` | Fixed (verified) |
-| ENG-05 | `a98bea0` | Fixed (tests); back-off needs Mac |
-| ENG-06 | `7fc7a21` | Fixed (tests) |
-| ENG-07 | `6976509` | Fixed (tests) |
-| ENG-08 | `6a18eb7` | Fixed (tests) |
-| ENG-09 | `bd0b94e` | Fixed (tests) |
-| ENG-10 | `0e4f8d7` | Fixed (tests) |
-| ENG-11 | `98a34e8` | Fixed (tests) |
-| ENG-12 | `f8af067` | Fixed (tests) |
-| ENG-13 | `bd0015c` | Step 1 done (tests); cause needs maintainer |
-| ENG-14 | `a1844f9` | Fixed (tests) |
-| ENG-15 | `ed38363` | Fixed (tests) |
-| DATA-01 | `85bed60` | Fixed (verified) |
-| DATA-02 | `2655140` | Fixed (needs Mac) |
-| DATA-03 | `3c0aee9` | Fixed (needs Mac) |
-| DATA-04 | `2770a4f` | Fixed (needs Mac) |
-| DATA-05 | `e3a86ce`, `8854a5d` | Fixed (editor verified; Remove and Clean Up by tests) |
-| APP-01 | `b9cb8fd` | Fixed (verified) |
-| APP-02 | `058201d` | Fixed (needs Mac) |
-| APP-03 | `746af6f` (record only), `e33a734` | Fixed (tests) |
-| APP-04 | `f5cdaba` (record only) | Not reproducible (Mac) |
-| PERF-01 | `bc6a710` | Fixed (verified) |
-| PERF-02 | `62961d7`, `9ea0db7` | Fixed (verified) |
-| PERF-03 | `50bf9dc` | Fixed (verified) |
-| PERF-04 | `603d535` | Fixed (tests) |
-| PERF-05 | `ccff3a8`, `d07b197` | Fixed (verified) |
-| PERF-06 | `c883ef1` | Fixed (tests) |
-| PLAY-12 | `eb52082` | Fixed (tests) |
-| PERF-07 | `1bdd2ee` | Fixed (tests) |
-| ENG-16 | `421b685` | Fixed (tests); clear rate needs maintainer |
-| OBS-01 | `187fe6a`; its other events in `de6e170`, `564c1be`, `a0c9afd`, `2a5cb96`, `5af7f4f` | Fixed (verified) |
-| PROC-01 | `f5cdaba` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
-| PROC-02 | `3fc6d92` | Done (docs) |
-| PROC-03 | `e36795f` | Fixed (tests) |
-| PROC-04 | `9b4bc1a` | Fixed (verified) |
-| PROC-05 | `3624ca1` | Fixed (verified) |
-| PROC-06 | `4e55d57` | Fixed (verified) |
-| PROC-06 | `8aefd1d` | Fixed (tests) |
-| GH-16 | `61899d4` (draft reply) | Reply drafted; maintainer posts |
+| LIB-01 | `0ba6933` | Fixed (tests) |
+| LIB-02 | `0543ff7` | Fixed (tests) |
+| LIB-03 | `e81b44d` | Fixed (tests) |
+| LIB-04 | `8892dee` | Fixed (tests) |
+| LIB-05 | `b63a8fe` | Fixed (tests) |
+| LIB-06 | `e9cae9e` | Fixed (tests) |
+| PLAY-01 | `855577b` | Fixed (needs Mac) |
+| PLAY-02 | `9c8444d`, `37863f5` | Fixed (needs Mac) |
+| PLAY-03 | `864f189` | Fixed (verified) |
+| PLAY-04 | `0c9e099`, `5030458` | Fixed (verified) |
+| PLAY-05 | `b684eca` | Fixed (verified) |
+| PLAY-06 | `9422bbb` | Fixed (tests) |
+| PLAY-07 | `827149d` (record only) | Not reproducible |
+| PLAY-08 | `ac2d1dc` | Fixed (verified); 2–4 s target not met on cold starts |
+| PLAY-10 | `8233348` (record only) | Awaits maintainer (Mac) |
+| PLAY-11 | `657e77f` | Fixed (verified) |
+| ENG-01 | `5f66d24` | Fixed (tests) |
+| ENG-02 | `6443ded` | Fixed (verified) |
+| ENG-03 | `c2afcbf` | Fixed (tests) |
+| ENG-04 | `cad5f6a` | Fixed (verified) |
+| ENG-05 | `1c80f7e` | Fixed (tests); back-off needs Mac |
+| ENG-06 | `64854c6` | Fixed (tests) |
+| ENG-07 | `9ad851f` | Fixed (tests) |
+| ENG-08 | `0f2c56e` | Fixed (tests) |
+| ENG-09 | `ef99de6` | Fixed (tests) |
+| ENG-10 | `1457845` | Fixed (tests) |
+| ENG-11 | `57eddcb` | Fixed (tests) |
+| ENG-12 | `0ee5290` | Fixed (tests) |
+| ENG-13 | `ba02970` | Step 1 done (tests); cause needs maintainer |
+| ENG-14 | `1554e54` | Fixed (tests) |
+| ENG-15 | `bd8391a` | Fixed (tests) |
+| DATA-01 | `907b2f5` | Fixed (verified) |
+| DATA-02 | `3b03769` | Fixed (needs Mac) |
+| DATA-03 | `547526b` | Fixed (needs Mac) |
+| DATA-04 | `aac50ea` | Fixed (needs Mac) |
+| DATA-05 | `56def5a`, `6910f9b` | Fixed (editor verified; Remove and Clean Up by tests) |
+| APP-01 | `5414bc3` | Fixed (verified) |
+| APP-02 | `14332cd` | Fixed (needs Mac) |
+| APP-03 | `8233348` (record only), `8bceeee` | Fixed (tests) |
+| APP-04 | `459c026` (record only) | Not reproducible (Mac) |
+| PERF-01 | `d2d13ab` | Fixed (verified) |
+| PERF-02 | `3fd6744`, `25cd7c5` | Fixed (verified) |
+| PERF-03 | `606ad74` | Fixed (verified) |
+| PERF-04 | `4ab89c7` | Fixed (tests) |
+| PERF-05 | `8438183`, `f40bb39` | Fixed (verified) |
+| PERF-06 | `e1a904b` | Fixed (tests) |
+| PLAY-12 | `375b3d1` | Fixed (tests) |
+| PERF-07 | `5cc18b2` | Fixed (tests) |
+| ENG-16 | `d4ff455` | Fixed (tests); clear rate needs maintainer |
+| OBS-01 | `92e894c`; its other events in `855577b`, `9c8444d`, `864f189`, `0c9e099`, `6443ded` | Fixed (verified) |
+| PROC-01 | `459c026` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
+| PROC-02 | `93c2758` | Done (docs) |
+| PROC-03 | `38b6621` | Fixed (tests) |
+| PROC-04 | `dae6779` | Fixed (verified) |
+| PROC-05 | `bd8fed9` | Fixed (verified) |
+| PROC-06 | `08df9ed` | Fixed (verified) |
+| PROC-06 | `76712cb` | Fixed (tests) |
+| GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
 
@@ -2122,11 +2122,11 @@ Decision D3 records the trade-off.
   Check `DiagnosticsExport` includes them.
 - **Fix:** all but one landed with the items they describe:
   `player.stall_failover {reason, stalledSeconds, cacheSpeed}` with
-  PLAY-01 (`de6e170`), `player.premature_eof {position, duration}` with
-  PLAY-02 (`564c1be`), `player.links_refreshed {outcome}` with PLAY-03
-  (`a0c9afd`), `player.prefetch {outcome}` with PLAY-04 (`2a5cb96`), and
+  PLAY-01 (`855577b`), `player.premature_eof {position, duration}` with
+  PLAY-02 (`9c8444d`), `player.links_refreshed {outcome}` with PLAY-03
+  (`864f189`), `player.prefetch {outcome}` with PLAY-04 (`0c9e099`), and
   the engine's `worker.pinned` / `worker.unpinned` with ENG-02
-  (`5af7f4f`). This commit adds `player.mirror_failed {mirror, reason}`,
+  (`6443ded`). This commit adds `player.mirror_failed {mirror, reason}`,
   logged when a failure counts (the file was loading or playing). The
   reason is a fixed code: mpv's error name for an END_FILE error
   (`loading_failed`), with the HTTP status ffmpeg logged for that file
