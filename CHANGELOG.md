@@ -21,7 +21,7 @@ Several undo regressions introduced in 1.1.1.
     sources switch only when playback starves.
   - A stream that breaks off mid-file reconnects where it stopped instead
     of ending.
-  - When every mirror fails, and on Retry after a long pause, the app
+  - When every mirror fails, and on Try Again after a long pause, the app
     fetches fresh links.
   - Links with spaces or brackets in their address play.
   - Playback starts at once on a usable first link; a better one that
@@ -86,9 +86,13 @@ Several undo regressions introduced in 1.1.1.
   its Play button would play are found ahead of time and the show's
   extension stays running, and an episode that is being prepared starts
   from the links already in.
-- **While a video loads:** after 3 seconds the player says what it is
-  waiting for, **Play Now** starts with the best link found so far, and a
-  notice says when the source you usually use wasn't available.
+- **A quieter player:** while a video loads, the player shows only a
+  spinner. Source switches, fresh links and reconnects happen without a
+  note on screen, and a source that keeps buffering is left for the next
+  one without asking (Settings ▸ Playback can turn that off). When a video
+  can't play, the card says so in one line and offers **Try Again**, which
+  tries a source that hasn't failed yet first, and **Close**. The details
+  are in the log.
 - **Learned sources:** the player learns which sources work for each show
   and tries those first. The Quality & Mirrors picker marks a source
   "Usually works" or "Often fails" and can reset what was learned for a
