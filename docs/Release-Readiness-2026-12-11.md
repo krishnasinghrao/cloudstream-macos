@@ -12,10 +12,10 @@ tested. The blockers are checks and decisions that need the maintainer.
 
 ## Blockers (maintainer)
 
-1. **CI on this branch.** The GitHub CLI is not signed in on the Mac, so the
-   branch was not pushed and CI was not run from this session. Run
-   `gh auth login`, push the branch, and dispatch CI; the release needs a
-   green run on the head commit.
+1. **CI on this branch (done).** Green on `58bea14` (run 48732903644:
+   engine, client and live-repository jobs pass; packaging not requested).
+   The first runs failed on three timing-sensitive tests, fixed as ENG-17,
+   PROC-08 and PROC-09 below.
 2. **Commit authorship (done).** 64 of the branch's commits from before
    this session were authored "Claude" with `Co-Authored-By` trailers. At
    the maintainer's request the branch was rewritten to the anonymous author
