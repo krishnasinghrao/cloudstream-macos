@@ -513,9 +513,9 @@ final class PlayerFeatureTests: XCTestCase {
         let (vm, _) = start(persists: true, url: "u/prefetch-\(UUID().uuidString)")
         defer { vm.close() }
         var fetched: [String] = []
-        vm.prefetchLinks = { provider, data in
+        vm.prefetchStream = { provider, data in
             fetched.append(data)
-            return self.nextEpisodeResponse(provider, "https://cdn/ep2.mp4")
+            return linkEvents(self.nextEpisodeResponse(provider, "https://cdn/ep2.mp4"))
         }
         vm.handleProgress(elapsed: 2160, duration: 2700) // 80 % of 45 minutes: eight minutes before the end
         try? await Task.sleep(for: .milliseconds(50))
@@ -539,12 +539,12 @@ final class PlayerFeatureTests: XCTestCase {
         let (vm, _) = start(persists: true, url: "u/renew-\(UUID().uuidString)")
         defer { vm.close() }
         var fetched = 0
-        vm.prefetchLinks = { [weak vm] provider, _ in
+        vm.prefetchStream = { [weak vm] provider, _ in
             fetched += 1
             // The first links expire at once (a long pause before the
             // preload); the renewed ones get the usual lifetime.
             vm?.preparedLifetime = fetched == 1 ? .zero : PlayerViewModel.preparedEpisodeLifetime
-            return self.nextEpisodeResponse(provider, "https://cdn/ep2-\(fetched).mp4")
+            return linkEvents(self.nextEpisodeResponse(provider, "https://cdn/ep2-\(fetched).mp4"))
         }
         vm.handleProgress(elapsed: 1300, duration: 1440)
         await settle { fetched == 1 }
@@ -1201,10 +1201,17 @@ final class PlayerGuardTests: XCTestCase {
         var fetched: [String] = []
         var release: CheckedContinuation<Void, Never>?
         vm.linksStream = { _, _ in resolutions += 1; return AsyncThrowingStream { _ in } }
-        vm.prefetchLinks = { provider, data in
+        vm.prefetchStream = { provider, data in
             fetched.append(data)
-            await withCheckedContinuation { release = $0 }
-            return try answer(provider)
+            return AsyncThrowingStream { continuation in
+                Task { @MainActor in
+                    await withCheckedContinuation { release = $0 }
+                    do {
+                        for event in try answer(provider).asEvents { continuation.yield(event) }
+                        continuation.finish()
+                    } catch { continuation.finish(throwing: error) }
+                }
+            }
         }
         vm.playResolved(details: series(), episode: episode(1), links: [link("a")], persistsProgress: false)
         vm.handlePlaybackRestart()
@@ -1237,6 +1244,35 @@ final class PlayerGuardTests: XCTestCase {
         release()
         await settle { resolutions() == 1 }
         XCTAssertEqual(vm.phase, .resolving)
+    }
+
+    // MARK: PERF-08: a start takes over a prefetch that is still running
+
+    func testPlayingTheEpisodeBeingPrefetchedStartsOnItsFirstLinkWithoutWaitingForTheRest() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var resolutions = 0
+        var fetched = 0
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in resolutions += 1; return AsyncThrowingStream { _ in } }
+        vm.prefetchStream = { _, _ in fetched += 1; return AsyncThrowingStream { feed = $0 } }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a")], persistsProgress: false)
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 1300, duration: 1440)
+        await settle { feed != nil }
+        // The prefetch has one link and is still searching (a slow source).
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("next"), subtitle: nil, error: nil))
+        try? await Task.sleep(for: .milliseconds(20))
+        vm.playNextEpisode()
+        await settle { vm.session?.episode == self.episode(2) }
+        XCTAssertEqual(vm.activeLink?.name, "next", "started on the link already in")
+        XCTAssertEqual(vm.lastStartTimeline?.path ?? .prefetched, .prefetched)
+        // The rest of the search still arrives and joins the mirror list.
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("later"), subtitle: nil, error: nil))
+        await settle { vm.session?.links.count == 2 }
+        feed?.yield(LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil))
+        XCTAssertEqual(fetched, 1, "one links request")
+        XCTAssertEqual(resolutions, 0, "no second resolution")
     }
 
     func testCredentialedSegmentListGoesThroughTheRelayNotThePlayer() async throws {
@@ -1503,5 +1539,23 @@ final class LivePlaybackTests: XCTestCase {
         XCTAssertFalse(sample.event)
         XCTAssertNil(sample.sequence)
         XCTAssertFalse(try JSONDecoder().decode(MediaManifestDto.self, from: Data("{}".utf8)).ended)
+    }
+}
+
+/// A whole links response as the link stream sends it: each link, each
+/// subtitle, then done.
+func linkEvents(_ response: LinksResponseDto) -> AsyncThrowingStream<LinksStreamEventDto, Error> {
+    let events = response.asEvents
+    return AsyncThrowingStream { continuation in
+        for event in events { continuation.yield(event) }
+        continuation.finish()
+    }
+}
+
+fileprivate extension LinksResponseDto {
+    var asEvents: [LinksStreamEventDto] {
+        links.map { LinksStreamEventDto(type: "link", link: $0, subtitle: nil, error: nil) }
+            + subtitles.map { LinksStreamEventDto(type: "subtitle", link: nil, subtitle: $0, error: nil) }
+            + [LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil)]
     }
 }

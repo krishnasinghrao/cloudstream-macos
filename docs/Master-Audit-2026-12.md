@@ -279,6 +279,7 @@ checklist still need a Mac.
 | PROC-09 | The ENG-15 test's second connection can arrive while the proxy's only slot is still taken | Low | Reproduced | CI | – | Fixed (tests) |
 | PLAY-13 | No per-stage timing of a start: a slow first frame can't be explained | Low | Measured | Mac | – | Done (tests) |
 | ENG-18 | A site whose challenge just failed is parked and tried again at once | Medium | Measured | Mac | – | Fixed (tests) |
+| PERF-08 | Playing the episode being prefetched waits for the whole link search | Medium | Measured | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -357,6 +358,7 @@ and final ones after this log).
 | PROC-09 | `2b8e0f7` | Fixed (tests) |
 | PLAY-13 | this commit (see its subject) | Done (tests) |
 | ENG-18 | this commit (see its subject) | Fixed (tests) |
+| PERF-08 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1762,6 +1764,30 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   parked again until its back-off ends (ENG-18)" (another page of the site
   ends within 1 s with nothing parked; another site still parks; after the
   back-off the site is tried again). It does not build without the change.
+
+#### PERF-08: playing the episode being prefetched waits for the whole search
+
+- **Medium · Measured (maintainer's `client.log`, 11 December 2026).**
+- **Where:** `client/Sources/Services/Playback/PrefetchFeed.swift` (new),
+  `PlayerViewModel` (`play`, `resolveLinks`, `fetchNextEpisodeLinks`).
+- **Problem:** the next-episode prefetch asked for the whole links response.
+  Playing that episode while the prefetch ran waited for all of it (PLAY-05
+  stopped the second search, not the wait), so one slow source held the
+  start even when the preferred link had arrived long before. The 39.4 s
+  start of 11 December waited behind two 30 s challenge timeouts that way.
+- **Fix (done):** the prefetch reads the link stream into a `PrefetchFeed`
+  that keeps every event. A play of that episode takes the feed over and
+  reads it through the same path as a fresh start (`resolveLinks`): the
+  first usable or preferred link starts at once, later links join the
+  mirror list and can still replace the start before the first frame
+  (PLAY-08). A feed that ends with nothing usable still falls back to a
+  fresh search; an unused prefetch still prepares the episode as before.
+  Still one links request per episode; no new requests.
+- **Tests:** `PlayerFeatureTests.testPlayingTheEpisodeBeingPrefetchedStartsOnItsFirstLinkWithoutWaitingForTheRest`
+  (with one link in and the search still running, the episode starts on
+  it; a later link joins the list; one request, no second resolution); the
+  PLAY-04 and PLAY-05 prefetch tests now feed link streams and still pass.
+  It does not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 

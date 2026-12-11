@@ -208,10 +208,12 @@ final class PlayerViewModel {
     @ObservationIgnored var linksStream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error> = {
         DaemonClient.shared.linksStream(provider: $0, data: $1)
     }
-    /// The next episode's links, fetched ahead of time (tests replace it).
-    @ObservationIgnored var prefetchLinks: @MainActor (String, String) async throws -> LinksResponseDto = {
-        try await DaemonClient.shared.links(provider: $0, data: $1)
+    /// The next episode's links, fetched ahead of time as they arrive (tests replace it).
+    @ObservationIgnored var prefetchStream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error> = {
+        DaemonClient.shared.linksStream(provider: $0, data: $1)
     }
+    /// A prefetch a play took over: it keeps feeding that start (PERF-08).
+    @ObservationIgnored private var adoptedFeed: PrefetchFeed?
     @ObservationIgnored private var graceTask: Task<Void, Never>?
     /// How long one load may stay in `loading` without a first frame before
     /// it is treated as failed. Longer than the engine's own 20 s network
@@ -397,9 +399,9 @@ final class PlayerViewModel {
         }
         // The prefetch of exactly this episode is still running: wait for it
         // rather than cancel it and resolve the same links again (PLAY-05).
-        let pending: Task<LinksResponseDto?, Never>? = prepared == nil && localMediaURL == nil ? prefetch.flatMap { prefetch in
+        let pending: PrefetchFeed? = prepared == nil && localMediaURL == nil ? prefetch.flatMap { prefetch in
             prefetch.generation == playGeneration && prefetch.provider == details.providerKey
-                && prefetch.detailsURL == details.url && prefetch.data == episode?.data ? prefetch.response : nil
+                && prefetch.detailsURL == details.url && prefetch.data == episode?.data ? prefetch.feed : nil
         } : nil
         playGeneration += 1
         let generation = playGeneration
@@ -421,6 +423,8 @@ final class PlayerViewModel {
         }
         cancelUpNext(dismissed: false)
         resetStallTracking()
+        // The prefetch of this episode keeps running: this start reads it.
+        adoptedFeed = pending
 
         if session != nil {
             videoView?.setPlaying(false)
@@ -481,10 +485,18 @@ final class PlayerViewModel {
 
         let task = Task { [weak self] () -> Void in
             guard let self else { return }
-            if let pending, await self.playPrefetched(
-                pending, generation: generation, details: details, episode: episode, label: label, resumeAt: resumeAt,
-            ) {
-                return
+            // Starts from the links the prefetch already has and takes the
+            // rest as they arrive; a prefetch that ends with nothing usable
+            // falls back to resolving the episode now (PERF-08).
+            if let pending {
+                DaemonLog.client("player.prefetch", fields: ["reason": "adopted", "links": String(pending.links.count)])
+                if await self.resolveLinks(
+                    generation: generation, details: details, episode: episode, label: label, data: dataString,
+                    resumeAt: resumeAt, events: pending.replay(), failsWhenEmpty: false,
+                ) {
+                    return
+                }
+                guard generation == self.playGeneration, !Task.isCancelled else { return }
             }
             await self.resolveLinks(
                 generation: generation,
@@ -599,6 +611,13 @@ final class PlayerViewModel {
     /// `done`, with the best link collected so far; later links and
     /// subtitles join the live session's mirror list and subtitle menu, and
     /// one that ranks higher can still replace the start (PLAY-08).
+    /// - Parameters:
+    ///   - events: the link events to read; the extension is asked when nil.
+    ///   - failsWhenEmpty: when false, events that end without a usable link
+    ///     return false instead of showing the error, so the caller can
+    ///     resolve again (an adopted prefetch, PERF-08).
+    /// - Returns: false only in that case.
+    @discardableResult
     private func resolveLinks(
         generation: Int,
         details: DetailsDto,
@@ -606,7 +625,9 @@ final class PlayerViewModel {
         label: String,
         data: String,
         resumeAt: Double?,
-    ) async {
+        events: AsyncThrowingStream<LinksStreamEventDto, Error>? = nil,
+        failsWhenEmpty: Bool = true,
+    ) async -> Bool {
         resolution = Resolution(generation: generation, details: details, episode: episode, label: label, resumeAt: resumeAt)
         resolutionStreaming = true
         startTimeline?.mark(.linksRequested)
@@ -620,8 +641,8 @@ final class PlayerViewModel {
         var firstRejection: String?
 
         do {
-            for try await event in linksStream(details.providerKey, data) {
-                guard generation == playGeneration, !Task.isCancelled else { return }
+            for try await event in events ?? linksStream(details.providerKey, data) {
+                guard generation == playGeneration, !Task.isCancelled else { return true }
                 let started = resolution?.started == true
                 switch event.type {
                 case "link":
@@ -662,13 +683,15 @@ final class PlayerViewModel {
                     }
                 case "error":
                     if !started, resolution?.links.isEmpty ?? true {
+                        guard failsWhenEmpty else { return false }
                         fail(event.failures?.first?.publicMessage ?? event.error ?? "The extension failed to resolve streams")
-                        return
+                        return true
                     }
                 case "done":
                     if !started, resolution?.links.isEmpty ?? true, let failure = event.failures?.first {
+                        guard failsWhenEmpty else { return false }
                         fail(failure.publicMessage)
-                        return
+                        return true
                     }
                 default:
                     break
@@ -676,23 +699,26 @@ final class PlayerViewModel {
                 if event.type == "done" { break }
             }
         } catch {
-            guard generation == playGeneration, !Task.isCancelled else { return }
+            guard generation == playGeneration, !Task.isCancelled else { return true }
             if resolution?.started != true, resolution?.links.isEmpty ?? true {
+                guard failsWhenEmpty else { return false }
                 fail(error.localizedDescription)
-                return
+                return true
             }
         }
 
-        guard generation == playGeneration, !Task.isCancelled else { return }
+        guard generation == playGeneration, !Task.isCancelled else { return true }
         graceTask?.cancel()
         graceTask = nil
         if resolution?.started != true {
             if resolution?.links.isEmpty ?? true {
+                guard failsWhenEmpty else { return false }
                 fail(firstRejection ?? "No resolvable streams for this episode")
             } else {
                 startResolvedSessionIfNeeded(generation: generation)
             }
         }
+        return true
     }
 
     /// Whether a first link starts playback at once (PLAY-08): the title's
@@ -1377,6 +1403,8 @@ final class PlayerViewModel {
     }
 
     private func cancelResolution() {
+        adoptedFeed?.cancel()
+        adoptedFeed = nil
         resolution = nil
         resolutionStreaming = false
         resolutionTask?.cancel()
@@ -2633,16 +2661,16 @@ final class PlayerViewModel {
     private func fetchNextEpisodeLinks(provider: String, data: String, reason: String) {
         guard let session else { return }
         let generation = playGeneration
-        let fetch = prefetchLinks
-        let request = Task { try? await fetch(provider, data) }
-        prefetch = Prefetch(generation: generation, provider: provider, detailsURL: session.details.url, data: data, response: request)
+        let feed = PrefetchFeed(prefetchStream(provider, data))
+        prefetch = Prefetch(generation: generation, provider: provider, detailsURL: session.details.url, data: data, feed: feed)
         prefetchTask = Task { [weak self] in
-            let response = await request.value
+            do { for try await _ in feed.replay() {} } catch {}
             guard !Task.isCancelled, let self, self.playGeneration == generation else { return }
             self.prefetch = nil
-            let usable = self.prepareNextEpisode(data: data, links: response?.links ?? [], subtitles: response?.subtitles ?? [])
+            let usable = self.prepareNextEpisode(data: data, links: feed.links, subtitles: feed.subtitles)
             DaemonLog.client("player.prefetch", fields: [
-                "reason": reason, "outcome": response == nil ? "failed" : usable == 0 ? "none" : "ok", "links": String(usable),
+                "reason": reason, "outcome": feed.failure != nil && feed.links.isEmpty ? "failed" : usable == 0 ? "none" : "ok",
+                "links": String(usable),
             ])
         }
     }
@@ -2653,40 +2681,15 @@ final class PlayerViewModel {
         let provider: String
         let detailsURL: String
         let data: String
-        let response: Task<LinksResponseDto?, Never>
+        let feed: PrefetchFeed
     }
     @ObservationIgnored private var prefetch: Prefetch?
 
     private func cancelPrefetch() {
         prefetchTask?.cancel()
         prefetchTask = nil
-        prefetch?.response.cancel()
+        prefetch?.feed.cancel()
         prefetch = nil
-    }
-
-    /// Plays the links of the prefetch this episode waited for (PLAY-05).
-    /// Returns false when it found nothing usable: the episode then resolves
-    /// as usual.
-    private func playPrefetched(
-        _ response: Task<LinksResponseDto?, Never>,
-        generation: Int,
-        details: DetailsDto,
-        episode: EpisodeDto?,
-        label: String,
-        resumeAt: Double?,
-    ) async -> Bool {
-        startTimeline?.mark(.linksRequested)
-        let result = await withTaskCancellationHandler { await response.value } onCancel: { response.cancel() }
-        guard generation == playGeneration, !Task.isCancelled else { return true }
-        let links = (result?.links ?? []).filter { (try? MediaResourcePolicy.validate($0)) != nil }
-        noteLinksInHand(links, details: details)
-        DaemonLog.client("player.prefetch", fields: [
-            "reason": "awaited", "outcome": result == nil ? "failed" : links.isEmpty ? "none" : "ok", "links": String(links.count),
-        ])
-        guard !links.isEmpty else { return false }
-        startSession(generation: generation, details: details, episode: episode, label: label, links: links,
-                     subtitles: (result?.subtitles ?? []).filter { (try? PlaybackSubtitle.remote($0)) != nil }, resumeAt: resumeAt)
-        return true
     }
 
     /// When the next episode's links are fetched (PLAY-04): late enough that
