@@ -272,8 +272,8 @@ checklist still need a Mac.
 | PROC-03 | A link-streaming timing test often fails on a cold JVM | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-04 | Two engine lifecycle tests time a Python fixture's start | Low | Reproduced | 5 | yes | Fixed (verified) |
 | PROC-05 | A download resume test depends on loopback delivery timing | Low | Reproduced | 6 | yes | Fixed (verified) |
-| PROC-06 | The full client run gives engine tests no JDK on a Mac with only the vendor JDK | Low | Reproduced | Mac | yes | Fixed (verified) |
 | PROC-06 | Two egress proxy tests expect a slot back the moment a tunnel closes | Low | Reproduced | 7 | – | Fixed (tests) |
+| PROC-07 | The full client run gives engine tests no JDK on a Mac with only the vendor JDK | Low | Reproduced | Mac | yes | Fixed (verified) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -345,8 +345,8 @@ and final ones after this log).
 | PROC-03 | `38b6621` | Fixed (tests) |
 | PROC-04 | `dae6779` | Fixed (verified) |
 | PROC-05 | `bd8fed9` | Fixed (verified) |
-| PROC-06 | `08df9ed` | Fixed (verified) |
 | PROC-06 | `76712cb` | Fixed (tests) |
+| PROC-07 | `08df9ed` | Fixed (verified) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1667,7 +1667,9 @@ Decision D3 records the trade-off.
   solver no longer earns clearance on macOS 27. Check `solve.finished`
   outcomes after a few days on this build.
 
-#### PROC-06: the full client run's engine tests need a JDK the Mac may not have
+#### PROC-07: the full client run's engine tests need a JDK the Mac may not have
+
+(Its commit `08df9ed` says PROC-06: that ID was already taken by the egress proxy item below, so this one was renumbered.)
 
 - **Low · Reproduced (Mac session, 10 December 2026).**
 - **Where:** `scripts/run_full_client_tests.sh`.
@@ -2392,14 +2394,14 @@ checked by their tests instead and are marked so.
 1. **Build and smoke test:** `make build` passes (165 MB, 0 compiler
    warnings, native closure verified, self-test ok). Library 565 and engine
    530 tests pass (2 live-sync tests skipped as designed); `make
-   test-client-full`: 781 unit tests, 0 failures, 0 skipped, after PROC-06.
+   test-client-full`: 781 unit tests, 0 failures, 0 skipped, after PROC-07.
    The 11 UI tests fail on this Mac when the desktop is in use ("app window
    did not appear" from the second launch on; the app itself opens its
    windows): not verified here, run once with the Mac idle. CI runs only
    the unit tests. In about 1 h 20 min of real playback and browsing:
    no `worker.killed`, `worker.crashed` or `daemon.recovery`; 16
    extensions restored, 0 failed. Found and fixed on the way: ENG-15,
-   ENG-16, PERF-06, PERF-07, PLAY-12, PROC-06, APP-03.
+   ENG-16, PERF-06, PERF-07, PLAY-12, PROC-07, APP-03.
 2. **Links (LIB-01 to LIB-06):** not checked by host: the extensions in use
    didn't offer those hosts during the session. Covered by their tests.
 3. **Playback:**

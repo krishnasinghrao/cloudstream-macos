@@ -60,7 +60,7 @@ the audit.
 | PLAY-12 | `375b3d1` | Split-audio track names keep commas and semicolons |
 | PERF-07 | `5cc18b2` | The Discover provider's worker starts at launch only when Home shows Discover |
 | ENG-16 | `d4ff455` | A challenge the app gives up on ends its request at once instead of holding it 90 s and retrying it twice |
-| PROC-06 | `08df9ed` | The full client run gives engine tests the build's own JDK |
+| PROC-07 | `08df9ed` | The full client run gives engine tests the build's own JDK |
 | APP-03 | `8bceeee` | A deep link runs in the open window instead of opening an empty one |
 
 Also: the changelog's Unreleased section, CONTRIBUTING's setup problems,
