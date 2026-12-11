@@ -279,7 +279,7 @@ final class UpdatePreparationTests: XCTestCase {
         }
         let image = root.appendingPathComponent("CloudStream-\(UUID().uuidString).dmg")
         XCTAssertEqual(try run("/usr/bin/hdiutil", ["create", "-volname", "CloudStream", "-srcfolder", source.path,
-                                                    "-ov", "-format", "UDZO", "-quiet", image.path]), 0)
+                                                    "-ov", "-format", "ULMO", "-quiet", image.path]), 0)
         return image
     }
 

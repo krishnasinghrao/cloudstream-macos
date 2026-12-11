@@ -148,7 +148,7 @@ mv "$CANDIDATE_DIR/dmg-root/native-inventory.json" "$CANDIDATE_DIR/native-invent
 # --- 4. DMG of the verified candidate -------------------------------------------
 step "Creating DMG"
 DMG_PATH="$CANDIDATE_DIR/${APP_NAME}.dmg"
-hdiutil create -volname "$APP_NAME" -srcfolder "$CANDIDATE_DIR/dmg-root" -ov -format UDZO "$DMG_PATH" > /dev/null
+hdiutil create -volname "$APP_NAME" -srcfolder "$CANDIDATE_DIR/dmg-root" -ov -format ULMO "$DMG_PATH" > /dev/null
 
 # --- 5. Notarization (distribution) ---------------------------------------------
 if [[ "$MODE" == "distribution" ]]; then
