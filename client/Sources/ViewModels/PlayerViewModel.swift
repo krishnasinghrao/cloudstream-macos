@@ -1156,7 +1156,6 @@ final class PlayerViewModel {
         if relaySessionID != nil {
             relaySessionID = nil // gone with the old engine: nothing to revoke
             DaemonLog.client("player.relay_reestablished")
-            showNotice("The engine restarted — reconnecting this stream.")
             failover(to: session.selectedLinkIndex, startAt: elapsed)
             return
         }
@@ -1246,8 +1245,9 @@ final class PlayerViewModel {
                 }
             }
             guard let self, self.verifierToken == token else { return }
-            // Playback continues; the link may simply expire sooner.
-            self.showNotice("This stream couldn’t be kept alive and may stop early. Switching mirrors restarts it.")
+            // Playback continues; the link may simply expire sooner. If it
+            // does, the player fetches fresh links on its own (PLAY-02).
+            DaemonLog.client("player.verifier_gave_up")
         }
     }
 
@@ -1565,7 +1565,7 @@ final class PlayerViewModel {
         // the same mirror is tried again once before moving on.
         if !networkSettled(), !wakeRetried {
             wakeRetried = true
-            showNotice("Reconnecting…")
+            DaemonLog.client("player.wake_retry")
             let (generation, load, index, position) = (playGeneration, loadRequestCounter, session.selectedLinkIndex, elapsed)
             let delay = wakeRetryDelay
             Task { [weak self] in
@@ -1598,7 +1598,7 @@ final class PlayerViewModel {
         }
         let next = session.selectedLinkIndex + 1
         if session.links.indices.contains(next) {
-            showNotice("That mirror failed — trying \(Self.mirrorName(session.links[next])) (\(next + 1) of \(session.links.count)).")
+            DaemonLog.client("player.mirror_next", fields: ["mirror": String(next + 1), "of": String(session.links.count)])
             failover(to: next)
         } else if !resolutionStreaming, canRefreshLinks {
             refreshLinks(reason: "all_failed")
@@ -1687,7 +1687,7 @@ final class PlayerViewModel {
         releaseRelay()
         // The dead file's late events must not fail the fresh link.
         videoView?.suspendFileEvents()
-        showNotice("Getting fresh links…")
+        DaemonLog.client("player.links_refresh_started", fields: ["reason": reason])
         let refresh = freshLinks
         linksRefreshTask?.cancel()
         linksRefreshTask = Task { [weak self] in
@@ -1807,7 +1807,6 @@ final class PlayerViewModel {
         }
         fields["outcome"] = "reload"
         DaemonLog.client("player.premature_eof", fields: fields)
-        showNotice("The stream stopped early — reconnecting.")
         guard failover(to: session.selectedLinkIndex, startAt: position) else { return true }
         prematureReload = (load: loadRequestCounter, position: position)
         return true
@@ -1880,7 +1879,7 @@ final class PlayerViewModel {
             }
         } else {
             DaemonLog.client("player.unseekable_start_over", fields: ["resumeAt": String(Int(resumeAt))])
-            showNotice("This source can't resume playback — starting from the beginning.")
+            showNotice("Starting from the beginning")
         }
     }
 
@@ -2149,10 +2148,6 @@ final class PlayerViewModel {
         }
         if starvedSources.generation == playGeneration, starvedSources.count >= 2 {
             // The last two sources starved too: the connection is the bottleneck.
-            if starvedSources.count == 2 {
-                starvedSources.count += 1 // said once per play request
-                showNotice("Your connection looks too slow for this stream — staying on this source.")
-            }
             holdSource("network", fields)
             return
         }
@@ -3415,7 +3410,6 @@ extension PlayerViewModel {
         loadDeadlineTask?.cancel()
         silentSourceTask?.cancel()
         resetStallTracking()
-        showNotice("Reconnecting to the live stream…")
         DaemonLog.client("player.live_recovery", fields: ["reason": reason, "attempt": String(attempt + 1)])
         let pause = recoveryDelay * (1 << min(attempt, 2))
         let (refresh, online) = (freshLinks, isOnline)

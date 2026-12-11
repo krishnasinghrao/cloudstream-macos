@@ -267,7 +267,7 @@ final class MediaResourcePolicyTests: XCTestCase {
         XCTAssertEqual(registered, 2)
         XCTAssertEqual(player.loadRequest?.startAt, 321, "resumes where it was")
         XCTAssertTrue(revoked.isEmpty, "the old engine's session is not revoked on the new engine")
-        XCTAssertNotNil(player.notice)
+        XCTAssertNil(player.notice, "the reconnect is silent")
 
         // A stream that does not use the relay is left alone.
         let plain = PlayerViewModel()

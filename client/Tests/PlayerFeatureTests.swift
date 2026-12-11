@@ -248,7 +248,7 @@ final class PlayerFeatureTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(vm.session?.selectedLinkIndex, expected)
         }
-        XCTAssertTrue(vm.notice?.contains("connection") == true, vm.notice ?? "no notice")
+        XCTAssertNil(vm.notice, "the slow connection is logged, not announced")
     }
 
     func testAStarvedSourceIsLeftForAnotherHostWhenThereIsOne() {
@@ -284,7 +284,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.loadRequest?.startAt, 576)
         XCTAssertEqual(vm.session?.episode?.data, episode(1).data)
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the same link first")
-        XCTAssertTrue(vm.notice?.contains("stopped early") == true, vm.notice ?? "no notice")
+        XCTAssertNil(vm.notice, "the reload is silent")
     }
 
     func testAReloadThatGetsNoFurtherMeansTheFileEndsThere() {
@@ -348,7 +348,7 @@ final class PlayerFeatureTests: XCTestCase {
         vm.handlePlaybackError() // the only mirror failed
         XCTAssertEqual(vm.phase, .resolving)
         XCTAssertNil(vm.error)
-        XCTAssertTrue(vm.notice?.contains("fresh links") == true, vm.notice ?? "no notice")
+        XCTAssertNil(vm.notice, "fresh links are fetched without a word")
         await settle { vm.phase == .loading }
         XCTAssertEqual(requests, [episode(1).data])
         XCTAssertEqual(vm.activeLink?.url, freshLink("1").url)
@@ -566,12 +566,12 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(fetched, 2, "once per episode")
     }
 
-    func testBufferingWhileLoadingIsNotAStallAndFailoverIsAnnounced() {
+    func testBufferingWhileLoadingIsNotAStallAndFailoverIsSilent() {
         let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .zero, window: .seconds(60), long: .seconds(60)))
         defer { vm.close() }
         vm.handlePlaybackError() // mirror A failed
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
-        XCTAssertTrue(vm.notice?.contains("trying b 720p") == true, vm.notice ?? "no notice")
+        XCTAssertNil(vm.notice, "the next source is tried without a word")
         vm.handleBuffering(true); vm.handleBuffering(false) // still loading B
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
     }
@@ -1037,7 +1037,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(stopped.count, 2)
     }
 
-    func testVerifierFailureRetriesWithinBoundsThenSaysSo() async {
+    func testVerifierFailureRetriesWithinBoundsThenGivesUpQuietly() async {
         let vm = PlayerViewModel()
         defer { vm.close() }
         var attempts = 0
@@ -1045,8 +1045,10 @@ final class PlayerFeatureTests: XCTestCase {
         vm.startVerifier = { _, _ in attempts += 1; throw URLError(.timedOut) }
         vm.stopVerifier = { _ in XCTFail("nothing was started") }
         vm.playResolved(details: series(), episode: episode(1), links: [link("a", verifier: "keep")])
-        await settle { vm.notice?.contains("kept alive") == true }
+        await settle { attempts == 3 }
+        try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(attempts, 3, "bounded: the first attempt plus two retries")
+        XCTAssertNil(vm.notice, "logged, not announced")
         XCTAssertNotEqual(vm.phase, .failed, "playback itself is not failed by the keep-alive")
     }
 
@@ -1088,7 +1090,7 @@ final class UnseekableResumeTests: XCTestCase {
 
         vm.handleSeekable(false)
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "a second unseekable report must not cascade through the list")
-        XCTAssertNotNil(vm.notice)
+        XCTAssertEqual(vm.notice, "Starting from the beginning")
         vm.handleSeekable(false)
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
     }
