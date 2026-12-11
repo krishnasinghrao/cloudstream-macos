@@ -863,6 +863,36 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.activeLink?.name, "b", "then on as usual")
     }
 
+    /// PLAY-18: a short wait shows the bare spinner; a longer one says what
+    /// it waits on.
+    func testALongWaitSaysWhatItIsWaitingOn() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var solving = false
+        vm.isSolvingChallenge = { solving }
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        vm.loadDeadline = .seconds(30)
+        vm.silentSourceDeadline = .seconds(30)
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { feed != nil && vm.phase == .resolving }
+        let since = vm.waitingSince ?? .now
+        XCTAssertNil(vm.waitingCaption(at: since + .seconds(1)), "a short wait shows the bare spinner")
+        XCTAssertEqual(vm.waitingCaption(at: since + .seconds(4)), "Finding streams…")
+        solving = true
+        XCTAssertEqual(vm.waitingCaption(at: since + .seconds(4)), "Waiting for a site check…")
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("a"), subtitle: nil, error: nil))
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("b"), subtitle: nil, error: nil))
+        await settle { vm.phase == .loading }
+        await settle { vm.session?.links.count == 2 }
+        let loading = vm.waitingSince ?? .now
+        XCTAssertEqual(vm.waitingCaption(at: loading + .seconds(4)), "Checking source 1 of 2…")
+        vm.handlePlaybackRestart()
+        XCTAssertNil(vm.waitingCaption(at: loading + .seconds(4)), "playing: nothing to say")
+        feed?.finish()
+        play.cancel()
+    }
+
     func testVerifierFollowsTheActiveLinkAndIsReleasedOnEveryExit() async {
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []

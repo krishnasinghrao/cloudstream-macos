@@ -102,7 +102,19 @@ final class PlayerViewModel {
     }
 
     private(set) var session: Session?
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle {
+        didSet {
+            if phase != oldValue, phase == .resolving || phase == .loading { waitingSince = .now }
+        }
+    }
+    /// When the current wait (a search or a load) began (PLAY-18).
+    private(set) var waitingSince: ContinuousClock.Instant?
+    /// Usable links found so far by a search that has not started playback.
+    private(set) var pendingLinkCount = 0
+    /// Whether the app is solving a site's challenge. Tests replace it.
+    @ObservationIgnored var isSolvingChallenge: @MainActor () -> Bool = { WebViewSolverService.shared.isSolving }
+    /// A wait shorter than this shows the bare spinner (D1).
+    static let waitingCaptionDelay: Duration = .seconds(3)
     /// mpv `paused-for-cache`: network starvation mid-playback.
     private(set) var isBuffering = false
     /// Title shown while the next session resolves (no session yet, or the
@@ -689,6 +701,7 @@ final class PlayerViewModel {
                         switchToBetterStartIfNeeded(link, generation: generation)
                     } else {
                         resolution?.links.append(link)
+                        pendingLinkCount = resolution?.links.count ?? 0
                         if Self.startsImmediately(link, remembered: remembered, preferences: sourcePreferences) {
                             startResolvedSessionIfNeeded(generation: generation)
                         } else if graceTask == nil {
@@ -823,6 +836,7 @@ final class PlayerViewModel {
         pending.started = true
         pending.switchWindowStart = ContinuousClock.now
         resolution = pending
+        pendingLinkCount = 0
         graceTask?.cancel()
         graceTask = nil
         startSession(
@@ -2198,6 +2212,22 @@ final class PlayerViewModel {
         func host(_ index: Int) -> String? { URL(string: links[index].url)?.host(percentEncoded: false)?.lowercased() }
         let starvedHost = host(current)
         return (next..<links.count).first { host($0) != starvedHost } ?? next
+    }
+
+    /// What a wait longer than a few seconds is waiting on, under the
+    /// spinner (PLAY-18); nil for a short wait or none.
+    func waitingCaption(at now: ContinuousClock.Instant = .now) -> String? {
+        guard let waitingSince, now - waitingSince >= Self.waitingCaptionDelay else { return nil }
+        switch phase {
+        case .resolving:
+            if pendingLinkCount > 0 { return "Choosing a source…" }
+            return isSolvingChallenge() ? "Waiting for a site check…" : "Finding streams…"
+        case .loading:
+            guard let session, session.links.count > 1 else { return "Opening the stream…" }
+            return "Checking source \(session.selectedLinkIndex + 1) of \(session.links.count)…"
+        default:
+            return nil
+        }
     }
 
     static func mirrorName(_ link: StreamLinkDto) -> String {

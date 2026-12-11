@@ -163,6 +163,17 @@ private struct PlayerStatusOverlay: View {
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.85))
                 }
+                // A wait of more than a few seconds says what it waits on (PLAY-18).
+                if player.phase == .resolving || player.phase == .loading {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if let caption = player.waitingCaption(at: ContinuousClock.now) {
+                            Text(caption)
+                                .font(.callout)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
             }
             // Keeps the spinner legible over bright frames while buffering.
             .shadow(color: .black.opacity(0.5), radius: 6)

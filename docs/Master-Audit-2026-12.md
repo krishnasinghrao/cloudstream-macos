@@ -290,6 +290,7 @@ checklist still need a Mac.
 | PLAY-16 | The app can crash when the player's GPU view closes with frames still on the GPU | High | Reproduced | Mac | – | Fixed (verified) |
 | ENG-19 | Skipping on leaves the old search's challenges parked | Medium | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-17 | Offline or just after sleep, failures are blamed on the sources | Low | Reproduced | Mac | – | Fixed (tests) |
+| PLAY-18 | A long wait shows only a spinner | Low | Plan | Mac | – | Done (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -379,6 +380,7 @@ and final ones after this log).
 | PLAY-16 | `7647fa5` | Fixed (verified) |
 | ENG-19 | `5777660` | Fixed (tests) |
 | PLAY-17 | `bfdd19c` | Fixed (tests) |
+| PLAY-18 | this commit (see its subject) | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2031,6 +2033,24 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   `WebContentNetworkPolicyTests.testAnAttemptThatFailsWhileTheNetworkIsDownIsNotHeldAgainstTheSite`,
   `ConnectivityTests.testTheNetworkIsUnsettledForAWhileAfterWaking`. They
   do not build without the change.
+
+#### PLAY-18: a long wait shows only a spinner
+
+- **Low · Plan item (3.4).**
+- **Where:** `PlayerViewModel.waitingCaption`, `PlayerScreenView`
+  (`PlayerStatusOverlay`).
+- **Problem:** the player showed a bare spinner however long a start took
+  (D1), so a 15–56 s cold start (PLAY-13) gave no hint whether it was
+  searching, waiting on a site's check or trying sources in turn.
+- **Change (done):** a wait of under 3 s still shows the bare spinner. A
+  longer one says what it waits on, under the spinner: "Finding
+  streams…", "Waiting for a site check…" while a challenge is being
+  solved, "Choosing a source…" when links are in but none has started,
+  "Checking source 2 of 3…" while a mirror loads (or "Opening the
+  stream…" when there is one). The text is hidden from VoiceOver, which
+  keeps the existing status label.
+- **Test:** `PlayerFeatureTests.testALongWaitSaysWhatItIsWaitingOn`. It
+  does not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
