@@ -46,7 +46,7 @@ JOBS="$(sysctl -n hw.ncpu)"
 
 # name | git url | tag | expected commit (tags can be moved; commits can't)
 SOURCES=(
-    "ffmpeg|https://github.com/FFmpeg/FFmpeg.git|n9.0.2|946fcce07b6dcd0331c8cc609192aeff5e1924f8"
+    "ffmpeg|https://github.com/FFmpeg/FFmpeg.git|n9.0.3|76c070aa057b590b75343e848f8b98b03c496572"
     "dav1d|https://code.videolan.org/videolan/dav1d.git|1.5.4|54706fc6bc0cdecab7e9593974a4039cc038fca7"
     "freetype|https://gitlab.freedesktop.org/freetype/freetype.git|VER-2-14-3|0a0221a1347e2f1e07c395263540026e9a0aa7c7"
     "fribidi|https://github.com/fribidi/fribidi.git|v1.0.17|b93119f5fdc7ea47672cc304c1455ffa6dfe7536"
