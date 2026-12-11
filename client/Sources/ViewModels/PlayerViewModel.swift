@@ -182,8 +182,22 @@ final class PlayerViewModel {
     private(set) var hasPreviousEpisode = false
     private(set) var hasNextEpisode = false
 
-    /// User-visible playback failure (all mirrors exhausted, resolution failed…).
+    /// User-visible playback failure: one plain line (see `failureMessage`).
     private(set) var error: String?
+    /// What actually went wrong, in the words of the extension or the
+    /// engine. Logged (player.failed), never shown.
+    private(set) var errorDetail: String?
+    /// The failure was not the current source's fault (offline, or the
+    /// engine did not start): Try Again loads the same source.
+    @ObservationIgnored private var failureSparesSource = false
+    /// Links of this session that failed or starved, so Try Again goes to
+    /// one that has not had its turn yet.
+    @ObservationIgnored private var failedLinkURLs: Set<String> = []
+    /// The current start is a live channel, before its session exists.
+    @ObservationIgnored private var requestedLive = false
+    /// What the current start asked for, so Try Again can ask again when
+    /// the search itself failed and there is no session yet.
+    @ObservationIgnored private var lastPlayRequest: (details: DetailsDto, episode: EpisodeDto?, resumeAt: Double?, localMediaURL: URL?)?
 
     /// Embedded tracks discovered by mpv's `track-list` observation — the only
     /// source of track IDs (T10).
@@ -463,7 +477,10 @@ final class PlayerViewModel {
         }
 
         error = nil
+        errorDetail = nil
         pendingTitle = details.isSeries ? "\(details.name) — \(label)" : details.name
+        requestedLive = PlaybackKind.catalogue(details.type) == .live
+        lastPlayRequest = (details, episode, resumeAt, localMediaURL)
 
         // Local playback (Downloaded Titles): the file path is the stream —
         // no daemon /links resolution (P0-4).
@@ -493,7 +510,7 @@ final class PlayerViewModel {
         // Offline: said at once, instead of a search that can only fail
         // and count against the sources (PLAY-17).
         if !isOnline() {
-            fail("You're offline. Connect to the internet and try again.")
+            fail("Offline: nothing was searched for.")
             return
         }
         holdWorker(provider: details.providerKey)
@@ -566,6 +583,9 @@ final class PlayerViewModel {
         cancelPrefetch()
         cancelUpNext(dismissed: false)
         error = nil
+        errorDetail = nil
+        requestedLive = false
+        lastPlayRequest = nil
         if session != nil {
             videoView?.setPlaying(false)
             persistProgress(notify: true)
@@ -597,6 +617,9 @@ final class PlayerViewModel {
             let generation = playGeneration
             cancelResolution()
             error = nil
+            errorDetail = nil
+            requestedLive = false
+            lastPlayRequest = nil
             pendingTitle = "\(details.name) — Trailer"
             phase = .resolving
             PlayerWindowController.shared.present(player: self)
@@ -862,6 +885,7 @@ final class PlayerViewModel {
     ) {
         pendingFailures = []
         learningLoad = nil
+        failedLinkURLs = []
         guard generation == playGeneration else { return }
         let validatedSubtitles: [PlaybackSubtitle]
         do {
@@ -1070,6 +1094,7 @@ final class PlayerViewModel {
         if let session, session.links.indices.contains(session.selectedLinkIndex + 1),
            session.links[session.selectedLinkIndex] == link {
             DaemonLog.client("player.mirror_unsupported", fields: ["mirror": String(session.selectedLinkIndex + 1)])
+            failedLinkURLs.insert(link.url)
             // What failover reports, not whether a load request exists: a relayed
             // mirror registers its relay first and has none yet (audit Q1).
             return failover(to: session.selectedLinkIndex + 1, startAt: startAt)
@@ -1300,7 +1325,7 @@ final class PlayerViewModel {
         silentSourceTask?.cancel()
         releaseVerifier()
         releaseRelay()
-        fail("The video player couldn’t start (\(stage)). Close this window and try again; if it keeps happening, restart CloudStream.")
+        fail("The video player couldn’t start (\(stage)).", sparesSource: true)
     }
 
     func handleCommandReply(_ reply: MpvCommandReply) {
@@ -1447,11 +1472,22 @@ final class PlayerViewModel {
         videoView?.addSubtitles([subtitle])
     }
 
-    private func fail(_ message: String, awaitingCandidate: Bool = false) {
+    /// The one line the error card shows. What went wrong in detail goes to
+    /// the log: the user can only try again or close.
+    static func failureMessage(offline: Bool, live: Bool) -> String {
+        if offline { return "You're offline." }
+        return live ? "This channel isn't available right now." : "This video can't play right now."
+    }
+
+    private func fail(_ detail: String, awaitingCandidate: Bool = false, sparesSource: Bool = false) {
         // Every source failed, or the start was given up: none is to blame.
         pendingFailures = []
         awaitingLateCandidate = awaitingCandidate
-        error = message
+        let offline = !isOnline()
+        DaemonLog.client("player.failed", fields: ["detail": detail, "offline": String(offline)])
+        errorDetail = detail
+        failureSparesSource = sparesSource || offline
+        error = Self.failureMessage(offline: offline, live: isLive || (session == nil && requestedLive))
         phase = .failed
         isBuffering = false
         seekTarget = nil
@@ -1558,7 +1594,7 @@ final class PlayerViewModel {
         // the failure says nothing about this source: the start keeps its
         // place for Retry (PLAY-17).
         if !isOnline() {
-            fail("You're offline. Press Retry once you're connected.")
+            fail("Offline: the load failed while disconnected.")
             return
         }
         // Just after waking from sleep the network often is not ready yet:
@@ -1596,6 +1632,9 @@ final class PlayerViewModel {
         if let current = learningLoad, current.load == loadRequestCounter {
             if current.firstFrameAt == nil { pendingFailures.append(current.link) } else { learn(.failed, current.link) }
         }
+        if session.links.indices.contains(session.selectedLinkIndex) {
+            failedLinkURLs.insert(session.links[session.selectedLinkIndex].url)
+        }
         let next = session.selectedLinkIndex + 1
         if session.links.indices.contains(next) {
             DaemonLog.client("player.mirror_next", fields: ["mirror": String(next + 1), "of": String(session.links.count)])
@@ -1614,18 +1653,46 @@ final class PlayerViewModel {
         ["/http_403", "/http_404", "/http_410"].contains { reason.hasSuffix($0) }
     }
 
-    /// The error card's Retry: fresh links from the provider where it can
-    /// give them (the user's Retry always asks once more), else the same
-    /// source again, from where it stopped.
+    /// The best-ranked link of this session, other than the current one,
+    /// that has not failed or starved yet.
+    var untriedLinkIndex: Int? {
+        guard let session else { return nil }
+        return session.links.indices.first {
+            $0 != session.selectedLinkIndex && !failedLinkURLs.contains(session.links[$0].url)
+        }
+    }
+
+    /// Whether Try Again has anything to try.
+    var canRetry: Bool { session != nil || transitionTargetEpisode != nil || lastPlayRequest != nil }
+
+    /// The error card's Try Again. A source not tried yet comes first,
+    /// unless the failure was not the source's fault (offline, or the
+    /// engine did not start); then fresh links from the provider where it
+    /// can give them (the user's Try Again always asks once more), else the
+    /// same source again, from where it stopped. A failed search is run again.
     func retryPlayback() {
         if let target = transitionTargetEpisode {
             playEpisode(target)
             return
         }
-        guard let session else { return }
+        guard let session else {
+            guard let request = lastPlayRequest else { return }
+            DaemonLog.client("player.retry", fields: ["how": "search"])
+            Task { [weak self] in
+                guard let self else { return }
+                await self.play(details: request.details, episode: request.episode, resumeAt: request.resumeAt,
+                                preferences: self.preferences, localMediaURL: request.localMediaURL)
+            }
+            return
+        }
+        let sparesSource = failureSparesSource
+        failureSparesSource = false
         if isLive {
             recoveryBudget.reset()
             recoverLive(reason: "user_retry")
+        } else if !sparesSource, let untried = untriedLinkIndex {
+            DaemonLog.client("player.retry", fields: ["how": "untried_source", "mirror": String(untried + 1)])
+            failover(to: untried)
         } else if refreshableData != nil, !resolutionStreaming {
             refreshLinks(reason: "retry")
         } else {
@@ -1740,11 +1807,6 @@ final class PlayerViewModel {
             // These are the fresh links a failure soon after resuming walks to.
             model.lastLinksRefresh = (generation: generation, position: position)
         }
-    }
-
-    func tryNextMirror() {
-        guard let session else { return }
-        failover(to: session.selectedLinkIndex + 1)
     }
 
     /// End of file: auto-advance to the next episode when the user has
@@ -2155,6 +2217,9 @@ final class PlayerViewModel {
         if starvedSources.generation != playGeneration { starvedSources = (playGeneration, 0) }
         starvedSources.count += 1
         DaemonLog.client("player.stall_failover", fields: fields.merging(["mirror": String(mirror + 1)]) { $1 })
+        if session.links.indices.contains(session.selectedLinkIndex) {
+            failedLinkURLs.insert(session.links[session.selectedLinkIndex].url)
+        }
         if let current = learningLoad, current.load == loadRequestCounter { learn(.failed, current.link) }
         failover(to: mirror)
     }
@@ -2466,8 +2531,15 @@ final class PlayerViewModel {
         setMuted()
     }
 
+    /// Close on the error card: the player window goes away.
+    func closeAfterError() {
+        errorDetail = nil
+        close()
+    }
+
     func dismissError() {
         error = nil
+        errorDetail = nil
         transitionTargetEpisode = nil
         claimedEpisodeData = nil
         pendingTitle = nil
@@ -3031,6 +3103,9 @@ final class PlayerViewModel {
         nextEpisodeLinks = nil
         session = nil
         playbackKind = .unknown
+        requestedLive = false
+        lastPlayRequest = nil
+        failureSparesSource = false
         isFollowingLive = false
         seekableRanges = []
         canSeek = nil

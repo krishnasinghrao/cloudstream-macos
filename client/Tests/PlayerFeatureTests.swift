@@ -357,7 +357,8 @@ final class PlayerFeatureTests: XCTestCase {
         vm.handlePlaybackRestart()
         vm.handlePlaybackError()
         await settle { vm.phase == .failed }
-        XCTAssertEqual(vm.error?.contains("All 1 mirrors failed"), true, vm.error ?? "no error")
+        XCTAssertEqual(vm.errorDetail?.contains("All 1 mirrors failed"), true, vm.errorDetail ?? "no error")
+        XCTAssertEqual(vm.error, "This video can't play right now.", "the card shows one plain line")
     }
 
     func testOneAutomaticRefreshPerFailureAndRetryAsksAgain() async {
@@ -752,7 +753,11 @@ final class PlayerFeatureTests: XCTestCase {
         vm.handleEngineFailure("the video renderer could not be created")
         XCTAssertEqual(vm.phase, .failed)
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "another mirror cannot fix an engine that did not start")
-        XCTAssertEqual(vm.error?.contains("couldn’t start"), true)
+        XCTAssertEqual(vm.errorDetail?.contains("couldn’t start"), true)
+        // Try Again loads the same source: the engine, not the source, failed.
+        vm.retryPlayback()
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+        XCTAssertNil(vm.error)
     }
 
     func testLoadThatNeverStartsFailsOverThenReportsARecoverableError() async {
@@ -763,7 +768,7 @@ final class PlayerFeatureTests: XCTestCase {
         await settle { vm.session?.selectedLinkIndex == 1 }
         XCTAssertEqual(vm.phase, .loading, "the second mirror gets its own attempt")
         await settle { vm.phase == .failed }
-        XCTAssertEqual(vm.error?.contains("mirrors failed"), true)
+        XCTAssertEqual(vm.errorDetail?.contains("mirrors failed"), true)
 
         // A load that does start is left alone by the deadline.
         vm.playResolved(details: series(), episode: episode(1), links: [link("c")], persistsProgress: false)
@@ -839,10 +844,10 @@ final class PlayerFeatureTests: XCTestCase {
         vm.isOnline = { false }
         vm.handlePlaybackError(reason: "loading_failed")
         XCTAssertEqual(vm.phase, .failed)
-        XCTAssertEqual(vm.error?.contains("offline"), true, vm.error ?? "")
+        XCTAssertEqual(vm.error, "You're offline.")
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "no mirror was given up on")
         await vm.play(details: series(), episode: episode(2), preferences: .shared)
-        XCTAssertEqual(vm.error?.contains("offline"), true)
+        XCTAssertEqual(vm.error, "You're offline.")
         XCTAssertEqual(searches, 0, "nothing was searched for")
     }
 
@@ -1144,6 +1149,64 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.phase, .failed, "a late report must not bring a failed session back")
         XCTAssertEqual(vm.loadRequest?.id, request)
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
+    }
+
+    /// The error card says one plain thing; the detail is for the log.
+    func testTheErrorCardSaysOnePlainLine() {
+        XCTAssertEqual(PlayerViewModel.failureMessage(offline: true, live: false), "You're offline.")
+        XCTAssertEqual(PlayerViewModel.failureMessage(offline: true, live: true), "You're offline.")
+        XCTAssertEqual(PlayerViewModel.failureMessage(offline: false, live: true), "This channel isn't available right now.")
+        XCTAssertEqual(PlayerViewModel.failureMessage(offline: false, live: false), "This video can't play right now.")
+
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a")], persistsProgress: false)
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.phase, .failed)
+        XCTAssertEqual(vm.error, "This video can't play right now.")
+        XCTAssertNotNil(vm.errorDetail)
+        XCTAssertTrue(vm.canRetry)
+    }
+
+    /// Try Again goes to a source that has not had its turn before it loads
+    /// the failed one again.
+    func testTryAgainPrefersASourceNotTriedYet() {
+        let vm = PlayerViewModel()
+        let fake = FakeTransport()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")], persistsProgress: false)
+        vm.videoView = fake
+        vm.selectMirror(1) // the user's pick, before a had its turn
+        vm.handlePlaybackError()
+        XCTAssertEqual(vm.phase, .failed)
+        vm.retryPlayback()
+        XCTAssertEqual(vm.activeLink?.name, "a", "the source not tried yet comes first")
+        XCTAssertNil(vm.error)
+        vm.handlePlaybackError() // a fails too: on to the next, as before
+        XCTAssertEqual(vm.activeLink?.name, "b")
+        vm.handlePlaybackError()
+        XCTAssertEqual(vm.phase, .failed)
+        vm.retryPlayback()
+        XCTAssertEqual(vm.phase, .loading, "with every source tried, the same one is loaded again")
+        XCTAssertEqual(vm.activeLink?.name, "b")
+    }
+
+    /// Close on the error card closes the player, with or without a session.
+    func testCloseOnTheErrorCardClosesThePlayer() {
+        let vm = PlayerViewModel()
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a")], persistsProgress: false)
+        vm.handlePlaybackError()
+        XCTAssertNotNil(vm.error)
+        vm.closeAfterError()
+        XCTAssertNil(vm.error)
+        XCTAssertNil(vm.session)
+        XCTAssertEqual(vm.phase, .idle)
     }
 
     func testRetryLoadsTheSameSourceAgain() {
@@ -1600,7 +1663,8 @@ final class LivePlaybackTests: XCTestCase {
         vm.handlePlaybackRestart()
         vm.handlePlaybackError()
         XCTAssertEqual(vm.phase, .failed)
-        XCTAssertEqual(vm.error?.contains("keeps stopping"), true)
+        XCTAssertEqual(vm.errorDetail?.contains("keeps stopping"), true)
+        XCTAssertEqual(vm.error, "This channel isn't available right now.")
         // The user's Retry is a new interruption with a full budget.
         vm.retryPlayback()
         XCTAssertEqual(vm.phase, .recovering)

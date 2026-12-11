@@ -401,7 +401,7 @@ final class MediaResourcePolicyTests: XCTestCase {
         alone.playResolved(details: details(), episode: nil, links: [split], persistsProgress: false)
         await settle { alone.phase == .failed }
         XCTAssertEqual(alone.phase, .failed)
-        XCTAssertEqual(alone.error, MediaResourcePolicy.Rejection.unsupportedSplitHeaders.localizedDescription)
+        XCTAssertEqual(alone.errorDetail, MediaResourcePolicy.Rejection.unsupportedSplitHeaders.localizedDescription)
     }
 
     // MARK: - ClearKey streams (L4)
