@@ -409,11 +409,14 @@ jobs:
             Native macOS client for CloudStream, built with Swift 6 and modern macOS design.
             
             #### First Launch (macOS Gatekeeper)
-            If macOS displays a security prompt on first launch for community builds:
+            If macOS refuses to open the app the first time (a build that isn't notarized):
             ```bash
             xattr -cr /Applications/CloudStream.app
             ```
-            Or right-click (`Control`-click) `CloudStream.app` in Finder and select **Open**.
+            Or open it once, then choose **Open Anyway** in System Settings ▸ Privacy & Security.
+
+            #### What's new
+            See [CHANGELOG.md](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md).
             
             #### Verification
             Verify downloaded disk image integrity via SHA-256:
