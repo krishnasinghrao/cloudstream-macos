@@ -2214,6 +2214,17 @@ final class PlayerViewModel {
         return (next..<links.count).first { host($0) != starvedHost } ?? next
     }
 
+    /// "Play Now": starts the best link found so far instead of waiting for
+    /// a better one (PLAY-19). A link that ranks higher can still replace it
+    /// before the first frame, as for any start (PLAY-08).
+    var canPlayNow: Bool { phase == .resolving && pendingLinkCount > 0 }
+
+    func playNow() {
+        guard canPlayNow else { return }
+        DaemonLog.client("player.play_now", fields: ["links": String(pendingLinkCount)])
+        startResolvedSessionIfNeeded(generation: playGeneration)
+    }
+
     /// What a wait longer than a few seconds is waiting on, under the
     /// spinner (PLAY-18); nil for a short wait or none.
     func waitingCaption(at now: ContinuousClock.Instant = .now) -> String? {

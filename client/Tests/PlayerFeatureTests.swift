@@ -893,6 +893,29 @@ final class PlayerFeatureTests: XCTestCase {
         play.cancel()
     }
 
+    /// PLAY-19: with links in but the start waiting for a better one, Play
+    /// Now starts the best so far.
+    func testPlayNowStartsTheBestLinkFoundSoFar() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        XCTAssertFalse(vm.canPlayNow)
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { feed != nil && vm.phase == .resolving }
+        XCTAssertFalse(vm.canPlayNow, "nothing to play yet")
+        // A Dolby Vision-only stream never starts at once: it waits for a better one.
+        let waiting = StreamLinkDto(url: "https://cdn.example/dv.m3u8", name: "Source DV", source: "src-dv", quality: 2160, type: "video")
+        feed?.yield(LinksStreamEventDto(type: "link", link: waiting, subtitle: nil, error: nil))
+        await settle { vm.canPlayNow }
+        vm.playNow()
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertEqual(vm.activeLink?.url, waiting.url)
+        XCTAssertFalse(vm.canPlayNow)
+        feed?.finish()
+        play.cancel()
+    }
+
     func testVerifierFollowsTheActiveLinkAndIsReleasedOnEveryExit() async {
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []

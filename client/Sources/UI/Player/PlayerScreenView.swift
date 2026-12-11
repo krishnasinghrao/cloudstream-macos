@@ -154,6 +154,12 @@ private struct PlayerStatusOverlay: View {
     var body: some View {
         if let accessibilityStatus {
             VStack(spacing: 8) {
+                // Links are in but the start waits for a better one (PLAY-19).
+                if player.canPlayNow {
+                    Button("Play Now") { player.playNow() }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityHint("Starts the best source found so far")
+                }
                 ProgressView()
                     .controlSize(.large)
                     .tint(.white)
@@ -177,7 +183,7 @@ private struct PlayerStatusOverlay: View {
             }
             // Keeps the spinner legible over bright frames while buffering.
             .shadow(color: .black.opacity(0.5), radius: 6)
-            .allowsHitTesting(false)
+            .allowsHitTesting(player.canPlayNow)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(player.bufferingPercent.map { "\(accessibilityStatus), \($0) percent" } ?? accessibilityStatus)
         }

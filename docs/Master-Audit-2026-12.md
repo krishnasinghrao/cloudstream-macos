@@ -291,6 +291,7 @@ checklist still need a Mac.
 | ENG-19 | Skipping on leaves the old search's challenges parked | Medium | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-17 | Offline or just after sleep, failures are blamed on the sources | Low | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-18 | A long wait shows only a spinner | Low | Plan | Mac | – | Done (tests) |
+| PLAY-19 | No way to start before the search settles on a link | Low | Plan | Mac | – | Done (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -381,6 +382,7 @@ and final ones after this log).
 | ENG-19 | `5777660` | Fixed (tests) |
 | PLAY-17 | `bfdd19c` | Fixed (tests) |
 | PLAY-18 | this commit (see its subject) | Done (tests) |
+| PLAY-19 | this commit (see its subject) | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2051,6 +2053,21 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   keeps the existing status label.
 - **Test:** `PlayerFeatureTests.testALongWaitSaysWhatItIsWaitingOn`. It
   does not build without the change.
+
+#### PLAY-19: no way to start before the search settles on a link
+
+- **Low · Plan item (3.4).**
+- **Where:** `PlayerViewModel.canPlayNow` / `playNow`, `PlayerScreenView`.
+- **Problem:** when the links found so far were ones a start waits past
+  (an avoided source, above the quality cap, Dolby Vision only), the
+  player waited for a better link or the end of the search without
+  offering to start with what it had.
+- **Change (done):** while links are in but none has started, a "Play Now"
+  button under the spinner starts the best link found so far (logged as
+  `player.play_now` with the link count). A better link that arrives
+  before the first frame can still replace it (PLAY-08).
+- **Test:** `PlayerFeatureTests.testPlayNowStartsTheBestLinkFoundSoFar`.
+  It does not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
