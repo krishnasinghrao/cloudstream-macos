@@ -220,6 +220,27 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertTrue(solver.canStartAnother)
     }
 
+    /// ENG-19: an attempt whose task the engine withdrew (nobody waits for
+    /// it) stops without reporting a failure; one started from a newer list,
+    /// or still listed, carries on.
+    @MainActor
+    func testAnAttemptWhoseTaskWasWithdrawnStopsWithoutReportingAFailure() async throws {
+        let solver = WebViewSolverService.shared
+        let original = solver.reportFailure
+        defer { solver.reportFailure = original; solver.reset() }
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        let (gone, kept) = (UUID().uuidString, UUID().uuidString)
+        XCTAssertTrue(solver.solve(taskId: gone, targetUrl: "https://gone.example/", timeout: 30))
+        XCTAssertTrue(solver.solve(taskId: kept, targetUrl: "https://kept.example/", timeout: 30))
+        solver.withdraw(notListedIn: [kept], askedAt: Date.distantPast)
+        XCTAssertTrue(solver.isSolving(taskId: gone), "a list asked for before the attempt began says nothing about it")
+        solver.withdraw(notListedIn: [kept], askedAt: Date())
+        XCTAssertFalse(solver.isSolving(taskId: gone))
+        XCTAssertTrue(solver.isSolving(taskId: kept))
+        XCTAssertEqual(reported, [], "a withdrawn task is not a failure")
+    }
+
     private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

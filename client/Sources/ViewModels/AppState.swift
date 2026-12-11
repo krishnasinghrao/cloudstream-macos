@@ -576,9 +576,15 @@ final class AppState {
                 }
                 let generation = self.engineGeneration
                 let pending: [SolvePendingDto]
-                do { pending = try await DaemonClient.shared.pendingSolves(waitMs: Self.longPollMilliseconds) }
+                // While attempts run, the list is asked for without holding
+                // the request, so a withdrawn task is noticed within about 2 s
+                // even when it was the last one (ENG-19).
+                let solving = WebViewSolverService.shared.isSolving
+                let askedAt = Date()
+                do { pending = try await DaemonClient.shared.pendingSolves(waitMs: solving ? 0 : Self.longPollMilliseconds) }
                 catch { try? await Task.sleep(for: .seconds(2)); continue }
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
+                WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: askedAt)
                 var started = false
                 // Up to the solver's limit at once, never one task twice (PERF-10).
                 for task in pending where WebViewSolverService.shared.canStartAnother
@@ -591,7 +597,7 @@ final class AppState {
                     started = true
                 }
                 // Tasks stay listed while they are being solved: do not spin.
-                if !pending.isEmpty && !started { try? await Task.sleep(for: .seconds(2)) }
+                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .seconds(2)) }
             }
         }
         mediaPollTask?.cancel()

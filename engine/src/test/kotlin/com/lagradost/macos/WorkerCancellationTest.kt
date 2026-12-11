@@ -48,7 +48,8 @@ class WorkerCancellationTest {
         WorkerClient("cancel-fixture", listOf("/usr/bin/python3", script.path, home.path), home,
             solve = { null }, onExit = { _, expected, reason -> exit.complete(expected to reason) }, onRecycleDue = recycleDue)
 
-    private fun request(sleepMs: Long, value: String) = buildJsonObject { put("sleepMs", sleepMs); put("value", value) }
+    private fun request(sleepMs: Long, value: String, solve: Boolean = false) =
+        buildJsonObject { put("sleepMs", sleepMs); put("value", value); if (solve) put("solve", true) }
 
     private suspend fun until(predicate: () -> Boolean) = withTimeout(10_000) { while (!predicate()) delay(10) }
 
@@ -152,6 +153,41 @@ class WorkerCancellationTest {
         }
     }
 
+    /**
+     * ENG-19: the user skipped on while the call's challenge was parked. With
+     * no caller left, the challenge is withdrawn (the app's solver slot goes
+     * free) and the worker hears "unsolved" at once; while another caller
+     * still waits on the worker, it is left alone.
+     */
+    @Test fun `a challenge nobody is left to use is withdrawn when the last caller leaves`() = runBlocking<Unit> {
+        val exit = CompletableDeferred<Pair<Boolean, String>>()
+        val parked = java.util.concurrent.atomic.AtomicInteger(0)
+        val withdrawn = java.util.concurrent.atomic.AtomicInteger(0)
+        val worker = WorkerClient("cancel-fixture", listOf("/usr/bin/python3", script.path, home.path), home,
+            solve = {
+                parked.incrementAndGet()
+                try { CompletableDeferred<String?>().await() } catch (e: kotlinx.coroutines.CancellationException) {
+                    withdrawn.incrementAndGet(); throw e
+                }
+            },
+            onExit = { _, expected, reason -> exit.complete(expected to reason) })
+        try {
+            val waiting = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(6_000, "waiting"), 20_000) }
+            val skipped = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(6_000, "skipped", solve = true), 20_000) }
+            until { parked.get() == 1 }
+            skipped.cancelAndJoin()
+            delay(300)
+            assertEquals(0, withdrawn.get(), "another caller still waits on this worker")
+            waiting.cancelAndJoin()
+            until { withdrawn.get() == 1 }
+            until { File(home, "solved").exists() && File(home, "solved").length() > 0 }
+            assertFalse(File(home, "solved").readText().replace(" ", "").contains("\"cookies\":\""), "the worker is told unsolved")
+        } finally {
+            worker.kill("test cleanup")
+            withTimeout(5_000) { exit.await() }
+        }
+    }
+
     private companion object {
         /** Answers each request on its own thread after `sleepMs`; records and ignores `cancel`. */
         val WORKER = """
@@ -165,6 +201,9 @@ class WorkerCancellationTest {
                     sys.stdout.buffer.flush()
             def answer(frame):
                 request = frame.get('payload') or {}
+                if request.get('solve'):
+                    send({'id': -frame['id'], 'type': 'solve', 'protocolVersion': 2,
+                          'payload': {'targetUrl': 'https://challenge.example/', 'userAgent': None}})
                 time.sleep(request.get('sleepMs', 0) / 1000.0)
                 send({'id': frame['id'], 'type': 'result', 'payload': request.get('value', True), 'protocolVersion': 2})
             cancels = 0
@@ -178,6 +217,9 @@ class WorkerCancellationTest {
                 if op == 'cancel':
                     cancels += 1
                     with open(os.path.join(home, 'cancels'), 'w') as file: file.write(str(cancels))
+                    continue
+                if op == 'result' and frame['id'] < 0:
+                    with open(os.path.join(home, 'solved'), 'w') as file: file.write(json.dumps(frame.get('payload')))
                     continue
                 if op == 'init':
                     send({'id': frame['id'], 'type': 'result', 'protocolVersion': 2,

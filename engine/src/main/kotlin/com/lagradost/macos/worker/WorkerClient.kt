@@ -6,6 +6,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,6 +82,8 @@ internal class WorkerClient(
     private val ids = AtomicLong(0)
     private val stopping = AtomicBoolean(false)
     private val solvesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Challenges this worker is waiting on, withdrawn when no caller is left to use them (ENG-19). */
+    private val activeSolves = java.util.concurrent.ConcurrentHashMap.newKeySet<kotlinx.coroutines.Deferred<String?>>()
     private val extractsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     private val exited = AtomicBoolean(false)
     private val killRequested = AtomicBoolean(false)
@@ -182,6 +186,20 @@ internal class WorkerClient(
             DaemonLog.info("worker.recycle_requested", mapOf("installation" to installationId, "reason" to "abandoned_calls"))
         }
         runCatching { send(Frame(0, Op.CANCEL, FrameCodec.json.encodeToJsonElement(CancelRequest.serializer(), CancelRequest(id)))) }
+        withdrawUnusedSolves()
+    }
+
+    /**
+     * ENG-19: once no caller waits on any of this worker's calls (the user
+     * skipped on, the player closed), its parked challenges serve nobody: the
+     * call that raised them keeps running only to finish (ENG-01). They are
+     * withdrawn, so the app's solver slots go to challenges someone wants;
+     * the worker is told "unsolved" at once and its call ends sooner.
+     */
+    private fun withdrawUnusedSolves() {
+        if (activeSolves.isEmpty() || liveCallRemainingMs() > 0) return
+        val withdrawn = activeSolves.count { it.cancel(); true }
+        DaemonLog.info("solve.withdrawn", mapOf("installation" to installationId, "count" to withdrawn))
     }
 
     private fun noteCallEnded() {
@@ -282,7 +300,7 @@ internal class WorkerClient(
             // A challenge outliving every call that could use it would only hold a solver slot.
             val budget = liveCallRemainingMs()
             val cookies = if (request == null || budget < MIN_SOLVE_BUDGET_MS) null else try {
-                withTimeoutOrNull(budget) { solve(request) }
+                withTimeoutOrNull(budget) { awaitWithdrawable(request) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
@@ -291,6 +309,19 @@ internal class WorkerClient(
             throw cancelled
         } catch (_: Exception) {
         } finally { solvesInFlight.decrementAndGet() }
+    }
+
+    /** [solve], unless it is withdrawn ([withdrawUnusedSolves]): then null, as for an unsolved challenge. */
+    private suspend fun awaitWithdrawable(request: SolveRequest): String? = kotlinx.coroutines.coroutineScope {
+        val attempt = async { solve(request) }
+        activeSolves += attempt
+        try {
+            // A caller that left before the challenge was even parked.
+            if (liveCallRemainingMs() <= 0) attempt.cancel()
+            try { attempt.await() } catch (cancelled: CancellationException) {
+                if (attempt.isCancelled && isActive) null else throw cancelled
+            }
+        } finally { activeSolves -= attempt }
     }
 
     /** Pages resolved at once for this worker; further requests wait their turn within their deadline. */

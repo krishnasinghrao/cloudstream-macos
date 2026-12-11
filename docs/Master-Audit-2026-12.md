@@ -288,6 +288,7 @@ checklist still need a Mac.
 | PLAY-14 | A mirror that sends nothing holds the start for the full 45 s | High | Measured | Mac | – | Fixed (tests) |
 | PLAY-15 | An expired prepared link walks its equally stale mirrors first | Low | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-16 | The app can crash when the player's GPU view closes with frames still on the GPU | High | Reproduced | Mac | – | Fixed (verified) |
+| ENG-19 | Skipping on leaves the old search's challenges parked | Medium | Reproduced | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -375,6 +376,7 @@ and final ones after this log).
 | PLAY-14 | this commit (see its subject) | Fixed (tests) |
 | PLAY-15 | this commit (see its subject) | Fixed (tests) |
 | PLAY-16 | this commit (see its subject) | Fixed (verified) |
+| ENG-19 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1974,6 +1976,33 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   alone did not crash. Checked instead by the full client suite run three
   times in a row with no crash report (before the fix it crashed in 2 of
   4 full runs that day), plus `PlayerEngineLiveTests`.
+
+#### ENG-19: skipping on leaves the old search's challenges parked
+
+- **Medium · Reproduced (engine test).**
+- **Where:** `engine/src/main/kotlin/com/lagradost/macos/worker/WorkerClient.kt`,
+  `client/Sources/Services/WebViewSolverService.swift`, `AppState` (solve poll).
+- **Problem:** when the user skipped to another episode (or closed the
+  player) while a link search waited on a challenge, the engine asked the
+  worker to cancel the call, but the challenge stayed parked. Inside the
+  worker the challenge is awaited in a blocking OkHttp interceptor, which
+  a call's cancellation never reaches (ENG-01 leaves the call to finish).
+  The app kept spending one of its solver slots (PERF-10) on it for up to
+  its full attempt, and the worker's call stayed busy meanwhile.
+- **Fix (done):** when the last caller waiting on a worker leaves, the
+  engine withdraws that worker's challenges in flight: the parked task is
+  removed and the worker hears "unsolved" at once, so its call ends
+  sooner. While another caller still waits on the worker its challenges
+  are left alone. A withdrawn task is not a failure: it puts no site in
+  ENG-18's back-off. In the app, an attempt whose task is no longer listed
+  stops (`solve.finished` outcome `withdrawn`, not reported); while
+  attempts run, the app asks for the list every 2 s instead of holding
+  the request, so it hears of a withdrawal within about 2 s. Logged as
+  `solve.withdrawn` with a count only.
+- **Tests:** `WorkerCancellationTest` "a challenge nobody is left to use is
+  withdrawn when the last caller leaves" (fails without the change: the
+  challenge stays parked) and
+  `WebContentNetworkPolicyTests.testAnAttemptWhoseTaskWasWithdrawnStopsWithoutReportingAFailure`.
 
 ### Phase 7: API parity, robustness and the rest
 

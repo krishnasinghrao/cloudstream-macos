@@ -166,12 +166,22 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         ])
         // A reset belongs to an engine generation that is gone; a clearance
         // completed the task. Anything else is a give-up the engine must hear.
-        if outcome != "cleared", outcome != "reset" { reportFailure(attempt.taskId) }
+        if outcome != "cleared", outcome != "reset", outcome != "withdrawn" { reportFailure(attempt.taskId) }
         attempt.pollTask?.cancel()
         attempt.pollTask = nil
         attempt.webView?.navigationDelegate = nil
         attempt.webView?.stopLoading()
         attempt.webView = nil
+    }
+
+    /// Stops attempts whose task the engine no longer lists: nobody waits for
+    /// them any more (ENG-19). Only attempts started before the list was
+    /// asked for, so one started from a newer list is never stopped. Not a
+    /// failure: nothing is reported.
+    func withdraw(notListedIn listed: Set<String>, askedAt: Date) {
+        for (id, attempt) in attempts where !listed.contains(attempt.taskId) && attempt.startedAt < askedAt {
+            finish(id, outcome: "withdrawn")
+        }
     }
 
     /// The attempt whose page `webView` is.
