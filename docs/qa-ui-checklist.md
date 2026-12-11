@@ -44,7 +44,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
-- [ ] A source picked in the player's Quality & Mirrors menu is tried first the next time that title plays; automatic failover does not change it.
+- [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).
 
 ## Search

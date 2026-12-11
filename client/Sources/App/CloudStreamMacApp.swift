@@ -435,11 +435,11 @@ private struct PlaybackCommands: View {
         .disabled(!hasSession)
 
         if let session = player.session, session.links.count > 1 {
-            Menu("Quality & Mirrors") {
+            Menu("Quality & Sources") {
                 PlayerMirrorPicker(session: session, player: player)
             }
         } else {
-            Menu("Quality & Mirrors") {}
+            Menu("Quality & Sources") {}
                 .disabled(true)
         }
 

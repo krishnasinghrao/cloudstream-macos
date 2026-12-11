@@ -225,7 +225,7 @@ final class DaemonSupervisor {
                 let exited = await terminateProcess(current.configuration.process,
                     configuration.terminateGrace, configuration.forceWait)
                 guard exited else {
-                    state = .error("The previous engine could not be stopped. Close CloudStream before retrying.")
+                    state = .error("CloudStream's previous engine could not be stopped. Quit CloudStream and open it again.")
                     completedRevision = requestedRevision
                     controlTask = nil
                     DaemonLog.client("daemon.stop_failed", fields: ["waiting": "\(stopCompletions.count)"])
@@ -252,7 +252,7 @@ final class DaemonSupervisor {
                 let completions = stopCompletions
                 stopCompletions.removeAll()
                 if !stopped {
-                    state = .error("An owned child process could not be stopped.")
+                    state = .error("One of CloudStream's background processes could not be stopped.")
                 }
                 completions.forEach { $0() }
                 continue
@@ -374,7 +374,9 @@ final class DaemonSupervisor {
         } else {
             wantsEngine = false
             requestTransition()
-            state = .error("\(message) Automatic recovery stopped after repeated failures. Use Restart to retry.")
+            // The reason is in the log (daemon.recovery); the banner offers Retry.
+            DaemonLog.client("daemon.recovery_stopped", fields: ["reason": message])
+            state = .error("CloudStream's engine stopped and couldn't restart by itself.")
         }
     }
 

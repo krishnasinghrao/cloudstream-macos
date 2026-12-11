@@ -32,17 +32,21 @@ actor DaemonClient {
 
         var errorDescription: String? {
             switch self {
-            case .notReady: return "Daemon is not running"
-            case .badURL(let path): return "Malformed IPC path: \(path)"
-            case .badResponse: return "Malformed daemon response"
-            case .appLocked: return "Application is locked"
-            case .ipcVersionMismatch(let found):
-                return "Daemon IPC version \(found) does not match client version \(HealthDto.expectedIpcVersion) — update CloudStream"
-            // A 422 carries a sentence written for the user (provider unavailable).
-            case .http(422, let detail?):
+            // Plain words: what went wrong inside is in the log.
+            case .notReady: return "The engine isn't running yet."
+            case .badURL: return "CloudStream couldn't send that request to the engine."
+            case .badResponse: return "The engine sent an answer CloudStream couldn't read."
+            case .appLocked: return "CloudStream is locked."
+            case .ipcVersionMismatch:
+                return "This copy of CloudStream doesn't match its engine. Install CloudStream again."
+            // A 422 carries a sentence written for the user (provider unavailable),
+            // and a 400 a setting the engine refused and why.
+            case .http(422, let detail?), .http(400, let detail?):
                 return detail
-            case .http(let statusCode, let detail):
-                return "Daemon returned \(statusCode)\(detail.map { ": \($0)" } ?? "")"
+            case .http(429, _):
+                return "Too many requests at once. Try again in a few seconds."
+            case .http(let statusCode, _):
+                return "The engine couldn't complete that request (error \(statusCode))."
             case .extensionFailure(_, let message):
                 return message
             case .operationFailure(let failure):
@@ -581,6 +585,7 @@ actor DaemonClient {
             if errorObj?.error == "locked" { throw DaemonError.appLocked }
             if let failure = errorObj?.failure { throw DaemonError.operationFailure(failure) }
             let detail = errorObj?.detail ?? errorObj?.error ?? data.flatMap { String(data: $0, encoding: .utf8) }
+            DaemonLog.client("ipc.http_error", fields: ["status": String(http.statusCode), "error": errorObj?.error ?? ""])
             throw DaemonError.http(statusCode: http.statusCode, detail: detail)
         }
     }

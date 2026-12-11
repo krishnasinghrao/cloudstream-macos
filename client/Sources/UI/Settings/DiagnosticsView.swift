@@ -123,7 +123,7 @@ struct DiagnosticsView: View {
                 LabeledContent("Anti-bot challenges", value: "\(diagnostics.solveTasksSolved) of \(diagnostics.solveTasksCreated) solved")
             }
             LabeledContent("Restarts this session", value: "\(DaemonSupervisor.shared.restartCount)")
-            LabeledContent("Scraper engine") {
+            LabeledContent("Engine") {
                 Button("Restart") { DaemonSupervisor.shared.restart() }
             }
         }

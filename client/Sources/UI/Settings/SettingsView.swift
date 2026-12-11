@@ -360,7 +360,7 @@ struct SettingsView: View {
                     Text("480p").tag(480)
                     Text("360p").tag(360)
                 }
-                .help("Picks the closest quality at or below this; other mirrors remain as fallbacks")
+                .help("Picks the closest quality at or below this; other sources remain as fallbacks")
             } header: {
                 Text("Transfers")
             } footer: {
@@ -376,22 +376,22 @@ struct SettingsView: View {
     private var advancedTab: some View {
         Form {
             Section("Engine") {
-                LabeledContent("Daemon Version") {
+                LabeledContent("Engine Version") {
                     Text(appState.daemonVersion ?? "Not connected")
                         .font(.body.monospaced())
                 }
 
-                LabeledContent("Active Providers Loaded") {
+                LabeledContent("Providers Loaded") {
                     Text("\(appState.providers.count)")
                         .font(.body.monospacedDigit())
                 }
 
-                LabeledContent("Restart Scraper Engine") {
+                LabeledContent("Restart Engine") {
                     Button("Restart") {
                         DaemonSupervisor.shared.restart()
                     }
                 }
-                .help("Terminates and restarts the background helper process")
+                .help("Stops and restarts the engine that runs your extensions")
 
                 LabeledContent("Extension Safe Mode") {
                     Button("Restart in Safe Mode") {

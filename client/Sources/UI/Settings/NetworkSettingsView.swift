@@ -200,7 +200,7 @@ struct NetworkSettingsView: View {
 
     private func load() async {
         guard appState.isEngineReady else {
-            loadError = "The scraper engine isn't running yet."
+            loadError = "The engine isn't running yet."
             return
         }
         do {

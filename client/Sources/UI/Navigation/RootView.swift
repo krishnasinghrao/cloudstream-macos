@@ -93,7 +93,7 @@ struct RootView: View {
                         }
                         .transition(bannerTransition)
                     } else if case .error(let message) = appState.daemonState {
-                        ErrorBanner(message: "Engine error — \(message)", isTransient: false,
+                        ErrorBanner(message: message, isTransient: false,
                                     actionTitle: "Retry") { DaemonSupervisor.shared.restart() }
                             .transition(bannerTransition)
                     }

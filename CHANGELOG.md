@@ -94,7 +94,7 @@ Several undo regressions introduced in 1.1.1.
   tries a source that hasn't failed yet first, and **Close**. The details
   are in the log.
 - **Learned sources:** the player learns which sources work for each show
-  and tries those first. The Quality & Mirrors picker marks a source
+  and tries those first. The Quality & Sources picker marks a source
   "Usually works" or "Often fails" and can reset what was learned for a
   title; Settings ▸ Playback turns learning off.
 - **Settings ▸ Storage:** each cache's size, limit and Clear, and the sizes

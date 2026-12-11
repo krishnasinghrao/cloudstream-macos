@@ -294,7 +294,7 @@ struct QueueRow: View {
                         Text("ETA \(eta)")
                     }
                     if item.activeLinkIndex > 0 {
-                        Text("Mirror \(item.activeLinkIndex + 1)")
+                        Text("Source \(item.activeLinkIndex + 1)")
                             .foregroundStyle(.tertiary)
                     }
                 }
