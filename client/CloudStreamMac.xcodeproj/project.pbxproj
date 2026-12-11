@@ -15,6 +15,7 @@
 		0DDD3A8E4D3EF36DEAC11B5F /* AppLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = B06FBE6EE804E22A7DA0F561 /* AppLock.swift */; };
 		0EFEAAA622AF0B00F4099525 /* DownloadQueueItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = C79582F87947117FC4D90C3D /* DownloadQueueItem.swift */; };
 		12116C46384DF903F56AFAE3 /* ConnectivityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C95A478B60820E2DCD0A2AC2 /* ConnectivityMonitor.swift */; };
+		18C9075E4FE19B6D929321B4 /* TitleWarmup.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB4615A0BFF99CE7A52D65BB /* TitleWarmup.swift */; };
 		18DCD80A9FABE85CDD805045 /* DaemonServiceContracts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AA074FA3F1208F347671CE5 /* DaemonServiceContracts.swift */; };
 		195FD1AFEEE73F592AB8E7C2 /* LibraryPagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCC2FAA53F96254B3FA9A0C /* LibraryPagesTests.swift */; };
 		1AB1CB9465CC358AB622AAEE /* ArtworkPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B6C1DB5F82EB846E8FADFBB /* ArtworkPresentation.swift */; };
@@ -80,6 +81,7 @@
 		69BEA24A0DA2E6A256460396 /* UninstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CB68C7B69EB5553EC9CC4B2 /* UninstallerTests.swift */; };
 		6B2BFCB9B91018CF9E2F161B /* DiscoverStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 775B2352FAB3156066E7BB15 /* DiscoverStore.swift */; };
 		6BA18333F44925546027BC60 /* ViewerProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A9AD6D254EE4017434E7B86 /* ViewerProfile.swift */; };
+		6BA94DE6F2B98E21D79B7176 /* TitleWarmupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD47DAC68F26948A8056D9E /* TitleWarmupTests.swift */; };
 		6C080548E4E29F01BE65A20E /* EngineDemand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 404DCF49537F4166D95DBB9A /* EngineDemand.swift */; };
 		6D09D07A33E0C096D5502260 /* DownloadAndFilenameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A001476EDB8509C397A45A6 /* DownloadAndFilenameTests.swift */; };
 		6E54B8768ECFDFA0B0433A46 /* EpisodeRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DA7A0DB5A7612900265574B /* EpisodeRow.swift */; };
@@ -246,6 +248,7 @@
 		2A18081628D8482AAC9A4F7D /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
 		2A889F888C9A40821F99DE96 /* DaemonClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonClient.swift; sourceTree = "<group>"; };
 		2D0B86631BC47C8BDB550270 /* BackupValidationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupValidationTests.swift; sourceTree = "<group>"; };
+		2DD47DAC68F26948A8056D9E /* TitleWarmupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitleWarmupTests.swift; sourceTree = "<group>"; };
 		2DD537B91DBC6F4796061335 /* ExternalPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalPlayer.swift; sourceTree = "<group>"; };
 		2EB33107521263CE575B4A42 /* DownloadSourcePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadSourcePicker.swift; sourceTree = "<group>"; };
 		31E7B85C33B8DA9F546CA9B6 /* WatchType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchType.swift; sourceTree = "<group>"; };
@@ -399,6 +402,7 @@
 		E4F6F2DCD43F4E98F1F8B58A /* ArtworkMetadataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkMetadataStore.swift; sourceTree = "<group>"; };
 		E59EF98EEE76DB41DDC10128 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Secrets.xcconfig; sourceTree = "<group>"; };
 		E673B3EC43B4C9DB14B3DB4E /* ProviderIdentityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderIdentityTests.swift; sourceTree = "<group>"; };
+		EB4615A0BFF99CE7A52D65BB /* TitleWarmup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitleWarmup.swift; sourceTree = "<group>"; };
 		EB70F279248C0F4EABDC4D5A /* tools */ = {isa = PBXFileReference; lastKnownFileType = folder; name = tools; path = Resources/tools; sourceTree = SOURCE_ROOT; };
 		EBC4C9B9AD73E027F3BB6908 /* WindowSessionRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowSessionRegistry.swift; sourceTree = "<group>"; };
 		EC6F9C081A3A505A159B861E /* SoftwareUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoftwareUpdateTests.swift; sourceTree = "<group>"; };
@@ -532,6 +536,7 @@
 				A5B67B84409FFA005529EF2A /* StartTimelineTests.swift */,
 				259B93E564151970D4E8CE0D /* SubtitleStyleTests.swift */,
 				491D268F29C9A6DE4A127A98 /* SystemIntegrationTests.swift */,
+				2DD47DAC68F26948A8056D9E /* TitleWarmupTests.swift */,
 				6CB68C7B69EB5553EC9CC4B2 /* UninstallerTests.swift */,
 				A499627E9D5A8F13C3FE09DA /* WatchHistoryTests.swift */,
 				7DDD83A73BE4DA3BBA1D68E7 /* WebContentNetworkPolicyTests.swift */,
@@ -599,6 +604,7 @@
 				A81929981A25B3CEC20651DA /* MediaResourcePolicy.swift */,
 				22043C9D4566A0027218FF50 /* PrefetchFeed.swift */,
 				01A22511508E0AA202DC0E88 /* StartTimeline.swift */,
+				EB4615A0BFF99CE7A52D65BB /* TitleWarmup.swift */,
 			);
 			path = Playback;
 			sourceTree = "<group>";
@@ -1159,6 +1165,7 @@
 				E2000DABCEBF6265E2CDBBFE /* SystemIntegration.swift in Sources */,
 				A279E563318C5155638B157C /* SystemTrustAnchors.swift in Sources */,
 				5440F08DAF0D29AD7C869B4A /* TitlePlaybackPrefs.swift in Sources */,
+				18C9075E4FE19B6D929321B4 /* TitleWarmup.swift in Sources */,
 				C9488F26046A6C07C43EAAE9 /* Uninstaller.swift in Sources */,
 				D5E76C90502BA18052ACB7B7 /* UpdateDownloader.swift in Sources */,
 				B16ABAEE653B7A7DCA177E32 /* UpdateInstaller.swift in Sources */,
@@ -1224,6 +1231,7 @@
 				2E4E4B289354975F3C82B2DB /* StartTimelineTests.swift in Sources */,
 				7EF3AFFE26DB572D100BEC11 /* SubtitleStyleTests.swift in Sources */,
 				E2AFBAB0B951B2A72411041D /* SystemIntegrationTests.swift in Sources */,
+				6BA94DE6F2B98E21D79B7176 /* TitleWarmupTests.swift in Sources */,
 				69BEA24A0DA2E6A256460396 /* UninstallerTests.swift in Sources */,
 				9C377BD01DADD476C55FB6D3 /* WatchHistoryTests.swift in Sources */,
 				43F4CDFEA3A7D71140E8187A /* WebContentNetworkPolicyTests.swift in Sources */,

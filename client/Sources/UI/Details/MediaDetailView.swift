@@ -110,6 +110,9 @@ struct MediaDetailView: View {
         .task(id: LibraryStore.shared.version) {
             refreshLibraryState()
         }
+        // Keeps the show's extension running while its page is open (PERF-11).
+        .onAppear { TitleWarmup.shared.pageOpened(details) }
+        .onDisappear { TitleWarmup.shared.pageClosed(details) }
         .userActivity(UserActivityType.viewTitle) { activity in
             activity.title = details.name
             activity.isEligibleForHandoff = true

@@ -331,6 +331,8 @@ final class AppState {
         credentialRestoreErrors = [:]
         extensions.engineChanged()
         WebViewSolverService.shared.reset()
+        // Its pin went with the old engine (PERF-11).
+        TitleWarmup.shared.reset()
         MediaResolverService.shared.reset()
         WebViewSessionService.shared.reset()
         WebContentNetworkPolicy.shared.reset()

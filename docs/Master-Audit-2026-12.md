@@ -282,6 +282,7 @@ checklist still need a Mac.
 | PERF-08 | Playing the episode being prefetched waits for the whole link search | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-09 | A first challenge attempt at an unproven site takes the full 30 s | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-10 | Challenges are solved one at a time | Medium | Measured | Mac | – | Fixed (tests) |
+| PERF-11 | Pressing Play on a show's page can start its extension from cold | Low | Measured | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -363,6 +364,7 @@ and final ones after this log).
 | PERF-08 | this commit (see its subject) | Fixed (tests) |
 | PERF-09 | this commit (see its subject) | Fixed (tests) |
 | PERF-10 | this commit (see its subject) | Fixed (tests) |
+| PERF-11 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1831,6 +1833,29 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   (three tasks start, a fourth and a repeat of the first are refused, all
   three end together and each is reported). It does not build without the
   change.
+
+#### PERF-11: pressing Play on a show's page can start its extension from cold
+
+- **Low · Measured (maintainer's engine log, 13 November – 11 December 2026).**
+- **Where:** `client/Sources/Services/Playback/TitleWarmup.swift` (new),
+  `MediaDetailView` (page open and close), `AppLock`, `AppState`.
+- **Problem:** an extension's worker was started by the first request
+  that needed it and stopped when idle: the engine log shows 455 evictions
+  and 578 idle stops (plan §2). Reading a show's page and then pressing Play
+  could find the worker stopped, adding its start to the first frame.
+- **Change (done):** opening a show's page starts its extension's worker
+  (`/workers/warm`) and pins it (`/workers/pin`, ENG-02) while the page is
+  open and for 10 minutes after it closes. One show at a time: opening
+  another show's page releases the previous pin, so the warm-up never holds
+  more than one of the engine's 4 pins and the player's own pin always
+  fits; returning within the 10 minutes keeps the same pin. A pin that
+  answers after the show was let go is released at once. Locking the app
+  and an engine restart drop it (the engine drops its pins then too). No
+  requests to sites.
+- **Tests:** `TitleWarmupTests` (open starts and pins; the pin lasts a
+  little after close and then goes; coming back keeps it; another show
+  takes over the one pin; a late pin is released). They do not build
+  without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
