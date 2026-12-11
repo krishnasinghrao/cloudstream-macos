@@ -280,6 +280,7 @@ checklist still need a Mac.
 | PLAY-13 | No per-stage timing of a start: a slow first frame can't be explained | Low | Measured | Mac | – | Done (tests) |
 | ENG-18 | A site whose challenge just failed is parked and tried again at once | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-08 | Playing the episode being prefetched waits for the whole link search | Medium | Measured | Mac | – | Fixed (tests) |
+| PERF-09 | A first challenge attempt at an unproven site takes the full 30 s | Medium | Measured | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -359,6 +360,7 @@ and final ones after this log).
 | PLAY-13 | this commit (see its subject) | Done (tests) |
 | ENG-18 | this commit (see its subject) | Fixed (tests) |
 | PERF-08 | this commit (see its subject) | Fixed (tests) |
+| PERF-09 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1788,6 +1790,24 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   it; a later link joins the list; one request, no second resolution); the
   PLAY-04 and PLAY-05 prefetch tests now feed link streams and still pass.
   It does not build without the change.
+
+#### PERF-09: a first challenge attempt at an unproven site takes the full 30 s
+
+- **Medium · Measured (maintainer's `client.log`, 8–11 December 2026).**
+- **Where:** `client/Sources/Services/WebViewSolverService.swift`.
+- **Problem:** every attempt waited 30 s for a clearance. 124 of 126
+  attempts timed out, each holding its request (and, one at a time, every
+  other challenge) for the full 30 s. The single clearance took 15 s.
+- **Fix (done):** an attempt at a site that has not given a clearance in
+  this run of the app ends after 18 s; a site that has gets the full 30 s.
+  The plan suggested 10–12 s; 18 s keeps the one clearance on record (15 s)
+  and still saves 12 s on each attempt that fails. Both limits are single
+  constants (`firstAttemptTimeout`, `knownSiteTimeout`), to be revisited
+  with `solve.finished` outcomes (`class`, `seconds`) from PLAY-13.
+- **Test:** `WebContentNetworkPolicyTests.testAFirstAttemptAtASiteIsCutShortAndAKnownSiteGetsTheFullTime`
+  (the policy for new and known sites; an attempt without an explicit limit
+  at an unproven site ends at the first-attempt limit). It does not build
+  without the change.
 
 ### Phase 7: API parity, robustness and the rest
 

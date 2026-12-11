@@ -178,6 +178,22 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertEqual(reported, [taskId])
     }
 
+    func testAFirstAttemptAtASiteIsCutShortAndAKnownSiteGetsTheFullTime() async throws {
+        XCTAssertEqual(WebViewSolverService.attemptTimeout("new.example", passed: [], first: 18, known: 30), 18)
+        XCTAssertEqual(WebViewSolverService.attemptTimeout("known.example", passed: ["known.example"], first: 18, known: 30), 30)
+        let solver = WebViewSolverService.shared
+        let (original, first, known) = (solver.reportFailure, solver.firstAttemptTimeout, solver.knownSiteTimeout)
+        defer { solver.reportFailure = original; solver.firstAttemptTimeout = first; solver.knownSiteTimeout = known }
+        XCTAssertLessThan(first, known, "the shipped first attempt is the shorter one")
+        solver.reportFailure = { _ in }
+        solver.firstAttemptTimeout = 0.5
+        solver.knownSiteTimeout = 60
+        let started = ContinuousClock.now
+        XCTAssertTrue(solver.solve(taskId: UUID().uuidString, targetUrl: "https://first-attempt.example/"))
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "ended at the first-attempt limit, not the full time")
+    }
+
     private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

@@ -39,6 +39,12 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     /// attempt is logged by class, never by host (PLAY-13).
     private var passedHosts: Set<String> = []
     private var hostClass = "new"
+    /// An attempt at a site that has not given a clearance in this run is
+    /// cut short: nearly all such attempts time out (PERF-09). The one
+    /// clearance in the maintainer's log took 15 s, hence 18 s, not less.
+    var firstAttemptTimeout: TimeInterval = 18
+    /// A site that cleared before gets the full time.
+    var knownSiteTimeout: TimeInterval = 30
     /// Tells the engine an attempt ended without a clearance, so the parked
     /// request ends now instead of waiting out the engine's own 90 s deadline
     /// and being handed back for another 30 s attempt (ENG-16). Tests replace it.
@@ -60,7 +66,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     }
 
     @discardableResult
-    func solve(taskId: String, targetUrl: String, userAgent: String? = nil, timeout: TimeInterval = 30) -> Bool {
+    func solve(taskId: String, targetUrl: String, userAgent: String? = nil, timeout: TimeInterval? = nil) -> Bool {
         guard !isSolving, canSolve(targetUrl: targetUrl), let url = URL(string: targetUrl) else { return false }
         let host = url.host?.lowercased() ?? ""
         let agent = userAgent.flatMap { $0.isEmpty ? nil : $0 } ?? safariUserAgent
@@ -74,6 +80,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         startedAt = Date()
         startedCount += 1
         hostClass = Self.hostClass(host, passed: passedHosts)
+        let timeout = timeout ?? Self.attemptTimeout(host, passed: passedHosts, first: firstAttemptTimeout, known: knownSiteTimeout)
         DaemonLog.client("solve.started", fields: ["host": host, "class": hostClass])
         let attempt = UUID()
         self.attempt = attempt
@@ -151,6 +158,11 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         webView?.stopLoading()
         webView = nil
         deadline = nil
+    }
+
+    /// How long an attempt at `host` may take (PERF-09).
+    nonisolated static func attemptTimeout(_ host: String, passed: Set<String>, first: TimeInterval, known: TimeInterval) -> TimeInterval {
+        passed.contains(host) ? known : first
     }
 
     /// "passed_before" for a host that gave a clearance before in this run, else "new".
