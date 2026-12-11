@@ -136,14 +136,28 @@ class WorkerEgressProxyTest {
         val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, maxConnections = 1)
         try {
             val settings = proxy.settings
-            // Greeting cut short, then credentials cut short.
-            Socket(settings.host, settings.port).use { it.getOutputStream().write(byteArrayOf(5)); it.getOutputStream().flush() }
-            Socket(settings.host, settings.port).use { socket ->
-                socket.soTimeout = 5_000
-                socket.getOutputStream().write(byteArrayOf(5, 1, 2)); socket.getOutputStream().flush()
-                socket.getInputStream().readNBytes(2)
-                socket.getOutputStream().write(byteArrayOf(1)); socket.getOutputStream().flush()
-            }
+            // Greeting cut short. The hang-up reaches the proxy late, as it
+            // can on a slow machine, so its only slot stays taken a while.
+            val first = Socket(settings.host, settings.port)
+            first.getOutputStream().write(byteArrayOf(5)); first.getOutputStream().flush()
+            Thread { Thread.sleep(300); first.close() }.start()
+            // Credentials cut short, once the proxy has a slot again (until
+            // then it closes new connections at once).
+            val until = System.currentTimeMillis() + 5_000
+            var answered = false
+            do {
+                answered = runCatching {
+                    Socket(settings.host, settings.port).use { socket ->
+                        socket.soTimeout = 5_000
+                        socket.getOutputStream().write(byteArrayOf(5, 1, 2)); socket.getOutputStream().flush()
+                        if (socket.getInputStream().readNBytes(2).size < 2) return@use false
+                        socket.getOutputStream().write(byteArrayOf(1)); socket.getOutputStream().flush()
+                        true
+                    }
+                }.getOrDefault(false)
+                if (!answered) Thread.sleep(50)
+            } while (!answered && System.currentTimeMillis() < until)
+            assertTrue(answered, "the proxy answered the second greeting once its slot was free")
             // The only slot is free again, and a full exchange still works.
             var reply = -1 to ""
             val deadline = System.currentTimeMillis() + 5_000

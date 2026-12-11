@@ -276,6 +276,7 @@ checklist still need a Mac.
 | PROC-06 | Two egress proxy tests expect a slot back the moment a tunnel closes | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-07 | The full client run gives engine tests no JDK on a Mac with only the vendor JDK | Low | Reproduced | Mac | yes | Fixed (verified) |
 | PROC-08 | The subtitle download test checks for subtitles before they are saved | Low | Reproduced | CI | – | Fixed (tests) |
+| PROC-09 | The ENG-15 test's second connection can arrive while the proxy's only slot is still taken | Low | Reproduced | CI | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -351,6 +352,7 @@ and final ones after this log).
 | PROC-06 | `76712cb` | Fixed (tests) |
 | PROC-07 | `08df9ed` | Fixed (verified) |
 | PROC-08 | `d98779b` | Fixed (tests) |
+| PROC-09 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1716,6 +1718,21 @@ Decision D3 records the trade-off.
 - **Fix (done):** the test serves its subtitle with a 1 s pause mid-file,
   so the subtitle always lands after the video (it failed this way before
   the fix), and waits up to 10 s for the sidecar. No app change.
+
+#### PROC-09: the ENG-15 test's second connection can find the slot still taken
+
+- **Low · Reproduced (CI run on the branch, 11 December 2026).**
+- **Where:** `engine/…/WorkerEgressProxyTest.kt`, "a client that hangs up
+  mid-handshake raises nothing and frees its slot".
+- **Problem:** the test gives the proxy one slot, cuts one handshake short,
+  then at once opens a second. If the proxy has not yet seen the first
+  hang-up, its slot is still taken and it closes the second connection at
+  once (correct behaviour), and the test's own write fails with "Broken
+  pipe", as on CI.
+- **Fix (done):** the first connection now closes 300 ms late, so the
+  slot is always taken at first; the test retries the second handshake
+  until the proxy answers it (up to 5 s) and asserts that it did. With a
+  single attempt it fails; with retries it passes. No engine change.
 
 #### LIB-04: `AesHelper.cryptoAESHandler` encrypt mode changed meaning
 
