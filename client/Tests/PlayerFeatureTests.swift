@@ -794,6 +794,39 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
     }
 
+    /// PLAY-15: a prepared episode whose link the site now refuses gets
+    /// fresh links at once, not the other mirrors fetched at the same time;
+    /// a link resolved just now walks its mirrors as before.
+    func testAPreparedLinkTheSiteRefusesIsFetchedAgainNotItsStaleMirrors() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var requests: [String] = []
+        vm.linksStream = { _, _ in AsyncThrowingStream { _ in } }
+        vm.freshLinks = { provider, data, _ in
+            requests.append(data)
+            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
+        }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a")], persistsProgress: false)
+        vm.handlePlaybackRestart()
+        vm.prepareNextEpisode(data: episode(2).data, links: [link("next"), link("next-mirror")])
+        vm.playNextEpisode()
+        await settle { vm.session?.episode == self.episode(2) && vm.phase == .loading }
+        vm.handlePlaybackError(reason: "loading_failed/http_403")
+        XCTAssertNil(vm.error)
+        await settle { vm.activeLink?.url == self.freshLink("1").url }
+        XCTAssertEqual(requests, [episode(2).data])
+
+        XCTAssertTrue(PlayerViewModel.isExpiredLinkFailure("loading_failed/http_410"))
+        XCTAssertFalse(PlayerViewModel.isExpiredLinkFailure("loading_failed/http_503"))
+        XCTAssertFalse(PlayerViewModel.isExpiredLinkFailure("loading_failed"))
+
+        // Resolved links that fail walk to the next mirror as before.
+        vm.playResolved(details: series(), episode: episode(1), links: [link("b"), link("c")], persistsProgress: false)
+        vm.handlePlaybackError(reason: "loading_failed/http_403")
+        XCTAssertEqual(vm.activeLink?.name, "c")
+        XCTAssertEqual(requests.count, 1)
+    }
+
     func testVerifierFollowsTheActiveLinkAndIsReleasedOnEveryExit() async {
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []

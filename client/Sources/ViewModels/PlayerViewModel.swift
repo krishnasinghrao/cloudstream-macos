@@ -1527,6 +1527,15 @@ final class PlayerViewModel {
             refreshLinks(reason: "premature_eof")
             return
         }
+        // Links fetched ahead (a prepared or prefetched episode, the page's
+        // early search) that the site now refuses have expired: the other
+        // mirrors were fetched at the same time, so fresh links come first
+        // (PLAY-15).
+        if phase == .loading, Self.isExpiredLinkFailure(reason), let path = startTimeline?.path,
+           path == .prepared || path == .prefetched || path == .early, canRefreshLinks {
+            refreshLinks(reason: "expired")
+            return
+        }
         let next = session.selectedLinkIndex + 1
         if session.links.indices.contains(next) {
             showNotice("That mirror failed — trying \(Self.mirrorName(session.links[next])) (\(next + 1) of \(session.links.count)).")
@@ -1537,6 +1546,12 @@ final class PlayerViewModel {
             // Links may still be arriving from the provider.
             fail("All \(session.links.count) mirrors failed — try another episode or provider", awaitingCandidate: resolution?.started == true)
         }
+    }
+
+    /// A failure that means the link's address is no longer valid: the site
+    /// answered forbidden or gone (ffmpeg's HTTP status, PLAY-15).
+    nonisolated static func isExpiredLinkFailure(_ reason: String) -> Bool {
+        ["/http_403", "/http_404", "/http_410"].contains { reason.hasSuffix($0) }
     }
 
     /// The error card's Retry: fresh links from the provider where it can

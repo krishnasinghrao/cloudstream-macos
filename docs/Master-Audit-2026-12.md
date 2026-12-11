@@ -286,6 +286,7 @@ checklist still need a Mac.
 | PERF-12 | Link search starts only when Play is pressed | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-13 | The preferred stream's address is looked up only when the player opens it | Low | Plan | Mac | – | Fixed (tests) |
 | PLAY-14 | A mirror that sends nothing holds the start for the full 45 s | High | Measured | Mac | – | Fixed (tests) |
+| PLAY-15 | An expired prepared link walks its equally stale mirrors first | Low | Reproduced | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -371,6 +372,7 @@ and final ones after this log).
 | PERF-12 | `f8d924e` | Fixed (tests) |
 | PERF-13 | `ee1e763` | Fixed (tests) |
 | PLAY-14 | this commit (see its subject) | Fixed (tests) |
+| PLAY-15 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1927,6 +1929,25 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
 - **Test:** `PlayerFeatureTests.testASilentMirrorGivesWayToTheNextLongBeforeTheLoadDeadline`
   (a silent first mirror gives way; an opened second one does not; a lone
   mirror keeps the deadline). It does not build without the change.
+
+#### PLAY-15: an expired prepared link walks its equally stale mirrors first
+
+- **Low · Reproduced (test); the maintainer's log records no HTTP status
+  for its two `mirror_failed` events (OBS-01 came later).**
+- **Where:** `client/Sources/ViewModels/PlayerViewModel.swift`
+  (`handlePlaybackError`).
+- **Problem:** links fetched ahead of Play (a prepared or prefetched next
+  episode, the page's early search, PERF-12) can expire before they are
+  used. When the site then refused the link, the player showed "That
+  mirror failed" and tried the next prepared mirror, fetched at the same
+  moment and as likely expired, before getting fresh links.
+- **Fix (done):** while such a start is loading, a failure that ffmpeg
+  reports as HTTP 403, 404 or 410 fetches fresh links at once (the
+  existing PLAY-03 path: "Getting fresh links…", no error), within the
+  usual once-a-minute refresh limit. Links resolved just now walk their
+  mirrors as before.
+- **Test:** `PlayerFeatureTests.testAPreparedLinkTheSiteRefusesIsFetchedAgainNotItsStaleMirrors`.
+  It does not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
