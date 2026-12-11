@@ -161,6 +161,7 @@ final class PlayerViewModel {
     /// A load that fails just after waking is tried again after this, once.
     @ObservationIgnored var wakeRetryDelay: Duration = .seconds(3)
     @ObservationIgnored private var wakeRetried = false
+    @ObservationIgnored private var usualSourceNoted = false
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private var liveHealth = PlaybackHealthWindow()
     @ObservationIgnored private var liveVisitRecorded = false
@@ -454,6 +455,7 @@ final class PlayerViewModel {
         cancelUpNext(dismissed: false)
         resetStallTracking()
         wakeRetried = false
+        usualSourceNoted = false
         // The prefetch of this episode keeps running: this start reads it.
         adoptedFeed = pending
 
@@ -639,6 +641,9 @@ final class PlayerViewModel {
         var links: [StreamLinkDto] = []
         var subtitles: [SubtitleDto] = []
         var started = false
+        /// The source this start would rather have: the title's remembered
+        /// one, else the first in the user's order (PLAY-20).
+        var usualSource: String?
         /// When playback started, while a better link may still replace the
         /// one loading; nil once the first frame shows or the user picks a
         /// mirror (PLAY-08).
@@ -677,6 +682,7 @@ final class PlayerViewModel {
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })?.rememberedSource
             : nil
         let sourcePreferences = preferences.sourcePreferences
+        resolution?.usualSource = remembered?.key ?? sourcePreferences.priority.first
         var firstRejection: String?
 
         do {
@@ -758,6 +764,7 @@ final class PlayerViewModel {
                 startResolvedSessionIfNeeded(generation: generation)
             }
         }
+        noteUsualSourceIfMissing(searchDone: true)
         return true
     }
 
@@ -1822,6 +1829,7 @@ final class PlayerViewModel {
             phase = .ready
             // The first frame: a better link no longer replaces this one (PLAY-08).
             resolution?.switchWindowStart = nil
+            noteUsualSourceIfMissing(searchDone: !resolutionStreaming)
             loadDeadlineTask?.cancel()
             silentSourceTask?.cancel()
             applySubtitleStyle()
@@ -2212,6 +2220,17 @@ final class PlayerViewModel {
         func host(_ index: Int) -> String? { URL(string: links[index].url)?.host(percentEncoded: false)?.lowercased() }
         let starvedHost = host(current)
         return (next..<links.count).first { host($0) != starvedHost } ?? next
+    }
+
+    /// Once playback runs and the search is over: if the source this start
+    /// would rather have was not among the links, say so, once (PLAY-20).
+    private func noteUsualSourceIfMissing(searchDone: Bool) {
+        guard searchDone, !usualSourceNoted, phase == .ready, let usual = resolution?.usualSource,
+              let session, let playing = activeLink, LinkRanker.sourceKey(playing) != usual,
+              !session.links.contains(where: { LinkRanker.sourceKey($0) == usual }) else { return }
+        usualSourceNoted = true
+        DaemonLog.client("player.usual_source_missing")
+        showNotice("Your usual source wasn't available this time — playing \(Self.mirrorName(playing)).")
     }
 
     /// "Play Now": starts the best link found so far instead of waiting for

@@ -292,6 +292,7 @@ checklist still need a Mac.
 | PLAY-17 | Offline or just after sleep, failures are blamed on the sources | Low | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-18 | A long wait shows only a spinner | Low | Plan | Mac | – | Done (tests) |
 | PLAY-19 | No way to start before the search settles on a link | Low | Plan | Mac | – | Done (tests) |
+| PLAY-20 | A start on another source does not say the usual one was missing | Low | Plan | Mac | – | Done (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -383,6 +384,7 @@ and final ones after this log).
 | PLAY-17 | `bfdd19c` | Fixed (tests) |
 | PLAY-18 | this commit (see its subject) | Done (tests) |
 | PLAY-19 | this commit (see its subject) | Done (tests) |
+| PLAY-20 | this commit (see its subject) | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2068,6 +2070,21 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   before the first frame can still replace it (PLAY-08).
 - **Test:** `PlayerFeatureTests.testPlayNowStartsTheBestLinkFoundSoFar`.
   It does not build without the change.
+
+#### PLAY-20: a start on another source does not say the usual one was missing
+
+- **Low · Plan item (3.4).**
+- **Where:** `PlayerViewModel.noteUsualSourceIfMissing`.
+- **Problem:** when the title's remembered source, or the user's first
+  choice, was not among the links, playback started on another without a
+  word, which looks like the preference was ignored.
+- **Change (done):** once playback runs and the search is over, if that
+  source was not among the links, a notice says "Your usual source wasn't
+  available this time — playing …", once per start. Not shown when the
+  source was offered (even if another started first), nor before the
+  search ends. Logged as `player.usual_source_missing`, no names.
+- **Test:** `PlayerFeatureTests.testANoticeSaysWhenTheUsualSourceWasNotAvailable`.
+  It fails without the change (no notice).
 
 ### Phase 7: API parity, robustness and the rest
 

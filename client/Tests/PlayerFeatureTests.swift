@@ -916,6 +916,38 @@ final class PlayerFeatureTests: XCTestCase {
         play.cancel()
     }
 
+    /// PLAY-20: when the user's first-choice source was not among the
+    /// links, the start says so once it plays and the search is over; not
+    /// when the source was there.
+    func testANoticeSaysWhenTheUsualSourceWasNotAvailable() async {
+        let preferences = UserPreferences.shared
+        let saved = preferences.sourcePriority
+        defer { preferences.sourcePriority = saved }
+        preferences.sourcePriority = ["src-usual"]
+        for offered in [["src-other"], ["src-other", "src-usual"]] {
+            let vm = PlayerViewModel()
+            var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+            vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+            let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: preferences) }
+            await settle { feed != nil }
+            for source in offered {
+                let candidate = StreamLinkDto(url: "https://cdn.example/\(source).m3u8", name: source, source: source, quality: 1080, type: "video")
+                feed?.yield(LinksStreamEventDto(type: "link", link: candidate, subtitle: nil, error: nil))
+            }
+            await settle { vm.phase == .loading }
+            vm.handlePlaybackRestart()
+            XCTAssertNil(vm.notice?.contains("usual source") == true ? vm.notice : nil, "not before the search is over")
+            feed?.yield(LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil))
+            await play.value
+            if offered.contains("src-usual") {
+                XCTAssertFalse(vm.notice?.contains("usual source") == true, vm.notice ?? "")
+            } else {
+                XCTAssertEqual(vm.notice?.contains("usual source wasn't available"), true, vm.notice ?? "no notice")
+            }
+            vm.close()
+        }
+    }
+
     func testVerifierFollowsTheActiveLinkAndIsReleasedOnEveryExit() async {
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []
