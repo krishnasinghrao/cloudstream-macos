@@ -94,12 +94,12 @@ class FallbackDns(private val primary: Dns, private val fallback: Dns) : Dns {
             if (isResolverAnswer(hostname, e)) throw e
             com.lagradost.macos.DaemonLog.warn(
                 "network.doh_fallback",
-                mapOf("host" to hostname, "error" to (e.cause?.javaClass?.simpleName ?: "declined")),
+                mapOf("error" to (e.cause?.javaClass?.simpleName ?: "declined")),
             )
             return fallback.lookup(hostname)
         }
         if (addresses.isNotEmpty() && addresses.all { it.isAnyLocalAddress }) {
-            com.lagradost.macos.DaemonLog.info("network.doh_blocked", mapOf("host" to hostname))
+            com.lagradost.macos.DaemonLog.info("network.doh_blocked")
             throw UnknownHostException("$hostname: blocked by the DNS resolver")
         }
         return addresses

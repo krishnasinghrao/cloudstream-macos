@@ -69,7 +69,7 @@ class SolveInterceptor : Interceptor {
         }
 
         return if (cookieHeader != null) {
-            DaemonLog.info("solve.retry", mapOf("host" to prepared.url.host))
+            DaemonLog.info("solve.retry")
             val retried = chain.proceed(
                 prepared.newBuilder()
                     // Same request, same origin: the provider's session cookies
@@ -80,7 +80,7 @@ class SolveInterceptor : Interceptor {
             )
             if (isChallenge(retried)) {
                 SolveBridge.rejectClearance(prepared.url.toString())
-                DaemonLog.warn("solve.clearance_rejected", mapOf("host" to prepared.url.host))
+                DaemonLog.warn("solve.clearance_rejected")
             }
             retried
         } else {
@@ -88,7 +88,7 @@ class SolveInterceptor : Interceptor {
             // caller sees the challenge page and the provider barrier reports it.
             DaemonLog.warn(
                 "solve.unavailable",
-                mapOf("host" to prepared.url.host, "status" to challengeStatus),
+                mapOf("status" to challengeStatus),
             )
             chain.proceed(prepared)
         }

@@ -71,6 +71,32 @@ class DiagnosticsExportTest {
         }
     }
 
+    @Test fun `the engine log names no website, in a host field or inside a URL`() {
+        val dir = java.nio.file.Files.createTempDirectory("daemon-log-").toFile()
+        try {
+            DaemonLog.init(dir)
+            DaemonLog.warn("network.doh_fallback", mapOf("host" to "site-one.invalid", "error" to "NoRouteToHostException"))
+            DaemonLog.info("solve.retry", mapOf("hostname" to "site-two.invalid"))
+            DaemonLog.warn("relay.manifest_refused", mapOf("reason" to "GET https://site-three.invalid/v/1.m3u8?token=x failed"))
+            val text = File(dir, "daemon.log").readText()
+            for (site in listOf("site-one", "site-two", "site-three")) assertFalse(site in text, text)
+            assertTrue("\"error\":\"NoRouteToHostException\"" in text, "the other fields stay")
+            assertTrue("https://[host]/v/1.m3u8" in text, "the URL keeps its shape without its site")
+        } finally {
+            DaemonLog.init()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun `the bundle's log lines lose website names written by an older engine`() {
+        DaemonLog.init()
+        File(CloudDirs.logDir, "daemon.log").appendText(
+            """{"ts":"t","level":"WARN","event":"network.doh_fallback","fields":{"host":"old-site.invalid","error":"E"}}""" + "\n")
+        val text = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))["log"].toString()
+        assertFalse("old-site" in text, text)
+        assertTrue("network.doh_fallback" in text)
+    }
+
     @Test fun `values under sensitive keys are replaced wherever they appear`() {
         val input = buildJsonObject {
             put("name", "ok")
