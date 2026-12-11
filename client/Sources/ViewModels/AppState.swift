@@ -578,7 +578,9 @@ final class AppState {
                 catch { try? await Task.sleep(for: .seconds(2)); continue }
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
                 var started = false
-                for task in pending where !WebViewSolverService.shared.isSolving {
+                // Up to the solver's limit at once, never one task twice (PERF-10).
+                for task in pending where WebViewSolverService.shared.canStartAnother
+                    && !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
                     if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
                         DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId, "host": URL(string: task.targetUrl)?.host ?? "invalid"])
                         continue

@@ -194,6 +194,32 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "ended at the first-attempt limit, not the full time")
     }
 
+    /// PERF-10: challenges for different tasks run side by side, up to the
+    /// limit, and one task is never solved twice at once.
+    @MainActor
+    func testSeveralChallengesRunAtOnceUpToTheLimit() async throws {
+        let solver = WebViewSolverService.shared
+        let (original, limit) = (solver.reportFailure, solver.maxConcurrent)
+        defer { solver.reportFailure = original; solver.maxConcurrent = limit }
+        XCTAssertGreaterThan(limit, 1, "the shipped limit allows more than one")
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        solver.maxConcurrent = 3
+        let tasks = (0..<4).map { _ in UUID().uuidString }
+        XCTAssertTrue(solver.solve(taskId: tasks[0], targetUrl: "https://one.example/", timeout: 1))
+        XCTAssertFalse(solver.solve(taskId: tasks[0], targetUrl: "https://one.example/", timeout: 1), "same task twice")
+        XCTAssertTrue(solver.solve(taskId: tasks[1], targetUrl: "https://two.example/", timeout: 1))
+        XCTAssertTrue(solver.solve(taskId: tasks[2], targetUrl: "https://three.example/", timeout: 1))
+        XCTAssertTrue(solver.isSolving(taskId: tasks[1]))
+        XCTAssertFalse(solver.canStartAnother)
+        XCTAssertFalse(solver.solve(taskId: tasks[3], targetUrl: "https://four.example/", timeout: 1), "over the limit")
+        let started = ContinuousClock.now
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(4), "they ran together, not one after another")
+        XCTAssertEqual(Set(reported), Set(tasks.prefix(3)))
+        XCTAssertTrue(solver.canStartAnother)
+    }
+
     private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

@@ -281,6 +281,7 @@ checklist still need a Mac.
 | ENG-18 | A site whose challenge just failed is parked and tried again at once | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-08 | Playing the episode being prefetched waits for the whole link search | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-09 | A first challenge attempt at an unproven site takes the full 30 s | Medium | Measured | Mac | – | Fixed (tests) |
+| PERF-10 | Challenges are solved one at a time | Medium | Measured | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -361,6 +362,7 @@ and final ones after this log).
 | ENG-18 | this commit (see its subject) | Fixed (tests) |
 | PERF-08 | this commit (see its subject) | Fixed (tests) |
 | PERF-09 | this commit (see its subject) | Fixed (tests) |
+| PERF-10 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1808,6 +1810,27 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   (the policy for new and known sites; an attempt without an explicit limit
   at an unproven site ends at the first-attempt limit). It does not build
   without the change.
+
+#### PERF-10: challenges are solved one at a time
+
+- **Medium · Measured (maintainer's `client.log`, 8–11 December 2026).**
+- **Where:** `client/Sources/Services/WebViewSolverService.swift`,
+  `AppState` (the solve poll loop).
+- **Problem:** the app solved one challenge at a time. With nearly every
+  attempt timing out, a link search that hit challenges on several sites
+  waited for each in turn, 30 s apiece, before any of them could give a
+  link.
+- **Fix (done):** each attempt has its own offscreen page, cookie store,
+  deadline and poll; up to 3 run at once (`maxConcurrent`). The poll loop
+  starts any listed task that is not already being solved, up to the limit,
+  so one task is never started twice. No extra requests: the same
+  challenges are tried, side by side instead of in a queue. Each attempt
+  still loads only through the confined network (H1) and reports a
+  give-up to the engine (ENG-16).
+- **Test:** `WebContentNetworkPolicyTests.testSeveralChallengesRunAtOnceUpToTheLimit`
+  (three tasks start, a fourth and a repeat of the first are refused, all
+  three end together and each is reported). It does not build without the
+  change.
 
 ### Phase 7: API parity, robustness and the rest
 
