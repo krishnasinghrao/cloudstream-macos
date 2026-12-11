@@ -2344,6 +2344,31 @@ final class PlayerViewModel {
         learnedRecords = preferences.learnSourceRanking && persistsProgress ? learnedSourceRecords(details) : ([], [])
     }
 
+    /// "Usually works" / "Often fails" beside a source in the picker, once
+    /// this title has enough history with it (PLAY-23).
+    func learnedLabel(for link: StreamLinkDto) -> String? {
+        guard preferences.learnSourceRanking else { return nil }
+        let key = LinkRanker.sourceKey(link)
+        return SourceLearning.label(learnedRecords.show.first { $0.sourceKey == key }, now: Date())
+    }
+
+    var hasLearnedSources: Bool { preferences.learnSourceRanking && !learnedRecords.show.isEmpty }
+
+    /// Forgets what this title learned. Tests replace it.
+    @ObservationIgnored var resetLearnedSourcesAction: @MainActor (DetailsDto) -> Void = { details in
+        LibraryStore.shared.perform { _ = try LibraryStore.shared.resetLearnedSources(details: details) }
+    }
+
+    /// "Reset Learned Sources": this title starts from the source order in
+    /// Settings again; other titles keep theirs.
+    func resetLearnedSources() {
+        guard let session else { return }
+        resetLearnedSourcesAction(session.details)
+        learnedRecords.show = []
+        DaemonLog.client("player.learned_reset")
+        showNotice("Learned sources reset for this title.")
+    }
+
     /// Learned score per source key for `links`; empty with learning off.
     func learnedScores(for links: [StreamLinkDto]) -> [String: Double] {
         guard preferences.learnSourceRanking, !learnedRecords.show.isEmpty || !learnedRecords.others.isEmpty else { return [:] }

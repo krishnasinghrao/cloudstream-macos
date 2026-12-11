@@ -289,4 +289,31 @@ final class SourceLearningTests: XCTestCase {
             vm.close()
         }
     }
+
+    // MARK: What the user sees (PLAY-23)
+
+    func testThePickerLabelsASourceAndATitleCanBeReset() {
+        for learning in [true, false] {
+            let (vm, _) = player(learning: learning)
+            let now = Date()
+            var reset: [String] = []
+            vm.resetLearnedSourcesAction = { reset.append($0.url) }
+            vm.learnedSourceRecords = { _ in
+                (show: [self.record("src-b", [.playedToTheEnd, .playedToTheEnd, .fastStart], at: now),
+                        self.record("src-a", [.failed, .failed, .failed], at: now),
+                        self.record("src-c", [.fastStart], at: now)], others: [])
+            }
+            start(vm, ["src-a", "src-b", "src-c"])
+            let labels = ["src-a", "src-b", "src-c"].map { vm.learnedLabel(for: self.link($0)) }
+            XCTAssertEqual(labels, learning ? ["Often fails", "Usually works", nil] : [nil, nil, nil])
+            XCTAssertEqual(vm.hasLearnedSources, learning)
+            if learning {
+                vm.resetLearnedSources()
+                XCTAssertEqual(reset, [vm.session?.details.url ?? ""])
+                XCTAssertNil(vm.learnedLabel(for: link("src-a")))
+                XCTAssertFalse(vm.hasLearnedSources)
+            }
+            vm.close()
+        }
+    }
 }

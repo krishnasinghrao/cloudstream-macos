@@ -526,10 +526,16 @@ struct PlayerMirrorPicker: View {
             set: { player.selectMirror($0) },
         )) {
             ForEach(Array(session.links.enumerated()), id: \.offset) { index, link in
-                Text("\(link.qualityLabel) — \(link.name)").tag(index)
+                // What this title learned about the source (PLAY-23).
+                let learned = player.learnedLabel(for: link).map { " · \($0)" } ?? ""
+                Text("\(link.qualityLabel) — \(link.name)\(learned)").tag(index)
             }
         }
         .pickerStyle(.inline)
+        if player.hasLearnedSources {
+            Divider()
+            Button("Reset Learned Sources for This Title") { player.resetLearnedSources() }
+        }
     }
 }
 

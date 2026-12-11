@@ -41,6 +41,8 @@ struct PlaybackSettingsView: View {
                 Toggle("Remember source, audio, subtitles and speed for each title", isOn: $preferences.rememberPlaybackPerTitle)
                 Button("Forget Remembered Sources…") { confirmForgetSources = true }
                     .help("Every title plays from the source order in Settings again")
+                Toggle("Learn which sources work for each title and try them first", isOn: $preferences.learnSourceRanking)
+                    .help("Sources that played well for a title move up; ones that kept failing move down. A source you picked for a title still comes first.")
             }
 
             Section("Controls") {

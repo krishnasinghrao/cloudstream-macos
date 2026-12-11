@@ -295,6 +295,7 @@ checklist still need a Mac.
 | PLAY-20 | A start on another source does not say the usual one was missing | Low | Plan | Mac | – | Done (tests) |
 | PLAY-21 | Nothing remembers which sources work for a show | Medium | Plan | Mac | – | Done (tests) |
 | PLAY-22 | Sources are tried in the same order whatever worked before | Medium | Plan | Mac | – | Done (tests) |
+| PLAY-23 | What was learned cannot be seen, reset or turned off | Low | Plan | Mac | – | Done (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -389,6 +390,7 @@ and final ones after this log).
 | PLAY-20 | this commit (see its subject) | Done (tests) |
 | PLAY-21 | this commit (see its subject) | Done (tests) |
 | PLAY-22 | this commit (see its subject) | Done (tests) |
+| PLAY-23 | this commit (see its subject) | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2149,6 +2151,24 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   last; nothing learned leaves the order as before; a source that often
   fails waits unless hand-picked; a show's ranking orders its session,
   and not with learning off). They do not build without the change.
+
+#### PLAY-23: what was learned cannot be seen, reset or turned off
+
+- **Low · Plan item (3.5, last part).**
+- **Where:** `PlayerMirrorPicker` (PlayerHUDView), `PlaybackSettingsView`,
+  `PlayerViewModel.learnedLabel` / `resetLearnedSources`.
+- **Problem:** the learned ranking (PLAY-21, PLAY-22) changed which source
+  played without any sign of why, and there was no way to undo it for a
+  title or to turn it off.
+- **Change (done):** the Quality & Mirrors picker shows "Usually works"
+  (score 3 or more) or "Often fails" (−3 or less) beside a source once
+  the title has three or more events with it. "Reset Learned Sources for
+  This Title" below the picker forgets that title's records and leaves
+  other titles' records alone. Settings › Playback has a switch, on by
+  default: off, nothing is recorded or used.
+- **Test:** `SourceLearningTests.testThePickerLabelsASourceAndATitleCanBeReset`
+  (labels, reset, and none with learning off). It does not build without
+  the change.
 
 ### Phase 7: API parity, robustness and the rest
 
