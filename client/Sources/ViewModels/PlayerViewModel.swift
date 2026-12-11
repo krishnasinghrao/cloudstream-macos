@@ -868,6 +868,8 @@ final class PlayerViewModel {
         persistsProgress: Bool = true,
         localResource: PlaybackResource? = nil,
     ) {
+        pendingFailures = []
+        learningLoad = nil
         guard generation == playGeneration else { return }
         let validatedSubtitles: [PlaybackSubtitle]
         do {
@@ -1000,6 +1002,7 @@ final class PlayerViewModel {
         // registers or SwiftUI has yet to hand the new load to the engine.
         videoView?.suspendFileEvents()
         loadRequestCounter += 1
+        learnLoadIssued(link)
         // A relay belongs to one load; this one replaces it.
         releaseRelay()
         do {
@@ -1451,6 +1454,8 @@ final class PlayerViewModel {
     }
 
     private func fail(_ message: String, awaitingCandidate: Bool = false) {
+        // Every source failed, or the start was given up: none is to blame.
+        pendingFailures = []
         awaitingLateCandidate = awaitingCandidate
         error = message
         phase = .failed
@@ -1532,6 +1537,8 @@ final class PlayerViewModel {
         // The user's pick is not replaced by a link that arrives later (PLAY-08).
         resolution?.switchWindowStart = nil
         // A source whose load failed is not remembered for the title.
+        manualPickPending = true
+        defer { manualPickPending = false }
         guard failover(to: index) else { return }
         rememberForTitle {
             $0.source = LinkRanker.sourceKey(link)
@@ -1589,6 +1596,11 @@ final class PlayerViewModel {
            path == .prepared || path == .prefetched || path == .early, canRefreshLinks {
             refreshLinks(reason: "expired")
             return
+        }
+        // Held until another source plays: when every source fails, the
+        // fault is not theirs (PLAY-21).
+        if let current = learningLoad, current.load == loadRequestCounter {
+            if current.firstFrameAt == nil { pendingFailures.append(current.link) } else { learn(.failed, current.link) }
         }
         let next = session.selectedLinkIndex + 1
         if session.links.indices.contains(next) {
@@ -1748,6 +1760,7 @@ final class PlayerViewModel {
         guard let session, phase == .ready else { return }
         if isLive { handleLiveEndOfFile(); return }
         if Self.isPrematureEnd(elapsed: elapsed, duration: duration), reloadAfterPrematureEnd() { return }
+        learnNearEnd()
         if sleepTimer == .endOfEpisode {
             sleepTimer = nil
             close()
@@ -1827,6 +1840,7 @@ final class PlayerViewModel {
                 startTimeline = nil
             }
             phase = .ready
+            learnFirstFrame()
             // The first frame: a better link no longer replaces this one (PLAY-08).
             resolution?.switchWindowStart = nil
             noteUsualSourceIfMissing(searchDone: !resolutionStreaming)
@@ -2209,6 +2223,7 @@ final class PlayerViewModel {
         starvedSources.count += 1
         DaemonLog.client("player.stall_failover", fields: fields.merging(["mirror": String(mirror + 1)]) { $1 })
         showNotice("This source kept buffering — switched to \(Self.mirrorName(session.links[mirror])).")
+        if let current = learningLoad, current.load == loadRequestCounter { learn(.failed, current.link) }
         failover(to: mirror)
     }
 
@@ -2220,6 +2235,98 @@ final class PlayerViewModel {
         func host(_ index: Int) -> String? { URL(string: links[index].url)?.host(percentEncoded: false)?.lowercased() }
         let starvedHost = host(current)
         return (next..<links.count).first { host($0) != starvedHost } ?? next
+    }
+
+    // MARK: - Learned source ranking: what each source did (3.5, PLAY-21)
+
+    /// Records one play event for a title's source. Tests replace it.
+    @ObservationIgnored var recordSourceSignal: @MainActor (SourceLearning.Signal, DetailsDto, StreamLinkDto) -> Void = { signal, details, link in
+        do {
+            try LibraryStore.shared.recordSourceSignal(signal, details: details, sourceKey: LinkRanker.sourceKey(link),
+                                                       host: SourceLearning.host(of: link), quality: link.quality)
+        } catch {
+            DaemonLog.client("player.learn_failed", fields: ["error": error.localizedDescription])
+        }
+    }
+    /// From load to first frame: under `fastStartLimit` is a fast start, at
+    /// or over `slowStartLimit` a slow one.
+    @ObservationIgnored var fastStartLimit: Duration = .seconds(3)
+    @ObservationIgnored var slowStartLimit: Duration = .seconds(10)
+    /// Leaving a source by hand this soon after its first frame counts against it.
+    @ObservationIgnored var switchAwayWindow: Duration = .seconds(180)
+    /// A hand pick counts once it has played this long; one abandoned sooner
+    /// counts neither way.
+    @ObservationIgnored var manualPickHold: Duration = .seconds(10)
+
+    private struct LearningLoad {
+        let load: Int
+        let link: StreamLinkDto
+        let issuedAt: ContinuousClock.Instant
+        let manual: Bool
+        /// False for a reload of the same link (after waking, a stream that
+        /// broke off): its start time says nothing new.
+        let countsStart: Bool
+        var firstFrameAt: ContinuousClock.Instant?
+    }
+
+    @ObservationIgnored private var learningLoad: LearningLoad?
+    @ObservationIgnored private var manualPickPending = false
+    @ObservationIgnored private var pendingFailures: [StreamLinkDto] = []
+    @ObservationIgnored private var nearEndLoad: Int?
+
+    /// Learning is on, and this is a title's own stream, saved to history.
+    private var learnsSources: Bool {
+        guard preferences.learnSourceRanking, let session, session.persistsProgress, session.localResource == nil,
+              !isLive else { return false }
+        return sessionProfileID == nil || sessionProfileID == ProfileStore.shared.activeID
+    }
+
+    private func learn(_ signal: SourceLearning.Signal, _ link: StreamLinkDto) {
+        guard learnsSources, let session else { return }
+        // Offline or just after waking, what goes wrong is not the source's fault (PLAY-17).
+        if signal.weight < 0, !isOnline() || !networkSettled() { return }
+        DaemonLog.client("player.source_learned", fields: ["signal": signal.rawValue])
+        recordSourceSignal(signal, session.details, link)
+    }
+
+    private func learnLoadIssued(_ link: StreamLinkDto) {
+        let now = ContinuousClock.now
+        let previous = learningLoad
+        if manualPickPending, let previous, let firstFrame = previous.firstFrameAt, previous.link.url != link.url,
+           now - firstFrame < switchAwayWindow, !(previous.manual && now - firstFrame < manualPickHold) {
+            learn(.switchedAway, previous.link)
+        }
+        learningLoad = LearningLoad(load: loadRequestCounter, link: link, issuedAt: now, manual: manualPickPending,
+                                    countsStart: previous?.link.url != link.url)
+    }
+
+    private func learnFirstFrame() {
+        guard var current = learningLoad, current.load == loadRequestCounter, current.firstFrameAt == nil else { return }
+        let now = ContinuousClock.now
+        current.firstFrameAt = now
+        learningLoad = current
+        // The sources that failed before this one played failed on their own.
+        for failed in pendingFailures { learn(.failed, failed) }
+        pendingFailures = []
+        if current.countsStart {
+            let took = now - current.issuedAt
+            if took < fastStartLimit { learn(.fastStart, current.link) } else if took >= slowStartLimit { learn(.slowStart, current.link) }
+        }
+        guard current.manual else { return }
+        let (load, hold, link) = (current.load, manualPickHold, current.link)
+        Task { [weak self] in
+            try? await Task.sleep(for: hold)
+            guard let self, self.loadRequestCounter == load, self.phase == .ready else { return }
+            self.learn(.pickedByHand, link)
+        }
+    }
+
+    /// Played to near the end (90 %): counted once per load.
+    private func learnNearEnd() {
+        guard let current = learningLoad, current.firstFrameAt != nil, nearEndLoad != current.load,
+              duration > 0, elapsed >= duration * 0.9 else { return }
+        nearEndLoad = current.load
+        learn(.playedToTheEnd, current.link)
     }
 
     /// Once playback runs and the search is over: if the source this start
@@ -2944,6 +3051,7 @@ final class PlayerViewModel {
     ///   again (T11).
     func close(fromWindow: Bool = false) {
         guard isActive || error != nil else { return }
+        learnNearEnd()
         playGeneration += 1
         episodeTransition &+= 1
         startTimeline = nil

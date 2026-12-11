@@ -293,6 +293,7 @@ checklist still need a Mac.
 | PLAY-18 | A long wait shows only a spinner | Low | Plan | Mac | – | Done (tests) |
 | PLAY-19 | No way to start before the search settles on a link | Low | Plan | Mac | – | Done (tests) |
 | PLAY-20 | A start on another source does not say the usual one was missing | Low | Plan | Mac | – | Done (tests) |
+| PLAY-21 | Nothing remembers which sources work for a show | Medium | Plan | Mac | – | Done (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -385,6 +386,7 @@ and final ones after this log).
 | PLAY-18 | this commit (see its subject) | Done (tests) |
 | PLAY-19 | this commit (see its subject) | Done (tests) |
 | PLAY-20 | this commit (see its subject) | Done (tests) |
+| PLAY-21 | this commit (see its subject) | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2085,6 +2087,42 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   search ends. Logged as `player.usual_source_missing`, no names.
 - **Test:** `PlayerFeatureTests.testANoticeSaysWhenTheUsualSourceWasNotAvailable`.
   It fails without the change (no notice).
+
+#### PLAY-21: nothing remembers which sources work for a show
+
+- **Medium · Plan item (3.5, first part).**
+- **Where:** `SourceLearning` (new), `LearnedSource` (new SwiftData
+  model), `LibraryStore` (learned-source reads and writes),
+  `PlayerViewModel` (play events), `UserPreferences.learnSourceRanking`.
+- **Problem:** the player kept one hand-picked source per title and
+  nothing else. A source that failed every time for a show was tried
+  first again on every episode, and one that always started fast had no
+  advantage.
+- **Change (done):** each title keeps one small record per source: a
+  score, an event count, the host it was last seen on (so a renamed
+  source still matches) and the quality it last played well at. They are
+  written only on play events, with the plan's weights: picked by hand
+  +3 (once it has played 10 s), played to near the end +2, first frame
+  in under 3 s +1, 10 s or more −1, left by hand within 3 minutes −2,
+  failed to load or left for buffering −3. The score halves every 14
+  days. A source's failures count only once another source plays: when
+  every source fails, none is to blame. Nothing counts against a source
+  while offline or for 20 s after waking (PLAY-17), and a hand pick
+  abandoned within the 10 s counts neither way. Streams outside the
+  history (trailers, downloads, live channels, another profile) and a
+  switch to turn learning off count nothing.
+  The model is a new one with defaulted fields, so existing stores
+  migrate lightweight (ADR-0011). It is not in backups, because use
+  rebuilds it. It follows its title when a title's identity is migrated,
+  and it goes with a local download's rows and with a library replaced
+  by a restore. PLAY-22 uses
+  the records to rank sources.
+- **Test:** `SourceLearningTests`: the weights, the fade, nothing counting
+  before three events, the head start, the rename, labels, the store, and
+  each play event and exclusion above;
+  `IdentityMigrationTests.testExplicitAssignmentResolvesOnlySelectedUnknownTitleAndPreservesDependents`
+  (learned sources follow the title). They do not build without the
+  change.
 
 ### Phase 7: API parity, robustness and the rest
 

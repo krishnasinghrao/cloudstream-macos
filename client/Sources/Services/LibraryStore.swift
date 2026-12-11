@@ -181,6 +181,7 @@ final class LibraryStore {
         DownloadRecord.self,
         EpisodeProgress.self,
         TitlePlaybackPrefs.self,
+        LearnedSource.self,
         LibraryMigrationRecord.self,
         LibraryPage.self,
         LibraryPageEntry.self,
@@ -220,6 +221,7 @@ final class LibraryStore {
         StoredMediaItem.self,
         EpisodeProgress.self,
         TitlePlaybackPrefs.self,
+        LearnedSource.self,
         LibraryMigrationRecord.self,
         LibraryPage.self,
         LibraryPageEntry.self,
@@ -585,6 +587,10 @@ final class LibraryStore {
             removed += 1
         }
         for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == itemID })) {
+            context.delete(row)
+            removed += 1
+        }
+        for row in try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })) {
             context.delete(row)
             removed += 1
         }
@@ -1893,6 +1899,20 @@ final class LibraryStore {
         for row in try transaction.fetch(FetchDescriptor<TitlePlaybackPrefs>()) {
             if let itemID = mapping[row.itemID] { row.itemID = itemID }
         }
+        // Learned sources follow their title; one that would collide is
+        // dropped, as use relearns it (PLAY-21).
+        var learnedKeys = Set<String>()
+        for row in try transaction.fetch(FetchDescriptor<LearnedSource>()) {
+            let itemID = mapping[row.itemID] ?? row.itemID
+            guard learnedKeys.insert("\(itemID)|\(row.sourceKey)").inserted else {
+                transaction.delete(row)
+                continue
+            }
+            if itemID != row.itemID {
+                row.itemID = itemID
+                row.id = "\(itemID)|\(row.sourceKey)"
+            }
+        }
         let renamed = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
         var seenPageEntryKeys = Set<String>()
         for entry in try transaction.fetch(FetchDescriptor<LibraryPageEntry>()) {
@@ -2085,6 +2105,67 @@ final class LibraryStore {
             }
         } catch {
             DaemonLog.client("store.download_orphans_failed", fields: ["error": error.localizedDescription])
+        }
+    }
+
+    // MARK: - Learned source ranking (3.5, PLAY-21)
+
+    /// A title's learned sources.
+    func learnedSources(details: DetailsDto) throws -> [SourceLearning.Record] {
+        try learnedSources(itemID: persistedItemID(for: details))
+    }
+
+    func learnedSources(itemID: String) throws -> [SourceLearning.Record] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })).map(\.record)
+    }
+
+    /// The same extension's learned sources in its other titles: the head
+    /// start a source gets in a show it has not played in yet.
+    func learnedSources(providerKey: String, excludingItemID itemID: String) throws -> [SourceLearning.Record] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let rows = try context.fetch(FetchDescriptor<LearnedSource>(
+            predicate: #Predicate { $0.providerKey == providerKey && $0.itemID != itemID }))
+        return rows.map(\.record)
+    }
+
+    /// Counts one play event for a title's source. Silent: nothing a
+    /// library view shows changes.
+    func recordSourceSignal(_ signal: SourceLearning.Signal, details: DetailsDto, sourceKey: String, host: String?,
+                            quality: Int?, now: Date = Date()) throws {
+        try recordSourceSignal(signal, itemID: persistedItemID(for: details), providerKey: details.providerKey,
+                               sourceKey: sourceKey, host: host, quality: quality, now: now)
+    }
+
+    func recordSourceSignal(_ signal: SourceLearning.Signal, itemID: String, providerKey: String, sourceKey: String,
+                            host: String?, quality: Int?, now: Date = Date()) throws {
+        let id = "\(itemID)|\(sourceKey)"
+        try withMutation(shared: false) { context in
+            let existing = try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.id == id })).first
+            let row = existing ?? LearnedSource(itemID: itemID, providerKey: providerKey, sourceKey: sourceKey)
+            if existing == nil { context.insert(row) }
+            let next = SourceLearning.recording(signal, into: existing?.record, sourceKey: sourceKey, host: host,
+                                                quality: quality, now: now)
+            row.host = next.host
+            row.quality = next.quality
+            row.score = next.score
+            row.events = next.events
+            row.updatedAt = next.updatedAt
+            try save(context: context, notify: false)
+        }
+    }
+
+    /// "Reset learned sources" for one title. Returns how many it had.
+    @discardableResult
+    func resetLearnedSources(details: DetailsDto) throws -> Int {
+        let itemID = try persistedItemID(for: details)
+        return try withMutation(shared: false) { context in
+            let rows = try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID }))
+            rows.forEach(context.delete)
+            if !rows.isEmpty { try save(context: context, notify: false) }
+            return rows.count
         }
     }
 
@@ -2541,6 +2622,8 @@ final class LibraryStore {
             // roll the whole restore back.
             for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) { context.delete(row) }
             for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) { context.delete(row) }
+            // Not in backups: what was learned about the replaced library goes with it.
+            for row in try context.fetch(FetchDescriptor<LearnedSource>()) { context.delete(row) }
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) where item.mediaType != "Download" {
                 context.delete(item)
             }
