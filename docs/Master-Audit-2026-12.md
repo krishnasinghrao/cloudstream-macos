@@ -289,6 +289,7 @@ checklist still need a Mac.
 | PLAY-15 | An expired prepared link walks its equally stale mirrors first | Low | Reproduced | Mac | – | Fixed (tests) |
 | PLAY-16 | The app can crash when the player's GPU view closes with frames still on the GPU | High | Reproduced | Mac | – | Fixed (verified) |
 | ENG-19 | Skipping on leaves the old search's challenges parked | Medium | Reproduced | Mac | – | Fixed (tests) |
+| PLAY-17 | Offline or just after sleep, failures are blamed on the sources | Low | Reproduced | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -377,6 +378,7 @@ and final ones after this log).
 | PLAY-15 | this commit (see its subject) | Fixed (tests) |
 | PLAY-16 | this commit (see its subject) | Fixed (verified) |
 | ENG-19 | this commit (see its subject) | Fixed (tests) |
+| PLAY-17 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2003,6 +2005,32 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   withdrawn when the last caller leaves" (fails without the change: the
   challenge stays parked) and
   `WebContentNetworkPolicyTests.testAnAttemptWhoseTaskWasWithdrawnStopsWithoutReportingAFailure`.
+
+#### PLAY-17: offline or just after sleep, failures are blamed on the sources
+
+- **Low · Reproduced (tests); the maintainer's log has three offline spells
+  of about 2 s, none during a start.**
+- **Where:** `PlayerViewModel` (`play`, `handlePlaybackError`),
+  `ConnectivityMonitor`, `WebViewSolverService`.
+- **Problem:** a stall already held its source while offline, but a start
+  pressed while offline ran its whole search, a failed load while
+  offline walked every mirror and then asked for fresh links before
+  failing, and a challenge that failed because the network was down
+  was reported, putting the site in ENG-18's back-off. Just after the Mac
+  wakes, the network often answers before it works, with the same
+  effect.
+- **Fix (done):** while offline, Play says "You're offline" at once, and
+  a failed load keeps its place ("Press Retry once you're connected")
+  without walking mirrors or fetching links. For 20 s after waking, a
+  failed load tries the same mirror once more ("Reconnecting…") before
+  moving on. A challenge that fails while offline or in those 20 s ends
+  as `offline` and is not reported, so no site is put in the back-off.
+  3.5's learned ranking will skip these too.
+- **Tests:** `PlayerFeatureTests.testOfflineAFailedLoadKeepsItsPlaceAndAStartSaysSoAtOnce`,
+  `testJustAfterWakingAFailedLoadRetriesTheSameMirrorOnce`,
+  `WebContentNetworkPolicyTests.testAnAttemptThatFailsWhileTheNetworkIsDownIsNotHeldAgainstTheSite`,
+  `ConnectivityTests.testTheNetworkIsUnsettledForAWhileAfterWaking`. They
+  do not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 

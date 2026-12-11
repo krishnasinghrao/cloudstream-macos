@@ -241,6 +241,21 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertEqual(reported, [], "a withdrawn task is not a failure")
     }
 
+    /// PLAY-17: a challenge that fails while offline or just after waking is
+    /// not reported, so the site is not put in the back-off (ENG-18).
+    @MainActor
+    func testAnAttemptThatFailsWhileTheNetworkIsDownIsNotHeldAgainstTheSite() async throws {
+        let solver = WebViewSolverService.shared
+        let (original, trusted) = (solver.reportFailure, solver.networkTrusted)
+        defer { solver.reportFailure = original; solver.networkTrusted = trusted }
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        solver.networkTrusted = { false }
+        XCTAssertTrue(solver.solve(taskId: UUID().uuidString, targetUrl: "https://offline.example/", timeout: 0.5))
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertEqual(reported, [])
+    }
+
     private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

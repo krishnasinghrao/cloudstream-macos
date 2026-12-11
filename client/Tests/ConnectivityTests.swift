@@ -55,4 +55,15 @@ final class ConnectivityTests: XCTestCase {
         XCTAssertTrue(filtering.contains("choose Cloudflare or System Default"))
         XCTAssertFalse(NetworkSettingsView.resolverFooter(selected: nil).contains("blocks some sites"))
     }
+
+    /// PLAY-17: the network counts as settled again only a while after waking.
+    @MainActor
+    func testTheNetworkIsUnsettledForAWhileAfterWaking() {
+        let monitor = ConnectivityMonitor()
+        XCTAssertTrue(monitor.isSettled)
+        monitor.noteWake()
+        XCTAssertFalse(monitor.isSettled)
+        monitor.noteWake(at: .now - ConnectivityMonitor.wakeGrace - .seconds(1))
+        XCTAssertTrue(monitor.isSettled)
+    }
 }

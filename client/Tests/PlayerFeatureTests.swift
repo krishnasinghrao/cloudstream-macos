@@ -827,6 +827,42 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
+    /// PLAY-17: offline, a failed load neither walks the mirrors nor asks
+    /// for fresh links, and a new start says so at once.
+    func testOfflineAFailedLoadKeepsItsPlaceAndAStartSaysSoAtOnce() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var searches = 0
+        vm.freshLinks = { provider, _, _ in searches += 1; return LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        vm.linksStream = { _, _ in searches += 1; return AsyncThrowingStream { _ in } }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")], persistsProgress: false)
+        vm.isOnline = { false }
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.phase, .failed)
+        XCTAssertEqual(vm.error?.contains("offline"), true, vm.error ?? "")
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "no mirror was given up on")
+        await vm.play(details: series(), episode: episode(2), preferences: .shared)
+        XCTAssertEqual(vm.error?.contains("offline"), true)
+        XCTAssertEqual(searches, 0, "nothing was searched for")
+    }
+
+    /// PLAY-17: just after waking from sleep, a failed load tries the same
+    /// mirror once more before moving on.
+    func testJustAfterWakingAFailedLoadRetriesTheSameMirrorOnce() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { false }
+        vm.wakeRetryDelay = .milliseconds(20)
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")], persistsProgress: false)
+        let firstLoad = vm.loadRequest?.id
+        vm.handlePlaybackError(reason: "loading_failed")
+        await settle { vm.loadRequest?.id != firstLoad }
+        XCTAssertEqual(vm.activeLink?.name, "a", "the same mirror again")
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.activeLink?.name, "b", "then on as usual")
+    }
+
     func testVerifierFollowsTheActiveLinkAndIsReleasedOnEveryExit() async {
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []

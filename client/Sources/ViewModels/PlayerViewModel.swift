@@ -144,6 +144,11 @@ final class PlayerViewModel {
         try await DaemonClient.shared.inspectManifest($0)
     }
     @ObservationIgnored var isOnline: @MainActor () -> Bool = { ConnectivityMonitor.shared.isOnline }
+    /// False just after the Mac woke from sleep (PLAY-17).
+    @ObservationIgnored var networkSettled: @MainActor () -> Bool = { ConnectivityMonitor.shared.isSettled }
+    /// A load that fails just after waking is tried again after this, once.
+    @ObservationIgnored var wakeRetryDelay: Duration = .seconds(3)
+    @ObservationIgnored private var wakeRetried = false
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private var liveHealth = PlaybackHealthWindow()
     @ObservationIgnored private var liveVisitRecorded = false
@@ -436,6 +441,7 @@ final class PlayerViewModel {
         }
         cancelUpNext(dismissed: false)
         resetStallTracking()
+        wakeRetried = false
         // The prefetch of this episode keeps running: this start reads it.
         adoptedFeed = pending
 
@@ -480,6 +486,12 @@ final class PlayerViewModel {
 
         guard let dataString, !dataString.isEmpty else {
             fail("This title has no playable stream data")
+            return
+        }
+        // Offline: said at once, instead of a search that can only fail
+        // and count against the sources (PLAY-17).
+        if !isOnline() {
+            fail("You're offline. Connect to the internet and try again.")
             return
         }
         holdWorker(provider: details.providerKey)
@@ -1520,6 +1532,27 @@ final class PlayerViewModel {
         guard phase == .ready || phase == .loading, let session else { return }
         DaemonLog.client("player.mirror_failed", fields: ["mirror": String(session.selectedLinkIndex + 1), "reason": reason])
         if isLive { recoverLive(reason: "stream_error"); return }
+        // Offline, the other mirrors and fresh links would fail as well, and
+        // the failure says nothing about this source: the start keeps its
+        // place for Retry (PLAY-17).
+        if !isOnline() {
+            fail("You're offline. Press Retry once you're connected.")
+            return
+        }
+        // Just after waking from sleep the network often is not ready yet:
+        // the same mirror is tried again once before moving on.
+        if !networkSettled(), !wakeRetried {
+            wakeRetried = true
+            showNotice("Reconnecting…")
+            let (generation, load, index, position) = (playGeneration, loadRequestCounter, session.selectedLinkIndex, elapsed)
+            let delay = wakeRetryDelay
+            Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                guard let self, self.playGeneration == generation, self.loadRequestCounter == load else { return }
+                self.failover(to: index, startAt: position > 0 ? position : nil)
+            }
+            return
+        }
         // The reload of a stream that broke off failed too (PLAY-02): its
         // address has likely expired, so fresh links come before other mirrors.
         if let reload = prematureReload, reload.load == loadRequestCounter, canRefreshLinks {

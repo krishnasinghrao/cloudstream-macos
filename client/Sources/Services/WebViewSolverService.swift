@@ -73,6 +73,9 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     var reportFailure: @MainActor (_ taskId: String) -> Void = { taskId in
         Task { await DaemonClient.shared.solveFailed(taskId: taskId) }
     }
+    /// False while offline or just after waking from sleep: an attempt that
+    /// fails then says nothing about the site (PLAY-17). Tests replace it.
+    var networkTrusted: @MainActor () -> Bool = { ConnectivityMonitor.shared.isOnline && ConnectivityMonitor.shared.isSettled }
     /// Fresh clearances by "host|agent", reused instead of a new page load.
     private var clearances: [String: (cookies: String, until: Date)] = [:]
 
@@ -159,6 +162,8 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
 
     private func finish(_ id: UUID, outcome: String) {
         guard let attempt = attempts.removeValue(forKey: id) else { return }
+        var outcome = outcome
+        if outcome == "timeout" || outcome == "navigation_failed", !networkTrusted() { outcome = "offline" }
         if outcome == "cleared" { passedHosts.insert(attempt.host) }
         DaemonLog.client("solve.finished", fields: [
             "host": attempt.host, "class": attempt.hostClass, "outcome": outcome,
@@ -166,7 +171,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         ])
         // A reset belongs to an engine generation that is gone; a clearance
         // completed the task. Anything else is a give-up the engine must hear.
-        if outcome != "cleared", outcome != "reset", outcome != "withdrawn" { reportFailure(attempt.taskId) }
+        if outcome != "cleared", outcome != "reset", outcome != "withdrawn", outcome != "offline" { reportFailure(attempt.taskId) }
         attempt.pollTask?.cancel()
         attempt.pollTask = nil
         attempt.webView?.navigationDelegate = nil
