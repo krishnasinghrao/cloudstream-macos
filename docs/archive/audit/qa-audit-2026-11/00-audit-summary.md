@@ -3,9 +3,9 @@
 
 > **Note (December 2026).** This sign-off overstates the state. A later
 > review found 14 defects, 12 of them introduced by the remediation commit
-> `f12d5a7`: see [Adversarial-Audit-2026-12.md](../docs/Adversarial-Audit-2026-12.md).
+> `f12d5a7`: see [Adversarial-Audit-2026-12.md](../Adversarial-Audit-2026-12.md).
 > What is wrong now, what has been fixed since and what still needs a Mac
-> is in [Master-Audit-2026-12.md](../docs/Master-Audit-2026-12.md). The
+> is in [Master-Audit-2026-12.md](../../../Master-Audit-2026-12.md). The
 > text below is kept as it was written.
 
 ---

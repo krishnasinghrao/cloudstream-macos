@@ -4,9 +4,9 @@ The single list of everything known to be wrong, missing or unverified in
 CloudStream for macOS as of release 1.1.1 (`7ee0434`). It merges and
 supersedes, for planning:
 
-- [Audit-2026-12-09.md](Audit-2026-12-09.md): streaming reliability, speed,
+- [Audit-2026-12-09.md](archive/audit/Audit-2026-12-09.md): streaming reliability, speed,
   caching, data and the maintainer's diagnostics export.
-- [Adversarial-Audit-2026-12.md](Adversarial-Audit-2026-12.md): 14 defects,
+- [Adversarial-Audit-2026-12.md](archive/audit/Adversarial-Audit-2026-12.md): 14 defects,
   12 of them from the remediation commit `f12d5a7`.
 - The GitHub issues and pull requests, and the open items in
   [Remaining-Work.md](Remaining-Work.md).
