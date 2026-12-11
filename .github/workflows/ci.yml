@@ -44,6 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # A release is published from a tag, and `package` waits for this job, so
       # a tag that disagrees with the app version stops here, before any build.
       - name: Release tag matches the app version
@@ -111,6 +113,8 @@ jobs:
       CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Select Xcode
         run: |
           set -euo pipefail
@@ -226,6 +230,8 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -261,6 +267,8 @@ jobs:
       CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Configure keychain environment
         run: echo "CS_SIGNING_KEYCHAIN=$RUNNER_TEMP/cloudstream-signing.keychain-db" >> "$GITHUB_ENV"
       - name: Select Xcode
