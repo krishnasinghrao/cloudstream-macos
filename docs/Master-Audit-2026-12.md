@@ -385,12 +385,12 @@ and final ones after this log).
 | PLAY-16 | `7647fa5` | Fixed (verified) |
 | ENG-19 | `5777660` | Fixed (tests) |
 | PLAY-17 | `bfdd19c` | Fixed (tests) |
-| PLAY-18 | this commit (see its subject) | Done (tests) |
-| PLAY-19 | this commit (see its subject) | Done (tests) |
-| PLAY-20 | this commit (see its subject) | Done (tests) |
-| PLAY-21 | this commit (see its subject) | Done (tests) |
-| PLAY-22 | this commit (see its subject) | Done (tests) |
-| PLAY-23 | this commit (see its subject) | Done (tests) |
+| PLAY-18 | `95b7103` | Done (tests) |
+| PLAY-19 | `6b36b45` | Done (tests) |
+| PLAY-20 | `963ec76` | Done (tests) |
+| PLAY-21 | `4fe428b` | Done (tests) |
+| PLAY-22 | `d96145b` | Done (tests) |
+| PLAY-23 | `dbd897c` | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |

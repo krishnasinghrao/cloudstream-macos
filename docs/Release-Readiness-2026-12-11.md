@@ -70,6 +70,19 @@ Also: the changelog's Unreleased section, CONTRIBUTING's setup problems,
 the U4 trace (no steady background cost during playback), and the §8
 results.
 
+## Built after the session (Next-Work section 3)
+
+The plan in [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) was built the
+same day: 21 items (PLAY-13 to PLAY-23, ENG-18, ENG-19, PERF-08 to PERF-13),
+one commit each, all suites passing (client 833, engine 534, library 565,
+scripts 46; library ABI unchanged). It measures each start, cuts the time
+spent on challenges and searches, recovers from silent or expired
+mirrors, fixes a GPU texture-cache crash found by the suite, says what a
+wait is for, and learns which sources work for each show. First frame
+before: median 15.3 s over 35 cold starts (p75 20.4 s). After: to be
+taken from a few days' use, now that each start is logged. See section 6
+of that file for the list, the M0 catalog numbers and what is left.
+
 ## Not verified here, with the reason
 
 | Item | Why | Covered by |
@@ -90,13 +103,13 @@ results.
 | Item | Owner | Reason |
 |---|---|---|
 | ENG-16 clear rate | Maintainer | 120 of 122 challenge attempts timed out (8–10 December), against 119 of 123 cleared in October. The fix stops the waste; why clearance now fails needs a look at `solve.finished` outcomes on this build. |
-| PLAY-08 timing | Maintainer, then a fix session | Add per-stage timing to the player log, then decide. |
+| PLAY-08 timing | Maintainer | Timing added and the plan built (above); after numbers need a few days' use. |
 | PLAY-10 cookie relay | Maintainer | No relay failures in three days of logs, but which links went through the relay isn't logged. Confirm playback and seeking on 2–3 extensions whose links carry cookies. |
 | Live channels (Remaining-Work §7) | Maintainer | An hour per channel on real providers. |
 | Delete CloudStream, one real run | Maintainer | Deletes the app and its data: a spare account only. |
 | Portable build on another Mac (§3) | Maintainer | Needs the other Mac. |
 | RT-11, RT-15, RT-02/03/05/09/10 | Deferred | Only when an extension needs them (as the plan says). |
-| M0 catalog baseline | Running | Started this session against every repository on the public list; when stopped for this report, 26 repositories and 620 extensions in: 424 load and answer (68 %), 176 fail to load, 12 blocked, 4 untrusted, 2 unsupported, 1 download failure, 1 conflict. The report goes to `~/CloudStream-Backups/catalog-2026-12-11`; W3 waits for its failure classes. |
+| M0 catalog baseline | Done | 32 repositories, 765 extensions: 537 install, 195 fail to load, 15 untrusted, 14 blocked, 2 unsupported; 219 searches answer, 113 link requests return links. W3 waits on the missing Android UI classes. |
 | M4 W3, M5 X1 | Deferred | W3 waits for the M0 numbers below; X1 is deferred by its ADR. |
 | Notarization, tag, release | Maintainer | Developer ID and the decision to ship. |
 | GH-16 reply, GH-17, ENG-13 step 2, Dependabot PRs | Maintainer | Left to the maintainer by the audit. |
