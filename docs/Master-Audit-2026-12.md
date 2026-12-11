@@ -350,7 +350,7 @@ and final ones after this log).
 | PROC-05 | `bd8fed9` | Fixed (verified) |
 | PROC-06 | `76712cb` | Fixed (tests) |
 | PROC-07 | `08df9ed` | Fixed (verified) |
-| PROC-08 | this commit (see its subject) | Fixed (tests) |
+| PROC-08 | `d98779b` | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |

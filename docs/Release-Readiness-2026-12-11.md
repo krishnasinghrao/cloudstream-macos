@@ -62,6 +62,8 @@ the audit.
 | ENG-16 | `d4ff455` | A challenge the app gives up on ends its request at once instead of holding it 90 s and retrying it twice |
 | PROC-07 | `08df9ed` | The full client run gives engine tests the build's own JDK |
 | APP-03 | `8bceeee` | A deep link runs in the open window instead of opening an empty one |
+| ENG-17 | `bc1d29a` | A worker's last stderr lines are kept when it exits (found by CI) |
+| PROC-08 | `d98779b` | The subtitle download test waits for subtitles saved after the video (found by CI) |
 
 Also: the changelog's Unreleased section, CONTRIBUTING's setup problems,
 the U4 trace (no steady background cost during playback), and the §8
