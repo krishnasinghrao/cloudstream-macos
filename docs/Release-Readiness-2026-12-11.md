@@ -64,6 +64,7 @@ the audit.
 | APP-03 | `8bceeee` | A deep link runs in the open window instead of opening an empty one |
 | ENG-17 | `bc1d29a` | A worker's last stderr lines are kept when it exits (found by CI) |
 | PROC-08 | `d98779b` | The subtitle download test waits for subtitles saved after the video (found by CI) |
+| PROC-09 | `2b8e0f7` | The ENG-15 proxy test waits for the proxy's only slot before its second handshake (found by CI) |
 
 Also: the changelog's Unreleased section, CONTRIBUTING's setup problems,
 the U4 trace (no steady background cost during playback), and the §8
