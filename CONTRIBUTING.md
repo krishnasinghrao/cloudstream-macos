@@ -68,10 +68,10 @@ make clean
 
 ### Common setup problems
 
-* **"JAVA_HOME is set to an invalid directory":** a shell profile still
-  points `JAVA_HOME` at a JDK that was removed. Fix the profile, or for one
-  shell run `scripts/fetch_vendor_jdk.sh` and then
-  `export JAVA_HOME="$(cat client/build/vendor-jdk/java-home.txt)"`.
+* **Java:** `make` targets fetch and use the project's own JDK 17
+  (`client/build/vendor-jdk`), whatever `JAVA_HOME` the shell has; set
+  `CS_KEEP_JAVA_HOME=1` to use the shell's. Running `./gradlew` directly
+  still uses the shell's `JAVA_HOME`.
 * **Xcode is installed but not selected:** if `xcode-select -p` shows the
   Command Line Tools, run builds with
   `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, or select
