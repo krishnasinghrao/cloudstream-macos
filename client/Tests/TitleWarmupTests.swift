@@ -13,6 +13,7 @@ final class TitleWarmupTests: XCTestCase {
     private var saved: (linger: Duration, warm: @MainActor (String) async -> Void,
                         pin: @MainActor (String) async throws -> String?, unpin: @MainActor (String) async -> Void)!
     private var savedLinks: (stream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error>, lifetime: Duration)!
+    private var savedLookup: (lookUp: @Sendable (String) async -> Void, preferred: @MainActor (StreamLinkDto, DetailsDto) -> Bool)!
     private var searches: [String] = []
 
     override func setUp() async throws {
@@ -28,6 +29,8 @@ final class TitleWarmupTests: XCTestCase {
         warmup.unpinWorker = { [weak self] in self?.unpinned.append($0) }
         warmup.linger = .milliseconds(150)
         savedLinks = (warmup.linksStream, warmup.earlyLifetime)
+        savedLookup = (warmup.lookUpAddress, warmup.isPreferred)
+        warmup.lookUpAddress = { _ in }
         warmup.linksStream = { [weak self] _, data in
             self?.searches.append(data)
             return AsyncThrowingStream { _ in }
@@ -38,6 +41,7 @@ final class TitleWarmupTests: XCTestCase {
         warmup.reset()
         (warmup.linger, warmup.warmWorker, warmup.pinWorker, warmup.unpinWorker) = saved
         (warmup.linksStream, warmup.earlyLifetime) = savedLinks
+        (warmup.lookUpAddress, warmup.isPreferred) = savedLookup
     }
 
     private func show(_ provider: String, url: String = "u/show", type: String = "TvSeries", comingSoon: Bool = false) -> DetailsDto {
@@ -141,4 +145,45 @@ final class TitleWarmupTests: XCTestCase {
         warmup.findLinksEarly(show("alpha"), data: "")
         XCTAssertTrue(searches.isEmpty)
     }
+
+    // MARK: Address lookup (PERF-13)
+
+    private func streamLink(_ source: String, _ url: String, headers: [String: String] = [:]) -> StreamLinkDto {
+        StreamLinkDto(url: url, name: source, source: source, quality: 1080, type: "video", headers: headers)
+    }
+
+    func testThePreferredSourcesHostIsLookedUpOnceWhenItsLinkArrives() async {
+        let looked = LockedHosts()
+        warmup.lookUpAddress = { await looked.add($0) }
+        warmup.isPreferred = { link, _ in link.source == "wanted" }
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        warmup.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        warmup.findLinksEarly(show("alpha"), data: "ep-1")
+        feed?.yield(LinksStreamEventDto(type: "link", link: streamLink("other", "https://other.example/v.m3u8"), subtitle: nil, error: nil))
+        feed?.yield(LinksStreamEventDto(type: "link", link: streamLink("wanted", "https://cdn.example/v.m3u8"), subtitle: nil, error: nil))
+        feed?.yield(LinksStreamEventDto(type: "link", link: streamLink("wanted", "https://cdn2.example/v.m3u8"), subtitle: nil, error: nil))
+        var hosts: [String] = []
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while hosts.isEmpty, ContinuousClock.now < deadline { hosts = await looked.hosts; try? await Task.sleep(for: .milliseconds(5)) }
+        try? await Task.sleep(for: .milliseconds(50))
+        hosts = await looked.hosts
+        XCTAssertEqual(hosts, ["cdn.example"], "the first preferred link only, once")
+    }
+
+    func testOnlyStreamsThePlayerOpensItselfAreLookedUp() {
+        XCTAssertEqual(TitleWarmup.lookupHost(streamLink("a", "https://cdn.example/v.mp4")), "cdn.example")
+        XCTAssertNil(TitleWarmup.lookupHost(streamLink("a", "https://cdn.example/v.mp4", headers: ["Cookie": "s=1"])),
+                     "a credentialed stream goes through the engine's relay and resolver")
+        XCTAssertNil(TitleWarmup.lookupHost(streamLink("a", "http://127.0.0.1/v.mp4")), "an address needs no lookup")
+        XCTAssertNil(TitleWarmup.lookupHost(streamLink("a", "http://[::1]/v.mp4")))
+        XCTAssertNil(TitleWarmup.lookupHost(streamLink("a", "http://localhost/v.mp4")))
+        XCTAssertNil(TitleWarmup.lookupHost(StreamLinkDto(url: "https://cdn.example/1.ts", name: "a", source: "a", quality: 0, type: "video",
+                                                         isPlaylist: true, playlist: ["https://cdn.example/1.ts"])), "segment lists")
+        XCTAssertNil(TitleWarmup.lookupHost(streamLink("a", "file:///tmp/v.mp4")))
+    }
+}
+
+private actor LockedHosts {
+    private(set) var hosts: [String] = []
+    func add(_ host: String) { hosts.append(host) }
 }

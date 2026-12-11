@@ -284,6 +284,7 @@ checklist still need a Mac.
 | PERF-10 | Challenges are solved one at a time | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-11 | Pressing Play on a show's page can start its extension from cold | Low | Measured | Mac | – | Fixed (tests) |
 | PERF-12 | Link search starts only when Play is pressed | Medium | Measured | Mac | – | Fixed (tests) |
+| PERF-13 | The preferred stream's address is looked up only when the player opens it | Low | Plan | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -367,6 +368,7 @@ and final ones after this log).
 | PERF-10 | this commit (see its subject) | Fixed (tests) |
 | PERF-11 | this commit (see its subject) | Fixed (tests) |
 | PERF-12 | this commit (see its subject) | Fixed (tests) |
+| PERF-13 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1884,6 +1886,27 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   skipped) and `PlayerFeatureTests.testPlayingTheEpisodeThePageBeganFindingStartsFromThoseLinks`
   / `testAPlayOfAnotherEpisodeIgnoresThePagesEarlySearch`. They do not
   build without the change.
+
+#### PERF-13: the preferred stream's address is looked up only when the player opens it
+
+- **Low · Plan item (no separate measurement: PLAY-13's `opened_ms` will
+  show it).**
+- **Where:** `client/Sources/Services/Playback/TitleWarmup.swift`.
+- **Problem:** the player's first connection to a stream's host began with
+  a cold address lookup, after the links were already known.
+- **Change (done):** during a show page's early search (PERF-12), the
+  first link from the preferred source (the remembered or first-ranked
+  one, as the player decides it) has its host looked up once through the
+  system resolver, so mpv's own lookup a moment later comes from the
+  cache. Nothing is sent to the host and the result is not used. Only
+  for streams the player opens itself, which use the system resolver
+  anyway: a link with credentials (played through the engine's relay and
+  its DNS-over-HTTPS resolver), a segment list, an address written as
+  numbers or a loopback name is left alone, and so is anything the media
+  policy refuses. No host is logged.
+- **Tests:** `TitleWarmupTests.testThePreferredSourcesHostIsLookedUpOnceWhenItsLinkArrives`
+  and `testOnlyStreamsThePlayerOpensItselfAreLookedUp`. They do not build
+  without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
