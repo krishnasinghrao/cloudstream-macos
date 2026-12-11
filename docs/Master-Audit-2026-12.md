@@ -296,6 +296,7 @@ checklist still need a Mac.
 | PLAY-21 | Nothing remembers which sources work for a show | Medium | Plan | Mac | – | Done (tests) |
 | PLAY-22 | Sources are tried in the same order whatever worked before | Medium | Plan | Mac | – | Done (tests) |
 | PLAY-23 | What was learned cannot be seen, reset or turned off | Low | Plan | Mac | – | Done (tests) |
+| PERF-14 | The poster preview while an info page loads is not smooth | Low | Maintainer | Mac | – | Done |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -391,6 +392,7 @@ and final ones after this log).
 | PLAY-21 | `4fe428b` | Done (tests) |
 | PLAY-22 | `d96145b` | Done (tests) |
 | PLAY-23 | `dbd897c` | Done (tests) |
+| PERF-14 | this commit (see its subject) | Done |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -2169,6 +2171,20 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
 - **Test:** `SourceLearningTests.testThePickerLabelsASourceAndATitleCanBeReset`
   (labels, reset, and none with learning off). It does not build without
   the change.
+
+#### PERF-14: the poster preview while an info page loads is not smooth
+
+- **Low · Maintainer request.**
+- **Where:** `DetailsDestinationView` (RootView.swift).
+- **Problem:** PERF-03 showed the title, poster and backdrop while an
+  unsaved info page loaded. In use it did not feel smooth: the artwork
+  loaded in while the page was about to replace it.
+- **Change (done):** the preview is removed. A page with nothing saved
+  shows the plain loading spinner again, as in 1.1.1. The rest of PERF-03
+  is unchanged: a page opened before still shows its saved copy at once
+  and updates it.
+- **Test:** none automated. It is a SwiftUI view with no logic left to
+  test, and no test referred to the preview. Full client suite passes.
 
 ### Phase 7: API parity, robustness and the rest
 

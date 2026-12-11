@@ -222,8 +222,6 @@ struct DetailsDestinationView: View {
     /// The saved copy shown could not be updated.
     @State private var updateFailed = false
     @State private var isUpdating = false
-    /// What the library or the search result knows, shown while the page loads.
-    @State private var preview: DetailsPreview.Content?
 
     private func refresh() {
         reloadToken += 1
@@ -268,8 +266,6 @@ struct DetailsDestinationView: View {
                 .toolbar {
                     Button("Retry") { reloadToken += 1 }
                 }
-            } else if let preview {
-                DetailsPreview(content: preview)
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -293,7 +289,6 @@ struct DetailsDestinationView: View {
             loadError = nil
             updateFailed = false
             if details == nil {
-                if preview == nil { preview = DetailsPreview.Content(coordinate) }
                 // A saved copy shows at once and is replaced below (PERF-03).
                 if let saved = await appState.savedDetails(for: coordinate) {
                     details = saved
@@ -350,70 +345,6 @@ extension DetailsDestinationView {
             .background(.regularMaterial, in: Capsule())
             .padding(20)
         }
-    }
-}
-
-/// What is known about a title before its info page loads: the library's
-/// or the search result's title, poster and backdrop (PERF-03).
-struct DetailsPreview: View {
-    struct Content: Equatable {
-        let title: String
-        let posterURL: String?
-        var posterHeaders: [String: String]? = nil
-        var backdropURL: String? = nil
-
-        @MainActor
-        init?(_ coordinate: DetailCoordinate) {
-            switch coordinate {
-            case .result(let result):
-                self.init(title: result.name, posterURL: result.posterUrl, posterHeaders: result.posterHeaders)
-            case .libraryItem(let id, _, _, _):
-                guard let item = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.item(id: id) })
-                else { return nil }
-                self.init(title: item.title, posterURL: item.posterURL, backdropURL: item.bannerURL)
-            }
-        }
-
-        init(title: String, posterURL: String?, posterHeaders: [String: String]? = nil, backdropURL: String? = nil) {
-            self.title = title
-            self.posterURL = posterURL
-            self.posterHeaders = posterHeaders
-            self.backdropURL = backdropURL
-        }
-    }
-
-    let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .bottomLeading) {
-                if let backdrop = content.backdropURL {
-                    PosterImage(url: backdrop, rendition: .full)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 320)
-                        .clipped()
-                        .opacity(0.6)
-                }
-                HStack(alignment: .bottom, spacing: 20) {
-                    PosterImage(url: content.posterURL, headers: content.posterHeaders, contentMode: .fit)
-                        .frame(width: 140, height: 210)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(content.title)
-                            .font(.largeTitle.bold())
-                            .lineLimit(2)
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                }
-                .padding(28)
-            }
-            .frame(minHeight: 320, alignment: .bottomLeading)
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Loading \(content.title)")
     }
 }
 
