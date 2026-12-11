@@ -1,6 +1,6 @@
 # To-Do List (8 October 2026)
 
-*Historical manual testing notes and feature/bug checklist. Bugs 1–4 were resolved in branch `compat-fix-plan` (commit `a644897`); feature ideas 1, 2, 5, 7 were implemented via ADR-0020 and ADR-0021.*
+*Historical manual testing notes and feature/bug checklist. Bugs 1–4 were resolved in branch `compat-fix-plan` (commit `a644897`); feature ideas 1, 2, 5, 7 were implemented via ADR-0020 and ADR-0021. The screenshots that went with these notes were removed in 1.2.0 because they showed the maintainer's own Mac.*
 
 ## Feature Idea:
 1. Adding a feature to add custom library page in the library collection
@@ -26,10 +26,10 @@ The App is very performance heavey, it takes too much CPU Power and causes a lot
 
 ## Bugs, Glitches and Errors:
 
-1. the DASH or HSL Videos Doesn't Streams ([Screenshot](DASH%20video%20stream%20not%20working.png))
+1. the DASH or HSL Videos Doesn't Streams
 
-2. the Header in the full screen is view of the app is wrong ([Screenshot 1](Header%20Issue%20in%20Full%20Screen.png), [Screenshot 2](Header%20Issue%20in%20full%20screen%202.png)).
+2. the Header in the full screen is view of the app is wrong.
 
-3. In the Movie/TV show Details page the placeholder for the hero backdrop thumbnail is wrongly placed ([Screenshot](UI%20bug.png)).
+3. In the Movie/TV show Details page the placeholder for the hero backdrop thumbnail is wrongly placed.
 
 4. There are multiple extensions not working. 
