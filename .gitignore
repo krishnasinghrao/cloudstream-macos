@@ -36,11 +36,21 @@ xcuserdata/
 # Local secrets (TMDB_API_KEY etc.); Secrets.xcconfig includes it optionally
 /client/LocalSecrets.xcconfig
 *.p12
+*.p8
+*.cer
+*.pem
+*.keychain
+*.keychain-db
 *.mobileprovision
 *.provisionprofile
 .signing/
 .env
 .env.*
+
+# The app's own exports, which hold a person's library, history and logs
+CloudStream-Backup-*.json
+CloudStream Diagnostics *.json
+CloudStream-Logs-*.txt
 
 # Packaging
 *.dmg
@@ -62,6 +72,8 @@ replay_pid*
 .vscode/
 .fleet/
 .claude/
+.swiftpm/
+*.swp
 
 # macOS
 .DS_Store
