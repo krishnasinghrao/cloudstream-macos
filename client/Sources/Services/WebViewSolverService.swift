@@ -32,6 +32,13 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     private var startedAt = Date()
     private var host = ""
     private var taskId = ""
+    /// Attempts started (not reused clearances): a start counts the
+    /// challenges it waited through (PLAY-13).
+    private(set) var startedCount = 0
+    /// Hosts that gave a clearance before, in this run of the app. An
+    /// attempt is logged by class, never by host (PLAY-13).
+    private var passedHosts: Set<String> = []
+    private var hostClass = "new"
     /// Tells the engine an attempt ended without a clearance, so the parked
     /// request ends now instead of waiting out the engine's own 90 s deadline
     /// and being handed back for another 30 s attempt (ENG-16). Tests replace it.
@@ -65,7 +72,9 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         self.host = host
         self.taskId = taskId
         startedAt = Date()
-        DaemonLog.client("solve.started", fields: ["host": host])
+        startedCount += 1
+        hostClass = Self.hostClass(host, passed: passedHosts)
+        DaemonLog.client("solve.started", fields: ["host": host, "class": hostClass])
         let attempt = UUID()
         self.attempt = attempt
         websiteDataStore = WKWebsiteDataStore.nonPersistent()
@@ -121,12 +130,16 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     func reset() {
         if let attempt { finish(attempt: attempt, outcome: "reset") }
         clearances.removeAll()
+        passedHosts.removeAll()
         websiteDataStore = WKWebsiteDataStore.nonPersistent()
     }
 
     private func finish(attempt: UUID, outcome: String) {
         guard self.attempt == attempt else { return }
-        DaemonLog.client("solve.finished", fields: ["host": host, "outcome": outcome, "seconds": String(Int(Date().timeIntervalSince(startedAt)))])
+        if outcome == "cleared" { passedHosts.insert(host) }
+        DaemonLog.client("solve.finished", fields: [
+            "host": host, "class": hostClass, "outcome": outcome, "seconds": String(Int(Date().timeIntervalSince(startedAt))),
+        ])
         // A reset belongs to an engine generation that is gone; a clearance
         // completed the task. Anything else is a give-up the engine must hear.
         if outcome != "cleared", outcome != "reset" { reportFailure(taskId) }
@@ -138,6 +151,11 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         webView?.stopLoading()
         webView = nil
         deadline = nil
+    }
+
+    /// "passed_before" for a host that gave a clearance before in this run, else "new".
+    nonisolated static func hostClass(_ host: String, passed: Set<String>) -> String {
+        passed.contains(host) ? "passed_before" : "new"
     }
 
     private func clearanceCookies(for targetUrl: String) async -> String? {

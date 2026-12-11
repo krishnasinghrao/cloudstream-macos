@@ -226,6 +226,8 @@ final class MetalVideoView: NSView {
     /// Fired when playback actually (re)starts — after the initial load and
     /// after every seek (MPV_EVENT_PLAYBACK_RESTART).
     var onPlaybackRestart: (() -> Void)?
+    /// Fired when mpv has opened a file (MPV_EVENT_FILE_LOADED), before its first frame.
+    var onFileLoaded: (() -> Void)?
     /// Trackpad/mouse wheel gestures (D11): relative seek seconds / volume delta.
     var onScrollSeek: ((Double) -> Void)?
     var onScrollVolume: ((Double) -> Void)?
@@ -625,6 +627,7 @@ final class MetalVideoView: NSView {
     private func handleFileLoaded() {
         guard let mpv = mpvHandle else { return }
         fileLoaded = true
+        onFileLoaded?()
         // A preloaded entry carried its own small cap as a file-local option;
         // now that it is the playing file it gets the full buffer.
         Self.setStringAsync(mpv, "demuxer-max-bytes", Self.playbackBufferBytes)

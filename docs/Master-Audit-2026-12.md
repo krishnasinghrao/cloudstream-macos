@@ -277,6 +277,7 @@ checklist still need a Mac.
 | PROC-07 | The full client run gives engine tests no JDK on a Mac with only the vendor JDK | Low | Reproduced | Mac | yes | Fixed (verified) |
 | PROC-08 | The subtitle download test checks for subtitles before they are saved | Low | Reproduced | CI | – | Fixed (tests) |
 | PROC-09 | The ENG-15 test's second connection can arrive while the proxy's only slot is still taken | Low | Reproduced | CI | – | Fixed (tests) |
+| PLAY-13 | No per-stage timing of a start: a slow first frame can't be explained | Low | Measured | Mac | – | Done (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -353,6 +354,7 @@ and final ones after this log).
 | PROC-07 | `08df9ed` | Fixed (verified) |
 | PROC-08 | `d98779b` | Fixed (tests) |
 | PROC-09 | `2b8e0f7` | Fixed (tests) |
+| PLAY-13 | this commit (see its subject) | Done (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1703,6 +1705,39 @@ Decision D3 records the trade-off.
 - **Fix (done):** the full run stages that JDK beside the staged engine jar
   and passes it as `CS_DAEMON_JAVA`, unless the caller set one. Verified:
   781 unit tests, 0 failures, 0 skipped.
+
+### Next work (11 December 2026): cold starts and source ranking
+
+Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
+
+#### PLAY-13: log where each start's time goes
+
+- **Low · Measured (maintainer's `client.log`, 8–11 December 2026).**
+- **Where:** `client/Sources/Services/Playback/StartTimeline.swift` (new),
+  `PlayerViewModel` (`play`, `resolveLinks`, `playPrefetched`,
+  `commitLoad`, `handleStreamOpened`, `handlePlaybackRestart`),
+  `MetalVideoView`/`MpvPlayerView` (mpv's file-loaded is forwarded),
+  `WebViewSolverService`.
+- **Problem:** the log had only `player.first_frame` (request to first
+  frame), so a slow start could not be split into waiting for links and
+  opening the stream. Before numbers: 35 cold starts, median 15.3 s, p75
+  20.4 s, range 4.5–56.0 s, none under 2 s; 4 preloaded starts. 124 of 126
+  challenge attempts timed out at 30 s.
+- **Change (done):** each start that reaches its first frame logs one
+  `player.start` event: `path` (`resolved`, `prefetched`, `prepared`,
+  `local`), the offset in ms of `links_ms` (links asked for),
+  `first_link_ms`, `preferred_ms` (the title's remembered source or the
+  first-priority source), `load_ms` (stream handed to the player),
+  `opened_ms` (mpv's file-loaded) and `frame_ms`; `links` in hand at the
+  load, `challenges` started meanwhile, and the `mirror` that played.
+  Challenge events also carry `class` (`new` or `passed_before`, this run).
+  Counts and timings only: no URL, title, host or source name. A start
+  closed before its first frame, and links handed in directly (deep links,
+  trailers), log nothing. `player.first_frame` stays, for comparison.
+- **Tests:** `StartTimelineTests` (a stage keeps its first time and only
+  counts and timings are logged; a resolved start records every stage in
+  order; a prepared episode is timed as prepared; a closed start is not
+  logged; challenge classes). They do not compile without the change.
 
 ### Phase 7: API parity, robustness and the rest
 

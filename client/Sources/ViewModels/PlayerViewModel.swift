@@ -262,6 +262,12 @@ final class PlayerViewModel {
     @ObservationIgnored private var pendingResumeCheck: Double?
     /// When the current play request (first play or episode change) began.
     @ObservationIgnored private var playRequestedAt: ContinuousClock.Instant?
+    /// Where the time of the start in progress goes (PLAY-13).
+    @ObservationIgnored private var startTimeline: StartTimeline?
+    /// The solver's challenge count when that start began.
+    @ObservationIgnored private var startChallengeBase = 0
+    /// The last start that reached its first frame (tests, diagnostics).
+    @ObservationIgnored private(set) var lastStartTimeline: StartTimeline?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     /// Short, non-blocking status message (e.g. a source that cannot resume).
@@ -398,6 +404,7 @@ final class PlayerViewModel {
         playGeneration += 1
         let generation = playGeneration
         playRequestedAt = .now
+        beginStartTimeline(localMediaURL != nil ? .local : prepared != nil ? .prepared : pending != nil ? .prefetched : .resolved)
         cancelResolution()
         cancelLiveRecovery()
         // The previous link is being replaced: its keep-alive ends now, not
@@ -461,6 +468,7 @@ final class PlayerViewModel {
         holdWorker(provider: details.providerKey)
 
         if let prepared, localMediaURL == nil {
+            noteLinksInHand(prepared.links, details: details)
             startSession(generation: generation, details: details, episode: episode, label: label,
                          links: prepared.links, subtitles: prepared.subtitles, resumeAt: resumeAt)
             return
@@ -510,6 +518,8 @@ final class PlayerViewModel {
     ) {
         guard !links.isEmpty else { return }
         playGeneration += 1
+        // Links handed in directly (deep links, trailers): not a timed start.
+        startTimeline = nil
         cancelResolution()
         cancelLiveRecovery()
         cancelPrefetch()
@@ -599,6 +609,7 @@ final class PlayerViewModel {
     ) async {
         resolution = Resolution(generation: generation, details: details, episode: episode, label: label, resumeAt: resumeAt)
         resolutionStreaming = true
+        startTimeline?.mark(.linksRequested)
         defer { if generation == playGeneration { resolutionStreaming = false } }
         // A usable first link starts at once instead of after the grace
         // period that collects alternatives (PLAY-08).
@@ -620,6 +631,10 @@ final class PlayerViewModel {
                     catch {
                         firstRejection = firstRejection ?? error.localizedDescription
                         continue
+                    }
+                    startTimeline?.mark(.firstLink)
+                    if Self.isPreferredSource(link, remembered: remembered, preferences: sourcePreferences) {
+                        startTimeline?.mark(.preferredLink)
                     }
                     if started {
                         appendCandidate(link)
@@ -692,6 +707,38 @@ final class PlayerViewModel {
         if let remembered, key == remembered.key, remembered.quality == nil || remembered.quality == link.quality { return true }
         if key == preferences.priority.first { return true }
         return !preferences.avoided.contains(key) && (preferences.maxQuality == 0 || link.quality <= preferences.maxQuality)
+    }
+
+    /// The title's remembered source or the user's first-priority source:
+    /// the link a start is really waiting for (PLAY-13).
+    nonisolated static func isPreferredSource(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences) -> Bool {
+        let key = LinkRanker.sourceKey(link)
+        return key == remembered?.key || key == preferences.priority.first
+    }
+
+    // MARK: - Start timeline (PLAY-13)
+
+    private func beginStartTimeline(_ path: StartTimeline.Path) {
+        startTimeline = StartTimeline(path: path)
+        startChallengeBase = WebViewSolverService.shared.startedCount
+    }
+
+    /// Links that arrived all at once (a finished or awaited prefetch).
+    private func noteLinksInHand(_ links: [StreamLinkDto], details: DetailsDto) {
+        guard !links.isEmpty else { return }
+        startTimeline?.mark(.firstLink)
+        let remembered = preferences.rememberPlaybackPerTitle
+            ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })?.rememberedSource
+            : nil
+        if links.contains(where: { Self.isPreferredSource($0, remembered: remembered, preferences: preferences.sourcePreferences) }) {
+            startTimeline?.mark(.preferredLink)
+        }
+    }
+
+    /// mpv opened the stream the player was handed (its file-loaded).
+    func handleStreamOpened() {
+        guard phase == .loading else { return }
+        startTimeline?.mark(.streamOpened)
     }
 
     /// Before the first frame, within `startSwitchWindow` of the start, a
@@ -908,6 +955,10 @@ final class PlayerViewModel {
         } ?? false
         queuedNext = nil
         if usesQueued { DaemonLog.client("player.preload_used") }
+        if startTimeline?.offset(.loadIssued) == nil {
+            startTimeline?.linksAtLoad = session?.links.count ?? 0
+            startTimeline?.mark(.loadIssued)
+        }
         chapters = []
         skipSegments = []
         activeSkip = nil
@@ -1633,6 +1684,14 @@ final class PlayerViewModel {
                 let elapsed = ContinuousClock.now - requested
                 DaemonLog.client("player.first_frame", fields: ["ms": String(Int(elapsed / .milliseconds(1)))])
                 playRequestedAt = nil
+            }
+            if var timeline = startTimeline {
+                timeline.mark(.firstFrame)
+                timeline.mirror = (session?.selectedLinkIndex ?? 0) + 1
+                timeline.challenges = WebViewSolverService.shared.startedCount - startChallengeBase
+                DaemonLog.client("player.start", fields: timeline.fields)
+                lastStartTimeline = timeline
+                startTimeline = nil
             }
             phase = .ready
             // The first frame: a better link no longer replaces this one (PLAY-08).
@@ -2616,9 +2675,11 @@ final class PlayerViewModel {
         label: String,
         resumeAt: Double?,
     ) async -> Bool {
+        startTimeline?.mark(.linksRequested)
         let result = await withTaskCancellationHandler { await response.value } onCancel: { response.cancel() }
         guard generation == playGeneration, !Task.isCancelled else { return true }
         let links = (result?.links ?? []).filter { (try? MediaResourcePolicy.validate($0)) != nil }
+        noteLinksInHand(links, details: details)
         DaemonLog.client("player.prefetch", fields: [
             "reason": "awaited", "outcome": result == nil ? "failed" : links.isEmpty ? "none" : "ok", "links": String(links.count),
         ])
@@ -2732,6 +2793,7 @@ final class PlayerViewModel {
         guard isActive || error != nil else { return }
         playGeneration += 1
         episodeTransition &+= 1
+        startTimeline = nil
         claimedEpisodeData = nil
         transitionTargetEpisode = nil
         cancelResolution()
