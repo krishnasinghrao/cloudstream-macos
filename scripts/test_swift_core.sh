@@ -33,6 +33,13 @@ cp "$repo_root"/client/Sources/Models/IPC/*.swift "$test_root/Sources/CloudStrea
 for source in "${sources[@]}"; do
     cp "$repo_root/client/Sources/$source" "$test_root/Sources/CloudStream/"
 done
+# DaemonClient logs through DaemonLog, which lives in App/DaemonSupervisor.swift
+# with the app's log file; the isolated build gets a no-op in its place.
+cat > "$test_root/Sources/CloudStream/DaemonLogStub.swift" <<'STUB'
+enum DaemonLog {
+    static func client(_ event: String, fields: [String: String] = [:]) {}
+}
+STUB
 for test in "${tests[@]}"; do
     cp "$repo_root/client/Tests/$test" "$test_root/Tests/CloudStreamTests/"
 done
