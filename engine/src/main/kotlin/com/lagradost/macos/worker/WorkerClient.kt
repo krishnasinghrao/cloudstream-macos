@@ -99,6 +99,8 @@ internal class WorkerClient(
     val acceptingCalls: Boolean get() = alive && !stopping.get() && !killRequested.get()
     val pid: Long get() = process.pid()
 
+    private val stderrPump: Thread
+
     init {
         process = ProcessBuilder(command).directory(workingDirectory).apply {
             environment().clear()
@@ -107,7 +109,7 @@ internal class WorkerClient(
         output = FrameWriter(process.outputStream, "worker-in-${installationId.take(8)}",
             onFailure = { kill("Protocol write failed: ${it.javaClass.simpleName}") })
         Thread({ readLoop() }, "worker-out-${installationId.take(8)}").apply { isDaemon = true }.start()
-        Thread({ pumpStderr() }, "worker-err-${installationId.take(8)}").apply { isDaemon = true }.start()
+        stderrPump = Thread({ pumpStderr() }, "worker-err-${installationId.take(8)}").apply { isDaemon = true; start() }
         process.onExit().thenAccept { handleExit() }
     }
 
@@ -415,6 +417,9 @@ internal class WorkerClient(
         deadlines.cancel()
         runCatching { output.close() }
         runCatching { process.inputStream.close() }
+        // Lines still in the pipe at exit are the ones that explain a crash:
+        // let the pump drain them (bounded: a child may hold stderr open).
+        runCatching { stderrPump.join(STDERR_DRAIN_MS) }
         runCatching { process.errorStream.close() }
         onExit(this, expected, reason)
     }
@@ -434,6 +439,7 @@ internal class WorkerClient(
         internal const val OUT_OF_MEMORY_EXIT = 3
         private const val STOP_WAIT_MS = 2_000L
         private const val STDERR_LINES_PER_MINUTE = 60L
+        private const val STDERR_DRAIN_MS = 1_000L
         private const val MAX_SOLVES = 4
         private const val MIN_SOLVE_BUDGET_MS = 2_000L
         /** Nested extractions one worker may have in flight (RT-12). */

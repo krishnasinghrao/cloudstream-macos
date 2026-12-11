@@ -249,6 +249,7 @@ checklist still need a Mac.
 | PLAY-12 | Split-audio track names lose `,` and `;` since 1.1.1; a live mpv test failed | Low | Reproduced | Mac | yes | Fixed (tests) |
 | PERF-07 | The Home provider's worker is started at launch even when Home hides Discover | Low | Reproduced | Mac | yes | Fixed (tests) |
 | ENG-16 | A challenge the app gives up on holds its request for 90 s and is solved again twice | Medium | Reproduced | Mac | partly | Fixed (tests); clear rate needs maintainer |
+| ENG-17 | A worker's last stderr lines are dropped when it exits | Low | Reproduced | CI | – | Fixed (tests) |
 | LIB-04 | `AesHelper.cryptoAESHandler` encrypt mode changed meaning | Medium | Confirmed | 7 | – | Fixed (tests) |
 | LIB-05 | HLS AES IV mis-parsed with trailing attributes; default IV off by one | Low | Confirmed | 7 | – | Fixed (tests) |
 | LIB-06 | `SyncRedirector` passes extensions the bare ID, not upstream's whole match | Low | Reproduced | 7 | – | Fixed (tests) |
@@ -339,6 +340,7 @@ and final ones after this log).
 | PLAY-12 | `375b3d1` | Fixed (tests) |
 | PERF-07 | `5cc18b2` | Fixed (tests) |
 | ENG-16 | `d4ff455` | Fixed (tests); clear rate needs maintainer |
+| ENG-17 | this commit (see its subject) | Fixed (tests) |
 | OBS-01 | `92e894c`; its other events in `855577b`, `9c8444d`, `864f189`, `0c9e099`, `6443ded` | Fixed (verified) |
 | PROC-01 | `459c026` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `93c2758` | Done (docs) |
@@ -1666,6 +1668,21 @@ Decision D3 records the trade-off.
   sites now want a person (which, like Android, this never shows), or the
   solver no longer earns clearance on macOS 27. Check `solve.finished`
   outcomes after a few days on this build.
+
+#### ENG-17: a worker's last stderr lines are dropped when it exits
+
+- **Low · Reproduced (CI run on the branch, 11 December 2026).**
+- **Where:** `engine/…/worker/WorkerClient.kt`, `handleExit`.
+- **Problem:** stderr is read on its own thread, and exit handling closed
+  the pipe straight away. Lines still unread at exit were lost, with the
+  suppressed-line count. Those are the lines that explain a crash. On a
+  slow CI runner `WorkerPipeTest` "worker stderr is counted, not kept…
+  (L1)" timed out waiting for the count.
+- **Fix (done):** exit handling waits up to 1 s for the stderr reader to
+  reach the end of the pipe before closing it (bounded, since a child
+  process can hold stderr open). Test: the same test now writes its line
+  after the worker's own exit; it fails without the wait and passes with
+  it.
 
 #### PROC-07: the full client run's engine tests need a JDK the Mac may not have
 
