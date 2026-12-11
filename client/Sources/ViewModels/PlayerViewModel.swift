@@ -399,14 +399,19 @@ final class PlayerViewModel {
         }
         // The prefetch of exactly this episode is still running: wait for it
         // rather than cancel it and resolve the same links again (PLAY-05).
-        let pending: PrefetchFeed? = prepared == nil && localMediaURL == nil ? prefetch.flatMap { prefetch in
+        let prefetched: PrefetchFeed? = prepared == nil && localMediaURL == nil ? prefetch.flatMap { prefetch in
             prefetch.generation == playGeneration && prefetch.provider == details.providerKey
                 && prefetch.detailsURL == details.url && prefetch.data == episode?.data ? prefetch.feed : nil
         } : nil
+        // The show's page already began finding this episode's links (PERF-12).
+        let early: PrefetchFeed? = prepared == nil && localMediaURL == nil && prefetched == nil
+            ? takeEarlyLinks(details.providerKey, details.url, episode?.data ?? details.movieData) : nil
+        let pending = prefetched ?? early
         playGeneration += 1
         let generation = playGeneration
         playRequestedAt = .now
-        beginStartTimeline(localMediaURL != nil ? .local : prepared != nil ? .prepared : pending != nil ? .prefetched : .resolved)
+        beginStartTimeline(localMediaURL != nil ? .local : prepared != nil ? .prepared
+            : prefetched != nil ? .prefetched : early != nil ? .early : .resolved)
         cancelResolution()
         cancelLiveRecovery()
         // The previous link is being replaced: its keep-alive ends now, not
@@ -414,7 +419,7 @@ final class PlayerViewModel {
         releaseVerifier()
         releaseRelay()
         loadDeadlineTask?.cancel()
-        if pending == nil {
+        if prefetched == nil {
             cancelPrefetch()
         } else {
             prefetchTask?.cancel()
@@ -489,7 +494,9 @@ final class PlayerViewModel {
             // rest as they arrive; a prefetch that ends with nothing usable
             // falls back to resolving the episode now (PERF-08).
             if let pending {
-                DaemonLog.client("player.prefetch", fields: ["reason": "adopted", "links": String(pending.links.count)])
+                DaemonLog.client("player.prefetch", fields: [
+                    "reason": early != nil ? "early" : "adopted", "links": String(pending.links.count),
+                ])
                 if await self.resolveLinks(
                     generation: generation, details: details, episode: episode, label: label, data: dataString,
                     resumeAt: resumeAt, events: pending.replay(), failsWhenEmpty: false,
@@ -2745,6 +2752,11 @@ final class PlayerViewModel {
     static let preloadLeadTime: Double = 60
     /// Links resolved ahead of time are tokens with a lifetime: used soon or resolved again.
     static let preparedEpisodeLifetime: Duration = .seconds(180)
+    /// The links the show's page began finding for exactly this episode, if
+    /// still fresh (PERF-12). Tests replace it.
+    @ObservationIgnored var takeEarlyLinks: @MainActor (_ provider: String, _ detailsURL: String, _ data: String?) -> PrefetchFeed? = {
+        TitleWarmup.shared.takeEarlyLinks(provider: $0, detailsURL: $1, data: $2)
+    }
     @ObservationIgnored var preparedLifetime: Duration = PlayerViewModel.preparedEpisodeLifetime
     /// The next episode as the prefetch resolved it, for exactly the title it belongs to.
     private struct PreparedEpisode {

@@ -12,6 +12,8 @@ final class TitleWarmupTests: XCTestCase {
     private let warmup = TitleWarmup.shared
     private var saved: (linger: Duration, warm: @MainActor (String) async -> Void,
                         pin: @MainActor (String) async throws -> String?, unpin: @MainActor (String) async -> Void)!
+    private var savedLinks: (stream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error>, lifetime: Duration)!
+    private var searches: [String] = []
 
     override func setUp() async throws {
         saved = (warmup.linger, warmup.warmWorker, warmup.pinWorker, warmup.unpinWorker)
@@ -25,17 +27,23 @@ final class TitleWarmupTests: XCTestCase {
         }
         warmup.unpinWorker = { [weak self] in self?.unpinned.append($0) }
         warmup.linger = .milliseconds(150)
+        savedLinks = (warmup.linksStream, warmup.earlyLifetime)
+        warmup.linksStream = { [weak self] _, data in
+            self?.searches.append(data)
+            return AsyncThrowingStream { _ in }
+        }
     }
 
     override func tearDown() async throws {
         warmup.reset()
         (warmup.linger, warmup.warmWorker, warmup.pinWorker, warmup.unpinWorker) = saved
+        (warmup.linksStream, warmup.earlyLifetime) = savedLinks
     }
 
-    private func show(_ provider: String, url: String = "u/show") -> DetailsDto {
-        DetailsDto(provider: provider, url: url, name: "Show", type: "TvSeries", posterUrl: nil, backgroundPosterUrl: nil,
+    private func show(_ provider: String, url: String = "u/show", type: String = "TvSeries", comingSoon: Bool = false) -> DetailsDto {
+        DetailsDto(provider: provider, url: url, name: "Show", type: type, posterUrl: nil, backgroundPosterUrl: nil,
                    logoUrl: nil, plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
-                   comingSoon: false, episodes: [], movieData: nil)
+                   comingSoon: comingSoon, episodes: [], movieData: nil)
     }
 
     private func settle(_ condition: () -> Bool) async {
@@ -91,5 +99,46 @@ final class TitleWarmupTests: XCTestCase {
         warmup.reset()
         release?.resume()
         await settle { unpinned == ["late-pin"] }
+    }
+
+    // MARK: Early links (PERF-12)
+
+    func testTheEpisodeThePlayButtonWouldPlayIsSearchedOnceAndTakenOnce() {
+        let page = show("alpha")
+        warmup.findLinksEarly(page, data: "ep-3")
+        warmup.findLinksEarly(page, data: "ep-3")
+        XCTAssertEqual(searches, ["ep-3"], "one search for the same episode")
+        XCTAssertNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-4"), "another episode")
+        XCTAssertNil(warmup.takeEarlyLinks(provider: "beta", detailsURL: page.url, data: "ep-3"), "another source")
+        XCTAssertNotNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-3"))
+        XCTAssertNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-3"), "taken once")
+    }
+
+    func testANewEpisodeReplacesTheSearchAndClosingThePageStopsAnUntakenOne() {
+        let page = show("alpha")
+        warmup.findLinksEarly(page, data: "ep-3")
+        warmup.findLinksEarly(page, data: "ep-4")
+        XCTAssertEqual(searches, ["ep-3", "ep-4"])
+        XCTAssertNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-3"))
+        warmup.pageClosed(page)
+        XCTAssertNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-4"), "stopped on close")
+    }
+
+    func testStaleEarlyLinksAreNotUsedAndAreSearchedAgain() async throws {
+        warmup.earlyLifetime = .milliseconds(30)
+        let page = show("alpha")
+        warmup.findLinksEarly(page, data: "ep-3")
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-3"), "links are tokens with a lifetime")
+        warmup.findLinksEarly(page, data: "ep-3")
+        XCTAssertEqual(searches, ["ep-3", "ep-3"])
+    }
+
+    func testLiveTitlesTitlesNotOutAndMissingDataAreNotSearched() {
+        warmup.findLinksEarly(show("alpha", type: "Live"), data: "channel")
+        warmup.findLinksEarly(show("alpha", comingSoon: true), data: "ep-1")
+        warmup.findLinksEarly(show("alpha"), data: nil)
+        warmup.findLinksEarly(show("alpha"), data: "")
+        XCTAssertTrue(searches.isEmpty)
     }
 }

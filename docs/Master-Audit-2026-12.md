@@ -283,6 +283,7 @@ checklist still need a Mac.
 | PERF-09 | A first challenge attempt at an unproven site takes the full 30 s | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-10 | Challenges are solved one at a time | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-11 | Pressing Play on a show's page can start its extension from cold | Low | Measured | Mac | – | Fixed (tests) |
+| PERF-12 | Link search starts only when Play is pressed | Medium | Measured | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -365,6 +366,7 @@ and final ones after this log).
 | PERF-09 | this commit (see its subject) | Fixed (tests) |
 | PERF-10 | this commit (see its subject) | Fixed (tests) |
 | PERF-11 | this commit (see its subject) | Fixed (tests) |
+| PERF-12 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1856,6 +1858,32 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   little after close and then goes; coming back keeps it; another show
   takes over the one pin; a late pin is released). They do not build
   without the change.
+
+#### PERF-12: link search starts only when Play is pressed
+
+- **Medium · Measured (maintainer's `client.log`, 8–11 December 2026).**
+- **Where:** `client/Sources/Services/Playback/TitleWarmup.swift`,
+  `MediaDetailView`, `PlayerViewModel.play`, `StartTimeline`.
+- **Problem:** a cold start's links were searched for only once Play was
+  pressed (cold starts: median 15.3 s, PLAY-13), although the user had
+  usually been on the show's page for a while by then.
+- **Change (done; approved in the plan as written, "costs a few extra
+  requests per page view"):** when a show's page opens, the links of the
+  episode its Play button would play (or the movie) are searched for, one
+  search per page; a new episode replaces it, the same one still fresh is
+  left running. A play of exactly that episode takes the search over
+  through PERF-08's path (`player.prefetch` reason `early`, timeline path
+  `early`) and makes no second request. The links are used for at most
+  180 s (they are tokens with a lifetime); after that, or for another
+  episode, the player searches as before. Not done for live titles, titles
+  not out yet, or while the player is busy; closing the page stops a
+  search nobody took. Logged as `player.early_search`, no title or host.
+- **Tests:** `TitleWarmupTests` (searched once, taken once and only for the
+  same source, page and episode; a new episode replaces it; closing stops
+  it; stale links are not used; live, not-out and missing data are
+  skipped) and `PlayerFeatureTests.testPlayingTheEpisodeThePageBeganFindingStartsFromThoseLinks`
+  / `testAPlayOfAnotherEpisodeIgnoresThePagesEarlySearch`. They do not
+  build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 

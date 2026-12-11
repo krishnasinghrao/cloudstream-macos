@@ -1275,6 +1275,47 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(resolutions, 0, "no second resolution")
     }
 
+    /// PERF-12: a play of the episode whose links the show's page began
+    /// finding starts from that search, without a second one.
+    func testPlayingTheEpisodeThePageBeganFindingStartsFromThoseLinks() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var resolutions = 0
+        var early: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        let feed = PrefetchFeed(AsyncThrowingStream { early = $0 })
+        var asked: [String?] = []
+        vm.takeEarlyLinks = { _, _, data in asked.append(data); return data == self.episode(1).data ? feed : nil }
+        vm.linksStream = { _, _ in resolutions += 1; return AsyncThrowingStream { _ in } }
+        early?.yield(LinksStreamEventDto(type: "link", link: link("early"), subtitle: nil, error: nil))
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { vm.activeLink != nil }
+        XCTAssertEqual(vm.activeLink?.name, "early", "started on the link the page already had")
+        XCTAssertEqual(asked, [episode(1).data])
+        early?.yield(LinksStreamEventDto(type: "link", link: link("later"), subtitle: nil, error: nil))
+        await settle { vm.session?.links.count == 2 }
+        early?.yield(LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil))
+        await play.value
+        vm.handlePlaybackRestart()
+        XCTAssertEqual(vm.lastStartTimeline?.path, .early)
+        XCTAssertEqual(resolutions, 0, "no second search")
+    }
+
+    func testAPlayOfAnotherEpisodeIgnoresThePagesEarlySearch() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var resolutions = 0
+        vm.takeEarlyLinks = { _, _, _ in nil }
+        vm.linksStream = { _, _ in
+            resolutions += 1
+            return AsyncThrowingStream { $0.yield(LinksStreamEventDto(type: "link", link: self.link("fresh"), subtitle: nil, error: nil)) }
+        }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(2), preferences: .shared) }
+        await settle { vm.activeLink != nil }
+        XCTAssertEqual(vm.activeLink?.name, "fresh")
+        XCTAssertEqual(resolutions, 1)
+        play.cancel()
+    }
+
     func testCredentialedSegmentListGoesThroughTheRelayNotThePlayer() async throws {
         let segments = ["https://cdn.example/1.ts", "https://cdn.example/2.ts"]
         let plain = StreamLinkDto(url: segments[0], name: "P", source: "p", quality: 720, type: "video", isPlaylist: true, playlist: segments)

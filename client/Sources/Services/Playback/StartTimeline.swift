@@ -16,6 +16,8 @@ struct StartTimeline: Equatable {
         case prepared
         /// A downloaded file.
         case local
+        /// The show's page began finding these links before Play (PERF-12).
+        case early
     }
 
     enum Stage: String, CaseIterable {
