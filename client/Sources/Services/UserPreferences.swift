@@ -400,7 +400,8 @@ final class UserPreferences {
         self.showScrubPreviews = defaults.object(forKey: "showScrubPreviews") as? Bool ?? true
         self.lastVolume = min(100, max(0, defaults.object(forKey: "lastVolume") as? Double ?? 100))
         self.playbackMaxQuality = defaults.integer(forKey: "playbackMaxQuality")
-        self.stallAction = StallAction(rawValue: defaults.string(forKey: "stallAction") ?? "") ?? .ask
+        // "ask" (before 1.2.0) is no longer a choice: it reads as the default.
+        self.stallAction = StallAction(rawValue: defaults.string(forKey: "stallAction") ?? "") ?? .switchAutomatically
         self.sourcePriority = defaults.stringArray(forKey: "sourcePriority") ?? []
         self.avoidedSources = defaults.stringArray(forKey: "avoidedSources") ?? []
         self.knownSources = Self.loadKnownSources(defaults)
@@ -707,9 +708,9 @@ enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// Settings ▸ Playback ▸ "When a source keeps buffering" (PLAY-01).
+/// The player never asks: it moves to the next source on its own, or, with
+/// Do Nothing, stays where it is.
 enum StallAction: String, CaseIterable, Identifiable, Sendable {
-    /// A non-blocking question in the player: switch, or keep this source.
-    case ask
     case switchAutomatically
     case never
 
@@ -717,7 +718,6 @@ enum StallAction: String, CaseIterable, Identifiable, Sendable {
 
     var label: String {
         switch self {
-        case .ask: return "Ask"
         case .switchAutomatically: return "Switch Automatically"
         case .never: return "Do Nothing"
         }

@@ -31,34 +31,6 @@ struct SkipSegmentPill: View {
     }
 }
 
-/// "This source is slow — switch?" (PLAY-01): asked, not done, when a source
-/// keeps buffering and Settings ▸ Playback says Ask. Playback carries on.
-struct StallPromptCard: View {
-    let prompt: PlayerViewModel.StallPrompt
-    let player: PlayerViewModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("This source is slow — switch to \(prompt.name)?")
-                .font(.callout)
-                .foregroundStyle(.white)
-                .lineLimit(2)
-            HStack(spacing: 8) {
-                Button("Switch") { player.acceptStallSwitch() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                Button("Keep") { player.keepStallSource() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: 360, alignment: .leading)
-        .modifier(PlayerHUDSurface(cornerRadius: 14))
-        .accessibilityElement(children: .contain)
-    }
-}
-
 /// Next-episode countdown with Play Now / Cancel (Android + streaming parity).
 struct UpNextCard: View {
     let upNext: PlayerViewModel.UpNext

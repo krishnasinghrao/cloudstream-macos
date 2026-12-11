@@ -43,7 +43,7 @@ final class FakeTransport: PlayerTransport {
 final class PlayerFeatureTests: XCTestCase {
     private var savedCountdown = 10
     private var savedContinuous = true
-    private var savedStallAction = StallAction.ask
+    private var savedStallAction = StallAction.switchAutomatically
     private var savedLearning = true
 
     override func setUp() async throws {
@@ -151,7 +151,7 @@ final class PlayerFeatureTests: XCTestCase {
         vm.handleBuffering(true)
         try await Task.sleep(for: .milliseconds(900))
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "stalled past the total within the window")
-        XCTAssertTrue(vm.notice?.contains("kept buffering") == true, vm.notice ?? "no notice")
+        XCTAssertNil(vm.notice, "the switch is silent")
     }
 
     func testOneLongStallSwitchesMirror() async throws {
@@ -203,35 +203,29 @@ final class PlayerFeatureTests: XCTestCase {
         vm.handleBuffering(true)
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
-        XCTAssertNil(vm.stallPrompt)
+        XCTAssertNil(vm.notice)
     }
 
-    func testAskSwitchesOnlyWhenTheUserAgrees() async throws {
-        UserPreferences.shared.stallAction = .ask
-        let policy = PlayerViewModel.StarvationPolicy(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100))
-        let (kept, _) = startStarving(policy)
-        defer { kept.close() }
-        kept.handleBuffering(true)
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(kept.session?.selectedLinkIndex, 0, "asked, not switched")
-        XCTAssertEqual(kept.stallPrompt?.mirror, 1)
-        XCTAssertEqual(kept.stallPrompt?.name, "b 720p")
-        kept.keepStallSource()
-        XCTAssertNil(kept.stallPrompt)
-        kept.handleBuffering(false)
-        kept.handleBuffering(true)
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertNil(kept.stallPrompt, "a kept source is not asked about again")
-        XCTAssertEqual(kept.session?.selectedLinkIndex, 0)
+    /// The player no longer asks before leaving a source that keeps
+    /// buffering: Switch Automatically is the default, and a saved "Ask"
+    /// from an earlier version reads as it.
+    func testAStarvedSourceIsLeftWithoutAskingByDefault() async throws {
+        for saved in [nil, "ask"] {
+            let suite = "stall-default-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            if let saved { defaults.set(saved, forKey: "stallAction") }
+            XCTAssertEqual(UserPreferences(defaults: defaults).stallAction, .switchAutomatically, saved ?? "nothing saved")
+        }
+        XCTAssertEqual(StallAction.allCases, [.switchAutomatically, .never])
 
-        let (switched, _) = startStarving(policy)
-        defer { switched.close() }
-        switched.handleBuffering(true)
+        // setUp leaves the default, .switchAutomatically, in place.
+        let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100)))
+        defer { vm.close() }
+        vm.handleBuffering(true)
         try await Task.sleep(for: .milliseconds(400))
-        XCTAssertNotNil(switched.stallPrompt)
-        switched.acceptStallSwitch()
-        XCTAssertNil(switched.stallPrompt)
-        XCTAssertEqual(switched.session?.selectedLinkIndex, 1)
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "switched on its own")
+        XCTAssertNil(vm.notice)
     }
 
     func testAfterTwoStarvedSourcesTheConnectionIsBlamed() async throws {

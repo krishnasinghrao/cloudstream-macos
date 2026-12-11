@@ -56,10 +56,6 @@ struct PlayerScreenView: View {
             if player.session != nil, player.error == nil {
                 VStack(alignment: .trailing, spacing: 12) {
                     Spacer()
-                    if let prompt = player.stallPrompt {
-                        StallPromptCard(prompt: prompt, player: player)
-                            .transition(.opacity)
-                    }
                     if let upNext = player.upNext {
                         UpNextCard(upNext: upNext, player: player)
                             .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
@@ -105,7 +101,6 @@ struct PlayerScreenView: View {
         .animation(.easeInOut(duration: 0.2), value: player.notice)
         .animation(.easeInOut(duration: 0.25), value: player.upNext)
         .animation(.easeInOut(duration: 0.2), value: player.activeSkip)
-        .animation(.easeInOut(duration: 0.2), value: player.stallPrompt)
         .onChange(of: player.hudVisible) { _, visible in
             PlayerWindowController.shared.setControlsVisible(visible)
             if !visible && player.isPlaying {

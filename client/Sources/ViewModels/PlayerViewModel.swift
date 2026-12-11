@@ -1968,7 +1968,6 @@ final class PlayerViewModel {
         inputRates = []
         videoBitrate = 0
         audioBitrate = 0
-        dismissStallPrompt()
     }
 
     // MARK: - Starvation (PLAY-01: on-demand video changes source only when it starves)
@@ -1984,21 +1983,7 @@ final class PlayerViewModel {
         var long: Duration = .seconds(25)
     }
 
-    /// A switch waiting for the user's answer ("When a source keeps buffering" = Ask).
-    struct StallPrompt: Equatable {
-        let mirror: Int
-        let name: String
-        /// The load the question is about; a later load makes it moot.
-        let load: Int
-        /// Log fields of the decision (no URLs or titles).
-        let fields: [String: String]
-    }
-
-    private(set) var stallPrompt: StallPrompt?
     @ObservationIgnored var starvationPolicy = StarvationPolicy()
-    /// How long an unanswered question stays up.
-    @ObservationIgnored var stallPromptLifetime: Duration = .seconds(30)
-    @ObservationIgnored private var stallPromptTask: Task<Void, Never>?
     /// Counted parts of the current file's ended stalls, oldest first.
     @ObservationIgnored private var starvedSpans: [(start: ContinuousClock.Instant, end: ContinuousClock.Instant)] = []
     @ObservationIgnored private var starvationCheckTask: Task<Void, Never>?
@@ -2007,8 +1992,6 @@ final class PlayerViewModel {
     /// Sources this play request left because they starved. After two, the
     /// connection is the bottleneck, not the source.
     @ObservationIgnored private var starvedSources: (generation: Int, count: Int) = (0, 0)
-    /// The load the user chose to keep through its buffering.
-    @ObservationIgnored private var keptThroughStalls: Int?
     /// mpv `cache-speed` samples (bytes/s) of the last 10 seconds.
     @ObservationIgnored private var inputRates: [(at: ContinuousClock.Instant, bytesPerSecond: Double)] = []
     /// mpv `video-bitrate` / `audio-bitrate` (bits/s) of the current file.
@@ -2119,7 +2102,7 @@ final class PlayerViewModel {
 
     private func evaluateStarvation(now: ContinuousClock.Instant) {
         // A paused player is not starving; resuming starts a new settle time.
-        guard phase == .ready, isPlaying, !isLive, stallPrompt == nil, let session else { return }
+        guard phase == .ready, isPlaying, !isLive, let session else { return }
         let (total, current) = starvation(now: now)
         let reason: String
         if current >= starvationPolicy.long {
@@ -2158,10 +2141,6 @@ final class PlayerViewModel {
         switch preferences.stallAction {
         case .never:
             holdSource("setting", fields)
-        case .ask:
-            guard keptThroughStalls != loadRequestCounter else { return }
-            askToSwitch(StallPrompt(mirror: target, name: Self.mirrorName(session.links[target]),
-                                    load: loadRequestCounter, fields: fields))
         case .switchAutomatically:
             switchForStarvation(to: target, fields: fields)
         }
@@ -2171,48 +2150,11 @@ final class PlayerViewModel {
         DaemonLog.client("player.stall_held", fields: fields.merging(["why": why]) { $1 })
     }
 
-    private func askToSwitch(_ prompt: StallPrompt) {
-        stallPrompt = prompt
-        DaemonLog.client("player.stall_prompt", fields: prompt.fields)
-        stallPromptTask?.cancel()
-        let lifetime = stallPromptLifetime
-        stallPromptTask = Task { [weak self] in
-            try? await Task.sleep(for: lifetime)
-            guard !Task.isCancelled, let self, self.stallPrompt != nil else { return }
-            self.stallPrompt = nil
-            // Unanswered: a stall still in progress is judged again later.
-            if self.stallStartedAt != nil { self.scheduleStarvationCheck() }
-        }
-    }
-
-    /// The question's Switch.
-    func acceptStallSwitch() {
-        guard let prompt = stallPrompt else { return }
-        dismissStallPrompt()
-        guard prompt.load == loadRequestCounter, phase == .ready else { return }
-        switchForStarvation(to: prompt.mirror, fields: prompt.fields.merging(["answer": "switch"]) { $1 })
-    }
-
-    /// The question's Keep: this source stays, and is not asked about again.
-    func keepStallSource() {
-        guard let prompt = stallPrompt else { return }
-        dismissStallPrompt()
-        keptThroughStalls = prompt.load
-        holdSource("kept", prompt.fields)
-    }
-
-    private func dismissStallPrompt() {
-        stallPromptTask?.cancel()
-        stallPromptTask = nil
-        if stallPrompt != nil { stallPrompt = nil }
-    }
-
     private func switchForStarvation(to mirror: Int, fields: [String: String]) {
         guard let session, session.links.indices.contains(mirror) else { return }
         if starvedSources.generation != playGeneration { starvedSources = (playGeneration, 0) }
         starvedSources.count += 1
         DaemonLog.client("player.stall_failover", fields: fields.merging(["mirror": String(mirror + 1)]) { $1 })
-        showNotice("This source kept buffering — switched to \(Self.mirrorName(session.links[mirror])).")
         if let current = learningLoad, current.load == loadRequestCounter { learn(.failed, current.link) }
         failover(to: mirror)
     }
