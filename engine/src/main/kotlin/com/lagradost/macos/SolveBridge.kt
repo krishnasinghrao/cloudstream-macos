@@ -53,6 +53,7 @@ object SolveBridge {
     suspend fun solveForWorker(targetUrl: String, userAgent: String? = null): String? {
         // The app's WebKit opens the target outside the worker sandbox (H1).
         WebDestination.requireRemote(targetUrl, "Challenge target")
+        if (recentlyFailed(targetUrl)) return null
         val task = newTask(targetUrl, userAgent, shared = false)
         val solution = awaitSolution(task) ?: return null
         return solution.cookies
@@ -109,6 +110,7 @@ object SolveBridge {
     fun fail(taskId: String): Boolean = synchronized(pending) {
         val task = pending[taskId] ?: return false
         cancel(task)
+        origin(task.targetUrl)?.let { failedUntil[it] = System.currentTimeMillis() + failedForMs }
         DaemonLog.info("solve.failed", mapOf("taskId" to taskId))
         true
     }
@@ -141,6 +143,26 @@ object SolveBridge {
         }
     }
 
+    /**
+     * Origins whose last challenge the app gave up on, until when. Another
+     * challenge from one of them ends at once as unsolved instead of waiting
+     * for an attempt that would most likely time out again (ENG-18).
+     */
+    private val failedUntil = ConcurrentHashMap<String, Long>()
+    internal var failedForMs = 5 * 60_000L
+
+    /** True while [url]'s origin is in its back-off after a failed challenge. */
+    fun recentlyFailed(url: String): Boolean {
+        val key = origin(url) ?: return false
+        val until = failedUntil[key] ?: return false
+        if (until > System.currentTimeMillis()) {
+            DaemonLog.info("solve.skipped", mapOf("reason" to "failed_recently"))
+            return true
+        }
+        failedUntil.remove(key, until)
+        return false
+    }
+
     private const val REJECTED_FOR_MS = 10 * 60_000L
     /** Origins whose fresh clearance was still challenged, until when. */
     private val rejected = ConcurrentHashMap<String, Long>()
@@ -166,6 +188,7 @@ object SolveBridge {
             solvedCookies.clear()
         }
         rejected.clear()
+        failedUntil.clear()
         synchronized(pending) {
             pending.values.forEach { it.deferred.cancel() }
             pending.clear()

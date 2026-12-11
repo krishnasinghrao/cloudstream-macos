@@ -41,6 +41,9 @@ class SolveInterceptor : Interceptor {
         // checks the TLS fingerprint, for example) is not solved again for a
         // while: parking would only repeat the same failure.
         if (SolveBridge.clearanceRejected(prepared.url.toString())) return response
+        // A site whose last challenge the app gave up on is not parked
+        // again for a few minutes (ENG-18).
+        if (SolveBridge.remoteSolver == null && SolveBridge.recentlyFailed(prepared.url.toString())) return response
 
         // 2. Park the request and wait for the WebKit solver.
         val challengeStatus = response.code

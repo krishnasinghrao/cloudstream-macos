@@ -278,6 +278,7 @@ checklist still need a Mac.
 | PROC-08 | The subtitle download test checks for subtitles before they are saved | Low | Reproduced | CI | – | Fixed (tests) |
 | PROC-09 | The ENG-15 test's second connection can arrive while the proxy's only slot is still taken | Low | Reproduced | CI | – | Fixed (tests) |
 | PLAY-13 | No per-stage timing of a start: a slow first frame can't be explained | Low | Measured | Mac | – | Done (tests) |
+| ENG-18 | A site whose challenge just failed is parked and tried again at once | Medium | Measured | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -355,6 +356,7 @@ and final ones after this log).
 | PROC-08 | `d98779b` | Fixed (tests) |
 | PROC-09 | `2b8e0f7` | Fixed (tests) |
 | PLAY-13 | this commit (see its subject) | Done (tests) |
+| ENG-18 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1738,6 +1740,28 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   counts and timings are logged; a resolved start records every stage in
   order; a prepared episode is timed as prepared; a closed start is not
   logged; challenge classes). They do not compile without the change.
+
+#### ENG-18: a site whose challenge just failed is challenged again at once
+
+- **Medium · Measured (maintainer's `client.log`, 8–11 December 2026).**
+- **Where:** `engine/…/SolveBridge.kt` (`solveForWorker`, `fail`),
+  `engine/…/SolveInterceptor.kt`.
+- **Problem:** after the app gave up on a site's challenge (ENG-16), the
+  next request to the same site was parked again and the app spent another
+  30 s on it. 79 of the 126 attempts in the log came within 5 minutes of
+  the same site's timed-out attempt: about 40 minutes of waiting, and each
+  wait held up the extension's link search (plan §2).
+- **Fix (done):** `SolveBridge.fail` puts the site's origin in a 5-minute
+  back-off. A challenge from that origin then ends at once as unsolved (the
+  extension sees the challenge page and moves on), for worker requests
+  (`solveForWorker`) and the engine's own (`SolveInterceptor`); no task is
+  parked. Other sites are not affected; the back-off ends by itself and is
+  cleared with the other challenge state when the app locks. Logged as
+  `solve.skipped` with `reason`, no host.
+- **Test:** `SolveBridgeTest` "a site whose challenge just failed is not
+  parked again until its back-off ends (ENG-18)" (another page of the site
+  ends within 1 s with nothing parked; another site still parks; after the
+  back-off the site is tried again). It does not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
