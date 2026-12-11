@@ -30,6 +30,36 @@ The first lookup reported advisories against nine packed components.
 
 After these changes the full daemon suite passed (337 tests, 3 skipped).
 
+### Updates for 1.2.0 (11 December 2026)
+
+Checked against each project's own releases, tags and Maven Central.
+OSV could not be reached from the session, so CI's advisory step is the
+first full lookup of this set.
+
+| Component | Was | Now | Why |
+|---|---|---|---|
+| Ktor (engine server) | 3.5.0 | 3.5.3 | Patch release with the 3.5 line's security fixes (request decompression limits, WebSockets inflate limit, header and multipart parsing). Brings kotlinx-io 0.9.1 and com.typesafe:config 1.4.9 |
+| Netty (daemon-local BOM) | 4.2.18.Final | 4.2.22.Final | 4.2.19 and 4.2.20 fix 26 advisories between them, several in netty-buffer, codec-http, codec-http2 and handler. No new runtime dependencies |
+| dex2jar (dex-tools) | 2.4.38 | 2.4.39 | Two translation fixes; ASM 9.11.1 |
+| FFmpeg | 9.0.2 | 9.0.3 | Bug-fix release with fixes for out-of-bounds reads and writes |
+| fribidi | 1.0.17 | 1.0.18 | Out-of-bounds write and read, unchecked allocations |
+| HarfBuzz | 14.5.0 | 14.6.0 | Deadlock with FreeType font functions (regression in 14.5.0), overflows on malformed fonts |
+| softprops/action-gh-release | 3.0.4 | 3.0.5 | Bug fixes; still pinned by commit |
+| gradle/actions/setup-gradle | 6.4.1 | 6.5.0 | The action's own vulnerable npm dependencies; still pinned by commit |
+
+Left as they are, on purpose:
+
+- **Ktor 3.6.x:** adds server auth, sessions, OpenAPI, HTTP/3 with a native
+  QUIC library and a different kotlinx-datetime to the classpath extensions
+  see. 3.5.3 carries the same security fixes. The shared catalog still
+  matches the Android app's major and minor version (3.5).
+- **Gson 2.15.0:** no security fix, and it changes behaviour extensions can
+  see (default `Map` type, `InetAddress` parsing, unpaired surrogates). The
+  Android app ships 2.11.0.
+- **jsoup 1.23.x, Jackson 2.13.5:** belong to the shared catalog and the
+  extension ABI; their advisories are triaged above.
+- **OkHttp 5.5:** no security fix since 5.3.2.
+
 ### Jackson Triage Decision (SEC-09: Mitigated by Isolation)
 
 The Android app pins Jackson 2.13 because later versions do not run on its

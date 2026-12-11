@@ -106,6 +106,14 @@ Several undo regressions introduced in 1.1.1.
   kept when it exits.
 - **Download:** the disk image is smaller (about 80 MB, was 95 MB).
 
+### Security
+
+- **Engine:** Ktor 3.5.3 and Netty 4.2.22, which fix the advisories
+  published for the engine's HTTP server since 1.1.1. dex2jar 2.4.39,
+  which translates extensions more accurately.
+- **Media:** FFmpeg 9.0.3, fribidi 1.0.18 and HarfBuzz 14.6.0, which fix
+  out-of-bounds reads and writes on malformed video, subtitles and fonts.
+
 ## 1.1.1
 
 Hardening and stability release addressing 68 defects identified during a comprehensive two-pass adversarial QA audit across the player, persistence, engine daemon, scraper library, and client UI lifecycle.
