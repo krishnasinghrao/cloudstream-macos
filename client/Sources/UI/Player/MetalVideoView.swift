@@ -1217,12 +1217,17 @@ final class MetalVideoView: NSView {
         encoder.endEncoding()
 
         // The pixel buffer returns to the pool only once the GPU finished
-        // sampling it — the texture keeps it alive until then (R2).
-        let retained = FrameResources(texture: cvTexture, buffer: buffer)
+        // sampling it — the texture keeps it alive until then (R2). The frame
+        // also keeps the texture cache alive, and lets go of it on the render
+        // queue, the only place the cache is used: the view's teardown may
+        // drop its own reference while frames are still on the GPU, and the
+        // texture returned its buffer to a cache already freed (PLAY-16).
+        let retained = FrameResources(texture: cvTexture, buffer: buffer, cache: textureCache)
         let semaphore = inFlightFrames
+        let renderQueue = renderQueue
         commandBuffer.addCompletedHandler { _ in
-            retained.release()
             semaphore.signal()
+            renderQueue.async { retained.release() }
         }
         frameSubmitted = true
         commandBuffer.present(drawable)
@@ -1918,15 +1923,20 @@ private final class PendingGPUFrame: @unchecked Sendable {
 private final class FrameResources: @unchecked Sendable {
     private var texture: CVMetalTexture?
     private var buffer: CVPixelBuffer?
+    private var cache: CVMetalTextureCache?
 
-    init(texture: CVMetalTexture, buffer: CVPixelBuffer) {
+    init(texture: CVMetalTexture, buffer: CVPixelBuffer, cache: CVMetalTextureCache) {
         self.texture = texture
         self.buffer = buffer
+        self.cache = cache
     }
 
+    /// The texture goes first, then its buffer, and the cache it came from
+    /// last (PLAY-16).
     func release() {
         texture = nil
         buffer = nil
+        cache = nil
     }
 }
 

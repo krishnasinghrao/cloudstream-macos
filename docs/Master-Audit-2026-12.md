@@ -287,6 +287,7 @@ checklist still need a Mac.
 | PERF-13 | The preferred stream's address is looked up only when the player opens it | Low | Plan | Mac | – | Fixed (tests) |
 | PLAY-14 | A mirror that sends nothing holds the start for the full 45 s | High | Measured | Mac | – | Fixed (tests) |
 | PLAY-15 | An expired prepared link walks its equally stale mirrors first | Low | Reproduced | Mac | – | Fixed (tests) |
+| PLAY-16 | The app can crash when the player's GPU view closes with frames still on the GPU | High | Reproduced | Mac | – | Fixed (verified) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -373,6 +374,7 @@ and final ones after this log).
 | PERF-13 | `ee1e763` | Fixed (tests) |
 | PLAY-14 | this commit (see its subject) | Fixed (tests) |
 | PLAY-15 | this commit (see its subject) | Fixed (tests) |
+| PLAY-16 | this commit (see its subject) | Fixed (verified) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1948,6 +1950,30 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
   mirrors as before.
 - **Test:** `PlayerFeatureTests.testAPreparedLinkTheSiteRefusesIsFetchedAgainNotItsStaleMirrors`.
   It does not build without the change.
+
+#### PLAY-16: the app can crash when the player's GPU view closes with frames still on the GPU
+
+- **High · Reproduced (2 crash reports from the client test suite on
+  11 December 2026; not seen in the maintainer's own crash logs).**
+- **Where:** `client/Sources/UI/Player/MetalVideoView.swift` (`present`,
+  `FrameResources`).
+- **Problem:** each shown frame keeps its Metal texture and pixel buffer
+  until the GPU has finished with it, and releases them in Metal's
+  completion handler. The view's teardown, on the render queue, drops its
+  texture cache meanwhile. A frame completing after that returned its
+  buffer to the freed cache: a null dereference inside CoreVideo
+  (`CVMetalTextureCache::bufferBackingNotInUse`), seen twice in the live
+  4K test as the GPU view closed. The release also ran on Metal's thread
+  while the render queue used the same cache.
+- **Fix (done):** each frame holds its own reference to the texture cache
+  and releases texture, buffer and then cache on the render queue, the
+  only place the cache is otherwise used. The in-flight slot is still
+  returned at once on completion.
+- **Test:** no deterministic test: the crash needs the GPU to finish a
+  frame just after teardown, and a standalone reproduction with CoreVideo
+  alone did not crash. Checked instead by the full client suite run three
+  times in a row with no crash report (before the fix it crashed in 2 of
+  4 full runs that day), plus `PlayerEngineLiveTests`.
 
 ### Phase 7: API parity, robustness and the rest
 
