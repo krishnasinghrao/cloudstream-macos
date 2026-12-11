@@ -374,11 +374,11 @@ and final ones after this log).
 | PERF-11 | `70ad62c` | Fixed (tests) |
 | PERF-12 | `f8d924e` | Fixed (tests) |
 | PERF-13 | `ee1e763` | Fixed (tests) |
-| PLAY-14 | this commit (see its subject) | Fixed (tests) |
-| PLAY-15 | this commit (see its subject) | Fixed (tests) |
-| PLAY-16 | this commit (see its subject) | Fixed (verified) |
-| ENG-19 | this commit (see its subject) | Fixed (tests) |
-| PLAY-17 | this commit (see its subject) | Fixed (tests) |
+| PLAY-14 | `86d27e7` | Fixed (tests) |
+| PLAY-15 | `256dfda` | Fixed (tests) |
+| PLAY-16 | `7647fa5` | Fixed (verified) |
+| ENG-19 | `5777660` | Fixed (tests) |
+| PLAY-17 | `bfdd19c` | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
