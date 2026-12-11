@@ -772,6 +772,28 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.phase, .ready)
     }
 
+    /// PLAY-14: a mirror that sends nothing gives way to the next one long
+    /// before the load deadline; one whose stream opened, or the last one,
+    /// is left to the deadline.
+    func testASilentMirrorGivesWayToTheNextLongBeforeTheLoadDeadline() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.loadDeadline = .seconds(30)
+        vm.silentSourceDeadline = .milliseconds(40)
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b"), link("c")], persistsProgress: false)
+        await settle { vm.session?.selectedLinkIndex == 1 }
+        // The second one's stream opens: it is slow, not silent.
+        vm.handleStreamOpened()
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "an opened stream is not given up on early")
+        XCTAssertEqual(vm.phase, .loading)
+
+        vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: false)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(vm.phase, .loading, "the last mirror keeps the full deadline")
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+    }
+
     func testVerifierFollowsTheActiveLinkAndIsReleasedOnEveryExit() async {
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []

@@ -220,6 +220,13 @@ final class PlayerViewModel {
     /// timeout, so that timeout normally reports first.
     @ObservationIgnored var loadDeadline: Duration = .seconds(45)
     @ObservationIgnored private var loadDeadlineTask: Task<Void, Never>?
+    /// A mirror whose stream has not opened by now gives way to the next one
+    /// when there is one, instead of waiting out the whole `loadDeadline`
+    /// (PLAY-14). The last mirror keeps the full deadline.
+    @ObservationIgnored var silentSourceDeadline: Duration = .seconds(10)
+    @ObservationIgnored private var silentSourceTask: Task<Void, Never>?
+    /// The load request whose stream opened (mpv's file-loaded).
+    @ObservationIgnored private var openedLoad: Int?
     /// Extractor keep-alive owned by the active link (audit A47).
     @ObservationIgnored var startVerifier: @MainActor (_ source: String, _ extractorData: String) async throws -> String?
         = { try await DaemonClient.shared.startExtractorVerifier(source: $0, extractorData: $1) }
@@ -419,6 +426,7 @@ final class PlayerViewModel {
         releaseVerifier()
         releaseRelay()
         loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
         if prefetched == nil {
             cancelPrefetch()
         } else {
@@ -771,6 +779,7 @@ final class PlayerViewModel {
     /// mpv opened the stream the player was handed (its file-loaded).
     func handleStreamOpened() {
         guard phase == .loading else { return }
+        openedLoad = loadRequestCounter
         startTimeline?.mark(.streamOpened)
     }
 
@@ -1146,6 +1155,8 @@ final class PlayerViewModel {
     /// the engine reports buffering the deadline is extended once.
     private func armLoadDeadline(for requestID: Int) {
         loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
+        armSilentSourceDeadline(for: requestID)
         let deadline = loadDeadline
         loadDeadlineTask = Task { [weak self] in
             for attempt in 0..<2 {
@@ -1156,6 +1167,21 @@ final class PlayerViewModel {
                 self.handlePlaybackError(reason: "load_deadline")
                 return
             }
+        }
+    }
+
+    /// PLAY-14: a source that sends nothing gives way to the next mirror
+    /// after `silentSourceDeadline`. The maintainer's log had runs of two and
+    /// three mirrors each spending the full 45 s before the next was tried.
+    private func armSilentSourceDeadline(for requestID: Int) {
+        silentSourceTask?.cancel()
+        let deadline = silentSourceDeadline
+        silentSourceTask = Task { [weak self] in
+            do { try await Task.sleep(for: deadline) } catch { return }
+            guard let self, self.phase == .loading, self.loadRequestCounter == requestID, self.openedLoad != requestID,
+                  let session = self.session, session.links.indices.contains(session.selectedLinkIndex + 1) else { return }
+            DaemonLog.client("player.silent_source", fields: ["mirror": String(session.selectedLinkIndex + 1)])
+            self.handlePlaybackError(reason: "silent_source")
         }
     }
 
@@ -1241,6 +1267,7 @@ final class PlayerViewModel {
     func handleEngineFailure(_ stage: String) {
         DaemonLog.client("player.engine_failed", fields: ["stage": stage])
         loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
         releaseVerifier()
         releaseRelay()
         fail("The video player couldn’t start (\(stage)). Close this window and try again; if it keeps happening, restart CloudStream.")
@@ -1397,6 +1424,7 @@ final class PlayerViewModel {
         isBuffering = false
         seekTarget = nil
         loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
         recoveryTask?.cancel()
         recoveryTask = nil
         // Nothing may advance or switch behind the error card.
@@ -1578,6 +1606,7 @@ final class PlayerViewModel {
         error = nil
         isBuffering = false
         loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
         resetStallTracking()
         releaseVerifier()
         releaseRelay()
@@ -1732,6 +1761,7 @@ final class PlayerViewModel {
             // The first frame: a better link no longer replaces this one (PLAY-08).
             resolution?.switchWindowStart = nil
             loadDeadlineTask?.cancel()
+            silentSourceTask?.cancel()
             applySubtitleStyle()
             recordLiveVisitIfNeeded()
         }
@@ -2815,6 +2845,7 @@ final class PlayerViewModel {
         cancelLiveRecovery()
         cancelPrefetch()
         loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
         loadDeadlineTask = nil
         releaseVerifier()
         releaseWorker()
@@ -3147,6 +3178,7 @@ extension PlayerViewModel {
         isBuffering = false
         liveHealth.interrupt()
         loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
         resetStallTracking()
         showNotice("Reconnecting to the live stream…")
         DaemonLog.client("player.live_recovery", fields: ["reason": reason, "attempt": String(attempt + 1)])

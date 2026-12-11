@@ -285,6 +285,7 @@ checklist still need a Mac.
 | PERF-11 | Pressing Play on a show's page can start its extension from cold | Low | Measured | Mac | – | Fixed (tests) |
 | PERF-12 | Link search starts only when Play is pressed | Medium | Measured | Mac | – | Fixed (tests) |
 | PERF-13 | The preferred stream's address is looked up only when the player opens it | Low | Plan | Mac | – | Fixed (tests) |
+| PLAY-14 | A mirror that sends nothing holds the start for the full 45 s | High | Measured | Mac | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -369,6 +370,7 @@ and final ones after this log).
 | PERF-11 | `70ad62c` | Fixed (tests) |
 | PERF-12 | `f8d924e` | Fixed (tests) |
 | PERF-13 | `ee1e763` | Fixed (tests) |
+| PLAY-14 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1907,6 +1909,24 @@ Plan: [Next-Work-2026-12-11.md](Next-Work-2026-12-11.md) §3.
 - **Tests:** `TitleWarmupTests.testThePreferredSourcesHostIsLookedUpOnceWhenItsLinkArrives`
   and `testOnlyStreamsThePlayerOpensItselfAreLookedUp`. They do not build
   without the change.
+
+#### PLAY-14: a mirror that sends nothing holds the start for the full 45 s
+
+- **High · Measured (maintainer's `client.log`, 10 December 2026).**
+- **Where:** `client/Sources/ViewModels/PlayerViewModel.swift`.
+- **Problem:** a mirror whose stream never opened was given up on only at
+  the 45 s load deadline; mpv's 20 s network timeout did not end these
+  loads. The log has 11 `player.load_deadline` events, all in runs of two
+  or three mirrors about 45 s apart: one start spent 2¼ minutes on three
+  silent mirrors in a row before the next was tried.
+- **Fix (done):** a mirror whose stream has not opened (mpv's file-loaded,
+  wired in PLAY-13) within 10 s gives way to the next mirror when there is
+  one, logged as `player.silent_source` with the mirror's number only. A
+  stream that opened but is slow to give its first frame is left to the
+  existing deadline, and so is the last mirror, which keeps the full 45 s.
+- **Test:** `PlayerFeatureTests.testASilentMirrorGivesWayToTheNextLongBeforeTheLoadDeadline`
+  (a silent first mirror gives way; an opened second one does not; a lone
+  mirror keeps the deadline). It does not build without the change.
 
 ### Phase 7: API parity, robustness and the rest
 
