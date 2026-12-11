@@ -361,14 +361,14 @@ and final ones after this log).
 | PROC-07 | `08df9ed` | Fixed (verified) |
 | PROC-08 | `d98779b` | Fixed (tests) |
 | PROC-09 | `2b8e0f7` | Fixed (tests) |
-| PLAY-13 | this commit (see its subject) | Done (tests) |
-| ENG-18 | this commit (see its subject) | Fixed (tests) |
-| PERF-08 | this commit (see its subject) | Fixed (tests) |
-| PERF-09 | this commit (see its subject) | Fixed (tests) |
-| PERF-10 | this commit (see its subject) | Fixed (tests) |
-| PERF-11 | this commit (see its subject) | Fixed (tests) |
-| PERF-12 | this commit (see its subject) | Fixed (tests) |
-| PERF-13 | this commit (see its subject) | Fixed (tests) |
+| PLAY-13 | `5e8b601` | Done (tests) |
+| ENG-18 | `32955c3` | Fixed (tests) |
+| PERF-08 | `eb00eb4` | Fixed (tests) |
+| PERF-09 | `d8fd423` | Fixed (tests) |
+| PERF-10 | `b6623f0` | Fixed (tests) |
+| PERF-11 | `70ad62c` | Fixed (tests) |
+| PERF-12 | `f8d924e` | Fixed (tests) |
+| PERF-13 | `ee1e763` | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
