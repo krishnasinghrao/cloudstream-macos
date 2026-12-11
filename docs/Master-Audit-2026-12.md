@@ -275,6 +275,7 @@ checklist still need a Mac.
 | PROC-05 | A download resume test depends on loopback delivery timing | Low | Reproduced | 6 | yes | Fixed (verified) |
 | PROC-06 | Two egress proxy tests expect a slot back the moment a tunnel closes | Low | Reproduced | 7 | – | Fixed (tests) |
 | PROC-07 | The full client run gives engine tests no JDK on a Mac with only the vendor JDK | Low | Reproduced | Mac | yes | Fixed (verified) |
+| PROC-08 | The subtitle download test checks for subtitles before they are saved | Low | Reproduced | CI | – | Fixed (tests) |
 | GH-16 | Issue #16: Home fails, "provider could not connect" | – | – | 4 | – | Reply drafted; maintainer posts |
 | GH-17 | Issue #17: Intel (x86_64) build | – | – | – | – | Open (maintainer decision) |
 | GH-DEPS | Dependabot pull requests #13, #14, #15, #18 | – | – | – | – | Open (maintainer) |
@@ -340,7 +341,7 @@ and final ones after this log).
 | PLAY-12 | `375b3d1` | Fixed (tests) |
 | PERF-07 | `5cc18b2` | Fixed (tests) |
 | ENG-16 | `d4ff455` | Fixed (tests); clear rate needs maintainer |
-| ENG-17 | this commit (see its subject) | Fixed (tests) |
+| ENG-17 | `bc1d29a` | Fixed (tests) |
 | OBS-01 | `92e894c`; its other events in `855577b`, `9c8444d`, `864f189`, `0c9e099`, `6443ded` | Fixed (verified) |
 | PROC-01 | `459c026` (review; findings LIB-06, ENG-14, APP-04) | Done (review) |
 | PROC-02 | `93c2758` | Done (docs) |
@@ -349,6 +350,7 @@ and final ones after this log).
 | PROC-05 | `bd8fed9` | Fixed (verified) |
 | PROC-06 | `76712cb` | Fixed (tests) |
 | PROC-07 | `08df9ed` | Fixed (verified) |
+| PROC-08 | this commit (see its subject) | Fixed (tests) |
 | GH-16 | `85d3b33` (draft reply) | Reply drafted; maintainer posts |
 | GH-17 | – (out of scope) | Open (maintainer decision) |
 | GH-DEPS | – (out of scope) | Open (maintainer) |
@@ -1701,6 +1703,19 @@ Decision D3 records the trade-off.
   781 unit tests, 0 failures, 0 skipped.
 
 ### Phase 7: API parity, robustness and the rest
+
+#### PROC-08: the subtitle download test checks before the subtitles are saved
+
+- **Low · Reproduced (CI run on the branch, 11 December 2026).**
+- **Where:** `client/Tests/DownloadReliabilityTests.swift`,
+  `testSubtitleSidecarsAreSavedAndDiscoverable`.
+- **Problem:** a download is marked completed when the video is committed;
+  its subtitle sidecars are fetched after that, by design. The test looked
+  for sidecars as soon as it saw "completed", so on CI's slower runner it
+  found none.
+- **Fix (done):** the test serves its subtitle with a 1 s pause mid-file,
+  so the subtitle always lands after the video (it failed this way before
+  the fix), and waits up to 10 s for the sidecar. No app change.
 
 #### LIB-04: `AesHelper.cryptoAESHandler` encrypt mode changed meaning
 
