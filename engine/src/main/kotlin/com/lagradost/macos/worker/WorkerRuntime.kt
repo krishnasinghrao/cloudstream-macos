@@ -104,9 +104,12 @@ internal class WorkerHandle(
         var reservation: WorkerPool.Reservation? = null
         var started: WorkerClient? = null
         var published = false
+        // How much of a first request is the extension's own start (PLAY-13).
+        val begun = System.nanoTime()
         try {
             currentCoroutineContext().ensureActive()
             val slot = WorkerPool.admit(this, if (waitForCapacity) WorkerPool.capacityWaitMs else 0L).also { reservation = it }
+            val admitted = System.nanoTime()
             val home = homePreparation?.invoke() ?: prepareHome()
             currentCoroutineContext().ensureActive()
             check(!retired) { "This extension version was replaced or removed." }
@@ -139,7 +142,11 @@ internal class WorkerHandle(
                 client = worker
                 published = true
             }
-            DaemonLog.info("worker.started", mapOf("installation" to record.id, "pid" to worker.pid, "sandboxed" to launcher.sandboxed))
+            val now = System.nanoTime()
+            DaemonLog.info("worker.started", mapOf("installation" to record.id, "pid" to worker.pid, "sandboxed" to launcher.sandboxed,
+                // ms: from the request for a worker to its first answer;
+                // waitMs: the part spent waiting for a free slot.
+                "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000))
             return worker
         } finally {
             if (!published) {
