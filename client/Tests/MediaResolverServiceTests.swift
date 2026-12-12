@@ -132,12 +132,15 @@ final class MediaResolverServiceTests: XCTestCase {
         defer { server.stop() }
         let engine = FakeEngine(stopOn: "never")
         let started = ContinuousClock.now
-        MediaResolverService.shared.start(task("http://127.0.0.1:\(server.port)/slow", script: "document.title", timeoutMs: 4_000),
+        // Room for WebKit's first start in a fresh process; the report is due
+        // 2 s before the engine's 8 s are up.
+        MediaResolverService.shared.start(task("http://127.0.0.1:\(server.port)/slow", script: "document.title", timeoutMs: 8_000),
                                           client: engine)
-        let completion = await waitForCompletion(engine, seconds: 6)
+        let completion = await waitForCompletion(engine, seconds: 10)
         let took = ContinuousClock.now - started
         XCTAssertNotNil(completion)
-        XCTAssertLessThan(took, .milliseconds(3_500), "reported with time to spare, took \(took)")
+        XCTAssertGreaterThanOrEqual(took, .milliseconds(5_900), "it waited for the page, took \(took)")
+        XCTAssertLessThan(took, .milliseconds(7_500), "reported with time to spare, took \(took)")
         XCTAssertEqual(completion?.scriptResult, #""Still loading""#)
     }
 

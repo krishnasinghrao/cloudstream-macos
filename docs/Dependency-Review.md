@@ -26,7 +26,7 @@ The first lookup reported advisories against nine packed components.
 | jackson-databind, jackson-core | — | 2.13.5 | **Mitigated: 10 advisories** are fixed only in 2.15/2.18+. Triaged as `mitigated-by-isolation` (SEC-09): isolated worker sandboxes, call deadlines, memory limits, and non-reliance by the daemon control plane prevent denial-of-service escalation. |
 | jackson-databind | — | 2.13.5 | 3 advisories not applicable: they concern polymorphic type validators / default typing, which engine code does not enable (checked by search) |
 | jsoup | 1.22.2 | 1.22.2 | Not applicable: the advisory is in jsoup's `Cleaner`; neither the engine nor the shared library calls `Jsoup.clean`, `Cleaner` or `Safelist`. Fixed in 1.23.1, which belongs to the shared catalog |
-| jsoup | 1.22.2 | 1.22.2 | **Mitigated** (GHSA-65r4-943x-97jj, reviewed 2026-10-09): memory exhaustion in jsoup's XML tree builder. The engine does not use jsoup and the shared library never selects the XML parser; only an extension parsing hostile XML itself can reach it, inside a memory-capped sandboxed worker. Fixed in 1.23.2, which belongs to the shared catalog |
+| jsoup | 1.22.2 | 1.22.2 | **Mitigated** (GHSA-65r4-943x-97jj, reviewed 2026-10-09): memory exhaustion in jsoup's XML tree builder. The engine parses HTML with jsoup only for `POST /extract` (trailers), never as XML, and the shared library never selects the XML parser; only an extension parsing hostile XML itself can reach it, inside a memory-capped sandboxed worker. Fixed in 1.23.2, which belongs to the shared catalog |
 
 After these changes the full daemon suite passed (337 tests, 3 skipped).
 

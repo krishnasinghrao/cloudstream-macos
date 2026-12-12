@@ -174,7 +174,8 @@ def plain_links(text: str) -> str:
     """Repository-relative Markdown links become their text: pointed at the
     repository they would carry its owner's login into the notes, and from a
     release page they lead nowhere."""
-    return re.sub(r"\[([^\]]*)\]\((?![a-z][a-z0-9+.-]*:|#)[^)\s]+\)", r"\1", text)
+    return re.sub(r"(!?)\[([^\]]*)\]\((?![a-z][a-z0-9+.-]*:|#)[^)\s]+\)",
+                  lambda m: "" if m.group(1) else m.group(2), text)
 
 
 def notes(root: Path, version: str, repo: str = "") -> str:

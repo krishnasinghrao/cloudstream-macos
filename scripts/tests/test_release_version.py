@@ -99,6 +99,7 @@ class ReleaseVersionTests(unittest.TestCase):
         text = "See [audit](docs/Audit.md), [root](/README.md), [site](https://example.com) and [above](#fixed)."
         self.assertEqual(rv.plain_links(text),
                          "See audit, root, [site](https://example.com) and [above](#fixed).")
+        self.assertEqual(rv.plain_links("Player ![screenshot](docs/shot.png) bar"), "Player  bar")
 
     def test_the_repository_owner_is_never_named(self):
         for text in ("See [audit](https://github.com/Owner-Name/repo/blob/v1.3.0/docs/Audit.md).",

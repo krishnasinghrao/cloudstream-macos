@@ -2222,6 +2222,8 @@ final class PlayerViewModel {
         starvationCheckTask?.cancel()
         starvationCheckTask = nil
         inputRates = []
+        cacheIdle = nil
+        cacheBusySince = nil
         videoBitrate = 0
         audioBitrate = 0
     }
