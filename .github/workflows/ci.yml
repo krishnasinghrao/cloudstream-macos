@@ -5,28 +5,21 @@ name: ci
 # engine and Mac jobs. Branch rules require only the final `ci-ok` check,
 # which always reports, so a skipped job never leaves a pull request waiting.
 # "Run workflow" in the Actions tab runs everything, including the live
-# repository check.
+# repository check. Packaging and releases are separate workflows
+# (package.yml, prepare-release.yml, release.yml); a passing run on main is
+# what starts the release workflow.
 on:
   pull_request:
     branches: [Development, main]
   push:
     branches: [Development, main]
-    tags:
-      - "macos-v*"
-      - "v*"
   workflow_dispatch:
-    inputs:
-      package:
-        description: 'Build and package DMG artifact (without publishing a release)'
-        required: false
-        type: boolean
-        default: false
 
 # A new push to a pull request stops its older run. Runs on main are never
 # cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -61,8 +54,8 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          # Tags, hand-started runs and a branch's first push test everything.
-          if [[ "$EVENT" == "workflow_dispatch" || "$GITHUB_REF" == refs/tags/* || -z "$BASE" || "$BASE" =~ ^0+$ ]] \
+          # Hand-started runs and a branch's first push test everything.
+          if [[ "$EVENT" == "workflow_dispatch" || -z "$BASE" || "$BASE" =~ ^0+$ ]] \
               || ! base="$(git merge-base "$BASE" "$HEAD" 2>/dev/null)"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "Testing everything ($EVENT)"
@@ -82,20 +75,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # A release is published from a tag, and `package` waits for this job, so
-      # a tag that disagrees with the app version stops here, before any build.
-      - name: Release tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          set -euo pipefail
-          version="$(awk -F'"' '/MARKETING_VERSION:/ {print $2; exit}' client/project.yml)"
-          tag="${GITHUB_REF_NAME#macos-}"
-          tag="${tag#v}"
-          if [[ -z "$version" || ( "$tag" != "$version" && "$tag" != "$version"-* ) ]]; then
-            echo "::error::Tag '${GITHUB_REF_NAME}' does not match MARKETING_VERSION '${version}' in client/project.yml (expected v${version} or v${version}-beta.N)"
-            exit 1
-          fi
-          echo "Releasing ${version} from tag ${GITHUB_REF_NAME}"
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -308,181 +287,3 @@ jobs:
             exit 1
           done
 
-  package:
-    name: Package — signed, notarized DMG
-    if: startsWith(github.ref, 'refs/tags/macos-v') || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
-    needs: [engine, client]
-    runs-on: macos-15
-    permissions:
-      contents: write
-    env:
-      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Configure keychain environment
-        run: echo "CS_SIGNING_KEYCHAIN=$RUNNER_TEMP/cloudstream-signing.keychain-db" >> "$GITHUB_ENV"
-      - name: Select Xcode
-        run: |
-          set -euo pipefail
-          developer_dir="/Applications/Xcode_${XCODE_VERSION}.app"
-          [[ -d "$developer_dir" ]] || { echo "::error::Xcode ${XCODE_VERSION} is not installed on this runner image"; ls /Applications | grep -i '^Xcode' || true; exit 1; }
-          sudo xcode-select -s "$developer_dir"
-          xcodebuild -version
-          swift --version
-      - name: Runner can build and run the macOS 15 arm64 target
-        run: |
-          set -euo pipefail
-          sw_vers
-          xcodebuild -version
-          [[ "$(uname -m)" == "arm64" ]] || { echo "::error::This job needs an arm64 runner"; exit 1; }
-          (( "$(sw_vers -productVersion | cut -d. -f1)" >= 15 )) || { echo "::error::This job needs macOS 15 or newer"; exit 1; }
-      - name: Install tooling
-        run: brew install xcodegen
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
-      - name: Cache media stack
-        id: media-cache
-        uses: actions/cache@v4
-        with:
-          path: client/build/media-stack
-          key: media-stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh', 'client/project.yml') }}
-      - name: Build media stack
-        if: steps.media-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/media-venv"
-          "$RUNNER_TEMP/media-venv/bin/pip" install -r scripts/media-build-requirements.txt
-          PATH="$RUNNER_TEMP/media-venv/bin:$PATH" scripts/build_media_stack.sh
-      - name: Generate Xcode project
-        working-directory: client
-        run: xcodegen generate
-      # Provision Apple Developer ID signing & notarization credentials if available;
-      # otherwise fall back to ad-hoc signed community DMG packaging.
-      - name: Provision signing and notarization credentials
-        id: credentials
-        env:
-          CS_CERTIFICATE_P12_BASE64: ${{ secrets.CS_CERTIFICATE_P12_BASE64 }}
-          CS_CERTIFICATE_PASSWORD: ${{ secrets.CS_CERTIFICATE_PASSWORD }}
-          CS_NOTARY_KEY_BASE64: ${{ secrets.CS_NOTARY_KEY_BASE64 }}
-          CS_NOTARY_KEY_ID: ${{ secrets.CS_NOTARY_KEY_ID }}
-          CS_NOTARY_ISSUER_ID: ${{ secrets.CS_NOTARY_ISSUER_ID }}
-          CS_SIGNING_IDENTITY: ${{ secrets.CS_SIGNING_IDENTITY }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${CS_CERTIFICATE_P12_BASE64:-}" && -n "${CS_NOTARY_KEY_BASE64:-}" && -n "${CS_SIGNING_IDENTITY:-}" ]]; then
-            echo "mode=distribution" >> "$GITHUB_OUTPUT"
-            keychain_password="$(openssl rand -hex 24)"
-            security create-keychain -p "$keychain_password" "$CS_SIGNING_KEYCHAIN"
-            security set-keychain-settings -lut 21600 "$CS_SIGNING_KEYCHAIN"
-            security unlock-keychain -p "$keychain_password" "$CS_SIGNING_KEYCHAIN"
-            certificate="$RUNNER_TEMP/certificate.p12"
-            notary_key="$RUNNER_TEMP/notary.p8"
-            trap 'rm -f "$certificate" "$notary_key"' EXIT
-            printf '%s' "$CS_CERTIFICATE_P12_BASE64" | base64 --decode > "$certificate"
-            security import "$certificate" -P "$CS_CERTIFICATE_PASSWORD" -t cert -f pkcs12 -k "$CS_SIGNING_KEYCHAIN" \
-              -T /usr/bin/codesign -T /usr/bin/security > /dev/null
-            security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$CS_SIGNING_KEYCHAIN" > /dev/null
-            security list-keychains -d user -s "$CS_SIGNING_KEYCHAIN" login.keychain-db
-            security default-keychain -s "$CS_SIGNING_KEYCHAIN"
-            printf '%s' "$CS_NOTARY_KEY_BASE64" | base64 --decode > "$notary_key"
-            xcrun notarytool store-credentials cloudstream-notary --key "$notary_key" \
-              --key-id "$CS_NOTARY_KEY_ID" --issuer "$CS_NOTARY_ISSUER_ID" > /dev/null
-            security find-identity -v -p codesigning "$CS_SIGNING_KEYCHAIN" | grep -qF "$CS_SIGNING_IDENTITY" \
-              || { echo "::error::The imported certificate does not contain the configured signing identity"; exit 1; }
-          else
-            echo "::notice::Developer ID credentials not configured. Packaging ad-hoc signed community DMG."
-            echo "mode=development" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Package (sign, package DMG, verify)
-        id: package
-        env:
-          CS_SIGNING_IDENTITY: ${{ secrets.CS_SIGNING_IDENTITY }}
-          CS_KEYCHAIN_PROFILE: cloudstream-notary
-          PACKAGE_MODE: ${{ steps.credentials.outputs.mode }}
-        run: |
-          set -euo pipefail
-          if [[ "$PACKAGE_MODE" == "distribution" ]]; then
-            ./scripts/package_app.sh --distribution | tee "$RUNNER_TEMP/package.log"
-          else
-            ./scripts/package_app.sh --development | tee "$RUNNER_TEMP/package.log"
-          fi
-          dmg="$(sed -n 's/^dmg=//p' "$RUNNER_TEMP/package.log" | tail -1)"
-          generation="$(sed -n 's/^generation=//p' "$RUNNER_TEMP/package.log" | tail -1)"
-          [[ -f "$dmg" ]] || { echo "::error::Packaging did not report a DMG"; exit 1; }
-          if [[ "$PACKAGE_MODE" == "distribution" ]]; then
-            xcrun stapler validate "$dmg"
-            spctl --assess --type open --context context:primary-signature "$dmg"
-          fi
-          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
-          echo "generation=$generation" >> "$GITHUB_OUTPUT"
-      - name: Remove signing keychain
-        if: always() && steps.credentials.outputs.mode == 'distribution'
-        run: |
-          security delete-keychain "$CS_SIGNING_KEYCHAIN" || true
-          security default-keychain -s login.keychain-db || true
-      - name: Upload build metadata and inventory
-        if: always() && steps.package.outputs.generation != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-metadata
-          path: |
-            ${{ steps.package.outputs.generation }}/BUILD_INFO.json
-            ${{ steps.package.outputs.generation }}/native-inventory.json
-            ${{ steps.package.outputs.generation }}/provenance/**
-      - name: Compute DMG checksum
-        id: checksum
-        run: |
-          set -euo pipefail
-          dmg="${{ steps.package.outputs.dmg }}"
-          dmg_dir="$(dirname "$dmg")"
-          dmg_name="$(basename "$dmg")"
-          ( cd "$dmg_dir" && shasum -a 256 "$dmg_name" > "${dmg_name}.sha256" )
-          echo "SHA256 Checksum:"
-          cat "$dmg_dir/${dmg_name}.sha256"
-          echo "sha256=$dmg_dir/${dmg_name}.sha256" >> "$GITHUB_OUTPUT"
-      - name: Upload DMG artifact
-        if: always() && steps.package.outputs.dmg != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: CloudStream-DMG
-          path: |
-            ${{ steps.package.outputs.dmg }}
-            ${{ steps.checksum.outputs.sha256 }}
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/macos-v') || startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5 (pinned: runs after code signing in the release job)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          name: CloudStream for macOS ${{ github.ref_name }}
-          files: |
-            ${{ steps.package.outputs.dmg }}
-            ${{ steps.checksum.outputs.sha256 }}
-          body: |
-            ### CloudStream for macOS (${{ github.ref_name }})
-            
-            Native macOS client for CloudStream, built with Swift 6 and modern macOS design.
-            
-            #### First Launch (macOS Gatekeeper)
-            If macOS refuses to open the app the first time (a build that isn't notarized):
-            ```bash
-            xattr -cr /Applications/CloudStream.app
-            ```
-            Or open it once, then choose **Open Anyway** in System Settings ▸ Privacy & Security.
-
-            #### What's new
-            See [CHANGELOG.md](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md).
-            
-            #### Verification
-            Verify downloaded disk image integrity via SHA-256:
-            ```bash
-            shasum -a 256 -c CloudStream.dmg.sha256
-            ```
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
-          fail_on_unmatched_files: true

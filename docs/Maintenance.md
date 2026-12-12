@@ -79,21 +79,39 @@ number and increases with every release. The engine reports its own component
 version, `HealthDto.DAEMON_VERSION`, which feeds the engine SBOM and is
 versioned independently.
 
-To release:
+Releases are community builds: ad-hoc signed and not notarized, so the
+release notes carry the Open Anyway steps for the first launch. Everything
+runs on GitHub; no Mac is needed to build or publish. To release:
 
-1. Set `MARKETING_VERSION` (and raise `CURRENT_PROJECT_VERSION`) in
-   `client/project.yml`, add the version's section to `CHANGELOG.md`, and
-   merge it to `main` with a passing CI run.
-2. Run the `ci` workflow once on `main` with **Build and package DMG artifact**
-   ticked, and open the resulting DMG.
-3. Tag that commit `vX.Y.Z` (or `vX.Y.Z-beta.N`, `-rc.N`, `-alpha.N` for a
-   prerelease) and push the tag. The tag starts the same workflow, which
-   publishes the GitHub Release with the DMG and its SHA-256.
+1. In the Actions tab, run **prepare-release** from `Development` and pick
+   patch, minor or major. It bumps both version fields in `client/project.yml`
+   and the committed `project.pbxproj`, turns `## Unreleased` in
+   `CHANGELOG.md` into the new version's section, and opens the pull request
+   `Release X.Y.Z` from `release/X.Y.Z` into `main`. It refuses an empty
+   Unreleased section.
+2. Merge that pull request with **Create a merge commit** once `ci-ok`
+   passes. The **release** workflow then builds the DMG (the **package**
+   workflow) and creates the GitHub Release as a **draft** with
+   `CloudStream.dmg`, `CloudStream.dmg.sha256` and the notes.
+3. Check the draft under Releases (download the DMG and open it if you want
+   to try it) and press **Publish release**. GitHub creates the `vX.Y.Z` tag
+   on the released commit at that moment, and only then does the in-app
+   updater see the release.
+4. Merge the **Back-merge main into Development** pull request that the
+   release workflow opens, also with a merge commit.
 
-The first job of a tag run fails when the tag does not match
-`MARKETING_VERSION`, so a mismatched tag never builds or publishes. Never move
-or reuse a published tag; if a release is wrong, delete it and ship the next
-version.
+A hotfix goes into `main` by pull request; then run prepare-release from
+`main` (patch) and continue from step 2.
+
+The release notes are that version's `CHANGELOG.md` section plus the first
+launch and checksum steps, and nothing else. GitHub's generated notes are
+never used, because they name pull request authors and contributors; the
+workflow refuses notes with a bare `@name` and checks the draft's text after
+creating it. To try a DMG without releasing, run the **package** workflow by
+hand and download its `CloudStream-DMG` artifact.
+
+Never move or reuse a published tag; if a release is wrong, delete it and ship
+the next version.
 
 The app icon set in `client/Resources/Assets.xcassets/AppIcon.appiconset` is
 generated from `Icons/Cloudstream MacOS icon.png`; after changing the artwork,
