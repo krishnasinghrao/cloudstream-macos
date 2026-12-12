@@ -28,6 +28,28 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   another source only if one has been faster on this connection; otherwise
   it plays a lower quality of the same stream and says so. HLS streams start
   at a variant the connection has shown it can carry.
+- **Playback:** when the connection slows down partway through, the player
+  no longer keeps trusting the faster speed it saw earlier and hopping
+  through every source; after two slow sources it steps down or holds. It
+  only learns a speed while it is downloading flat out (a full buffer says
+  nothing about the line), forgets speeds when the Mac changes network or
+  wakes from sleep, and a download that stopped is no longer taken for one
+  that keeps up.
+- **Playback:** an HLS stream with no lower quality listed is asked for a
+  lower variant of itself, at the same place, and a link of unknown quality
+  no longer counts as a step down from 1080p.
+- **Playback:** the seconds of video kept ahead now take effect (mpv read
+  ahead much further than planned), and the wait after a stall on a slow
+  connection is kept under 20 seconds, so it no longer counts as a long
+  stall that leaves the source.
+- **Playback:** fresh links fetched behind a silent last mirror are no longer
+  lost when that mirror is tried once more just after the Mac wakes.
+- **Extensions:** a page an extension loads to find a video reports what it
+  found in time, instead of just after the engine stopped waiting for it.
+- **Security:** the trailer extractors the engine runs itself can no longer
+  connect to this Mac or the local network, on any redirect.
+- **Releases:** release notes no longer turn links to repository files into
+  links that carry the owner's account name; links to files are plain text.
 - **Playback:** changing the audio or subtitle track no longer counts as
   buffering that leaves the source.
 - **Playback:** a source picked in Quality & Sources that the site refuses

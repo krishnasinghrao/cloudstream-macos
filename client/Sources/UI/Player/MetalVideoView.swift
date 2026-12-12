@@ -376,7 +376,10 @@ final class MetalVideoView: NSView {
         let standard = StreamFit.BufferPlan.standard
         setOption(mpv, "demuxer-max-bytes", String(standard.maxBytes))
         setOption(mpv, "demuxer-max-back-bytes", "32MiB")
-        setOption(mpv, "demuxer-readahead-secs", String(standard.readaheadSeconds))
+        // `cache-secs`, not `demuxer-readahead-secs`: with the cache on, mpv
+        // reads ahead the larger of the two, and `cache-secs` defaults to
+        // about 1000 hours, so only this one limits the seconds kept ahead.
+        setOption(mpv, "cache-secs", String(standard.readaheadSeconds))
         setOption(mpv, "cache-pause-wait", String(standard.resumeSeconds))
         setOption(mpv, "network-timeout", "20")
         // Bounded range requests (`request_size`) instead of one open-ended
@@ -617,7 +620,7 @@ final class MetalVideoView: NSView {
 
     nonisolated private static func applyBufferPlan(_ mpv: OpaquePointer, _ plan: StreamFit.BufferPlan) {
         setStringAsync(mpv, "demuxer-max-bytes", String(plan.maxBytes))
-        setStringAsync(mpv, "demuxer-readahead-secs", String(plan.readaheadSeconds))
+        setStringAsync(mpv, "cache-secs", String(plan.readaheadSeconds))
         setStringAsync(mpv, "cache-pause-wait", String(plan.resumeSeconds))
     }
 
@@ -896,6 +899,9 @@ final class MetalVideoView: NSView {
             // the stall policy's test for starvation (PLAY-01). mpv converts
             // integer properties to double.
             ("cache-speed", MPV_FORMAT_DOUBLE),
+            // Whether the reader rests (buffer full): a rate read then is
+            // what playback asked for, not what the connection can carry.
+            ("demuxer-cache-idle", MPV_FORMAT_FLAG),
             ("video-bitrate", MPV_FORMAT_DOUBLE),
             ("audio-bitrate", MPV_FORMAT_DOUBLE),
         ]

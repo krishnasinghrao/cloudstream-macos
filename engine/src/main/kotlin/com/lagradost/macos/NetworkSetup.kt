@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.insecureApp
 import com.lagradost.macos.DaemonState.NetworkSettings
 import com.lagradost.macos.network.DnsResolverFactory
 import com.lagradost.macos.network.DohProvider
+import com.lagradost.macos.network.LocalDestinationGuard
 import com.lagradost.macos.network.RetryInterceptor
 import com.lagradost.nicehttp.ignoreAllSSLErrors
 import okhttp3.Cache
@@ -15,7 +16,8 @@ import java.io.File
 /**
  * Builds the HTTP stack every provider uses (Android `buildDefaultClient`
  * parity): DNS-over-HTTPS resolver, on-disk response cache, the anti-bot
- * [SolveInterceptor] and a transport-level [RetryInterceptor].
+ * [SolveInterceptor], a transport-level [RetryInterceptor] and the
+ * [LocalDestinationGuard] that keeps provider traffic off the local network.
  *
  * Both global clients (`app` for verified TLS, `insecureApp` for broken-host
  * TLS) expose a settable `baseClient`. The clients as the library created
@@ -122,6 +124,8 @@ object NetworkSetup {
             // retried after a reset still gets its clearance cookies.
             addInterceptor(SolveInterceptor())
             if (settings.retryOnNetworkError) addInterceptor(RetryInterceptor())
+            // Per connection, redirects included: never this Mac or the local network.
+            addNetworkInterceptor(LocalDestinationGuard)
         }.build()
 
     fun normalize(settings: NetworkSettings): NetworkSettings {

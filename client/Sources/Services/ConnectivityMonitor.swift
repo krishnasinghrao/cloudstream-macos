@@ -38,7 +38,13 @@ final class ConnectivityMonitor {
     /// Internal for tests.
     func noteWake(at instant: ContinuousClock.Instant = .now) {
         lastWake = instant
+        // The Mac may have woken somewhere else, on another network.
+        ConnectionSpeed.shared.reset()
     }
+
+    /// The network in use: its interfaces, gateways and kind. A change while
+    /// online (Wi-Fi to Ethernet, another Wi-Fi, a VPN) makes measured speeds stale.
+    @ObservationIgnored private var networkSignature: String?
 
     /// Offline must persist this long before the app reacts.
     static let offlineDebounce: Duration = .seconds(2)
@@ -59,9 +65,11 @@ final class ConnectivityMonitor {
             let online = path.status == .satisfied
             let expensive = path.isExpensive
             let constrained = path.isConstrained
+            let network = (path.availableInterfaces.map(\.name).sorted() + path.gateways.map { "\($0)" }.sorted())
+                .joined(separator: ",")
             Task { @MainActor in
                 guard let self, self.started, self.generation == current else { return }
-                self.handle(online: online, expensive: expensive, constrained: constrained)
+                self.handle(online: online, expensive: expensive, constrained: constrained, network: network)
             }
         }
         monitor.start(queue: DispatchQueue(label: "com.lagradost.cloudstream.connectivity", qos: .utility))
@@ -77,7 +85,16 @@ final class ConnectivityMonitor {
     }
 
     /// Internal for tests: feeds a path update through the debounce logic.
-    func handle(online: Bool, expensive: Bool, constrained: Bool, debounce: Duration = ConnectivityMonitor.offlineDebounce) {
+    func handle(online: Bool, expensive: Bool, constrained: Bool, network: String = "",
+                debounce: Duration = ConnectivityMonitor.offlineDebounce) {
+        if online {
+            let signature = "\(network)|\(expensive)|\(constrained)"
+            if isOnline, let previous = networkSignature, previous != signature {
+                ConnectionSpeed.shared.reset()
+                DaemonLog.client("network.changed")
+            }
+            networkSignature = signature
+        }
         isExpensive = expensive
         isConstrained = constrained
         pendingChange?.cancel()
