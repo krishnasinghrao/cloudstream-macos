@@ -95,12 +95,20 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertNotIn("Player", result.stdout)
         self.assertNotIn("@", result.stdout)
 
-    def test_relative_links_point_at_the_tag(self):
-        text = "See [audit](docs/Audit.md), [site](https://example.com) and [above](#fixed)."
-        self.assertEqual(rv.absolute_links(text, "owner/repo", "1.3.0"),
-                         "See [audit](https://github.com/owner/repo/blob/v1.3.0/docs/Audit.md), "
-                         "[site](https://example.com) and [above](#fixed).")
-        self.assertEqual(rv.absolute_links(text, "", "1.3.0"), text)
+    def test_relative_links_become_plain_text(self):
+        text = "See [audit](docs/Audit.md), [root](/README.md), [site](https://example.com) and [above](#fixed)."
+        self.assertEqual(rv.plain_links(text),
+                         "See audit, root, [site](https://example.com) and [above](#fixed).")
+
+    def test_the_repository_owner_is_never_named(self):
+        for text in ("See [audit](https://github.com/Owner-Name/repo/blob/v1.3.0/docs/Audit.md).",
+                     "Thanks to owner-name.", "`owner-name`"):
+            with self.subTest(text=text), self.assertRaises(rv.ReleaseError):
+                rv.check_anonymous(text, "owner-name/repo")
+        for text in ("owner-names differ", "the owner-name-bot", "no names"):
+            with self.subTest(text=text):
+                rv.check_anonymous(text, "owner-name/repo")
+        rv.check_anonymous("Thanks to owner-name.", "")  # no repository given: nothing to compare
 
     def test_missing_section_is_refused(self):
         self.assertEqual(self.run_cli("notes", "7.0.0").returncode, 1)
@@ -125,6 +133,9 @@ class ReleaseVersionTests(unittest.TestCase):
         good = self.root / "good.md"
         good.write_text(rv.notes(self.root, "1.2.0"))
         self.assertEqual(self.run_cli("check-notes", str(good)).returncode, 0)
+        owned = self.root / "owned.md"
+        owned.write_text("See https://github.com/someone/cloudstream-macos/blob/v1.2.0/docs/A.md\n")
+        self.assertEqual(self.run_cli("check-notes", str(owned), "--repo", "someone/cloudstream-macos").returncode, 1)
 
 
 if __name__ == "__main__":

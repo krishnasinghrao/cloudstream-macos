@@ -153,8 +153,14 @@ def without_code(text: str) -> str:
     return re.sub(r"`[^`\n]*`", "", text)
 
 
-def check_anonymous(text: str) -> None:
+def check_anonymous(text: str, repo: str = "") -> None:
+    """Refuses notes that name a person: a bare @handle, GitHub's generated
+    notes, or the repository owner's login (a github.com/<owner>/... link
+    names the owner as surely as a mention)."""
     problems = []
+    owner = repo.split("/", 1)[0] if "/" in repo else ""
+    if owner and re.search(rf"(?<![\w-]){re.escape(owner)}(?![\w-])", text, flags=re.I):
+        problems.append(f"the repository owner's login '{owner}' (a link or mention names them)")
     for match in re.finditer(r"(?<![\w.@/`-])@[A-Za-z0-9][A-Za-z0-9-]*", without_code(text)):
         problems.append(f"bare {match.group(0)} (GitHub links it to that account; put it in backticks)")
     for phrase in GENERATED_NOTES:
@@ -164,18 +170,17 @@ def check_anonymous(text: str) -> None:
         raise ReleaseError("release notes would name people or accounts:\n  " + "\n  ".join(problems))
 
 
-def absolute_links(text: str, repo: str, version: str) -> str:
-    """Point repository-relative Markdown links at the release's tag."""
-    if not repo:
-        return text
-    base = f"https://github.com/{repo}/blob/v{version}/"
-    return re.sub(r"\]\((?![a-z][a-z0-9+.-]*:|#|/)([^)\s]+)\)", lambda m: f"]({base}{m.group(1)})", text)
+def plain_links(text: str) -> str:
+    """Repository-relative Markdown links become their text: pointed at the
+    repository they would carry its owner's login into the notes, and from a
+    release page they lead nowhere."""
+    return re.sub(r"\[([^\]]*)\]\((?![a-z][a-z0-9+.-]*:|#)[^)\s]+\)", r"\1", text)
 
 
 def notes(root: Path, version: str, repo: str = "") -> str:
-    section = absolute_links(changelog_section(read(root, CHANGELOG), version), repo, version)
+    section = plain_links(changelog_section(read(root, CHANGELOG), version))
     body = f"## CloudStream for macOS {version}\n\n{section}\n\n{FIRST_LAUNCH}"
-    check_anonymous(body)
+    check_anonymous(body, repo)
     return body
 
 
@@ -189,9 +194,11 @@ def main(argv=None) -> int:
     notes_parser = commands.add_parser("notes")
     notes_parser.add_argument("version")
     notes_parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""),
-                              help="owner/name, to make relative links absolute (default: $GITHUB_REPOSITORY)")
+                              help="owner/name, whose owner the notes must not name (default: $GITHUB_REPOSITORY)")
     check_parser = commands.add_parser("check-notes")
     check_parser.add_argument("file", type=Path)
+    check_parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""),
+                              help="owner/name, whose owner the notes must not name (default: $GITHUB_REPOSITORY)")
     args = parser.parse_args(argv)
     try:
         if args.command == "current":
@@ -201,7 +208,7 @@ def main(argv=None) -> int:
         elif args.command == "notes":
             sys.stdout.write(notes(args.root, args.version, args.repo))
         elif args.command == "check-notes":
-            check_anonymous(args.file.read_text(encoding="utf-8"))
+            check_anonymous(args.file.read_text(encoding="utf-8"), args.repo)
             print("release notes name no one")
     except ReleaseError as error:
         print(f"error: {error}", file=sys.stderr)

@@ -25,6 +25,21 @@ final class ConnectivityTests: XCTestCase {
         XCTAssertFalse(DownloadService.shared.isNetworkSuspended)
     }
 
+    /// F-003: speeds measured on one network say nothing about the next.
+    func testAnotherNetworkOrAWakeForgetsMeasuredSpeeds() {
+        let monitor = ConnectivityMonitor()
+        defer { ConnectionSpeed.shared.reset() }
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,192.168.1.1")
+        ConnectionSpeed.shared.record(host: "cdn.example", bytesPerSecond: 5e6)
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,192.168.1.1")
+        XCTAssertNotNil(ConnectionSpeed.shared.rate(of: "cdn.example"), "the same network")
+        monitor.handle(online: true, expensive: true, constrained: false, network: "en0,172.20.10.1")
+        XCTAssertNil(ConnectionSpeed.shared.rate(of: "cdn.example"), "a phone's hotspot is another line")
+        ConnectionSpeed.shared.record(host: "cdn.example", bytesPerSecond: 5e6)
+        monitor.noteWake()
+        XCTAssertNil(ConnectionSpeed.shared.rate(of: "cdn.example"), "the Mac may have woken somewhere else")
+    }
+
     func testDoHURLValidation() {
         XCTAssertTrue(NetworkSettingsView.isValidDoHURL("https://dns.example/dns-query"))
         XCTAssertFalse(NetworkSettingsView.isValidDoHURL("http://dns.example/dns-query"))

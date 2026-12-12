@@ -63,7 +63,9 @@ generation's worker; the old worker drains (≤ 30 s) and stops.
 
 **Solver.** A worker's challenge is parked in the control plane's `SolveBridge`
 like any other; the resulting cookies are returned only to that worker, which
-caches them. Clearance cookies are never shared across extensions.
+caches them. Clearance cookies are never shared across extensions in workers.
+With `isolation = in-process` (tests) and for the bundled extractors the engine
+runs itself (`/extract`), the engine's one clearance cache serves them all.
 
 **Fallback.** When `sandbox-exec` is unavailable, workers run unsandboxed and
 the UI warns; `ExtensionsRequireSandbox` turns that into a refusal. The
