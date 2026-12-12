@@ -102,6 +102,8 @@ final class ConnectivityMonitor {
             DownloadService.shared.resumeAfterNetworkReturn()
         } else {
             DownloadService.shared.suspendForNetworkLoss()
+            // Speeds measured before the network went away describe another connection.
+            ConnectionSpeed.shared.reset()
         }
     }
 }

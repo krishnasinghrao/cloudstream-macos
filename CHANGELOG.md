@@ -20,6 +20,20 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   that mirror fails while they are on their way, the start waits for them
   rather than asking again, and a start with no working link ends at the
   deadline instead of 30 seconds later.
+- **Playback:** large 4K streams no longer jump between sources when the
+  connection itself is too slow for them. The player now learns how fast
+  each source has downloaded, keeps seconds of video ahead rather than a
+  fixed 128 MB (up to 1.5 GB, an eighth of memory, when the connection is
+  close to the stream's bitrate), and when playback starves it moves to
+  another source only if one has been faster on this connection; otherwise
+  it plays a lower quality of the same stream and says so. HLS streams start
+  at a variant the connection has shown it can carry.
+- **Playback:** changing the audio or subtitle track no longer counts as
+  buffering that leaves the source.
+- **Playback:** a source picked in Quality & Sources that the site refuses
+  is fetched again once, and if it still fails the source that was playing
+  comes back where it was, instead of moving on to sources nobody chose.
+  A playing source the site starts refusing also gets fresh links first.
 
 ### Changed
 
