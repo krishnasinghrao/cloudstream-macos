@@ -297,6 +297,8 @@ final class PlayerViewModel {
     @ObservationIgnored private var startChallengeBase = 0
     /// The last start that reached its first frame (tests, diagnostics).
     @ObservationIgnored private(set) var lastStartTimeline: StartTimeline?
+    /// The last start that ended without a first frame, and how (tests).
+    @ObservationIgnored private(set) var lastEndedStart: (outcome: String, fields: [String: String])?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     /// Short, non-blocking status message (e.g. a source that cannot resume).
@@ -577,6 +579,7 @@ final class PlayerViewModel {
         guard !links.isEmpty else { return }
         playGeneration += 1
         // Links handed in directly (deep links, trailers): not a timed start.
+        endStartTimeline("replaced")
         startTimeline = nil
         cancelResolution()
         cancelLiveRecovery()
@@ -808,8 +811,28 @@ final class PlayerViewModel {
     // MARK: - Start timeline (PLAY-13)
 
     private func beginStartTimeline(_ path: StartTimeline.Path) {
+        endStartTimeline("replaced")
         startTimeline = StartTimeline(path: path)
         startChallengeBase = WebViewSolverService.shared.startedCount
+    }
+
+    /// A start that ends before its first frame (it failed, was closed, or
+    /// another play replaced it) is logged once as `player.start_ended`, so
+    /// the start figures count the starts that never played as well as
+    /// those that did. A start that fails and then plays (Try Again, or a
+    /// link that arrived late) is logged at its first frame with `retried`.
+    private func endStartTimeline(_ outcome: String) {
+        guard var timeline = startTimeline, !timeline.ended else { return }
+        timeline.ended = true
+        timeline.mirror = session.map { $0.selectedLinkIndex + 1 } ?? 0
+        timeline.challenges = WebViewSolverService.shared.startedCount - startChallengeBase
+        startTimeline = timeline
+        var fields = timeline.fields
+        fields.removeValue(forKey: "retried")
+        fields["outcome"] = outcome
+        fields["ms"] = String(Int((ContinuousClock.now - timeline.requestedAt) / .milliseconds(1)))
+        DaemonLog.client("player.start_ended", fields: fields)
+        lastEndedStart = (outcome, fields)
     }
 
     /// Links that arrived all at once (a finished or awaited prefetch).
@@ -1485,6 +1508,7 @@ final class PlayerViewModel {
         awaitingLateCandidate = awaitingCandidate
         let offline = !isOnline()
         DaemonLog.client("player.failed", fields: ["detail": detail, "offline": String(offline)])
+        endStartTimeline("failed")
         errorDetail = detail
         failureSparesSource = sparesSource || offline
         error = Self.failureMessage(offline: offline, live: isLive || (session == nil && requestedLive))
@@ -3083,6 +3107,7 @@ final class PlayerViewModel {
         learnNearEnd()
         playGeneration += 1
         episodeTransition &+= 1
+        endStartTimeline("closed")
         startTimeline = nil
         claimedEpisodeData = nil
         transitionTargetEpisode = nil

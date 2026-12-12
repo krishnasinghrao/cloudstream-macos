@@ -104,9 +104,12 @@ internal class WorkerHandle(
         var reservation: WorkerPool.Reservation? = null
         var started: WorkerClient? = null
         var published = false
+        // How much of a first request is the extension's own start (PLAY-13).
+        val begun = System.nanoTime()
         try {
             currentCoroutineContext().ensureActive()
             val slot = WorkerPool.admit(this, if (waitForCapacity) WorkerPool.capacityWaitMs else 0L).also { reservation = it }
+            val admitted = System.nanoTime()
             val home = homePreparation?.invoke() ?: prepareHome()
             currentCoroutineContext().ensureActive()
             check(!retired) { "This extension version was replaced or removed." }
@@ -139,7 +142,11 @@ internal class WorkerHandle(
                 client = worker
                 published = true
             }
-            DaemonLog.info("worker.started", mapOf("installation" to record.id, "pid" to worker.pid, "sandboxed" to launcher.sandboxed))
+            val now = System.nanoTime()
+            DaemonLog.info("worker.started", mapOf("installation" to record.id, "pid" to worker.pid, "sandboxed" to launcher.sandboxed,
+                // ms: from the request for a worker to its first answer;
+                // waitMs: the part spent waiting for a free slot.
+                "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000))
             return worker
         } finally {
             if (!published) {
@@ -232,7 +239,15 @@ internal class WorkerHandle(
 
 /** Running-worker cap, idle stop and crash budget (ADR-0016). */
 internal object WorkerPool {
-    @Volatile var maxRunning = 8
+    /** This Mac's physical memory, or null when the management module is missing. */
+    private val physicalMemoryBytes: Long? = try {
+        (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean)
+            ?.totalMemorySize?.takeIf { it > 0 }
+    } catch (_: LinkageError) { null }
+    /** The running cap and overflow for this Mac (see [limitsFor]). */
+    private val defaultLimits = limitsFor(physicalMemoryBytes)
+
+    @Volatile var maxRunning = defaultLimits.first
     /** With the class archive loaded a worker restarts quickly, so idle ones stop sooner. */
     @Volatile var idleStopMs = 5 * 60_000L
     /**
@@ -249,7 +264,25 @@ internal object WorkerPool {
     const val RECYCLE_GRACE_MS = 2 * 60_000L
     /** Resident bytes of each process by PID, measured together; unknown ones are absent (tests replace it). */
     @Volatile internal var residentBytes: (List<Long>) -> Map<Long, Long> = ::processResidentBytes
-    const val OVERFLOW = 4
+    /** Workers allowed past [maxRunning] while every running one is busy. */
+    @Volatile var overflow = defaultLimits.second
+
+    /**
+     * Running workers and overflow by physical memory. A JVM worker that has
+     * done any work holds 260–360 MB, so 8 plus 4 could hold 3–4 GB of an
+     * 8 GB Mac during a wide search. Under 12 GB: 4 plus 2 (about 2 GB at
+     * most); under 24 GB: 6 plus 3; otherwise, or when memory is unknown,
+     * 8 plus 4 as before.
+     */
+    fun limitsFor(physicalBytes: Long?): Pair<Int, Int> {
+        val gib = 1024L * 1024 * 1024
+        return when {
+            physicalBytes == null -> 8 to 4
+            physicalBytes < 12 * gib -> 4 to 2
+            physicalBytes < 24 * gib -> 6 to 3
+            else -> 8 to 4
+        }
+    }
     /**
      * How long a start may wait for a busy worker to finish before capacity is
      * refused. Kept near the shortest normal operation budget, so search and
@@ -290,6 +323,8 @@ internal object WorkerPool {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
+        DaemonLog.info("worker.pool_limits", mapOf("maxRunning" to maxRunning, "overflow" to overflow,
+            "memoryGiB" to physicalMemoryBytes?.let { it / (1024 * 1024 * 1024) }))
         scope.launch {
             while (true) {
                 delay(60_000)
@@ -301,7 +336,7 @@ internal object WorkerPool {
     /**
      * Admits a starting worker. Past [maxRunning] the least recently used idle
      * worker is stopped; when all are busy (e.g. a provider waiting on a routed
-     * extractor, RT-12) up to [OVERFLOW] more may run. Beyond that the start
+     * extractor, RT-12) up to [overflow] more may run. Beyond that the start
      * waits up to [maxWaitMs] for a worker to become idle or exit, and only
      * then is refused with a retryable capacity failure. A [maxWaitMs] of 0
      * refuses immediately (nested extraction: the caller is the busy capacity).
@@ -329,7 +364,7 @@ internal object WorkerPool {
                         victim.state = State.STOPPING
                         victim
                     } else {
-                        if (reservations.size >= maxRunning.coerceAtLeast(1) + OVERFLOW) {
+                        if (reservations.size >= maxRunning.coerceAtLeast(1) + overflow.coerceAtLeast(0)) {
                             val now = System.nanoTime()
                             if (deadline == 0L) deadline = now + maxWaitMs.coerceAtLeast(0) * 1_000_000
                             if (now - deadline >= 0) {
@@ -610,6 +645,7 @@ internal object WorkerPool {
         synchronized(poolLock) { pins.clear() }
         shuttingDown = false
         maxRunning = 8
+        overflow = 4
         idleStopMs = 5 * 60_000L
         capacityWaitMs = DEFAULT_CAPACITY_WAIT_MS
         maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
