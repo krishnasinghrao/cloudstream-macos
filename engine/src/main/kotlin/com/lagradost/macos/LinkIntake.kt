@@ -112,7 +112,10 @@ internal class LinkIntake {
             val result = LinkedHashMap(headers)
             fun has(name: String) = headers.keys.any { it.equals(name, ignoreCase = true) }
             if (!has("Cookie")) sessionCookies(url)?.let { result["Cookie"] = it }
-            if (!has("User-Agent")) {
+            if (!has("User-Agent") && !has("Cookie") && SolveBridge.cookieHeaderFor(url) != null) {
+                // The stream's site gave a clearance: it holds only for the browser that earned it.
+                result["User-Agent"] = SolveBridge.SOLVER_USER_AGENT
+            } else if (!has("User-Agent")) {
                 val agent = runCatching { app.defaultHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value }
                     .getOrNull()?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) } ?: USER_AGENT
                 result["User-Agent"] = agent

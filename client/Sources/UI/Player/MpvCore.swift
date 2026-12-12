@@ -347,6 +347,7 @@ final class MpvCore: @unchecked Sendable {
                     currentEntryId = data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id
                 }
                 lastForwardedDrainTimePos = -1
+                deliver { $0.onStartFile?() }
             case MPV_EVENT_END_FILE:
                 // Read the reason before hopping to the main actor (plain values only).
                 let reason: MpvEndFileReason
@@ -497,6 +498,7 @@ final class MpvEventSink {
     var onEndFile: (@MainActor (MpvEndFileReason) -> Void)?
     var onTracks: (@MainActor ([MpvTrack]) -> Void)?
     var onFileLoaded: (@MainActor () -> Void)?
+    var onStartFile: (@MainActor () -> Void)?
     var onPlaybackRestart: (@MainActor () -> Void)?
     var onChapters: (@MainActor ([MpvChapter]) -> Void)?
     var onCommandReply: (@MainActor (UInt64, String?) -> Void)?
@@ -508,6 +510,7 @@ final class MpvEventSink {
         onEndFile: @escaping @MainActor (MpvEndFileReason) -> Void,
         onTracks: @escaping @MainActor ([MpvTrack]) -> Void,
         onFileLoaded: (@MainActor () -> Void)? = nil,
+        onStartFile: (@MainActor () -> Void)? = nil,
         onPlaybackRestart: (@MainActor () -> Void)? = nil,
         onChapters: (@MainActor ([MpvChapter]) -> Void)? = nil,
         onCommandReply: (@MainActor (UInt64, String?) -> Void)? = nil,
@@ -517,6 +520,7 @@ final class MpvEventSink {
         self.onEndFile = onEndFile
         self.onTracks = onTracks
         self.onFileLoaded = onFileLoaded
+        self.onStartFile = onStartFile
         self.onPlaybackRestart = onPlaybackRestart
         self.onChapters = onChapters
         self.onCommandReply = onCommandReply
@@ -529,6 +533,7 @@ final class MpvEventSink {
         onEndFile = nil
         onTracks = nil
         onFileLoaded = nil
+        onStartFile = nil
         onPlaybackRestart = nil
         onChapters = nil
         onCommandReply = nil

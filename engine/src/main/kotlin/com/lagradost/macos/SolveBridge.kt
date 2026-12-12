@@ -44,7 +44,47 @@ object SolveBridge {
         val ageMs: Long get() = System.currentTimeMillis() - createdAt
     }
 
+    /**
+     * The browser every challenge is solved as, and every request that then
+     * carries the clearance presents. The app's solver is WebKit: a page told
+     * it is Chrome on Windows (the extension's own agent) runs Safari's engine,
+     * and Cloudflare holds such a mismatched browser at the check, so not one
+     * challenge in the 12 Dec 2026 log cleared. Clearance is bound to the agent
+     * that earned it, so the retried request and later requests to the site
+     * send this one too, as Android's CloudflareKiller sends its WebView's.
+     */
+    const val SOLVER_USER_AGENT =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
     private val pending = ConcurrentHashMap<String, PendingTask>()
+
+    /** Solves in progress in this process, by origin: requests to one site share one. */
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+
+    /**
+     * Runs [solve] for [url]'s origin, or waits for the one already running
+     * for it. A page load fires several challenged requests to one site at
+     * once; each used to park its own challenge, so the app ran three or four
+     * attempts at the same site side by side. Within one process only, so a
+     * worker's clearance never reaches another worker (L3).
+     */
+    suspend fun solveOnce(url: String, solve: suspend () -> String?): String? {
+        val key = origin(url) ?: return solve()
+        val mine = CompletableDeferred<String?>()
+        val running = inFlight.putIfAbsent(key, mine)
+        if (running != null) {
+            DaemonLog.info("solve.joined")
+            return running.await()
+        }
+        return try {
+            val cookies = try { solve() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            mine.complete(cookies)
+            cookies
+        } finally {
+            mine.complete(null)
+            inFlight.remove(key, mine)
+        }
+    }
 
     /** Set in worker processes: forwards a challenge to the control plane and returns clearance cookies. */
     @Volatile var remoteSolver: (suspend (targetUrl: String, userAgent: String?) -> String?)? = null
@@ -193,6 +233,8 @@ object SolveBridge {
             pending.values.forEach { it.deferred.cancel() }
             pending.clear()
         }
+        inFlight.values.forEach { it.complete(null) }
+        inFlight.clear()
     }
 
     internal fun applySolvedCookies(targetUrl: String, cookies: String) {

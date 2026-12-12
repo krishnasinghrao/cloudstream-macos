@@ -7,7 +7,21 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Fixed
+
+- **Site checks:** sources behind a Cloudflare check load again. The app's
+  hidden check page now identifies as Safari, the browser it really is,
+  instead of as the extension's Chrome, keeps running while hidden, and the
+  site then gets that same browser with its pass. Requests to one site that
+  are checked at the same time share one check instead of three or four.
+- **Playback:** a start whose only mirror sends nothing fetches fresh links
+  after 10 seconds instead of after the whole 45 second load deadline.
+
 ### Changed
+
+- **Diagnostics:** each start now also records when the player began
+  opening the stream, so the logs show whether the wait before the picture
+  is the app's or the network's.
 
 - **Memory:** fewer extensions run at once on Macs with less memory: 4
   (plus 2 while all are busy) under 12 GB and 6 (plus 3) under 24 GB, so a

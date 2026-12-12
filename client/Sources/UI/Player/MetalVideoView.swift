@@ -228,6 +228,8 @@ final class MetalVideoView: NSView {
     var onPlaybackRestart: (() -> Void)?
     /// Fired when mpv has opened a file (MPV_EVENT_FILE_LOADED), before its first frame.
     var onFileLoaded: (() -> Void)?
+    /// Fired when mpv begins a file (MPV_EVENT_START_FILE), before it connects or probes.
+    var onStartFile: (() -> Void)?
     /// Trackpad/mouse wheel gestures (D11): relative seek seconds / volume delta.
     var onScrollSeek: ((Double) -> Void)?
     var onScrollVolume: ((Double) -> Void)?
@@ -438,6 +440,9 @@ final class MetalVideoView: NSView {
                 },
                 onFileLoaded: { [weak self] in
                     self?.handleFileLoaded()
+                },
+                onStartFile: { [weak self] in
+                    self?.onStartFile?()
                 },
                 onPlaybackRestart: { [weak self] in
                     self?.onPlaybackRestart?()

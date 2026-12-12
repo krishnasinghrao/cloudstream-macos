@@ -13,7 +13,8 @@ import WebKit
 /// 3. The cookies are POSTed to `/solve-callback`, completing the parked scrape.
 ///
 /// Clearance is bound to the User-Agent that earned it, so the page is loaded
-/// with the challenged request's own agent. A clearance is reused for further
+/// with the agent the engine names, a Safari one (WebKit must not claim to be
+/// another browser), and the engine sends that agent with the clearance. A clearance is reused for further
 /// challenges of the same site and agent while it is fresh. Like Android's
 /// CloudflareKiller this never shows anything: a challenge that wants a person
 /// times out and that source is simply missing. Every attempt is logged with
@@ -110,6 +111,10 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = attempt.store
+        // The page is never in a window, so WebKit counts it as hidden and
+        // slows or suspends its scripts: the challenge script then cannot
+        // finish within the attempt. It runs at full speed instead.
+        configuration.preferences.inactiveSchedulingPolicy = .none
 
         // The page loads only through the confined network (H1); the attempt
         // ends at once when that is unavailable.
@@ -255,7 +260,8 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Only when the engine did not say which agent was challenged.
+    /// Only when the engine did not say which agent to use. The engine
+    /// always asks for its `SolveBridge.SOLVER_USER_AGENT`, which this matches.
     private var safariUserAgent: String {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     }

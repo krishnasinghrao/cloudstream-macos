@@ -80,6 +80,7 @@ struct MpvPlayerView: NSViewRepresentable {
         view.onChaptersChanged = { [weak player] chapters in player?.updateChapters(chapters) }
         view.onPlaybackRestart = { [weak player] in player?.handlePlaybackRestart() }
         view.onFileLoaded = { [weak player] in player?.handleStreamOpened() }
+        view.onStartFile = { [weak player] in player?.handleStreamStarted() }
         view.onScrollSeek = { [weak player] seconds in
             player?.seek(by: seconds)
             player?.showHUD()

@@ -799,6 +799,35 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
     }
 
+    /// A silent last mirror keeps loading while fresh links are fetched
+    /// behind it; they take over the start if it still has not opened,
+    /// long before the load deadline (the 12 Dec 2026 log's 94 s start).
+    func testASilentLastMirrorGetsFreshLinksBehindItLongBeforeTheLoadDeadline() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var requests = 0
+        vm.loadDeadline = .seconds(30)
+        vm.silentSourceDeadline = .milliseconds(40)
+        vm.freshLinks = { provider, _, _ in
+            requests += 1
+            return LinksResponseDto(provider: provider, links: [self.link("only"), self.freshLink("1")], subtitles: [])
+        }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: true)
+        await settle { vm.activeLink?.url == self.freshLink("1").url }
+        XCTAssertEqual(vm.phase, .loading, "the start moved on to the fresh link")
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(vm.session?.links.filter { $0.url == self.link("only").url }.count, 1, "the silent link is not queued again")
+
+        // A last mirror whose stream opened is left loading; fresh links only join as mirrors.
+        requests = 0
+        vm.playResolved(details: series(), episode: episode(2), links: [link("slow")], persistsProgress: true)
+        await settle { vm.phase == .loading && vm.activeLink?.url == self.link("slow").url }
+        vm.handleStreamOpened()
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(requests, 0, "an opened stream is slow, not silent")
+        XCTAssertEqual(vm.activeLink?.url, link("slow").url)
+    }
+
     /// PLAY-15: a prepared episode whose link the site now refuses gets
     /// fresh links at once, not the other mirrors fetched at the same time;
     /// a link resolved just now walks its mirrors as before.

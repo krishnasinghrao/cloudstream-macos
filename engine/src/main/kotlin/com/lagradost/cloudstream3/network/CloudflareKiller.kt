@@ -25,8 +25,9 @@ class CloudflareKiller : Interceptor {
         val host = URI(url).host ?: throw IllegalArgumentException("Cookie target has no host")
         SolveBridge.cookieHeaderFor(url)?.let { savedCookies[host] = parseCookieMap(it) }
         return Headers.Builder().apply {
-            WebViewResolver.webViewUserAgent?.let { set("User-Agent", it) }
             savedCookies[host]?.takeIf { it.isNotEmpty() }?.let { cookies ->
+                // The clearance holds only for the browser that earned it.
+                set("User-Agent", WebViewResolver.webViewUserAgent ?: SolveBridge.SOLVER_USER_AGENT)
                 set("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
             }
         }.build()
@@ -38,7 +39,7 @@ class CloudflareKiller : Interceptor {
         val prepared = if (cookies.isNullOrEmpty()) original else original.newBuilder().apply {
             val existing = parseCookieMap(original.header("Cookie").orEmpty())
             header("Cookie", (cookies + existing).entries.joinToString("; ") { "${it.key}=${it.value}" })
-            WebViewResolver.webViewUserAgent?.let { header("User-Agent", it) }
+            header("User-Agent", WebViewResolver.webViewUserAgent ?: SolveBridge.SOLVER_USER_AGENT)
         }.build()
         val response = delegate.intercept(object : Interceptor.Chain by chain {
             override fun request() = prepared

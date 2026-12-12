@@ -64,6 +64,14 @@ class LinkIntakeTest {
         assertNull(link.headers["Cookie"], "no jar cookies, no Cookie header")
     }
 
+    @Test fun `a stream on a site that gave a clearance gets the solver's browser with it`() = runBlocking<Unit> {
+        SolveBridge.applySolvedCookies("https://cleared.example/", "cf_clearance=ok")
+        val link = LinkIntake().link(newExtractorLink("Src", "Name", "https://cleared.example/v.mp4"))
+        assertNotNull(link)
+        assertEquals("cf_clearance=ok", link.headers["Cookie"])
+        assertEquals(SolveBridge.SOLVER_USER_AGENT, link.headers["User-Agent"], "the clearance holds only for that browser")
+    }
+
     @Test fun `audio tracks get cookies for their own URL`() = runBlocking<Unit> {
         withJar(jar(cookie("a", "1", "audio.example"), cookie("v", "2", "video.example")))
         val link = LinkIntake().link(newExtractorLink("Src", "Name", "https://video.example/v.mp4") {
