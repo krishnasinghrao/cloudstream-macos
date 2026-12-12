@@ -1297,7 +1297,10 @@ final class PlayerFeatureTests: XCTestCase {
         vm.isOnline = { true }
         vm.networkSettled = { true }
         vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: fresh, subtitles: []) }
-        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b"), link("c")], persistsProgress: persists)
+        // Its own title: the pick is remembered for the title, and that memory
+        // must not reorder the links of other tests that play "u/feature".
+        vm.playResolved(details: series(url: "u/feature-pick"), episode: episode(1), links: [link("a"), link("b"), link("c")],
+                        persistsProgress: persists)
         vm.videoView = FakeTransport()
         vm.handlePlaybackRestart()
         vm.handleProgress(elapsed: 600, duration: 1440)
