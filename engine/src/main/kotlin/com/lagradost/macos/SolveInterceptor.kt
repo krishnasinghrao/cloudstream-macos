@@ -73,7 +73,7 @@ class SolveInterceptor : Interceptor {
                 ?.takeIf { cookies -> runCatching { SolveBridge.applySolvedCookies(target, cookies) }.isSuccess }
         } else {
             val solved = kotlinx.coroutines.runBlocking {
-                SolveBridge.solveOnce(target) { SolveBridge.awaitSolution(SolveBridge.newTask(target, agent))?.cookies }
+                SolveBridge.solveOnce(target) { SolveBridge.awaitSolution(SolveBridge.newTask(target))?.cookies }
             }
             (solved ?: SolveBridge.cookieHeaderFor(target))
                 ?.takeIf(SolveBridge::validCookieHeader)

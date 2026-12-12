@@ -27,7 +27,7 @@ class CloudflareKiller : Interceptor {
         return Headers.Builder().apply {
             savedCookies[host]?.takeIf { it.isNotEmpty() }?.let { cookies ->
                 // The clearance holds only for the browser that earned it.
-                set("User-Agent", WebViewResolver.webViewUserAgent ?: SolveBridge.SOLVER_USER_AGENT)
+                set("User-Agent", SolveBridge.SOLVER_USER_AGENT)
                 set("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
             }
         }.build()
@@ -39,7 +39,7 @@ class CloudflareKiller : Interceptor {
         val prepared = if (cookies.isNullOrEmpty()) original else original.newBuilder().apply {
             val existing = parseCookieMap(original.header("Cookie").orEmpty())
             header("Cookie", (cookies + existing).entries.joinToString("; ") { "${it.key}=${it.value}" })
-            header("User-Agent", WebViewResolver.webViewUserAgent ?: SolveBridge.SOLVER_USER_AGENT)
+            header("User-Agent", SolveBridge.SOLVER_USER_AGENT)
         }.build()
         val response = delegate.intercept(object : Interceptor.Chain by chain {
             override fun request() = prepared
