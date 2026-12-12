@@ -1,12 +1,19 @@
 name: ci
 
-# Runs when started by hand ("Run workflow" in the Actions tab) and when a
-# release tag is pushed. macOS runner minutes are limited, so pushes and pull
-# requests do not start it. To restore automatic runs, add back:
-#   push: {branches: [main], tags: ["macos-v*"]}
-#   pull_request:
-#   schedule: [{cron: "17 3 * * *"}]   # nightly live-repository check
+# Runs on every pull request into Development or main and on every push to
+# them, so each change is tested on the way in. Docs-only changes skip the
+# engine and Mac jobs. Branch rules require only the final `ci-ok` check,
+# which always reports, so a skipped job never leaves a pull request waiting.
+# "Run workflow" in the Actions tab runs everything, including the live
+# repository check.
 on:
+  pull_request:
+    branches: [Development, main]
+  push:
+    branches: [Development, main]
+    tags:
+      - "macos-v*"
+      - "v*"
   workflow_dispatch:
     inputs:
       package:
@@ -14,14 +21,12 @@ on:
         required: false
         type: boolean
         default: false
-  push:
-    tags:
-      - "macos-v*"
-      - "v*"
 
+# A new push to a pull request stops its older run. Runs on main are never
+# cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
@@ -38,9 +43,40 @@ env:
   XCODE_VERSION: "26.3"
 
 jobs:
+  changes:
+    name: Changes — docs only or code
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Decide whether the build and test jobs run
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          # Tags, hand-started runs and a branch's first push test everything.
+          if [[ "$EVENT" == "workflow_dispatch" || "$GITHUB_REF" == refs/tags/* || -z "$BASE" || "$BASE" =~ ^0+$ ]] \
+              || ! base="$(git merge-base "$BASE" "$HEAD" 2>/dev/null)"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "Testing everything ($EVENT)"
+            exit 0
+          fi
+          git diff --name-only "$base" "$HEAD" | tee "$RUNNER_TEMP/changed.txt"
+          code="$(python3 scripts/ci_changes.py < "$RUNNER_TEMP/changed.txt")"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [[ "$code" == true ]]; then echo "Code changed: the build and test jobs run"; else echo "Docs only: the build and test jobs are skipped"; fi
+
   engine:
     name: Engine — ABI, tests + fat jar
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -105,7 +141,8 @@ jobs:
 
   client:
     name: Client — Swift 6 strict concurrency + XCTest
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # The product targets macOS 15 on arm64, so the tests must run there:
     # an older runner can compile the target but not execute it.
     runs-on: macos-15
@@ -222,12 +259,9 @@ jobs:
             client/Resources/tools/sbom.cdx.json
 
   live-repositories:
-    name: Nightly — live community repositories
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Live community repositories (run by hand)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -247,14 +281,32 @@ jobs:
           CS_LIVE_QUERY: ${{ vars.CS_LIVE_QUERY }}
           CS_LIVE_CATALOG_URL: ${{ vars.CS_LIVE_CATALOG_URL }}
         run: ./gradlew :engine:test --tests 'com.lagradost.macos.RepositoryServiceTest' --console=plain
-      - name: Open an issue on failure
-        if: failure() && github.event_name == 'schedule'
+
+  # The one check that branch rules require. It passes when every build and
+  # test job passed, or when they were skipped because only docs changed.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [changes, engine, client]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every build and test job passed
         env:
-          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES: ${{ needs.changes.result }}
+          ENGINE: ${{ needs.engine.result }}
+          CLIENT: ${{ needs.client.result }}
         run: |
-          gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "Nightly live repository check failed ($(date -u +%F))" \
-            --body "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          set -euo pipefail
+          echo "changes=$CHANGES engine=$ENGINE client=$CLIENT (code changed: ${CODE:-unknown})"
+          [[ "$CHANGES" == success ]] || { echo "::error::Could not tell what changed"; exit 1; }
+          for job in "engine:$ENGINE" "client:$CLIENT"; do
+            result="${job#*:}"
+            if [[ "$result" == success ]]; then continue; fi
+            if [[ "$result" == skipped && "$CODE" == false ]]; then continue; fi
+            echo "::error::The ${job%%:*} job did not pass ($result)"
+            exit 1
+          done
 
   package:
     name: Package — signed, notarized DMG
