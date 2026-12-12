@@ -44,6 +44,9 @@ struct StartTimeline: Equatable {
     var challenges = 0
     /// Which mirror (1-based) produced the first frame.
     var mirror = 0
+    /// This start was already logged as ended (it failed); a first frame
+    /// after that (Try Again, a late link) is marked `retried`.
+    var ended = false
 
     init(path: Path, requestedAt: ContinuousClock.Instant = .now) {
         self.path = path
@@ -67,6 +70,7 @@ struct StartTimeline: Equatable {
             "challenges": String(challenges),
             "mirror": String(mirror),
         ]
+        if ended { fields["retried"] = "1" }
         for (stage, offset) in offsets {
             fields[stage.rawValue] = String(Int(offset / .milliseconds(1)))
         }
