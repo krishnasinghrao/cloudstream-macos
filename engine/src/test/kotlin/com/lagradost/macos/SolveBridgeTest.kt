@@ -60,6 +60,17 @@ class SolveBridgeTest {
     }
 
     @Test
+    fun `a request challenged just after a solve uses that clearance instead of starting another`() = runBlocking {
+        SolveBridge.applySolvedCookies("https://late.example/a", "cf_clearance=fresh")
+        var solves = 0
+        assertEquals("cf_clearance=fresh", SolveBridge.solveOnce("https://late.example/b") { solves++; "cf_clearance=other" })
+        assertEquals(0, solves, "sent without the clearance, so the cached one is tried first")
+        assertEquals("cf_clearance=new", SolveBridge.solveOnce("https://late.example/b", sent = "cf_clearance=fresh") { solves++; "cf_clearance=new" })
+        assertEquals(1, solves, "refused with that same clearance, so the site is solved again")
+        SolveBridge.clearCachedCookies()
+    }
+
+    @Test
     fun `unknown taskId is not completable`() {
         assertFalse(SolveBridge.complete("nonexistent", null, "cookies"))
     }

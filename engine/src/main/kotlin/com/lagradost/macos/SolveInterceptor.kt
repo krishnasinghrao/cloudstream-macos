@@ -31,7 +31,8 @@ class SolveInterceptor : Interceptor {
         // the provider set itself (its login) keeps its own value. The
         // clearance only holds for the browser that earned it, so the request
         // presents that browser too.
-        val prepared = SolveBridge.cookieHeaderFor(request.url.toString())
+        val sentClearance = SolveBridge.cookieHeaderFor(request.url.toString())
+        val prepared = sentClearance
             ?.let { cached ->
                 request.newBuilder()
                     .header("Cookie", mergeCookies(request.header("Cookie"), cached, overlayWins = false))
@@ -67,13 +68,19 @@ class SolveInterceptor : Interceptor {
             null
         } else if (remoteSolver != null) {
             // Worker process: the control plane parks the challenge; cookies come back only to us.
-            // Requests to the same site share one solve.
-            runCatching { kotlinx.coroutines.runBlocking { SolveBridge.solveOnce(target) { remoteSolver(target, agent) } } }.getOrNull()
-                // Invalid clearance bytes are neither cached nor sent.
-                ?.takeIf { cookies -> runCatching { SolveBridge.applySolvedCookies(target, cookies) }.isSuccess }
+            // Requests to the same site share one solve. Invalid clearance
+            // bytes are neither cached nor sent; valid ones are cached before
+            // the requests sharing the solve go on.
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    SolveBridge.solveOnce(target, sentClearance) {
+                        remoteSolver(target, agent)?.takeIf { cookies -> runCatching { SolveBridge.applySolvedCookies(target, cookies) }.isSuccess }
+                    }
+                }
+            }.getOrNull()
         } else {
             val solved = kotlinx.coroutines.runBlocking {
-                SolveBridge.solveOnce(target) { SolveBridge.awaitSolution(SolveBridge.newTask(target))?.cookies }
+                SolveBridge.solveOnce(target, sentClearance) { SolveBridge.awaitSolution(SolveBridge.newTask(target))?.cookies }
             }
             (solved ?: SolveBridge.cookieHeaderFor(target))
                 ?.takeIf(SolveBridge::validCookieHeader)
