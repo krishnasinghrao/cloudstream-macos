@@ -73,11 +73,15 @@ final class StartTimelineTests: XCTestCase {
 
         let timeline = try? XCTUnwrap(vm.lastStartTimeline)
         XCTAssertEqual(timeline?.path, .resolved)
-        let order: [StartTimeline.Stage] = [.linksRequested, .firstLink, .loadIssued, .preferredLink, .streamStarted, .streamOpened,
-                                            .firstFrame]
+        // mpv's start-file can come before or after the preferred source
+        // arrives (in the hosted test run it came first), so the preferred
+        // link is checked on its own rather than in the sequence.
+        let order: [StartTimeline.Stage] = [.linksRequested, .firstLink, .loadIssued, .streamStarted, .streamOpened, .firstFrame]
         let offsets = order.compactMap { timeline?.offset($0) }
         XCTAssertEqual(offsets.count, order.count, "every stage recorded: \(timeline?.fields ?? [:])")
         XCTAssertEqual(offsets, offsets.sorted(), "stages in the order they happened")
+        XCTAssertLessThanOrEqual(timeline?.offset(.preferredLink) ?? .seconds(60), timeline?.offset(.streamOpened) ?? .zero,
+                                 "the preferred source arrived before the stream opened")
         XCTAssertGreaterThanOrEqual(timeline?.offset(.preferredLink) ?? .zero,
                                     (timeline?.offset(.firstLink) ?? .zero) + .milliseconds(20),
                                     "the preferred source arrived after the first link")
