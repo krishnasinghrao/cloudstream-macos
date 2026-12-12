@@ -1705,13 +1705,12 @@ final class PlayerGuardTests: XCTestCase {
         vm.retryPlayback()
         XCTAssertEqual(vm.activeLink?.name, "a", "the source not tried yet comes first")
         XCTAssertNil(vm.error)
-        vm.handlePlaybackError() // a fails too: on to the next, as before
-        XCTAssertEqual(vm.activeLink?.name, "b")
-        vm.handlePlaybackError()
+        vm.handlePlaybackError() // a fails too: b already failed, so it is not loaded again
         XCTAssertEqual(vm.phase, .failed)
+        XCTAssertEqual(vm.activeLink?.name, "a")
         vm.retryPlayback()
         XCTAssertEqual(vm.phase, .loading, "with every source tried, the same one is loaded again")
-        XCTAssertEqual(vm.activeLink?.name, "b")
+        XCTAssertEqual(vm.activeLink?.name, "a")
     }
 
     /// Close on the error card closes the player, with or without a session.
