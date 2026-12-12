@@ -30,6 +30,8 @@ on:
       - scripts/bundle_media.sh
       - scripts/stage_frameworks.sh
       - scripts/verify_macho_closure.py
+      - scripts/check_package_size.py
+      - scripts/smoke_launch.sh
 
 permissions:
   contents: read
@@ -110,6 +112,32 @@ jobs:
           [[ -f "$dmg" ]] || { echo "::error::Packaging did not report a DMG"; exit 1; }
           echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
           echo "generation=$generation" >> "$GITHUB_OUTPUT"
+      # What users get is the app inside the DMG, so both checks below use a
+      # copy taken out of the DMG, as dragging it to Applications would.
+      - name: Copy the app out of the DMG
+        id: from-dmg
+        env:
+          DMG: ${{ steps.package.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/dmg-mount"
+          mkdir -p "$mount" "$RUNNER_TEMP/from-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$DMG" > /dev/null
+          trap 'hdiutil detach "$mount" -quiet || true' EXIT
+          ditto "$mount/CloudStream.app" "$RUNNER_TEMP/from-dmg/CloudStream.app"
+          echo "app=$RUNNER_TEMP/from-dmg/CloudStream.app" >> "$GITHUB_OUTPUT"
+      - name: DMG under 95 MB and app under 180 MB (docs/Rules.md §3)
+        env:
+          DMG: ${{ steps.package.outputs.dmg }}
+          APP: ${{ steps.from-dmg.outputs.app }}
+        run: python3 scripts/check_package_size.py --dmg "$DMG" --app "$APP" --max-dmg-mb 95 --max-app-mb 180
+      # Launches the packaged app with a private temporary root and requires
+      # its engine to come up, the player libraries to be present and both to
+      # quit cleanly (scripts/smoke_launch.sh).
+      - name: Smoke launch the packaged app
+        env:
+          APP: ${{ steps.from-dmg.outputs.app }}
+        run: scripts/smoke_launch.sh "$APP"
       - name: Upload build metadata and inventory
         if: always() && steps.package.outputs.generation != ''
         uses: actions/upload-artifact@v7
