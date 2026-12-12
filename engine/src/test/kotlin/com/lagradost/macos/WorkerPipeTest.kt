@@ -83,7 +83,11 @@ class WorkerPipeTest {
                 val exited = CompletableDeferred<Unit>()
                 // The line comes after the worker's own exit (a child still
                 // holds stderr): exit handling must not drop what is unread.
-                WorkerClient("stderr-$verbose", listOf("/bin/sh", "-c", "(sleep 0.3; echo 'printing mark-$verbose' >&2) & exit 0"), home,
+                // The worker lives a moment first, so its stderr pump is
+                // already reading: a process that exits before the pump's
+                // first read has its pipe closed by the JDK's process reaper,
+                // and the late line is lost whatever the engine does.
+                WorkerClient("stderr-$verbose", listOf("/bin/sh", "-c", "(sleep 0.5; echo 'printing mark-$verbose' >&2) & sleep 0.2; exit 0"), home,
                     solve = { null }, onExit = { _, _, _ -> exited.complete(Unit) })
                 withTimeout(5_000) { exited.await() }
             }
