@@ -99,6 +99,7 @@ struct MpvPlayerView: NSViewRepresentable {
             audioTracks: request.audioTracks,
             startAt: request.startAt,
             decryption: request.decryption,
+            hlsBitrate: request.hlsBitrate,
         )
         player.setRenderer(view.rendererName)
         player.applySubtitleStyle()
@@ -122,6 +123,7 @@ struct MpvPlayerView: NSViewRepresentable {
             startAt: request.startAt,
             usesQueuedNext: request.usesQueuedNext,
             decryption: request.decryption,
+            hlsBitrate: request.hlsBitrate,
         )
     }
 

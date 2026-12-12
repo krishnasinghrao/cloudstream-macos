@@ -35,6 +35,8 @@ final class FakeTransport: PlayerTransport {
     func queueNext(url: String) { queued.append(url) }
     func cancelQueuedNext() { queueCancels += 1 }
     func shutdown() {}
+    var bufferPlans: [StreamFit.BufferPlan] = []
+    func setBufferPlan(_ plan: StreamFit.BufferPlan) { bufferPlans.append(plan) }
 }
 
 /// Offline-Features-Plan Phase 4: skip, Up Next and trailer isolation,
@@ -50,6 +52,8 @@ final class PlayerFeatureTests: XCTestCase {
         savedCountdown = UserPreferences.shared.nextEpisodeCountdown
         savedContinuous = UserPreferences.shared.continuousPlayback
         savedStallAction = UserPreferences.shared.stallAction
+        // Rates one test's plays measure must not judge the next test's stalls.
+        ConnectionSpeed.shared.reset()
         // What one test's plays teach the shared store must not reorder the
         // next test's links (PLAY-22); SourceLearningTests covers learning.
         savedLearning = UserPreferences.shared.learnSourceRanking
@@ -1156,6 +1160,188 @@ final class PlayerFeatureTests: XCTestCase {
         vm.takeScreenshot()
         XCTAssertEqual(fake.screenshots.count, 1)
         XCTAssertEqual(fake.screenshots.first?.pathExtension, "png")
+    }
+
+    // MARK: Stream fit: one speed model for buffering, switching and quality
+
+    /// The verdict a stall is judged by, from a 10 Mbit/s line to 1 Gbit/s.
+    func testAStreamTellsASlowSourceFromASlowConnection() {
+        // A 60 Mbit/s 4K stream from a source giving 16 Mbit/s.
+        XCTAssertEqual(StreamFit(bitrate: 60e6, sourceRate: 2e6, networkRate: 5e6).verdict, .connectionSlow,
+                       "on 40 Mbit/s nothing can carry it")
+        XCTAssertEqual(StreamFit(bitrate: 60e6, sourceRate: 2e6, networkRate: 125e6).verdict, .sourceSlow,
+                       "on 1 Gbit/s another source can")
+        XCTAssertEqual(StreamFit(bitrate: 60e6, sourceRate: 10e6, networkRate: nil).verdict, .keepingUp)
+        XCTAssertEqual(StreamFit(bitrate: 8e6, sourceRate: 0.5e6, networkRate: 1.25e6).verdict, .sourceSlow,
+                       "a 1080p stream fits 10 Mbit/s")
+        XCTAssertEqual(StreamFit(bitrate: 60e6, sourceRate: 2e6, networkRate: nil).verdict, .unknown, "no other host measured")
+        XCTAssertEqual(StreamFit(bitrate: nil, sourceRate: 2e6, networkRate: 5e6).verdict, .unknown)
+    }
+
+    /// The buffer holds seconds of video, not a fixed size: little on a fast
+    /// line, as much as memory allows when the line is close to the stream.
+    func testTheBufferIsSizedForTheStreamAndTheConnection() {
+        let ram: UInt64 = 16 << 30
+        XCTAssertEqual(StreamFit(bitrate: 60e6, sourceRate: 125e6).bufferPlan(physicalMemory: ram),
+                       .init(maxBytes: 256 << 20, readaheadSeconds: 30, resumeSeconds: 4), "1 Gbit/s, 4K: 30 s")
+        XCTAssertEqual(StreamFit(bitrate: 8e6, sourceRate: 1.25e6).bufferPlan(physicalMemory: ram),
+                       .init(maxBytes: 128 << 20, readaheadSeconds: 120, resumeSeconds: 4), "10 Mbit/s, 1080p: two minutes")
+        // A 40 GB, two-hour film (44 Mbit/s) on 40 Mbit/s: the most memory
+        // allows, and a longer wait after a stall instead of many short ones.
+        XCTAssertEqual(StreamFit(bitrate: 44e6, sourceRate: 5e6).bufferPlan(physicalMemory: ram),
+                       .init(maxBytes: 1536 << 20, readaheadSeconds: 300, resumeSeconds: 20))
+        XCTAssertEqual(StreamFit(bitrate: 44e6, sourceRate: 5e6).bufferPlan(physicalMemory: 8 << 30).maxBytes, 1024 << 20,
+                       "an eighth of memory at most")
+        XCTAssertEqual(StreamFit(bitrate: nil, sourceRate: 5e6).bufferPlan(physicalMemory: ram), .standard)
+        XCTAssertEqual(StreamFit(bitrate: 44e6, sourceRate: nil).bufferPlan(physicalMemory: ram), .standard)
+    }
+
+    func testAStepDownPicksTheBestQualityThatFits() {
+        func q(_ quality: Int, _ name: String) -> StreamLinkDto {
+            StreamLinkDto(url: "https://cdn/\(name).mp4", name: name, source: name, quality: quality, type: "video")
+        }
+        let links = [q(2160, "uhd"), q(1080, "fhd"), q(720, "hd"), q(1080, "fhd2")]
+        func pick(_ network: Double?, excluding failed: Set<String> = []) -> Int? {
+            StreamFit.lowerQualityIndex(in: links, current: 0, excluding: failed, bitrate: 60e6, networkRate: network)
+        }
+        XCTAssertEqual(pick(5e6), 1, "1080p fits 40 Mbit/s; ties go to the better ranked link")
+        XCTAssertEqual(pick(1.1e6), 2, "only 720p fits 8.8 Mbit/s")
+        XCTAssertEqual(pick(0.1e6), 1, "nothing fits: the next lower quality")
+        XCTAssertEqual(pick(nil), 1)
+        XCTAssertEqual(pick(5e6, excluding: [links[1].url]), 3, "a failed link is skipped")
+        XCTAssertNil(StreamFit.lowerQualityIndex(in: links, current: 2, excluding: [], bitrate: 60e6, networkRate: 5e6))
+    }
+
+    func testOnlyARecentRateFromAnotherHostCounts() {
+        let speed = ConnectionSpeed()
+        let now = ContinuousClock.now
+        speed.record(host: "a", bytesPerSecond: 5e6, now: now)
+        speed.record(host: "a", bytesPerSecond: 1e6, now: now)
+        speed.record(host: "b", bytesPerSecond: 2e6, now: now)
+        XCTAssertEqual(speed.rate(of: "a", now: now), 5e6, "a full buffer reading slowly does not lower the best")
+        XCTAssertEqual(speed.bestRate(excluding: "a", now: now), 2e6)
+        XCTAssertNil(speed.bestRate(now: now + .seconds(21 * 60)), "old rates describe another connection")
+    }
+
+    private func slowFit(_ vm: PlayerViewModel, otherHost: Double?) {
+        let speed = ConnectionSpeed()
+        if let otherHost { speed.record(host: "elsewhere.example", bytesPerSecond: otherHost) }
+        vm.connectionSpeed = speed
+        vm.handleBitrate("video-bitrate", 12_000_000)
+        vm.handleCacheSpeed(500_000) // 4 Mbit/s for a 12 Mbit/s stream
+    }
+
+    func testAConnectionTooSlowForTheStreamStepsDownInsteadOfLeavingTheSource() async throws {
+        let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100)))
+        defer { vm.close() }
+        slowFit(vm, otherHost: 1_000_000) // the best seen anywhere: 8 Mbit/s
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "720p of the stream")
+        XCTAssertEqual(vm.untriedLinkIndex, 0, "the source is not marked failed")
+        XCTAssertTrue(vm.notice?.contains("720p") == true, vm.notice ?? "no notice")
+    }
+
+    func testASourceSlowerThanTheConnectionIsLeftSilently() async throws {
+        let (vm, _) = startStarving(.init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100)))
+        defer { vm.close() }
+        slowFit(vm, otherHost: 5_000_000) // another host gave 40 Mbit/s
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
+        XCTAssertNil(vm.untriedLinkIndex, "the starved source counts as failed")
+        XCTAssertNil(vm.notice)
+    }
+
+    func testWithNoLowerQualityASlowConnectionHoldsAndSaysWhy() async throws {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")], persistsProgress: false)
+        vm.videoView = FakeTransport()
+        vm.handlePlaybackRestart()
+        vm.isOnline = { true }
+        vm.starvationPolicy = .init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100))
+        slowFit(vm, otherHost: 1_000_000)
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "every source would starve the same way")
+        XCTAssertTrue(vm.notice?.contains("12 Mbps") == true && vm.notice?.contains("8 Mbps") == true, vm.notice ?? "no notice")
+    }
+
+    func testTheBufferFollowsTheStreamOnlyWhenItsPlanChanges() {
+        let (vm, fake) = startWithMirrors()
+        defer { vm.close() }
+        let speed = ConnectionSpeed()
+        speed.record(host: "cdn", bytesPerSecond: 5_000_000)
+        vm.connectionSpeed = speed
+        vm.handleBitrate("video-bitrate", 44_000_000)
+        vm.handleBitrate("video-bitrate", 44_000_000)
+        XCTAssertEqual(fake.bufferPlans, [StreamFit(bitrate: 44e6, sourceRate: 5e6).bufferPlan()])
+    }
+
+    func testChangingTheAudioTrackIsNotStarvation() async throws {
+        let (vm, _) = startStarving(.init(settle: .milliseconds(300), starvedTotal: .milliseconds(100), window: .seconds(60), long: .seconds(60)))
+        defer { vm.close() }
+        try await Task.sleep(for: .milliseconds(400)) // the load's settle time is over
+        vm.selectAudioTrack(2) // mpv reloads at the current position
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(200))
+        vm.handleBuffering(false)
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the reload's buffering is a seek's")
+    }
+
+    // MARK: A source the user picks that the site refuses
+
+    private func pickRefused(persists: Bool, fresh: [StreamLinkDto]) -> PlayerViewModel {
+        let vm = PlayerViewModel()
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: fresh, subtitles: []) }
+        // Its own title: the pick is remembered for the title, and that memory
+        // must not reorder the links of other tests that play "u/feature".
+        vm.playResolved(details: series(url: "u/feature-pick"), episode: episode(1), links: [link("a"), link("b"), link("c")],
+                        persistsProgress: persists)
+        vm.videoView = FakeTransport()
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 600, duration: 1440)
+        vm.selectMirror(1)
+        vm.handlePlaybackError(reason: "loading_failed/http_403")
+        return vm
+    }
+
+    func testARefusedPickIsFetchedAgainThenTheSourceThatPlayedReturns() async {
+        let freshB = StreamLinkDto(url: "https://cdn/b-fresh.mp4", name: "b", source: "src-b", quality: 1080, type: "video")
+        let vm = pickRefused(persists: true, fresh: [freshLink("x"), freshB])
+        defer { vm.close() }
+        await settle { vm.activeLink?.url == freshB.url }
+        XCTAssertEqual(vm.loadRequest?.startAt, 600, "the same source, where it was")
+        vm.handlePlaybackError(reason: "loading_failed/http_403")
+        XCTAssertEqual(vm.activeLink?.name, "a", "refused again: back to what played, not on to c")
+        XCTAssertEqual(vm.loadRequest?.startAt, 600)
+        XCTAssertTrue(vm.notice?.contains("back on") == true, vm.notice ?? "no notice")
+    }
+
+    func testAPickThatCannotBeFetchedAgainGoesBack() {
+        let vm = pickRefused(persists: false, fresh: [])
+        defer { vm.close() }
+        XCTAssertEqual(vm.activeLink?.name, "a")
+        XCTAssertEqual(vm.loadRequest?.startAt, 600)
+    }
+
+    func testAPlayingSourceTheSiteNowRefusesIsFetchedAgain() async {
+        let freshA = StreamLinkDto(url: "https://cdn/a-fresh.mp4", name: "a", source: "src-a", quality: 1080, type: "video")
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: [freshA], subtitles: []) }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")], persistsProgress: true)
+        vm.videoView = FakeTransport()
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 900, duration: 1440)
+        vm.handlePlaybackError(reason: "loading_failed/http_403")
+        await settle { vm.activeLink?.url == freshA.url }
+        XCTAssertEqual(vm.loadRequest?.startAt, 900)
     }
 }
 

@@ -55,6 +55,7 @@
 		45BCA9B2BE29A0F57E8E7582 /* PlayerStartupBenchmarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F54623937EBB81965450007C /* PlayerStartupBenchmarkTests.swift */; };
 		46126264528AA73D7A9357F8 /* MediaPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC18C07019A793C71B8552C8 /* MediaPresentation.swift */; };
 		47108A04DE149C029A3F49EC /* StartTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01A22511508E0AA202DC0E88 /* StartTimeline.swift */; };
+		03E346B77CE6F7B5E2A0F0CF /* StreamFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AE2EA7D19CC7451F86E5E53 /* StreamFit.swift */; };
 		491CF387F44CBC48A78A9E9E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B8877329BADA886523870A4 /* LibraryView.swift */; };
 		4BBEE42274A56AF887D0B5D3 /* DeleteCloudStreamUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C8C81042F3E5B4D4AC1548F /* DeleteCloudStreamUITests.swift */; };
 		4E2B7FF3ADEB19166E8F1B2F /* EngineHandshakeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB77F7EA6643B88C98F71D69 /* EngineHandshakeTests.swift */; };
@@ -224,6 +225,7 @@
 
 /* Begin PBXFileReference section */
 		01A22511508E0AA202DC0E88 /* StartTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartTimeline.swift; sourceTree = "<group>"; };
+		8AE2EA7D19CC7451F86E5E53 /* StreamFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamFit.swift; sourceTree = "<group>"; };
 		03EE98BBF17FC7C824B6D990 /* BoundedHTTPResourceLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BoundedHTTPResourceLoader.swift; sourceTree = "<group>"; };
 		03F0AD04C9BE3D4503808426 /* LibraryAndUrlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAndUrlTests.swift; sourceTree = "<group>"; };
 		0467759605CF428257FE93DB /* PlaybackSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSettingsView.swift; sourceTree = "<group>"; };
@@ -612,6 +614,7 @@
 				22043C9D4566A0027218FF50 /* PrefetchFeed.swift */,
 				C7CC3B0A4C522AD1449A586D /* SourceLearning.swift */,
 				01A22511508E0AA202DC0E88 /* StartTimeline.swift */,
+				8AE2EA7D19CC7451F86E5E53 /* StreamFit.swift */,
 				EB4615A0BFF99CE7A52D65BB /* TitleWarmup.swift */,
 			);
 			path = Playback;
@@ -1170,6 +1173,7 @@
 				5ADB8BB52FDF89E7F7D6DE75 /* SpotlightIndexer.swift in Sources */,
 				AAE0BDDB088BEC389858A374 /* StaleEngineReaper.swift in Sources */,
 				47108A04DE149C029A3F49EC /* StartTimeline.swift in Sources */,
+				03E346B77CE6F7B5E2A0F0CF /* StreamFit.swift in Sources */,
 				B47D3948EB375E10FEA0B239 /* StoredMediaItem.swift in Sources */,
 				42CC495F8324A1BF36844EB2 /* StreamInfo.swift in Sources */,
 				F5C12F37891DA6BF258E6353 /* SubtitleStyle.swift in Sources */,
