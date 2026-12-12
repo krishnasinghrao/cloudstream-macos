@@ -67,12 +67,14 @@ final class StartTimelineTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(20))
         send(link("wanted", quality: 720))
         await settle { vm.session?.links.count == 2 }
+        vm.handleStreamStarted()
         vm.handleStreamOpened()
         vm.handlePlaybackRestart()
 
         let timeline = try? XCTUnwrap(vm.lastStartTimeline)
         XCTAssertEqual(timeline?.path, .resolved)
-        let order: [StartTimeline.Stage] = [.linksRequested, .firstLink, .loadIssued, .preferredLink, .streamOpened, .firstFrame]
+        let order: [StartTimeline.Stage] = [.linksRequested, .firstLink, .loadIssued, .preferredLink, .streamStarted, .streamOpened,
+                                            .firstFrame]
         let offsets = order.compactMap { timeline?.offset($0) }
         XCTAssertEqual(offsets.count, order.count, "every stage recorded: \(timeline?.fields ?? [:])")
         XCTAssertEqual(offsets, offsets.sorted(), "stages in the order they happened")

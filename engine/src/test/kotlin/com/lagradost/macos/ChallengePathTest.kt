@@ -91,7 +91,8 @@ class ChallengePathTest {
         SolveBridge.remoteSolver = { target, agent -> forwarded += target; agents += agent; "cf_clearance=ok" }
         assertEquals(200 to "real content", fetch())
         assertEquals(listOf(url), forwarded)
-        assertNotNull(agents.single(), "the challenged request's User-Agent travels with it: clearance is bound to it")
+        assertEquals(SolveBridge.SOLVER_USER_AGENT, agents.single(),
+            "the app's WebKit solves as Safari, never as the extension's Chrome agent")
         assertTrue(SolveBridge.listPending().none { it.targetUrl == url }, "the worker never parks locally")
 
         // Engine side: the worker's request appears in the queue the app polls; the answer returns to it.
@@ -136,6 +137,38 @@ class ChallengePathTest {
         assertFalse(SolveBridge.cookieHeaderFor(account)!!.contains("session"))
     }
 
+    @Test fun `the retry and later requests to a cleared site present the solver's browser`() = runBlocking<Unit> {
+        val agents = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.createContext("/agent") { exchange ->
+            agents += exchange.requestHeaders.getFirst("User-Agent").orEmpty()
+            val cleared = exchange.requestHeaders.getFirst("Cookie")?.contains("cf_clearance=ok") == true
+            val body = (if (cleared) "real content" else "<title>Just a moment...</title><script>cf_chl_opt</script>").toByteArray()
+            if (!cleared) exchange.responseHeaders.add("Server", "cloudflare")
+            exchange.sendResponseHeaders(if (cleared) 200 else 503, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val target = "https://localhost:${server.address.port}/agent"
+        fun get() = client.newCall(Request.Builder().url(target).header("User-Agent", "Chrome/149").build())
+            .execute().use { it.code }
+        SolveBridge.remoteSolver = { _, _ -> "cf_clearance=ok" }
+        assertEquals(200, get())
+        assertEquals(200, get())
+        assertEquals(listOf("Chrome/149", SolveBridge.SOLVER_USER_AGENT, SolveBridge.SOLVER_USER_AGENT), agents.toList(),
+            "only the first, challenged request keeps the extension's agent")
+    }
+
+    @Test fun `requests to one site that are challenged together share one solve`() = runBlocking<Unit> {
+        val solves = AtomicInteger()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        SolveBridge.remoteSolver = { _, _ -> solves.incrementAndGet(); release.await(); "cf_clearance=ok" }
+        val requests = (1..4).map { async(kotlinx.coroutines.Dispatchers.IO) { fetch() } }
+        withTimeout(10_000) { while (challenged.get() < 4) delay(20) }
+        delay(100)
+        release.complete(Unit)
+        requests.forEach { assertEquals(200 to "real content", it.await()) }
+        assertEquals(1, solves.get(), "one solve for the site, not one per request")
+    }
+
     @Test fun `cookie merge is by name and rejected clearance is not sent`() = runBlocking<Unit> {
         assertEquals("a=1; b=9; c=3", SolveInterceptor.mergeCookies("a=1; b=2", "b=9; c=3", overlayWins = true))
         assertEquals("a=1; b=2; c=3", SolveInterceptor.mergeCookies("a=1; b=2", "b=9; c=3", overlayWins = false))
@@ -157,6 +190,7 @@ class ChallengePathTest {
         assertEquals(1, challenged.get())
         assertEquals("ok", killer.savedCookies["localhost"]?.get("cf_clearance"))
         assertEquals("cf_clearance=ok", killer.getCookieHeaders(url)["Cookie"])
+        assertEquals(SolveBridge.SOLVER_USER_AGENT, killer.getCookieHeaders(url)["User-Agent"])
         assertEquals(200 to "real content", fetch())
         assertEquals(1, challenged.get())
     }

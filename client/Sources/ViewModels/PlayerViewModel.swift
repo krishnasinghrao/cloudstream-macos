@@ -847,6 +847,14 @@ final class PlayerViewModel {
         }
     }
 
+    /// mpv began the file the player was handed (its start-file): the time
+    /// before it is the app's, the time after it until `handleStreamOpened`
+    /// is the network and mpv's probing of the stream.
+    func handleStreamStarted() {
+        guard phase == .loading else { return }
+        startTimeline?.mark(.streamStarted)
+    }
+
     /// mpv opened the stream the player was handed (its file-loaded).
     func handleStreamOpened() {
         guard phase == .loading else { return }
@@ -1250,14 +1258,52 @@ final class PlayerViewModel {
     /// PLAY-14: a source that sends nothing gives way to the next mirror
     /// after `silentSourceDeadline`. The maintainer's log had runs of two and
     /// three mirrors each spending the full 45 s before the next was tried.
+    /// The last mirror keeps loading, but fresh links are fetched behind it.
     private func armSilentSourceDeadline(for requestID: Int) {
         silentSourceTask?.cancel()
         let deadline = silentSourceDeadline
         silentSourceTask = Task { [weak self] in
             do { try await Task.sleep(for: deadline) } catch { return }
             guard let self, self.phase == .loading, self.loadRequestCounter == requestID, self.openedLoad != requestID,
-                  let session = self.session, session.links.indices.contains(session.selectedLinkIndex + 1) else { return }
+                  let session = self.session else { return }
+            guard session.links.indices.contains(session.selectedLinkIndex + 1) else {
+                self.fetchLinksBehindSilentLastMirror(requestID: requestID)
+                return
+            }
             DaemonLog.client("player.silent_source", fields: ["mirror": String(session.selectedLinkIndex + 1)])
+            self.handlePlaybackError(reason: "silent_source")
+        }
+    }
+
+    /// The last mirror has sent nothing either: fresh links are fetched now,
+    /// while it keeps loading, instead of only after the whole load deadline.
+    /// In the 12 Dec 2026 log one start with a single dead mirror waited the
+    /// 45 s deadline and then 30 s for fresh links: 94 s to the first frame.
+    /// Links that come while that load still has not opened take over the
+    /// start; a load that opened meanwhile keeps playing and they wait as
+    /// mirrors. Links still arriving from the first search come on their own.
+    private func fetchLinksBehindSilentLastMirror(requestID: Int) {
+        guard !resolutionStreaming, canRefreshLinks, linksRefreshTask == nil,
+              let session, let data = refreshableData else { return }
+        let generation = playGeneration
+        let position = elapsed
+        let refresh = freshLinks
+        let silent = session.links.indices.contains(session.selectedLinkIndex) ? session.links[session.selectedLinkIndex].url : nil
+        DaemonLog.client("player.links_refresh_started", fields: ["reason": "silent_source"])
+        linksRefreshTask = Task { [weak self] in
+            let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
+            guard !Task.isCancelled, let self, self.playGeneration == generation, let current = self.session else { return }
+            self.linksRefreshTask = nil
+            // The silent link itself is not tried again.
+            let fresh = (response?.links ?? []).filter { $0.url != silent && (try? MediaResourcePolicy.validate($0)) != nil }
+            DaemonLog.client("player.links_refreshed", fields: ["reason": "silent_source", "outcome": fresh.isEmpty ? "none" : "ok",
+                                                                "links": String(fresh.count)])
+            guard !fresh.isEmpty else { return }
+            self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+            // These are the fresh links a later failure walks to.
+            self.lastLinksRefresh = (generation: generation, position: position)
+            guard self.phase == .loading, self.loadRequestCounter == requestID, self.openedLoad != requestID else { return }
+            DaemonLog.client("player.silent_source", fields: ["mirror": String(current.selectedLinkIndex + 1)])
             self.handlePlaybackError(reason: "silent_source")
         }
     }

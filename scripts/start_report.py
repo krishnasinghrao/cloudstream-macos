@@ -35,6 +35,10 @@ GAPS = [
     ("links to first link", "links_ms", "first_link_ms"),
     ("first link to load", "first_link_ms", "load_ms"),
     ("open the stream", "load_ms", "opened_ms"),
+    # Its two parts (newer logs only): the app handing the stream to
+    # mpv, then the network and mpv's probing of the stream.
+    ("  hand to the player", "load_ms", "started_ms"),
+    ("  connect and probe", "started_ms", "opened_ms"),
     ("first frame", "opened_ms", "frame_ms"),
 ]
 
