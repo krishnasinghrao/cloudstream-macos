@@ -12,50 +12,33 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Site checks:** the app's hidden Cloudflare check page now identifies as
   Safari, the browser it really is, instead of as the extension's Chrome, a
   mismatch Cloudflare can hold at the check, and it keeps running while hidden.
-  The site then gets that same browser with its pass, extensions cannot
-  change which browser the page claims to be, and requests to one site that
-  are checked at the same time share one check instead of three or four.
-- **Playback:** a start whose only mirror sends nothing fetches fresh links
-  after 10 seconds instead of after the whole 45 second load deadline. If
-  that mirror fails while they are on their way, the start waits for them
-  rather than asking again, and a start with no working link ends at the
-  deadline instead of 30 seconds later.
+  The site and the video stream then get that same browser with its pass,
+  extensions cannot change which browser the page claims to be, and requests
+  to one site that are checked at the same time share one check instead of
+  three or four.
 - **Playback:** large 4K streams no longer jump between sources when the
-  connection itself is too slow for them. The player now learns how fast
-  each source has downloaded, keeps seconds of video ahead rather than a
-  fixed 128 MB (up to 1.5 GB, an eighth of memory, when the connection is
-  close to the stream's bitrate), and when playback starves it moves to
-  another source only if one has been faster on this connection; otherwise
-  it plays a lower quality of the same stream and says so. HLS streams start
-  at a variant the connection has shown it can carry.
-- **Playback:** when the connection slows down partway through, the player
-  no longer keeps trusting the faster speed it saw earlier and hopping
-  through every source; after two slow sources it steps down or holds. It
-  only learns a speed while it is downloading flat out (a full buffer says
-  nothing about the line), forgets speeds when the Mac changes network or
-  wakes from sleep, and a download that stopped is no longer taken for one
-  that keeps up.
-- **Playback:** an HLS stream with no lower quality listed is asked for a
-  lower variant of itself, at the same place, and a link of unknown quality
-  no longer counts as a step down from 1080p.
-- **Playback:** the seconds of video kept ahead now take effect (mpv read
-  ahead much further than planned), and the wait after a stall on a slow
-  connection is kept under 20 seconds, so it no longer counts as a long
-  stall that leaves the source.
-- **Playback:** fresh links fetched behind a silent last mirror are no longer
-  lost when that mirror is tried once more just after the Mac wakes.
-- **Extensions:** a page an extension loads to find a video reports what it
-  found in time, instead of just after the engine stopped waiting for it.
-- **Security:** the trailer extractors the engine runs itself can no longer
-  connect to this Mac or the local network, on any redirect.
-- **Releases:** release notes no longer turn links to repository files into
-  links that carry the owner's account name; links to files are plain text.
-- **Playback:** changing the audio or subtitle track no longer counts as
-  buffering that leaves the source.
+  connection itself is too slow for them. The player learns how fast each
+  source downloads while it is downloading flat out, forgets those speeds
+  when the Mac changes network or wakes from sleep, and keeps a larger
+  buffer (up to 1.5 GB, an eighth of memory) when the connection is close to
+  the stream's bitrate. When playback keeps starving it first tries another
+  source, then plays a lower quality of the same stream and says so, also
+  when the stream is the only one. An HLS stream with no lower quality
+  listed is asked for a lower variant of itself, at the same place.
+- **Playback:** the wait after a stall on a slow connection is sized to the
+  connection, so it no longer counts as a long stall that leaves the source.
+  Changing the audio or subtitle track no longer counts as buffering either.
+- **Playback:** a start whose only mirror sends nothing fetches fresh links
+  after 10 seconds instead of after the whole 45 second load deadline, and a
+  start with no working link ends at the deadline.
 - **Playback:** a source picked in Quality & Sources that the site refuses
   is fetched again once, and if it still fails the source that was playing
   comes back where it was, instead of moving on to sources nobody chose.
   A playing source the site starts refusing also gets fresh links first.
+- **Extensions:** a page an extension loads to find a video reports what it
+  found in time, instead of just after the engine stopped waiting for it.
+- **Security:** the trailer extractors the engine runs itself can no longer
+  connect to this Mac or the local network, on any redirect.
 
 ### Changed
 
@@ -64,9 +47,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   wide search no longer holds 3 to 4 GB on an 8 GB Mac.
 - **Diagnostics:** the logs now record plays that end before their first
   frame, how long each extension took to start and when the player began
-  opening the stream (so they show whether the wait before the picture is
-  the app's or the network's), and `scripts/start_report.py` sums up start
-  times from them.
+  opening the stream, so they show whether the wait before the picture is
+  the app's or the network's.
 
 ## 1.2.0
 

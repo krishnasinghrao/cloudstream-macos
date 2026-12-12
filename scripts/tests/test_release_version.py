@@ -138,6 +138,23 @@ class ReleaseVersionTests(unittest.TestCase):
         owned.write_text("See https://github.com/someone/cloudstream-macos/blob/v1.2.0/docs/A.md\n")
         self.assertEqual(self.run_cli("check-notes", str(owned), "--repo", "someone/cloudstream-macos").returncode, 1)
 
+    def test_released_versions_never_change(self):
+        released = "# Changelog\n\n## Unreleased\n\n## 1.3.0\n\n- A.\n\n## 1.2.0\n\n- B.\n"
+        rv.check_released(released, released.replace("## Unreleased\n", "## Unreleased\n\n- New.\n"))
+        rv.check_released(released, released + "\n")
+        # An entry that merged in under the version being released.
+        with self.assertRaisesRegex(rv.ReleaseError, "1.3.0"):
+            rv.check_released(released, released.replace("- A.\n", "- A.\n- Late.\n"))
+        with self.assertRaisesRegex(rv.ReleaseError, "1.2.0"):
+            rv.check_released(released, released.replace("## 1.2.0\n\n- B.\n", ""))
+
+    def test_check_released_command(self):
+        released = self.root / "released.md"
+        released.write_text((self.root / rv.CHANGELOG).read_text())
+        self.assertEqual(self.run_cli("check-released", str(released)).returncode, 0)
+        released.write_text(released.read_text().replace("## 1.2.0\n", "## 1.2.0\n\n- Never shipped.\n"))
+        self.assertEqual(self.run_cli("check-released", str(released)).returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
