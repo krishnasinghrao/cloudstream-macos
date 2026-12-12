@@ -4,6 +4,8 @@ All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org); a release is published by pushing
 a `v<version>` tag that matches `MARKETING_VERSION` in `client/project.yml`.
 
+## Unreleased
+
 ## 1.2.0
 
 Fixes from the December 2026 audit ([master audit](docs/Master-Audit-2026-12.md)).
