@@ -7,6 +7,15 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Changed
+
+- **Memory:** fewer extensions run at once on Macs with less memory: 4
+  (plus 2 while all are busy) under 12 GB and 6 (plus 3) under 24 GB, so a
+  wide search no longer holds 3 to 4 GB on an 8 GB Mac.
+- **Diagnostics:** the logs now record plays that end before their first
+  frame and how long each extension took to start, and
+  `scripts/start_report.py` sums up start times from them.
+
 ## 1.2.0
 
 Fixes from the December 2026 audit ([master audit](docs/Master-Audit-2026-12.md)).
