@@ -1,8 +1,11 @@
 # Changelog
 
 All notable changes to CloudStream for macOS. Versions follow
-[Semantic Versioning](https://semver.org); a release is published by pushing
-a `v<version>` tag that matches `MARKETING_VERSION` in `client/project.yml`.
+[Semantic Versioning](https://semver.org). Add each change under
+`## Unreleased`; the prepare-release workflow turns that section into the next
+version's notes (see "Releasing" in docs/Maintenance.md).
+
+## Unreleased
 
 ## 1.2.0
 

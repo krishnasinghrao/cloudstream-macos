@@ -1,0 +1,113 @@
+name: prepare-release
+
+# Step one of a release. Run it from the Actions tab ("Run workflow"), pick
+# the branch to release from and patch, minor or major:
+#
+# - Development (the usual case): releases everything merged since the last
+#   release.
+# - main: a hotfix release, after the fix has been merged into main.
+#
+# It bumps the version and build number, turns the "## Unreleased" section of
+# CHANGELOG.md into the new version's section, pushes release/<version> and
+# opens the pull request into main. Merging that pull request starts the
+# release workflow, which drafts the GitHub Release.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version goes up
+        required: true
+        type: choice
+        options: [patch, minor, major]
+        default: minor
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare release — version bump and pull request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # push release/<version>
+      pull-requests: write   # open the release pull request
+      actions: write         # start ci on it (see the last step)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUMP: ${{ inputs.bump }}
+    steps:
+      - name: Started from Development or main
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/Development|refs/heads/main) echo "Releasing from ${GITHUB_REF_NAME}" ;;
+            *) echo "::error::Run this from Development (a release) or main (a hotfix), not ${GITHUB_REF_NAME}"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Bump the version and the changelog
+        id: bump
+        run: |
+          set -euo pipefail
+          version="$(python3 scripts/release_version.py bump "$BUMP")"
+          build="$(awk -F'"' '/CURRENT_PROJECT_VERSION:/ {print $2; exit}' client/project.yml)"
+          python3 scripts/release_version.py notes "$version" > "$RUNNER_TEMP/notes.md"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          git diff --stat
+      - name: Push release/${{ steps.bump.outputs.version }}
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+          BUILD: ${{ steps.bump.outputs.build }}
+        run: |
+          set -euo pipefail
+          branch="release/$VERSION"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "::error::$branch already exists. Merge or close its pull request, delete the branch, then run this again."
+            exit 1
+          fi
+          git switch -c "$branch"
+          git add client/project.yml client/CloudStreamMac.xcodeproj/project.pbxproj CHANGELOG.md
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Release: version $VERSION build $BUILD" \
+            -m "Sets MARKETING_VERSION to $VERSION and CURRENT_PROJECT_VERSION to $BUILD, and moves the Unreleased changelog entries under $VERSION. Made by the prepare-release workflow."
+          # The checkout keeps no credentials; the token is passed for this push only.
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" push origin "$branch"
+      - name: Open the release pull request
+        id: pr
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Merging this pull request starts the release workflow, which builds the DMG and creates **draft** release v$VERSION. Nothing reaches users until you check the draft under Releases and press **Publish release**."
+            echo
+            echo "Merge with **Create a merge commit** (not squash), so main and Development keep one history."
+            echo
+            echo "---"
+            echo
+            echo "These are the release notes the draft will carry:"
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } > "$RUNNER_TEMP/body.md"
+          url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "release/$VERSION" \
+            --title "Release $VERSION" --body-file "$RUNNER_TEMP/body.md")"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Opened $url" >> "$GITHUB_STEP_SUMMARY"
+      # GitHub doesn't start workflows for a pull request this workflow's own
+      # token opened, so ci is started here on the release branch. Its ci-ok
+      # check lands on the pull request's commit like any other run.
+      - name: Start ci on the release branch
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "release/$VERSION"

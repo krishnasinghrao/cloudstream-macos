@@ -1,0 +1,51 @@
+name: dependabot-auto-merge
+
+# Turns on auto-merge for Dependabot's patch updates into Development, so
+# they merge by themselves once the required ci-ok check passes. Minor and
+# major updates are left for a maintainer.
+#
+# Auto-merge only waits for checks that branch rules require. So this does
+# nothing until a ruleset on Development requires ci-ok; without one, a
+# patch update would merge before CI had run.
+on:
+  pull_request:
+    branches: [Development]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    name: Auto-merge patch updates
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
+    steps:
+      - name: Read the update's metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0 (pinned third-party action)
+      - name: Development requires ci-ok
+        id: rules
+        run: |
+          set -euo pipefail
+          required="$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/Development" \
+            --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | index("ci-ok") != null')"
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+          if [[ "$required" != true ]]; then
+            echo "::notice::No ruleset on Development requires ci-ok, so auto-merge stays off; merge this update by hand."
+          fi
+      - name: Turn on auto-merge for a patch update
+        if: steps.meta.outputs.update-type == 'version-update:semver-patch' && steps.rules.outputs.required == 'true'
+        run: gh pr merge --auto --squash "$PR_URL"
+      - name: Leave minor and major updates for a maintainer
+        if: steps.meta.outputs.update-type != 'version-update:semver-patch'
+        env:
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          NAMES: ${{ steps.meta.outputs.dependency-names }}
+        run: echo "$NAMES ($UPDATE_TYPE) waits for a maintainer."
