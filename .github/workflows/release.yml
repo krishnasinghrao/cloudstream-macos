@@ -1,0 +1,166 @@
+name: release
+
+# Runs after ci passes on a push to main, which happens when a release pull
+# request (opened by prepare-release) or a hotfix is merged.
+#
+# - When main carries a version that has no release yet, it builds the DMG
+#   and creates the GitHub Release as a draft. Nothing reaches users until a
+#   maintainer checks the draft and presses Publish; GitHub creates the
+#   v<version> tag on the released commit at that moment.
+# - Whenever main is ahead of Development, it opens the back-merge pull
+#   request, so the version bump and any hotfix land on Development too.
+#
+# The release notes come only from that version's CHANGELOG.md section and
+# the first-launch steps. GitHub's generated notes are never used: they list
+# pull request authors and contributors by account name.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Release — is this a new version?
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    # Write access only to see draft releases, which a read-only token can't.
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Compare the version with the published tags and releases
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          version="$(python3 scripts/release_version.py current)"
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "$tag is already released; nothing to draft."
+          elif gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "A release for $tag already exists (draft or published); nothing to draft."
+          else
+            # Fails here, before any build, if the notes are missing or name anyone.
+            python3 scripts/release_version.py notes "$version" > /dev/null
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "Drafting $tag from ${HEAD_SHA:0:7}."
+          fi
+
+  package:
+    name: Package
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
+  draft:
+    name: Release — draft on GitHub
+    needs: [plan, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: CloudStream-DMG
+          path: ${{ runner.temp }}/dist
+      - name: Write the release notes
+        run: |
+          set -euo pipefail
+          python3 scripts/release_version.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Create the draft release
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          ( cd "$dist" && shasum -a 256 -c CloudStream.dmg.sha256 )
+          # No --generate-notes: the notes are exactly the file above.
+          gh release create "v$VERSION" "$dist/CloudStream.dmg" "$dist/CloudStream.dmg.sha256" \
+            --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
+            --title "CloudStream for macOS v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: The draft holds only these notes and both files
+        run: |
+          set -euo pipefail
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,body,assets > "$RUNNER_TEMP/draft.json"
+          python3 - "$RUNNER_TEMP/draft.json" "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/body.md" <<'PY'
+          import json, sys
+          draft = json.load(open(sys.argv[1]))
+          expected = open(sys.argv[2]).read()
+          open(sys.argv[3], "w").write(draft["body"])
+          assert draft["isDraft"], "the release is not a draft"
+          assert draft["body"].strip() == expected.strip(), "GitHub changed the release notes"
+          names = sorted(a["name"] for a in draft["assets"])
+          assert names == ["CloudStream.dmg", "CloudStream.dmg.sha256"], f"unexpected assets {names}"
+          PY
+          python3 scripts/release_version.py check-notes "$RUNNER_TEMP/body.md"
+          {
+            echo "### Draft release v$VERSION is ready"
+            echo
+            echo "Check it under Releases, then press **Publish release**. Until then the in-app updater doesn't see it."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  back-merge:
+    name: Release — back-merge main into Development
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - name: Open the back-merge pull request if main is ahead
+        run: |
+          set -euo pipefail
+          ahead="$(gh api "repos/$GITHUB_REPOSITORY/compare/Development...$SHA" --jq .ahead_by)"
+          if [[ "$ahead" == 0 ]]; then
+            echo "Development already has everything on main."
+            exit 0
+          fi
+          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --base Development --head main --state open --json number --jq length)"
+          if [[ "$open" != 0 ]]; then
+            echo "The back-merge pull request is already open; it now includes the latest main."
+            exit 0
+          fi
+          gh pr create --repo "$GITHUB_REPOSITORY" --base Development --head main \
+            --title "Back-merge main into Development" \
+            --body "main has $ahead commit(s) that Development doesn't, such as a release's version bump or a hotfix. Merge this with **Create a merge commit** (not squash), so the two branches share history."
