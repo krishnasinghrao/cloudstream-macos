@@ -1282,6 +1282,10 @@ final class PlayerViewModel {
     /// Links that come while that load still has not opened take over the
     /// start; a load that opened meanwhile keeps playing and they wait as
     /// mirrors. Links still arriving from the first search come on their own.
+    ///
+    /// This is the failure's one automatic refresh: if the load fails or
+    /// reaches its deadline first, the start waits for these links instead
+    /// of asking again, and when they come back empty it ends there.
     private func fetchLinksBehindSilentLastMirror(requestID: Int) {
         guard !resolutionStreaming, canRefreshLinks, linksRefreshTask == nil,
               let session, let data = refreshableData else { return }
@@ -1289,23 +1293,47 @@ final class PlayerViewModel {
         let position = elapsed
         let refresh = freshLinks
         let silent = session.links.indices.contains(session.selectedLinkIndex) ? session.links[session.selectedLinkIndex].url : nil
+        lastLinksRefresh = (generation: generation, position: position)
+        silentRefresh = (load: requestID, awaited: false)
         DaemonLog.client("player.links_refresh_started", fields: ["reason": "silent_source"])
         linksRefreshTask = Task { [weak self] in
             let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
-            guard !Task.isCancelled, let self, self.playGeneration == generation, let current = self.session else { return }
+            // Not cancelled means still the current refresh: it is cleared on
+            // every way out, so a stale task never blocks the next refresh.
+            guard !Task.isCancelled, let self else { return }
+            let awaited = self.silentRefresh?.load == requestID && self.silentRefresh?.awaited == true
             self.linksRefreshTask = nil
+            self.silentRefresh = nil
+            guard self.playGeneration == generation, let current = self.session else { return }
             // The silent link itself is not tried again.
             let fresh = (response?.links ?? []).filter { $0.url != silent && (try? MediaResourcePolicy.validate($0)) != nil }
             DaemonLog.client("player.links_refreshed", fields: ["reason": "silent_source", "outcome": fresh.isEmpty ? "none" : "ok",
                                                                 "links": String(fresh.count)])
-            guard !fresh.isEmpty else { return }
-            self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
-            // These are the fresh links a later failure walks to.
-            self.lastLinksRefresh = (generation: generation, position: position)
-            guard self.phase == .loading, self.loadRequestCounter == requestID, self.openedLoad != requestID else { return }
+            if !fresh.isEmpty {
+                self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+            }
+            if awaited {
+                // The load failed while these were on their way: they decide the start.
+                guard self.phase == .resolving, self.loadRequestCounter == requestID else { return }
+                guard !fresh.isEmpty else {
+                    self.fail("All \(current.links.count) mirrors failed — try another episode or provider")
+                    return
+                }
+                self.failover(to: current.selectedLinkIndex + 1, startAt: position)
+                return
+            }
+            guard !fresh.isEmpty, self.phase == .loading, self.loadRequestCounter == requestID, self.openedLoad != requestID else { return }
             DaemonLog.client("player.silent_source", fields: ["mirror": String(current.selectedLinkIndex + 1)])
             self.handlePlaybackError(reason: "silent_source")
         }
+    }
+
+    /// The last mirror failed while fresh links were already being fetched
+    /// behind it: the start waits for them rather than asking again.
+    private func awaitSilentRefresh() {
+        silentRefresh?.awaited = true
+        DaemonLog.client("player.links_refresh_awaited")
+        enterLinksRefresh()
     }
 
     // MARK: - Extractor keep-alive
@@ -1586,6 +1614,7 @@ final class PlayerViewModel {
         graceTask = nil
         linksRefreshTask?.cancel()
         linksRefreshTask = nil
+        silentRefresh = nil
         pauseRefreshTask?.cancel()
         pauseRefreshTask = nil
     }
@@ -1709,6 +1738,8 @@ final class PlayerViewModel {
         if session.links.indices.contains(next) {
             DaemonLog.client("player.mirror_next", fields: ["mirror": String(next + 1), "of": String(session.links.count)])
             failover(to: next)
+        } else if let pending = silentRefresh, pending.load == loadRequestCounter {
+            awaitSilentRefresh()
         } else if !resolutionStreaming, canRefreshLinks {
             refreshLinks(reason: "all_failed")
         } else {
@@ -1780,6 +1811,9 @@ final class PlayerViewModel {
     /// Where the last fresh resolution resumed. One automatic refresh per
     /// failure, and another only after 60 s of playback past that point.
     @ObservationIgnored private var lastLinksRefresh: (generation: Int, position: Double)?
+    /// The refresh started behind a silent last mirror: the load it serves,
+    /// and whether that load has failed and now waits for it.
+    @ObservationIgnored private var silentRefresh: (load: Int, awaited: Bool)?
 
     /// What the provider resolves this title from; nil for live streams,
     /// local files and extras (trailers resolve through extractors).
@@ -1814,24 +1848,16 @@ final class PlayerViewModel {
         let position = elapsed
         let mirrors = session.links.count
         lastLinksRefresh = (generation: generation, position: position)
-        phase = .resolving
-        error = nil
-        isBuffering = false
-        loadDeadlineTask?.cancel()
-        silentSourceTask?.cancel()
-        resetStallTracking()
-        releaseVerifier()
-        releaseRelay()
-        // The dead file's late events must not fail the fresh link.
-        videoView?.suspendFileEvents()
+        enterLinksRefresh()
         DaemonLog.client("player.links_refresh_started", fields: ["reason": reason])
         let refresh = freshLinks
         linksRefreshTask?.cancel()
+        silentRefresh = nil
         linksRefreshTask = Task { [weak self] in
             let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
-            guard !Task.isCancelled, let self, self.playGeneration == generation, self.loadRequestCounter == load,
-                  let current = self.session else { return }
+            guard !Task.isCancelled, let self else { return }
             self.linksRefreshTask = nil
+            guard self.playGeneration == generation, self.loadRequestCounter == load, let current = self.session else { return }
             let fresh = (response?.links ?? []).filter { (try? MediaResourcePolicy.validate($0)) != nil }
             DaemonLog.client("player.links_refreshed", fields: ["reason": reason, "outcome": fresh.isEmpty ? "none" : "ok",
                                                                 "links": String(fresh.count)])
@@ -1842,6 +1868,20 @@ final class PlayerViewModel {
             self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
             self.failover(to: current.selectedLinkIndex + 1, startAt: position)
         }
+    }
+
+    /// Stops the failed load and waits for fresh links (`.resolving`).
+    private func enterLinksRefresh() {
+        phase = .resolving
+        error = nil
+        isBuffering = false
+        loadDeadlineTask?.cancel()
+        silentSourceTask?.cancel()
+        resetStallTracking()
+        releaseVerifier()
+        releaseRelay()
+        // The dead file's late events must not fail the fresh link.
+        videoView?.suspendFileEvents()
     }
 
     /// Paused this long, a signed address may have expired.

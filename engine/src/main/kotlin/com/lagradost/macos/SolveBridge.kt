@@ -32,8 +32,11 @@ object SolveBridge {
         val targetUrl: String,
         val createdAt: Long,
         val deferred: CompletableDeferred<SolvedChallenge>,
-        /** The challenged request's User-Agent: clearance is bound to it, so the solver must use it too. */
-        val userAgent: String? = null,
+        /**
+         * The browser the app's solver presents: always [SOLVER_USER_AGENT],
+         * which every request that then carries the clearance sends too.
+         */
+        val userAgent: String? = SOLVER_USER_AGENT,
         /**
          * False for a worker's challenge: its cookies go back to that worker only
          * and never into the engine's shared cache, which engine-side and
@@ -77,7 +80,10 @@ object SolveBridge {
             return running.await()
         }
         return try {
-            val cookies = try { solve() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            val cookies = try { solve() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                DaemonLog.warn("solve.error", mapOf("error" to e.javaClass.simpleName))
+                null
+            }
             mine.complete(cookies)
             cookies
         } finally {
@@ -89,12 +95,17 @@ object SolveBridge {
     /** Set in worker processes: forwards a challenge to the control plane and returns clearance cookies. */
     @Volatile var remoteSolver: (suspend (targetUrl: String, userAgent: String?) -> String?)? = null
 
-    /** Control plane: solves a challenge on behalf of a worker. Cookies go only to the requester (not the shared cache). */
-    suspend fun solveForWorker(targetUrl: String, userAgent: String? = null): String? {
+    /**
+     * Control plane: solves a challenge on behalf of a worker. Cookies go only
+     * to the requester (not the shared cache). The page always presents
+     * [SOLVER_USER_AGENT]: a worker cannot choose which browser the app's
+     * WebKit claims to be.
+     */
+    suspend fun solveForWorker(targetUrl: String): String? {
         // The app's WebKit opens the target outside the worker sandbox (H1).
         WebDestination.requireRemote(targetUrl, "Challenge target")
         if (recentlyFailed(targetUrl)) return null
-        val task = newTask(targetUrl, userAgent, shared = false)
+        val task = newTask(targetUrl, shared = false)
         val solution = awaitSolution(task) ?: return null
         return solution.cookies
     }
@@ -107,13 +118,12 @@ object SolveBridge {
     private const val COOKIE_LIFETIME_MS = 5 * 60_000L
     private const val MAX_PENDING = 32
 
-    fun newTask(targetUrl: String, userAgent: String? = null, shared: Boolean = true): PendingTask = synchronized(pending) {
+    fun newTask(targetUrl: String, shared: Boolean = true): PendingTask = synchronized(pending) {
         require(origin(targetUrl) != null) { "Challenge target must be an HTTPS URL" }
         listPending()
         check(pending.size < MAX_PENDING) { "Too many pending challenges" }
         val taskId = UUID.randomUUID().toString()
-        val agent = userAgent?.takeIf { it.length <= 512 && it.none { c -> c < ' ' || c == '\u007f' } }
-        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), agent, shared)
+        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), SOLVER_USER_AGENT, shared)
         pending[taskId] = task
         Metrics.recordSolveCreated()
         DaemonLog.info("solve.parked", mapOf("taskId" to taskId))

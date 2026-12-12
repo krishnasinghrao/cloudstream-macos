@@ -13,8 +13,9 @@ import WebKit
 /// 3. The cookies are POSTed to `/solve-callback`, completing the parked scrape.
 ///
 /// Clearance is bound to the User-Agent that earned it, so the page is loaded
-/// with the agent the engine names, a Safari one (WebKit must not claim to be
-/// another browser), and the engine sends that agent with the clearance. A clearance is reused for further
+/// with the agent the engine names (its `SolveBridge.SOLVER_USER_AGENT`, a
+/// Safari one: WebKit must not claim to be another browser), and the engine
+/// sends that agent with the clearance. A clearance is reused for further
 /// challenges of the same site and agent while it is fresh. Like Android's
 /// CloudflareKiller this never shows anything: a challenge that wants a person
 /// times out and that source is simply missing. Every attempt is logged with
@@ -33,14 +34,15 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         let host: String
         let hostClass: String
         let targetUrl: String
-        let agent: String
+        /// The engine's agent; nil leaves WebKit's own.
+        let agent: String?
         let startedAt = Date()
         let deadline: Date
         let store = WKWebsiteDataStore.nonPersistent()
         var webView: WKWebView?
         var pollTask: Task<Void, Never>?
 
-        init(taskId: String, host: String, hostClass: String, targetUrl: String, agent: String, deadline: Date) {
+        init(taskId: String, host: String, hostClass: String, targetUrl: String, agent: String?, deadline: Date) {
             (self.taskId, self.host, self.hostClass, self.targetUrl, self.agent, self.deadline) =
                 (taskId, host, hostClass, targetUrl, agent, deadline)
         }
@@ -96,8 +98,8 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         guard canStartAnother, !isSolving(taskId: taskId), canSolve(targetUrl: targetUrl), let url = URL(string: targetUrl)
         else { return false }
         let host = url.host?.lowercased() ?? ""
-        let agent = userAgent.flatMap { $0.isEmpty ? nil : $0 } ?? safariUserAgent
-        if let reuse = clearances["\(host)|\(agent)"], reuse.until > Date() {
+        let agent = userAgent.flatMap { $0.isEmpty ? nil : $0 }
+        if let reuse = clearances["\(host)|\(agent ?? "")"], reuse.until > Date() {
             DaemonLog.client("solve.reused")
             Task { try? await DaemonClient.shared.submitSolve(taskId: taskId, targetUrl: targetUrl, cookies: reuse.cookies) }
             return true
@@ -146,7 +148,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
                 let cookies = await Self.clearanceCookies(for: attempt.targetUrl, in: attempt.store)
                 guard self.attempts[attempt.id] != nil, !Task.isCancelled else { return }
                 if let cookies, !cookies.isEmpty {
-                    self.clearances["\(attempt.host)|\(attempt.agent)"] = (cookies, Date().addingTimeInterval(4 * 60))
+                    self.clearances["\(attempt.host)|\(attempt.agent ?? "")"] = (cookies, Date().addingTimeInterval(4 * 60))
                     do {
                         try await DaemonClient.shared.submitSolve(taskId: attempt.taskId, targetUrl: attempt.targetUrl, cookies: cookies)
                     } catch { /* The waiting daemon retains its own bounded deadline. */ }
@@ -258,11 +260,5 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
             guard let self, let webView, let id = self.attemptID(for: webView) else { return }
             self.finish(id, outcome: "navigation_failed")
         }
-    }
-
-    /// Only when the engine did not say which agent to use. The engine
-    /// always asks for its `SolveBridge.SOLVER_USER_AGENT`, which this matches.
-    private var safariUserAgent: String {
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     }
 }

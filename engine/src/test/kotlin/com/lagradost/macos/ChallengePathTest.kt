@@ -98,12 +98,12 @@ class ChallengePathTest {
         // Engine side: the worker's request appears in the queue the app polls; the answer returns to it.
         SolveBridge.remoteSolver = null
         val target = "https://challenge-worker.invalid/x"
-        val answer = async(kotlinx.coroutines.Dispatchers.IO) { SolveBridge.solveForWorker(target, "Agent/1") }
+        val answer = async(kotlinx.coroutines.Dispatchers.IO) { SolveBridge.solveForWorker(target) }
         val task = withTimeout(10_000) {
             while (true) { SolveBridge.listPending().firstOrNull { it.targetUrl == target }?.let { return@withTimeout it }; delay(20) }
             @Suppress("UNREACHABLE_CODE") error("unreachable")
         }
-        assertEquals("Agent/1", task.userAgent, "the app's solver is told which User-Agent to present")
+        assertEquals(SolveBridge.SOLVER_USER_AGENT, task.userAgent, "the app's solver presents the one agent the engine sends with the clearance")
         assertTrue(SolveBridge.complete(task.taskId, target, "cf_clearance=w"))
         assertEquals("cf_clearance=w", answer.await())
     }
@@ -167,6 +167,29 @@ class ChallengePathTest {
         release.complete(Unit)
         requests.forEach { assertEquals(200 to "real content", it.await()) }
         assertEquals(1, solves.get(), "one solve for the site, not one per request")
+    }
+
+    @Test fun `in the engine, requests to one site challenged together park one check`() = runBlocking<Unit> {
+        val requests = (1..4).map { async(kotlinx.coroutines.Dispatchers.IO) { fetch() } }
+        withTimeout(10_000) { while (challenged.get() < 4) delay(20) }
+        delay(200)
+        val parked = SolveBridge.listPending().filter { it.targetUrl == url }
+        assertEquals(1, parked.size, "one check for the site, not one per request")
+        assertEquals(SolveBridge.SOLVER_USER_AGENT, parked.single().userAgent)
+        assertTrue(SolveBridge.complete(parked.single().taskId, url, "cf_clearance=ok"))
+        requests.forEach { assertEquals(200 to "real content", it.await()) }
+    }
+
+    @Test fun `when the shared solve fails, every request waiting on it goes on without a clearance`() = runBlocking<Unit> {
+        val solves = AtomicInteger()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        SolveBridge.remoteSolver = { _, _ -> solves.incrementAndGet(); release.await(); error("solver gone") }
+        val requests = (1..3).map { async(kotlinx.coroutines.Dispatchers.IO) { fetch() } }
+        withTimeout(10_000) { while (challenged.get() < 3) delay(20) }
+        delay(100)
+        release.complete(Unit)
+        withTimeout(10_000) { requests.forEach { assertEquals(503, it.await().first) } }
+        assertEquals(1, solves.get(), "the failure is shared, not retried per request")
     }
 
     @Test fun `cookie merge is by name and rejected clearance is not sent`() = runBlocking<Unit> {

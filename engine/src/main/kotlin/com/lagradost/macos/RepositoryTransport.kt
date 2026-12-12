@@ -118,7 +118,7 @@ internal class RepositoryTransport(
                         continue
                     }
                     if (reply.challenge && !solved) {
-                        val task = SolveBridge.newTask(current.toString(), SolveBridge.SOLVER_USER_AGENT)
+                        val task = SolveBridge.newTask(current.toString())
                         val solution = SolveBridge.awaitSolution(task)
                             ?: throw IOException("Repository challenge was not solved")
                         check(solution.cookies.isNotBlank())

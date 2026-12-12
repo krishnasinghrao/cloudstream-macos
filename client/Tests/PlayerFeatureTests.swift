@@ -828,6 +828,73 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.activeLink?.url, link("slow").url)
     }
 
+    /// A silent last mirror that fails, or reaches its load deadline, while
+    /// fresh links are already on their way waits for them: the running
+    /// refresh is neither thrown away nor asked for a second time.
+    func testALastMirrorThatFailsWhileFreshLinksAreOnTheirWayWaitsForThem() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        var requests = 0
+        vm.loadDeadline = .milliseconds(150)
+        vm.silentSourceDeadline = .milliseconds(30)
+        vm.freshLinks = { provider, _, _ in
+            requests += 1
+            try? await Task.sleep(for: .milliseconds(500))
+            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
+        }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: true)
+        await settle { vm.phase == .resolving }
+        XCTAssertEqual(requests, 1, "the load deadline waits for the refresh already running")
+        await settle { vm.activeLink?.url == self.freshLink("1").url }
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertEqual(requests, 1)
+    }
+
+    /// Fresh links fetched behind a silent last mirror that come back empty
+    /// were this failure's refresh: the load deadline ends the start then,
+    /// instead of asking the provider again.
+    func testAnEmptyRefreshBehindASilentLastMirrorIsNotRepeatedAtTheDeadline() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        var requests = 0
+        vm.loadDeadline = .milliseconds(200)
+        vm.silentSourceDeadline = .milliseconds(30)
+        vm.freshLinks = { provider, _, _ in
+            requests += 1
+            return LinksResponseDto(provider: provider, links: [], subtitles: [])
+        }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: true)
+        await settle { vm.phase == .failed }
+        XCTAssertEqual(requests, 1, "one refresh for this failure")
+    }
+
+    /// A last mirror that opens while fresh links are on their way keeps
+    /// loading; the links only join as mirrors behind it.
+    func testFreshLinksThatArriveAfterTheSilentMirrorOpenedOnlyJoinAsMirrors() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        var requests = 0
+        vm.loadDeadline = .seconds(30)
+        vm.silentSourceDeadline = .milliseconds(30)
+        vm.freshLinks = { provider, _, _ in
+            requests += 1
+            try? await Task.sleep(for: .milliseconds(200))
+            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
+        }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("slow")], persistsProgress: true)
+        await settle { requests == 1 }
+        vm.handleStreamOpened()
+        await settle { vm.session?.links.contains { $0.url == self.freshLink("1").url } == true }
+        XCTAssertEqual(vm.activeLink?.url, link("slow").url, "the opened stream keeps loading")
+        XCTAssertEqual(vm.phase, .loading)
+    }
+
     /// PLAY-15: a prepared episode whose link the site now refuses gets
     /// fresh links at once, not the other mirrors fetched at the same time;
     /// a link resolved just now walks its mirrors as before.

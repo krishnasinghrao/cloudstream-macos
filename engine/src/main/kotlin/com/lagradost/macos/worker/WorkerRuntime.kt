@@ -114,7 +114,8 @@ internal class WorkerHandle(
             currentCoroutineContext().ensureActive()
             check(!retired) { "This extension version was replaced or removed." }
             val worker = WorkerClient(record.id, workerCommand(home, artifact), launcher.workingDirectory(home), launcher.environment(home),
-                solve = { request -> SolveBridge.solveForWorker(request.targetUrl, request.userAgent) },
+                // The worker's agent is not used: the app's WebKit always solves as SolveBridge.SOLVER_USER_AGENT.
+                solve = { request -> SolveBridge.solveForWorker(request.targetUrl) },
                 extract = { request -> com.lagradost.macos.ExtractorRouter.answer(record.id, request) },
                 resolveMedia = { spec -> com.lagradost.macos.MediaResolveBridge.resolve(spec) },
                 webView = { request -> com.lagradost.macos.WebViewSessionBridge.handle(record.id, request) },

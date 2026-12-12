@@ -42,6 +42,24 @@ class SolveBridgeTest {
     }
 
     @Test
+    fun `locking the app releases requests waiting on a shared solve`() = runBlocking {
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val leader = async(kotlinx.coroutines.Dispatchers.Default) {
+            SolveBridge.solveOnce("https://locked.example/a") { started.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+        }
+        started.await()
+        var secondSolve = false
+        val joiner = async(kotlinx.coroutines.Dispatchers.Default) {
+            SolveBridge.solveOnce("https://locked.example/b") { secondSolve = true; null }
+        }
+        kotlinx.coroutines.delay(100)
+        SolveBridge.clearCachedCookies()
+        kotlin.test.assertNull(kotlinx.coroutines.withTimeout(2_000) { joiner.await() })
+        assertFalse(secondSolve, "the second request joined the running solve")
+        leader.cancel()
+    }
+
+    @Test
     fun `unknown taskId is not completable`() {
         assertFalse(SolveBridge.complete("nonexistent", null, "cookies"))
     }
