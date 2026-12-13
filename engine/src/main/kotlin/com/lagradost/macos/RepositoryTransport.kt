@@ -143,7 +143,8 @@ internal class RepositoryTransport(
              .header("Accept-Encoding", "identity").apply {
                 // Only clearance the user's own challenge solve produced for this origin;
                 // no host gets a hard-coded header or cookie (RT-09).
-                if (cookie != null) header("Cookie", cookie)
+                // The clearance holds only for the browser that earned it.
+                if (cookie != null) header("Cookie", cookie).header("User-Agent", SolveBridge.SOLVER_USER_AGENT)
             }.build()
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }

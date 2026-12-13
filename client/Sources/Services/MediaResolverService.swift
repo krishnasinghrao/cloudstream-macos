@@ -76,10 +76,19 @@ final class MediaResolverService {
             self.onFinish = onFinish
         }
 
+        /// When to stop waiting and report what the page did. The engine
+        /// gives up at `timeoutMs` (what is left of its wait), so the report
+        /// (a last flush, the cookies, one request) must leave in time to
+        /// arrive before it: 2 s early, or half the time when less is left.
+        static func completionDeadline(timeoutMs: Int64) -> Duration {
+            let left = Duration.milliseconds(timeoutMs)
+            return max(min(left / 2, .seconds(1)), left - .seconds(2))
+        }
+
         func begin() {
-            let timeout = Double(task.timeoutMs) / 1000
+            let deadline = Self.completionDeadline(timeoutMs: task.timeoutMs)
             deadlineTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
+                try? await Task.sleep(for: deadline)
                 guard let self, !Task.isCancelled else { return }
                 await self.complete()
             }

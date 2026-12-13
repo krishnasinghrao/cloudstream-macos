@@ -28,9 +28,17 @@ class SolveInterceptor : Interceptor {
         }
 
         // 1. Pre-inject previously solved cookies for this origin. A cookie
-        // the provider set itself (its login) keeps its own value.
-        val prepared = SolveBridge.cookieHeaderFor(request.url.toString())
-            ?.let { cached -> request.newBuilder().header("Cookie", mergeCookies(request.header("Cookie"), cached, overlayWins = false)).build() }
+        // the provider set itself (its login) keeps its own value. The
+        // clearance only holds for the browser that earned it, so the request
+        // presents that browser too.
+        val sentClearance = SolveBridge.cookieHeaderFor(request.url.toString())
+        val prepared = sentClearance
+            ?.let { cached ->
+                request.newBuilder()
+                    .header("Cookie", mergeCookies(request.header("Cookie"), cached, overlayWins = false))
+                    .header("User-Agent", SolveBridge.SOLVER_USER_AGENT)
+                    .build()
+            }
             ?: request
 
         val response = chain.proceed(prepared)
@@ -50,21 +58,31 @@ class SolveInterceptor : Interceptor {
         response.close()
 
         val remoteSolver = SolveBridge.remoteSolver
-        // Clearance is bound to the User-Agent that earned it: the solver
-        // presents this request's, which OkHttp fills in when it has none.
-        val agent = prepared.header("User-Agent") ?: "okhttp/${okhttp3.OkHttp.VERSION}"
+        // The app's WebKit solves as the browser it is, never as the
+        // extension's Chrome (or OkHttp's own) agent: Cloudflare does not
+        // clear a page whose agent and engine disagree.
+        val agent = SolveBridge.SOLVER_USER_AGENT
+        val target = prepared.url.toString()
         val cookieHeader = if (!prepared.url.isHttps) {
             // WebKit solver and SolveBridge require an HTTPS origin; skip solving for plain HTTP.
             null
         } else if (remoteSolver != null) {
             // Worker process: the control plane parks the challenge; cookies come back only to us.
-            runCatching { kotlinx.coroutines.runBlocking { remoteSolver(prepared.url.toString(), agent) } }.getOrNull()
-                // Invalid clearance bytes are neither cached nor sent.
-                ?.takeIf { cookies -> runCatching { SolveBridge.applySolvedCookies(prepared.url.toString(), cookies) }.isSuccess }
+            // Requests to the same site share one solve. Invalid clearance
+            // bytes are neither cached nor sent; valid ones are cached before
+            // the requests sharing the solve go on.
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    SolveBridge.solveOnce(target, sentClearance) {
+                        remoteSolver(target, agent)?.takeIf { cookies -> runCatching { SolveBridge.applySolvedCookies(target, cookies) }.isSuccess }
+                    }
+                }
+            }.getOrNull()
         } else {
-            val task = SolveBridge.newTask(prepared.url.toString(), agent)
-            val solution = kotlinx.coroutines.runBlocking { SolveBridge.awaitSolution(task) }
-            (solution?.cookies ?: SolveBridge.cookieHeaderFor(prepared.url.toString()))
+            val solved = kotlinx.coroutines.runBlocking {
+                SolveBridge.solveOnce(target, sentClearance) { SolveBridge.awaitSolution(SolveBridge.newTask(target))?.cookies }
+            }
+            (solved ?: SolveBridge.cookieHeaderFor(target))
                 ?.takeIf(SolveBridge::validCookieHeader)
         }
 
@@ -75,6 +93,7 @@ class SolveInterceptor : Interceptor {
                     // Same request, same origin: the provider's session cookies
                     // stay; only the cookies the solver returned are replaced.
                     .header("Cookie", mergeCookies(prepared.header("Cookie"), cookieHeader, overlayWins = true))
+                    .header("User-Agent", SolveBridge.SOLVER_USER_AGENT)
                     .header(RETRY_HEADER, "1")
                     .build(),
             )

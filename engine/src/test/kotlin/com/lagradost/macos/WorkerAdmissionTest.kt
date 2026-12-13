@@ -114,6 +114,29 @@ class WorkerAdmissionTest {
         busy.awaitAll()
     }
 
+    @Test fun `the running cap and overflow follow the Mac's memory`() {
+        val gib = 1024L * 1024 * 1024
+        assertEquals(4 to 2, WorkerPool.limitsFor(8 * gib), "an 8 GB Mac")
+        assertEquals(6 to 3, WorkerPool.limitsFor(16 * gib), "a 16 GB Mac")
+        assertEquals(6 to 3, WorkerPool.limitsFor(18 * gib), "an 18 GB Mac")
+        assertEquals(8 to 4, WorkerPool.limitsFor(24 * gib), "a 24 GB Mac")
+        assertEquals(8 to 4, WorkerPool.limitsFor(64 * gib))
+        assertEquals(8 to 4, WorkerPool.limitsFor(null), "unknown memory keeps the old limits")
+    }
+
+    @Test fun `a smaller overflow refuses sooner when every worker is busy`() = runBlocking<Unit> {
+        WorkerPool.maxRunning = 1
+        WorkerPool.overflow = 1
+        WorkerPool.capacityWaitMs = 0
+        val handles = (1..2).map { handle(it) }
+        val busy = handles.map { async { runCatching { it.ensure() } } }
+        until { WorkerPool.reservedCount() == 2 }
+        val refused = runCatching { handle(3).ensure() }
+        assertIs<WorkerCapacityException>(refused.exceptionOrNull(), "1 running plus 1 overflow are full")
+        (1..2).forEach(::allow)
+        busy.awaitAll()
+    }
+
     @Test fun `an idle worker grown past its memory budget is recycled, a busy one never (Remediation 5_2)`() = runBlocking<Unit> {
         allow(1); allow(2)
         val idle = handle(1)

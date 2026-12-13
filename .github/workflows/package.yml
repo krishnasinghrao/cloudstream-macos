@@ -1,0 +1,168 @@
+name: package
+
+# Builds the community DMG: ad-hoc signed, not notarized (CloudStream has no
+# Apple Developer ID). The release workflow calls it for each new version;
+# "Run workflow" in the Actions tab builds a DMG to try without releasing
+# anything. It also runs on pull requests that change the packaging, so a
+# packaging change is proven before it merges. It publishes nothing: the
+# DMG and its SHA-256 are uploaded as the CloudStream-DMG artifact.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        required: true
+        type: string
+      version:
+        description: Version the build must carry (MARKETING_VERSION)
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+  pull_request:
+    branches: [Development, main]
+    paths:
+      - .github/workflows/package.yml
+      - scripts/package_app.sh
+      - scripts/publish_artifact.sh
+      - scripts/lib_artifact.sh
+      - scripts/bundle_runtime.sh
+      - scripts/bundle_media.sh
+      - scripts/stage_frameworks.sh
+      - scripts/verify_macho_closure.py
+      - scripts/check_package_size.py
+      - scripts/smoke_launch.sh
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The macos-15 image defaults to Xcode 16.4, whose SDK predates the macOS 26
+  # APIs the app uses. The image also carries Xcode 26.x; see ci.yml.
+  XCODE_VERSION: "26.3"
+
+jobs:
+  package:
+    name: Package — community DMG
+    runs-on: macos-15
+    env:
+      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - name: The build carries the version being released
+        if: inputs.version != ''
+        env:
+          EXPECTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version="$(python3 scripts/release_version.py current)"
+          [[ "$version" == "$EXPECTED" ]] || { echo "::error::MARKETING_VERSION is '$version', expected '$EXPECTED'"; exit 1; }
+          echo "Packaging $version"
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          developer_dir="/Applications/Xcode_${XCODE_VERSION}.app"
+          [[ -d "$developer_dir" ]] || { echo "::error::Xcode ${XCODE_VERSION} is not installed on this runner image"; ls /Applications | grep -i '^Xcode' || true; exit 1; }
+          sudo xcode-select -s "$developer_dir"
+          xcodebuild -version
+          swift --version
+      - name: Runner can build and run the macOS 15 arm64 target
+        run: |
+          set -euo pipefail
+          sw_vers
+          [[ "$(uname -m)" == "arm64" ]] || { echo "::error::This job needs an arm64 runner"; exit 1; }
+          (( "$(sw_vers -productVersion | cut -d. -f1)" >= 15 )) || { echo "::error::This job needs macOS 15 or newer"; exit 1; }
+      - name: Install tooling
+        run: brew install xcodegen
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
+      - name: Cache media stack
+        id: media-cache
+        uses: actions/cache@v4
+        with:
+          path: client/build/media-stack
+          key: media-stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh', 'client/project.yml') }}
+      - name: Build media stack
+        if: steps.media-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/media-venv"
+          "$RUNNER_TEMP/media-venv/bin/pip" install -r scripts/media-build-requirements.txt
+          PATH="$RUNNER_TEMP/media-venv/bin:$PATH" scripts/build_media_stack.sh
+      - name: Generate Xcode project
+        working-directory: client
+        run: xcodegen generate
+      - name: Package (ad-hoc sign, build the DMG, verify)
+        id: package
+        run: |
+          set -euo pipefail
+          ./scripts/package_app.sh --development | tee "$RUNNER_TEMP/package.log"
+          dmg="$(sed -n 's/^dmg=//p' "$RUNNER_TEMP/package.log" | tail -1)"
+          generation="$(sed -n 's/^generation=//p' "$RUNNER_TEMP/package.log" | tail -1)"
+          [[ -f "$dmg" ]] || { echo "::error::Packaging did not report a DMG"; exit 1; }
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+          echo "generation=$generation" >> "$GITHUB_OUTPUT"
+      # What users get is the app inside the DMG, so both checks below use a
+      # copy taken out of the DMG, as dragging it to Applications would.
+      - name: Copy the app out of the DMG
+        id: from-dmg
+        env:
+          DMG: ${{ steps.package.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/dmg-mount"
+          mkdir -p "$mount" "$RUNNER_TEMP/from-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$DMG" > /dev/null
+          trap 'hdiutil detach "$mount" -quiet || true' EXIT
+          ditto "$mount/CloudStream.app" "$RUNNER_TEMP/from-dmg/CloudStream.app"
+          echo "app=$RUNNER_TEMP/from-dmg/CloudStream.app" >> "$GITHUB_OUTPUT"
+      - name: DMG under 95 MB and app under 180 MB (docs/Rules.md §3)
+        env:
+          DMG: ${{ steps.package.outputs.dmg }}
+          APP: ${{ steps.from-dmg.outputs.app }}
+        run: python3 scripts/check_package_size.py --dmg "$DMG" --app "$APP" --max-dmg-mb 95 --max-app-mb 180
+      # Launches the packaged app with a private temporary root and requires
+      # its engine to come up, the player libraries to be present and both to
+      # quit cleanly (scripts/smoke_launch.sh).
+      - name: Smoke launch the packaged app
+        env:
+          APP: ${{ steps.from-dmg.outputs.app }}
+        run: scripts/smoke_launch.sh "$APP"
+      - name: Upload build metadata and inventory
+        if: always() && steps.package.outputs.generation != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-metadata
+          path: |
+            ${{ steps.package.outputs.generation }}/BUILD_INFO.json
+            ${{ steps.package.outputs.generation }}/native-inventory.json
+            ${{ steps.package.outputs.generation }}/provenance/**
+      - name: Compute DMG checksum
+        id: checksum
+        env:
+          DMG: ${{ steps.package.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          dmg_dir="$(dirname "$DMG")"
+          dmg_name="$(basename "$DMG")"
+          ( cd "$dmg_dir" && shasum -a 256 "$dmg_name" > "${dmg_name}.sha256" )
+          cat "$dmg_dir/${dmg_name}.sha256"
+          echo "sha256=$dmg_dir/${dmg_name}.sha256" >> "$GITHUB_OUTPUT"
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: CloudStream-DMG
+          if-no-files-found: error
+          path: |
+            ${{ steps.package.outputs.dmg }}
+            ${{ steps.checksum.outputs.sha256 }}

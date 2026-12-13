@@ -32,8 +32,11 @@ object SolveBridge {
         val targetUrl: String,
         val createdAt: Long,
         val deferred: CompletableDeferred<SolvedChallenge>,
-        /** The challenged request's User-Agent: clearance is bound to it, so the solver must use it too. */
-        val userAgent: String? = null,
+        /**
+         * The browser the app's solver presents: always [SOLVER_USER_AGENT],
+         * which every request that then carries the clearance sends too.
+         */
+        val userAgent: String? = SOLVER_USER_AGENT,
         /**
          * False for a worker's challenge: its cookies go back to that worker only
          * and never into the engine's shared cache, which engine-side and
@@ -44,17 +47,76 @@ object SolveBridge {
         val ageMs: Long get() = System.currentTimeMillis() - createdAt
     }
 
+    /**
+     * The browser every challenge is solved as, and every request that then
+     * carries the clearance presents. The app's solver is WebKit: a page told
+     * it is Chrome on Windows (the extension's own agent) runs Safari's engine,
+     * and Cloudflare holds such a mismatched browser at the check, so not one
+     * challenge in the 12 Dec 2026 log cleared. Clearance is bound to the agent
+     * that earned it, so the retried request and later requests to the site
+     * send this one too, as Android's CloudflareKiller sends its WebView's.
+     */
+    const val SOLVER_USER_AGENT =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
     private val pending = ConcurrentHashMap<String, PendingTask>()
+
+    /** Solves in progress in this process, by origin: requests to one site share one. */
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+
+    /**
+     * Runs [solve] for [url]'s origin, or waits for the one already running
+     * for it. A page load fires several challenged requests to one site at
+     * once; each used to park its own challenge, so the app ran three or four
+     * attempts at the same site side by side. [solve] caches what it gets
+     * before returning, so a request challenged just after a solve ended
+     * finds that clearance here instead of starting another: [sent] is the
+     * clearance the request was refused with, if any.
+     *
+     * Within one process, so one worker never waits on another worker's
+     * solve. The app may still answer two workers' tasks for one site with
+     * the same fresh clearance; only `cf_clearance` crosses, and it is bound
+     * to the solver's browser, not to a worker.
+     */
+    suspend fun solveOnce(url: String, sent: String? = null, solve: suspend () -> String?): String? {
+        val key = origin(url) ?: return solve()
+        cookieHeaderFor(url)?.takeIf { it != sent }?.let {
+            DaemonLog.info("solve.reused")
+            return it
+        }
+        val mine = CompletableDeferred<String?>()
+        val running = inFlight.putIfAbsent(key, mine)
+        if (running != null) {
+            DaemonLog.info("solve.joined")
+            return running.await()
+        }
+        return try {
+            val cookies = try { solve() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                DaemonLog.warn("solve.error", mapOf("error" to e.javaClass.simpleName))
+                null
+            }
+            mine.complete(cookies)
+            cookies
+        } finally {
+            mine.complete(null)
+            inFlight.remove(key, mine)
+        }
+    }
 
     /** Set in worker processes: forwards a challenge to the control plane and returns clearance cookies. */
     @Volatile var remoteSolver: (suspend (targetUrl: String, userAgent: String?) -> String?)? = null
 
-    /** Control plane: solves a challenge on behalf of a worker. Cookies go only to the requester (not the shared cache). */
-    suspend fun solveForWorker(targetUrl: String, userAgent: String? = null): String? {
+    /**
+     * Control plane: solves a challenge on behalf of a worker. Cookies go only
+     * to the requester (not the shared cache). The page always presents
+     * [SOLVER_USER_AGENT]: a worker cannot choose which browser the app's
+     * WebKit claims to be.
+     */
+    suspend fun solveForWorker(targetUrl: String): String? {
         // The app's WebKit opens the target outside the worker sandbox (H1).
         WebDestination.requireRemote(targetUrl, "Challenge target")
         if (recentlyFailed(targetUrl)) return null
-        val task = newTask(targetUrl, userAgent, shared = false)
+        val task = newTask(targetUrl, shared = false)
         val solution = awaitSolution(task) ?: return null
         return solution.cookies
     }
@@ -67,13 +129,12 @@ object SolveBridge {
     private const val COOKIE_LIFETIME_MS = 5 * 60_000L
     private const val MAX_PENDING = 32
 
-    fun newTask(targetUrl: String, userAgent: String? = null, shared: Boolean = true): PendingTask = synchronized(pending) {
+    fun newTask(targetUrl: String, shared: Boolean = true): PendingTask = synchronized(pending) {
         require(origin(targetUrl) != null) { "Challenge target must be an HTTPS URL" }
         listPending()
         check(pending.size < MAX_PENDING) { "Too many pending challenges" }
         val taskId = UUID.randomUUID().toString()
-        val agent = userAgent?.takeIf { it.length <= 512 && it.none { c -> c < ' ' || c == '\u007f' } }
-        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), agent, shared)
+        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), SOLVER_USER_AGENT, shared)
         pending[taskId] = task
         Metrics.recordSolveCreated()
         DaemonLog.info("solve.parked", mapOf("taskId" to taskId))
@@ -93,9 +154,12 @@ object SolveBridge {
         if (targetUrl != null && targetUrl != task.targetUrl) return false
         if (task.ageMs > SOLVE_TIMEOUT_MS) { cancel(task); return false }
         val origin = origin(task.targetUrl) ?: return false
+        if (task.deferred.isCompleted) return false
+        // Cached before the waiting request resumes, so a request challenged
+        // just after finds it ([solveOnce]).
+        if (task.shared) cache(origin, cookies)
         if (!task.deferred.complete(SolvedChallenge(taskId, cookies))) return false
         pending.remove(taskId, task)
-        if (task.shared) cache(origin, cookies)
         Metrics.recordSolveSolved()
         DaemonLog.info("solve.completed", mapOf("taskId" to taskId))
         true
@@ -193,6 +257,8 @@ object SolveBridge {
             pending.values.forEach { it.deferred.cancel() }
             pending.clear()
         }
+        inFlight.values.forEach { it.complete(null) }
+        inFlight.clear()
     }
 
     internal fun applySolvedCookies(targetUrl: String, cookies: String) {

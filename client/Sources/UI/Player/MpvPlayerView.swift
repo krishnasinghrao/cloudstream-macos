@@ -47,6 +47,8 @@ struct MpvPlayerView: NSViewRepresentable {
                 player.handleBufferingProgress(value.int64Value ?? 0)
             case "cache-speed":
                 if let rate = value.doubleValue { player.handleCacheSpeed(rate) }
+            case "demuxer-cache-idle":
+                if let idle = value.boolValue { player.handleCacheIdle(idle) }
             case "video-bitrate", "audio-bitrate":
                 if let rate = value.doubleValue { player.handleBitrate(name, rate) }
             case "volume":
@@ -80,6 +82,7 @@ struct MpvPlayerView: NSViewRepresentable {
         view.onChaptersChanged = { [weak player] chapters in player?.updateChapters(chapters) }
         view.onPlaybackRestart = { [weak player] in player?.handlePlaybackRestart() }
         view.onFileLoaded = { [weak player] in player?.handleStreamOpened() }
+        view.onStartFile = { [weak player] in player?.handleStreamStarted() }
         view.onScrollSeek = { [weak player] seconds in
             player?.seek(by: seconds)
             player?.showHUD()
@@ -98,6 +101,7 @@ struct MpvPlayerView: NSViewRepresentable {
             audioTracks: request.audioTracks,
             startAt: request.startAt,
             decryption: request.decryption,
+            hlsBitrate: request.hlsBitrate,
         )
         player.setRenderer(view.rendererName)
         player.applySubtitleStyle()
@@ -121,6 +125,7 @@ struct MpvPlayerView: NSViewRepresentable {
             startAt: request.startAt,
             usesQueuedNext: request.usesQueuedNext,
             decryption: request.decryption,
+            hlsBitrate: request.hlsBitrate,
         )
     }
 

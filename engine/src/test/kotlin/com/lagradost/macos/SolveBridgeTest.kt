@@ -42,6 +42,35 @@ class SolveBridgeTest {
     }
 
     @Test
+    fun `locking the app releases requests waiting on a shared solve`() = runBlocking {
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val leader = async(kotlinx.coroutines.Dispatchers.Default) {
+            SolveBridge.solveOnce("https://locked.example/a") { started.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+        }
+        started.await()
+        var secondSolve = false
+        val joiner = async(kotlinx.coroutines.Dispatchers.Default) {
+            SolveBridge.solveOnce("https://locked.example/b") { secondSolve = true; null }
+        }
+        kotlinx.coroutines.delay(100)
+        SolveBridge.clearCachedCookies()
+        kotlin.test.assertNull(kotlinx.coroutines.withTimeout(2_000) { joiner.await() })
+        assertFalse(secondSolve, "the second request joined the running solve")
+        leader.cancel()
+    }
+
+    @Test
+    fun `a request challenged just after a solve uses that clearance instead of starting another`() = runBlocking {
+        SolveBridge.applySolvedCookies("https://late.example/a", "cf_clearance=fresh")
+        var solves = 0
+        assertEquals("cf_clearance=fresh", SolveBridge.solveOnce("https://late.example/b") { solves++; "cf_clearance=other" })
+        assertEquals(0, solves, "sent without the clearance, so the cached one is tried first")
+        assertEquals("cf_clearance=new", SolveBridge.solveOnce("https://late.example/b", sent = "cf_clearance=fresh") { solves++; "cf_clearance=new" })
+        assertEquals(1, solves, "refused with that same clearance, so the site is solved again")
+        SolveBridge.clearCachedCookies()
+    }
+
+    @Test
     fun `unknown taskId is not completable`() {
         assertFalse(SolveBridge.complete("nonexistent", null, "cookies"))
     }

@@ -175,7 +175,7 @@ GENERATION="$(sed -n 's/^generation=//p' <<<"$PUBLISHED")"
 
 echo
 echo "Published $MODE artifact: $GENERATION/${APP_NAME}.dmg ($(du -h "$GENERATION/${APP_NAME}.dmg" | cut -f1))"
-echo "Budget check (Rules.md §3: <180 MB uncompressed / <95 MB DMG):"
+echo "Budget check (Rules.md §3: <180 MB uncompressed / <95 MB DMG; CI enforces it with check_package_size.py):"
 du -sh "$GENERATION/${APP_NAME}.app" 2>/dev/null || true
 du -sh "$GENERATION/${APP_NAME}.app/Contents/Resources/runtime" "$GENERATION/${APP_NAME}.app/Contents/Resources/Binaries" \
     "$GENERATION/${APP_NAME}.app/Contents/Resources/tools" 2>/dev/null || true

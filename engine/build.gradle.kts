@@ -102,6 +102,9 @@ tasks.withType<Test> {
     jvmArgs("--add-modules=$foreignFunctionModule", "--enable-native-access=ALL-UNNAMED")
     // Isolated filesystem root for tests (CloudDirs); never touches real ~/.cloudstream-macos.
     systemProperty("cs.cloudstream.home", layout.buildDirectory.dir("tmp/test-home").get().asFile.absolutePath)
+    // Unit tests serve fixtures on loopback through the provider clients;
+    // LocalDestinationGuardTest checks the strict policy itself.
+    systemProperty("cs.test.providerAllowsLoopback", "true")
     // RT-17 provisioning (scripts/run_full_client_tests.sh): where LocalMediaLinksTest writes its links.
     listOf("cs.exportLinks", "cs.exportOrigin").forEach { key -> System.getProperty(key)?.let { systemProperty(key, it) } }
     testLogging {

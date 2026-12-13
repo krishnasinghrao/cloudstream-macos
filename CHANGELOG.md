@@ -1,8 +1,56 @@
 # Changelog
 
 All notable changes to CloudStream for macOS. Versions follow
-[Semantic Versioning](https://semver.org); a release is published by pushing
-a `v<version>` tag that matches `MARKETING_VERSION` in `client/project.yml`.
+[Semantic Versioning](https://semver.org). Add each change under
+`## Unreleased`; the prepare-release workflow turns that section into the next
+version's notes (see "Releasing" in docs/Maintenance.md).
+
+## Unreleased
+
+## 1.3.0
+
+### Fixed
+
+- **Site checks:** the app's hidden Cloudflare check page now identifies as
+  Safari, the browser it really is, instead of as the extension's Chrome, a
+  mismatch Cloudflare can hold at the check, and it keeps running while hidden.
+  The site and the video stream then get that same browser with its pass,
+  extensions cannot change which browser the page claims to be, and requests
+  to one site that are checked at the same time share one check instead of
+  three or four.
+- **Playback:** large 4K streams no longer jump between sources when the
+  connection itself is too slow for them. The player learns how fast each
+  source downloads while it is downloading flat out, forgets those speeds
+  when the Mac changes network or wakes from sleep, and keeps a larger
+  buffer (up to 1.5 GB, an eighth of memory) when the connection is close to
+  the stream's bitrate. When playback keeps starving it first tries another
+  source, then plays a lower quality of the same stream and says so, also
+  when the stream is the only one. An HLS stream with no lower quality
+  listed is asked for a lower variant of itself, at the same place.
+- **Playback:** the wait after a stall on a slow connection is sized to the
+  connection, so it no longer counts as a long stall that leaves the source.
+  Changing the audio or subtitle track no longer counts as buffering either.
+- **Playback:** a start whose only mirror sends nothing fetches fresh links
+  after 10 seconds instead of after the whole 45 second load deadline, and a
+  start with no working link ends at the deadline.
+- **Playback:** a source picked in Quality & Sources that the site refuses
+  is fetched again once, and if it still fails the source that was playing
+  comes back where it was, instead of moving on to sources nobody chose.
+  A playing source the site starts refusing also gets fresh links first.
+- **Extensions:** a page an extension loads to find a video reports what it
+  found in time, instead of just after the engine stopped waiting for it.
+- **Security:** the trailer extractors the engine runs itself can no longer
+  connect to this Mac or the local network, on any redirect.
+
+### Changed
+
+- **Memory:** fewer extensions run at once on Macs with less memory: 4
+  (plus 2 while all are busy) under 12 GB and 6 (plus 3) under 24 GB, so a
+  wide search no longer holds 3 to 4 GB on an 8 GB Mac.
+- **Diagnostics:** the logs now record plays that end before their first
+  frame, how long each extension took to start and when the player began
+  opening the stream, so they show whether the wait before the picture is
+  the app's or the network's.
 
 ## 1.2.0
 

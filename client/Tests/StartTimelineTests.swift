@@ -67,15 +67,21 @@ final class StartTimelineTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(20))
         send(link("wanted", quality: 720))
         await settle { vm.session?.links.count == 2 }
+        vm.handleStreamStarted()
         vm.handleStreamOpened()
         vm.handlePlaybackRestart()
 
         let timeline = try? XCTUnwrap(vm.lastStartTimeline)
         XCTAssertEqual(timeline?.path, .resolved)
-        let order: [StartTimeline.Stage] = [.linksRequested, .firstLink, .loadIssued, .preferredLink, .streamOpened, .firstFrame]
+        // mpv's start-file can come before or after the preferred source
+        // arrives (in the hosted test run it came first), so the preferred
+        // link is checked on its own rather than in the sequence.
+        let order: [StartTimeline.Stage] = [.linksRequested, .firstLink, .loadIssued, .streamStarted, .streamOpened, .firstFrame]
         let offsets = order.compactMap { timeline?.offset($0) }
         XCTAssertEqual(offsets.count, order.count, "every stage recorded: \(timeline?.fields ?? [:])")
         XCTAssertEqual(offsets, offsets.sorted(), "stages in the order they happened")
+        XCTAssertLessThanOrEqual(timeline?.offset(.preferredLink) ?? .seconds(60), timeline?.offset(.streamOpened) ?? .zero,
+                                 "the preferred source arrived before the stream opened")
         XCTAssertGreaterThanOrEqual(timeline?.offset(.preferredLink) ?? .zero,
                                     (timeline?.offset(.firstLink) ?? .zero) + .milliseconds(20),
                                     "the preferred source arrived after the first link")
@@ -111,6 +117,63 @@ final class StartTimelineTests: XCTestCase {
         play.cancel()
         vm.handlePlaybackRestart()
         XCTAssertNil(vm.lastStartTimeline)
+    }
+
+    func testAStartClosedBeforeItsFirstFrameIsLoggedAsClosedOnce() async {
+        let vm = PlayerViewModel()
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { feed != nil }
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("a"), subtitle: nil, error: nil))
+        await settle { vm.session != nil }
+        vm.close()
+        play.cancel()
+
+        let ended = try? XCTUnwrap(vm.lastEndedStart)
+        XCTAssertEqual(ended?.outcome, "closed")
+        XCTAssertEqual(ended?.fields["path"], "resolved")
+        XCTAssertNotNil(ended?.fields["links_ms"], "the stages it reached are kept")
+        XCTAssertNil(ended?.fields["frame_ms"], "it never showed a frame")
+        XCTAssertNotNil(ended?.fields["ms"].flatMap(Int.init), "how long it ran before it ended")
+        XCTAssertEqual(ended?.fields["mirror"], "1")
+        XCTAssertNil(ended?.fields["retried"])
+    }
+
+    func testAFailedStartIsLoggedAsFailedAndNotAgainWhenClosed() async {
+        let vm = PlayerViewModel()
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { feed != nil }
+        feed?.yield(LinksStreamEventDto(type: "error", link: nil, subtitle: nil, error: "nothing found"))
+        await settle { vm.phase == .failed }
+        XCTAssertEqual(vm.lastEndedStart?.outcome, "failed")
+        XCTAssertNil(vm.lastEndedStart?.fields["load_ms"], "no stream was handed to the player")
+        vm.close()
+        play.cancel()
+        XCTAssertEqual(vm.lastEndedStart?.outcome, "failed", "one start, logged once")
+    }
+
+    func testAPlayThatReplacesAStartBeforeItsFrameLogsTheOldOneAsReplaced() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var feeds = 0
+        vm.linksStream = { _, _ in feeds += 1; return AsyncThrowingStream { _ in } }
+        let first = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { feeds == 1 }
+        let second = Task { await vm.play(details: self.series(), episode: self.episode(2), preferences: .shared) }
+        await settle { feeds == 2 }
+        XCTAssertEqual(vm.lastEndedStart?.outcome, "replaced")
+        first.cancel()
+        second.cancel()
+    }
+
+    func testAPlayAfterAFailureIsMarkedRetriedAtItsFirstFrame() {
+        var timeline = StartTimeline(path: .resolved)
+        XCTAssertNil(timeline.fields["retried"])
+        timeline.ended = true
+        XCTAssertEqual(timeline.fields["retried"], "1")
     }
 
     func testChallengesAreClassedByWhetherTheHostPassedBeforeNeverByName() {

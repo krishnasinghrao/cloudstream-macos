@@ -154,6 +154,39 @@ class WorkerCancellationTest {
     }
 
     /**
+     * PLAY-13: a first link's wait includes the extension's own start. The
+     * start is logged with how long it took and how much of that was spent
+     * waiting for a free slot, so the log can tell the two apart.
+     */
+    @Test fun `a worker start logs how long it took and how long it waited for a slot`() = runBlocking<Unit> {
+        WorkerPool.resetForTest()
+        ExtensionTestSupport.resetHome()
+        ExtensionTestSupport.allowUnsandboxedWorkers()
+        val logs = Files.createTempDirectory("worker-start-log-").toFile()
+        DaemonLog.init(logs)
+        val record = DaemonState.InstalledExtension("d".repeat(64), "https://fixture.invalid/repo", "start-fixture",
+            "a".repeat(64), "generation-d", "b".repeat(64), 1, RepositoryService.SitePlugin(name = "start-fixture"))
+        val handle = WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, WorkerHandle.INIT_TIMEOUT_MS,
+            { home }, { _, _ -> listOf("/usr/bin/python3", script.path, home.path) })
+        try {
+            val elapsed = measureTimeMillis { handle.ensure() }
+            val line = File(logs, "daemon.log").readLines().single { "\"worker.started\"" in it }
+            val fields = kotlinx.serialization.json.Json.parseToJsonElement(line)
+                .let { it as kotlinx.serialization.json.JsonObject }["fields"] as kotlinx.serialization.json.JsonObject
+            val ms = (fields["ms"] as JsonPrimitive).content.toLong()
+            val waitMs = (fields["waitMs"] as JsonPrimitive).content.toLong()
+            assertTrue(ms in 0..elapsed, "the start's own time ($ms ms of $elapsed ms)")
+            assertTrue(waitMs in 0..ms, "the wait for a slot is part of it ($waitMs ms)")
+        } finally {
+            handle.retire()
+            WorkerPool.resetForTest()
+            DaemonLog.init()
+            logs.deleteRecursively()
+            ExtensionTestSupport.resetHome()
+        }
+    }
+
+    /**
      * ENG-19: the user skipped on while the call's challenge was parked. With
      * no caller left, the challenge is withdrawn (the app's solver slot goes
      * free) and the worker hears "unsolved" at once; while another caller

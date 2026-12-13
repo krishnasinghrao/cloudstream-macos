@@ -103,6 +103,12 @@ internal class WorkerClient(
     val acceptingCalls: Boolean get() = alive && !stopping.get() && !killRequested.get()
     val pid: Long get() = process.pid()
 
+    /**
+     * Whether this worker's stderr lines are kept, fixed when it starts: a
+     * line its pump reads late (after the worker exited) is treated as the
+     * worker was started, not by whatever [verboseStderr] says by then.
+     */
+    private val keepStderrLines = verboseStderr
     private val stderrPump: Thread
 
     init {
@@ -409,18 +415,24 @@ internal class WorkerClient(
             if (window[2] > 0) DaemonLog.debug("worker.stderr_suppressed", mapOf("installation" to installationId, "lines" to window[2]))
             window[2] = 0
         }
-        process.errorStream.bufferedReader().useLines { lines ->
-            lines.forEach { line ->
-                // The sandbox denies CFPreferences reads by design; macOS logs each one.
-                if ("Couldn't read values in CFPrefsPlistSource" in line) return@forEach
-                val now = System.currentTimeMillis()
-                if (now - window[0] > 60_000) { flushSuppressed(); window[0] = now; window[1] = 0 }
-                if (verboseStderr && ++window[1] <= STDERR_LINES_PER_MINUTE) {
-                    DaemonLog.debug("worker.stderr", mapOf("installation" to installationId, "line" to line.take(500)))
-                } else window[2]++
+        try {
+            process.errorStream.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    // The sandbox denies CFPreferences reads by design; macOS logs each one.
+                    if ("Couldn't read values in CFPrefsPlistSource" in line) return@forEach
+                    val now = System.currentTimeMillis()
+                    if (now - window[0] > 60_000) { flushSuppressed(); window[0] = now; window[1] = 0 }
+                    if (keepStderrLines && ++window[1] <= STDERR_LINES_PER_MINUTE) {
+                        DaemonLog.debug("worker.stderr", mapOf("installation" to installationId, "line" to line.take(500)))
+                    } else window[2]++
+                }
             }
+        } catch (_: java.io.IOException) {
+            // Exit handling closes the stream once its drain time is up.
+        } finally {
+            // The lines counted so far are recorded however the pump ends.
+            flushSuppressed()
         }
-        flushSuppressed()
     }
 
     private fun handleExit() {

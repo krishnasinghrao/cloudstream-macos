@@ -118,6 +118,32 @@ final class MediaResolverServiceTests: XCTestCase {
         XCTAssertTrue(MediaResolverService.shared.activeTaskIds.isEmpty, "the session is torn down")
     }
 
+    /// F-005: the engine stops waiting at `timeoutMs`. A page that never
+    /// reaches the intercept must still report its script result and cookies
+    /// before then, or the engine has already let the task go.
+    func testAPageThatNeverMatchesReportsBeforeTheEngineGivesUp() async throws {
+        typealias S = MediaResolverService.Session
+        XCTAssertEqual(S.completionDeadline(timeoutMs: 20_000), .seconds(18))
+        XCTAssertEqual(S.completionDeadline(timeoutMs: 2_500), .seconds(1))
+        XCTAssertEqual(S.completionDeadline(timeoutMs: 800), .milliseconds(400))
+
+        let server = try FixtureServer(pages: ["/slow": ("text/html", "<html><head><title>Still loading</title></head></html>")])
+        try await server.start()
+        defer { server.stop() }
+        let engine = FakeEngine(stopOn: "never")
+        let started = ContinuousClock.now
+        // Room for WebKit's first start in a fresh process; the report is due
+        // 2 s before the engine's 8 s are up.
+        MediaResolverService.shared.start(task("http://127.0.0.1:\(server.port)/slow", script: "document.title", timeoutMs: 8_000),
+                                          client: engine)
+        let completion = await waitForCompletion(engine, seconds: 10)
+        let took = ContinuousClock.now - started
+        XCTAssertNotNil(completion)
+        XCTAssertGreaterThanOrEqual(took, .milliseconds(5_900), "it waited for the page, took \(took)")
+        XCTAssertLessThan(took, .milliseconds(7_500), "reported with time to spare, took \(took)")
+        XCTAssertEqual(completion?.scriptResult, #""Still loading""#)
+    }
+
     func testScriptResultIsJsonEncodedLikeAndroid() {
         typealias S = MediaResolverService.Session
         XCTAssertEqual(S.jsonValue("He said \"hi\""), #""He said \"hi\"""#)

@@ -1,10 +1,18 @@
 version: 2
+# Pull requests go to Development, where all work lands. Patch updates come
+# as one grouped pull request per ecosystem each week and merge themselves
+# once ci-ok passes (.github/workflows/dependabot-auto-merge.yml). Minor and
+# major updates come one per pull request and wait for a maintainer.
 updates:
   - package-ecosystem: gradle
     directory: /
+    target-branch: Development
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      gradle-patch:
+        update-types: [patch]
     ignore:
       # Community extensions are compiled against the Jackson 2.13 and Rhino
       # 1.8 ABIs the Android app ships (gradle/libs.versions.toml); only patch
@@ -15,6 +23,10 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
+    target-branch: Development
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      actions-patch:
+        update-types: [patch]

@@ -228,6 +228,8 @@ final class MetalVideoView: NSView {
     var onPlaybackRestart: (() -> Void)?
     /// Fired when mpv has opened a file (MPV_EVENT_FILE_LOADED), before its first frame.
     var onFileLoaded: (() -> Void)?
+    /// Fired when mpv begins a file (MPV_EVENT_START_FILE), before it connects or probes.
+    var onStartFile: (() -> Void)?
     /// Trackpad/mouse wheel gestures (D11): relative seek seconds / volume delta.
     var onScrollSeek: ((Double) -> Void)?
     var onScrollVolume: ((Double) -> Void)?
@@ -300,6 +302,7 @@ final class MetalVideoView: NSView {
         audioTracks: [PlaybackAudio] = [],
         startAt seconds: Double?,
         decryption: ClearKeyDto? = nil,
+        hlsBitrate: Int? = nil,
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
         catch { reportPlaybackFailure("rejected_input"); return }
@@ -365,13 +368,19 @@ final class MetalVideoView: NSView {
 
         // Network / cache tuning for scraped HTTP(S) and HLS sources.
         setOption(mpv, "cache", "yes")
-        setOption(mpv, "demuxer-max-bytes", "128MiB")
+        // The forward buffer starts at `StreamFit.BufferPlan.standard` and is
+        // sized per stream once its bitrate and download rate are known
+        // (`setBufferPlan`). After an underrun, resume with 4 s
+        // buffered (PLAY-01, decision D1): with 1 s, a connection slower than
+        // the stream produced many short stalls instead of one refill.
+        let standard = StreamFit.BufferPlan.standard
+        setOption(mpv, "demuxer-max-bytes", String(standard.maxBytes))
         setOption(mpv, "demuxer-max-back-bytes", "32MiB")
-        setOption(mpv, "demuxer-readahead-secs", "30")
-        // After an underrun, resume with 4 s buffered (PLAY-01, decision D1):
-        // with 1 s, a connection slower than the stream produced many short
-        // stalls instead of one refill.
-        setOption(mpv, "cache-pause-wait", "4")
+        // Only bytes limit the read-ahead: with the cache on, `cache-secs`
+        // (default about 1000 hours) wins over `demuxer-readahead-secs`, and
+        // a fast line should fill the whole buffer to ride out a source that
+        // pauses.
+        setOption(mpv, "cache-pause-wait", String(standard.resumeSeconds))
         setOption(mpv, "network-timeout", "20")
         // Bounded range requests (`request_size`) instead of one open-ended
         // GET: CDNs such as googlevideo throttle open-ended downloads to
@@ -439,6 +448,9 @@ final class MetalVideoView: NSView {
                 onFileLoaded: { [weak self] in
                     self?.handleFileLoaded()
                 },
+                onStartFile: { [weak self] in
+                    self?.onStartFile?()
+                },
                 onPlaybackRestart: { [weak self] in
                     self?.onPlaybackRestart?()
                 },
@@ -469,7 +481,7 @@ final class MetalVideoView: NSView {
         isInitialized = true
         startDisplayLinkIfNeeded()
         loadStream(resource: resource, headers: headers, subtitles: subtitles, audioTracks: audioTracks, startAt: seconds,
-                   decryption: decryption)
+                   decryption: decryption, hlsBitrate: hlsBitrate)
     }
 
     /// Loads a stream into the running engine. Every per-file input — headers,
@@ -496,6 +508,7 @@ final class MetalVideoView: NSView {
         startAt: Double?,
         usesQueuedNext: Bool = false,
         decryption: ClearKeyDto? = nil,
+        hlsBitrate: Int? = nil,
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
         catch { reportPlaybackFailure("rejected_input"); return }
@@ -518,6 +531,9 @@ final class MetalVideoView: NSView {
         let switchesToQueued = usesQueuedNext && queuedNextURL == resource.url
         queuedNextURL = nil
         let loadTag = nextCommandTag(.load)
+        // A new file starts from the standard buffer until its own bitrate is known.
+        bufferPlan = .standard
+        let plan = bufferPlan
 
         if switchesToQueued {
             // The queued entry was opened (and buffered) ahead of time with
@@ -525,6 +541,7 @@ final class MetalVideoView: NSView {
             core.enqueueLoad { mpv in
                 Self.setStringListAsync(mpv, "http-header-fields", split.fields)
                 Self.setStringAsync(mpv, "user-agent", userAgent)
+                Self.applyBufferPlan(mpv, plan)
                 Self.commandAsync(mpv, ["playlist-next", "force"], tag: loadTag)
             }
             requestRedraw()
@@ -560,7 +577,9 @@ final class MetalVideoView: NSView {
             Self.setStringListAsync(mpv, "http-header-fields", split.fields)
             Self.setStringAsync(mpv, "user-agent", userAgent)
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
-            Self.setStringAsync(mpv, "demuxer-max-bytes", Self.playbackBufferBytes)
+            Self.applyBufferPlan(mpv, plan)
+            // HLS: the variant this connection can carry (`max` until it is measured).
+            Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
             Self.commandAsync(mpv, loadArgs, tag: loadTag)
         }
         requestRedraw()
@@ -586,9 +605,23 @@ final class MetalVideoView: NSView {
         initialMuted = muted
     }
 
-    /// The full forward buffer of the playing file, and the cap for a preload.
-    nonisolated static let playbackBufferBytes = "128MiB"
+    /// The cap for a preload. The playing file's buffer is `bufferPlan`.
     nonisolated static let preloadBufferBytes = "32MiB"
+
+    /// The playing file's forward buffer.
+    private var bufferPlan = StreamFit.BufferPlan.standard
+
+    func setBufferPlan(_ plan: StreamFit.BufferPlan) {
+        guard plan != bufferPlan else { return }
+        bufferPlan = plan
+        guard let mpv = mpvHandle else { return }
+        Self.applyBufferPlan(mpv, plan)
+    }
+
+    nonisolated private static func applyBufferPlan(_ mpv: OpaquePointer, _ plan: StreamFit.BufferPlan) {
+        setStringAsync(mpv, "demuxer-max-bytes", String(plan.maxBytes))
+        setStringAsync(mpv, "cache-pause-wait", String(plan.resumeSeconds))
+    }
 
     /// Section 7 preload: appends the next episode so mpv opens it and buffers
     /// its first seconds once the current file is fully read. Only the
@@ -609,7 +642,7 @@ final class MetalVideoView: NSView {
         queuedNextURL = nil
         guard let mpv = mpvHandle else { return }
         Self.commandAsync(mpv, ["playlist-clear"])
-        Self.setStringAsync(mpv, "demuxer-max-bytes", Self.playbackBufferBytes)
+        Self.setStringAsync(mpv, "demuxer-max-bytes", String(bufferPlan.maxBytes))
     }
 
     /// Subtitles discovered after playback started (progressive link
@@ -630,7 +663,7 @@ final class MetalVideoView: NSView {
         onFileLoaded?()
         // A preloaded entry carried its own small cap as a file-local option;
         // now that it is the playing file it gets the full buffer.
-        Self.setStringAsync(mpv, "demuxer-max-bytes", Self.playbackBufferBytes)
+        Self.setStringAsync(mpv, "demuxer-max-bytes", String(bufferPlan.maxBytes))
 
         // 1. External audio stream(s) (e.g. YouTube DASH / split streams).
         //    Headers are the global per-load `http-header-fields` (the daemon
@@ -865,6 +898,9 @@ final class MetalVideoView: NSView {
             // the stall policy's test for starvation (PLAY-01). mpv converts
             // integer properties to double.
             ("cache-speed", MPV_FORMAT_DOUBLE),
+            // Whether the reader rests (buffer full): a rate read then is
+            // what playback asked for, not what the connection can carry.
+            ("demuxer-cache-idle", MPV_FORMAT_FLAG),
             ("video-bitrate", MPV_FORMAT_DOUBLE),
             ("audio-bitrate", MPV_FORMAT_DOUBLE),
         ]

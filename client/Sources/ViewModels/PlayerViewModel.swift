@@ -29,11 +29,14 @@ protocol PlayerTransport: AnyObject {
     /// The model has committed to another file; the outgoing file's events
     /// must no longer reach it.
     func suspendFileEvents()
+    /// The playing file's forward buffer, sized for its bitrate.
+    func setBufferPlan(_ plan: StreamFit.BufferPlan)
     func shutdown()
 }
 
 extension PlayerTransport {
     func suspendFileEvents() {}
+    func setBufferPlan(_ plan: StreamFit.BufferPlan) {}
 }
 
 /// High-frequency playback clock, isolated from `PlayerViewModel` so only the
@@ -61,6 +64,9 @@ struct StreamLoadRequest: Equatable {
     var usesQueuedNext = false
     /// ClearKey content key for this stream only (L4).
     var decryption: ClearKeyDto? = nil
+    /// The highest HLS variant (bits/s) this connection is known to carry;
+    /// nil for the top one.
+    var hlsBitrate: Int? = nil
 }
 
 /// Playback session state: active episode, resolved mirrors, subtitle tracks,
@@ -144,6 +150,8 @@ final class PlayerViewModel {
         try await DaemonClient.shared.inspectManifest($0)
     }
     @ObservationIgnored var isOnline: @MainActor () -> Bool = { ConnectivityMonitor.shared.isOnline }
+    /// What this connection has delivered per host. Tests use their own.
+    @ObservationIgnored var connectionSpeed = ConnectionSpeed.shared
     /// False just after the Mac woke from sleep (PLAY-17).
     @ObservationIgnored var networkSettled: @MainActor () -> Bool = { ConnectivityMonitor.shared.isSettled }
     /// A load that fails just after waking is tried again after this, once.
@@ -297,6 +305,8 @@ final class PlayerViewModel {
     @ObservationIgnored private var startChallengeBase = 0
     /// The last start that reached its first frame (tests, diagnostics).
     @ObservationIgnored private(set) var lastStartTimeline: StartTimeline?
+    /// The last start that ended without a first frame, and how (tests).
+    @ObservationIgnored private(set) var lastEndedStart: (outcome: String, fields: [String: String])?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     /// Short, non-blocking status message (e.g. a source that cannot resume).
@@ -577,6 +587,7 @@ final class PlayerViewModel {
         guard !links.isEmpty else { return }
         playGeneration += 1
         // Links handed in directly (deep links, trailers): not a timed start.
+        endStartTimeline("replaced")
         startTimeline = nil
         cancelResolution()
         cancelLiveRecovery()
@@ -808,8 +819,28 @@ final class PlayerViewModel {
     // MARK: - Start timeline (PLAY-13)
 
     private func beginStartTimeline(_ path: StartTimeline.Path) {
+        endStartTimeline("replaced")
         startTimeline = StartTimeline(path: path)
         startChallengeBase = WebViewSolverService.shared.startedCount
+    }
+
+    /// A start that ends before its first frame (it failed, was closed, or
+    /// another play replaced it) is logged once as `player.start_ended`, so
+    /// the start figures count the starts that never played as well as
+    /// those that did. A start that fails and then plays (Try Again, or a
+    /// link that arrived late) is logged at its first frame with `retried`.
+    private func endStartTimeline(_ outcome: String) {
+        guard var timeline = startTimeline, !timeline.ended else { return }
+        timeline.ended = true
+        timeline.mirror = session.map { $0.selectedLinkIndex + 1 } ?? 0
+        timeline.challenges = WebViewSolverService.shared.startedCount - startChallengeBase
+        startTimeline = timeline
+        var fields = timeline.fields
+        fields.removeValue(forKey: "retried")
+        fields["outcome"] = outcome
+        fields["ms"] = String(Int((ContinuousClock.now - timeline.requestedAt) / .milliseconds(1)))
+        DaemonLog.client("player.start_ended", fields: fields)
+        lastEndedStart = (outcome, fields)
     }
 
     /// Links that arrived all at once (a finished or awaited prefetch).
@@ -822,6 +853,14 @@ final class PlayerViewModel {
         if links.contains(where: { Self.isPreferredSource($0, remembered: remembered, preferences: preferences.sourcePreferences) }) {
             startTimeline?.mark(.preferredLink)
         }
+    }
+
+    /// mpv began the file the player was handed (its start-file): the time
+    /// before it is the app's, the time after it until `handleStreamOpened`
+    /// is the network and mpv's probing of the stream.
+    func handleStreamStarted() {
+        guard phase == .loading else { return }
+        startTimeline?.mark(.streamStarted)
     }
 
     /// mpv opened the stream the player was handed (its file-loaded).
@@ -1068,7 +1107,9 @@ final class PlayerViewModel {
             startAt: startAt,
             usesQueuedNext: usesQueued,
             decryption: link.drm,
+            hlsBitrate: hlsBitrateCap(for: link),
         )
+        appliedBufferPlan = .standard
         // Exactly what the player loads: a relayed stream's resource is the
         // relay and its headers are empty, so credentials never reach the
         // preview decoder's direct connection. A live stream has no fixed
@@ -1227,16 +1268,89 @@ final class PlayerViewModel {
     /// PLAY-14: a source that sends nothing gives way to the next mirror
     /// after `silentSourceDeadline`. The maintainer's log had runs of two and
     /// three mirrors each spending the full 45 s before the next was tried.
+    /// The last mirror keeps loading, but fresh links are fetched behind it.
     private func armSilentSourceDeadline(for requestID: Int) {
         silentSourceTask?.cancel()
         let deadline = silentSourceDeadline
         silentSourceTask = Task { [weak self] in
             do { try await Task.sleep(for: deadline) } catch { return }
             guard let self, self.phase == .loading, self.loadRequestCounter == requestID, self.openedLoad != requestID,
-                  let session = self.session, session.links.indices.contains(session.selectedLinkIndex + 1) else { return }
+                  let session = self.session else { return }
+            guard session.links.indices.contains(session.selectedLinkIndex + 1) else {
+                self.fetchLinksBehindSilentLastMirror()
+                return
+            }
             DaemonLog.client("player.silent_source", fields: ["mirror": String(session.selectedLinkIndex + 1)])
             self.handlePlaybackError(reason: "silent_source")
         }
+    }
+
+    /// The last mirror has sent nothing either: fresh links are fetched now,
+    /// while it keeps loading, instead of only after the whole load deadline.
+    /// In the 12 Dec 2026 log one start with a single dead mirror waited the
+    /// 45 s deadline and then 30 s for fresh links: 94 s to the first frame.
+    /// Links that come while that load still has not opened take over the
+    /// start; a load that opened meanwhile keeps playing and they wait as
+    /// mirrors. Links still arriving from the first search come on their own.
+    ///
+    /// This is the failure's one automatic refresh: if the load fails or
+    /// reaches its deadline first, the start waits for these links instead
+    /// of asking again, and when they come back empty it ends there.
+    private func fetchLinksBehindSilentLastMirror() {
+        // A pick that sends nothing goes back to the source that played at
+        // the deadline; fresh links for the whole title would only delay a
+        // real refresh later.
+        guard !resolutionStreaming, canRefreshLinks, linksRefreshTask == nil, loadingPick == nil,
+              let session, let data = refreshableData else { return }
+        let generation = playGeneration
+        let position = elapsed
+        let refresh = freshLinks
+        let silent = session.links.indices.contains(session.selectedLinkIndex) ? session.links[session.selectedLinkIndex].url : nil
+        lastLinksRefresh = (generation: generation, position: position)
+        let refreshKey = SilentRefresh(generation: generation, url: silent)
+        silentRefresh = refreshKey
+        DaemonLog.client("player.links_refresh_started", fields: ["reason": "silent_source"])
+        linksRefreshTask = Task { [weak self] in
+            let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
+            // Not cancelled means still the current refresh: it is cleared on
+            // every way out, so a stale task never blocks the next refresh.
+            guard !Task.isCancelled, let self else { return }
+            let awaitedLoad = self.silentRefresh?.matches(refreshKey) == true ? self.silentRefresh?.awaitedLoad : nil
+            self.linksRefreshTask = nil
+            self.silentRefresh = nil
+            guard self.playGeneration == generation, let current = self.session else { return }
+            // The silent link itself is not tried again.
+            let fresh = (response?.links ?? []).filter { $0.url != silent && (try? MediaResourcePolicy.validate($0)) != nil }
+            DaemonLog.client("player.links_refreshed", fields: ["reason": "silent_source", "outcome": fresh.isEmpty ? "none" : "ok",
+                                                                "links": String(fresh.count)])
+            if !fresh.isEmpty {
+                self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+            }
+            if let awaitedLoad {
+                // The load failed while these were on their way: they decide the start.
+                guard self.phase == .resolving, self.loadRequestCounter == awaitedLoad else { return }
+                guard !fresh.isEmpty else {
+                    self.fail("All \(current.links.count) mirrors failed — try another episode or provider")
+                    return
+                }
+                self.failover(to: current.selectedLinkIndex + 1, startAt: position)
+                return
+            }
+            // The silent link may have been loaded again meanwhile (a retry
+            // after waking): still unopened, it is still silent.
+            guard !fresh.isEmpty, self.phase == .loading, self.activeLink?.url == silent,
+                  self.openedLoad != self.loadRequestCounter else { return }
+            DaemonLog.client("player.silent_source", fields: ["mirror": String(current.selectedLinkIndex + 1)])
+            self.handlePlaybackError(reason: "silent_source")
+        }
+    }
+
+    /// The last mirror failed while fresh links were already being fetched
+    /// behind it: the start waits for them rather than asking again.
+    private func awaitSilentRefresh() {
+        silentRefresh?.awaitedLoad = loadRequestCounter
+        DaemonLog.client("player.links_refresh_awaited")
+        enterLinksRefresh()
     }
 
     // MARK: - Extractor keep-alive
@@ -1485,6 +1599,7 @@ final class PlayerViewModel {
         awaitingLateCandidate = awaitingCandidate
         let offline = !isOnline()
         DaemonLog.client("player.failed", fields: ["detail": detail, "offline": String(offline)])
+        endStartTimeline("failed")
         errorDetail = detail
         failureSparesSource = sparesSource || offline
         error = Self.failureMessage(offline: offline, live: isLive || (session == nil && requestedLive))
@@ -1516,6 +1631,7 @@ final class PlayerViewModel {
         graceTask = nil
         linksRefreshTask?.cancel()
         linksRefreshTask = nil
+        silentRefresh = nil
         pauseRefreshTask?.cancel()
         pauseRefreshTask = nil
     }
@@ -1559,17 +1675,31 @@ final class PlayerViewModel {
         return true
     }
 
+    /// The user's pick made while another source played: the pick's load,
+    /// and the source and position to go back to if the pick cannot open,
+    /// rather than walking on to sources nobody chose.
+    @ObservationIgnored private var pickFallback: (load: Int, link: StreamLinkDto, position: Double)?
+
+    /// The pick that is loading now, if any.
+    private var loadingPick: (load: Int, link: StreamLinkDto, position: Double)? {
+        guard let pick = pickFallback, pick.load == loadRequestCounter, phase == .loading || phase == .resolving else { return nil }
+        return pick
+    }
+
     /// The user's own pick in the mirror menu: switches now and is remembered
     /// for the title. Automatic failover never changes that memory.
     func selectMirror(_ index: Int) {
         guard let session, session.links.indices.contains(index), index != session.selectedLinkIndex else { return }
         let link = session.links[index]
+        let playing: (link: StreamLinkDto, position: Double)? = phase == .ready && !isLive && session.links.indices.contains(session.selectedLinkIndex)
+            ? (link: session.links[session.selectedLinkIndex], position: elapsed) : nil
         // The user's pick is not replaced by a link that arrives later (PLAY-08).
         resolution?.switchWindowStart = nil
         // A source whose load failed is not remembered for the title.
         manualPickPending = true
         defer { manualPickPending = false }
         guard failover(to: index) else { return }
+        if let playing { pickFallback = (load: loadRequestCounter, link: playing.link, position: playing.position) }
         rememberForTitle {
             $0.source = LinkRanker.sourceKey(link)
             $0.sourceQuality = link.quality
@@ -1627,6 +1757,14 @@ final class PlayerViewModel {
             refreshLinks(reason: "expired")
             return
         }
+        // A source the user just picked, or one that was playing, that the
+        // site now refuses: its address has likely expired, and the user's
+        // choice is kept by fetching that same source again.
+        let pick = loadingPick
+        if Self.isExpiredLinkFailure(reason), pick != nil || phase == .ready, canRefreshLinks, let refused = activeLink {
+            refreshLinks(reason: "refused", retrying: refused)
+            return
+        }
         // Held until another source plays: when every source fails, the
         // fault is not theirs (PLAY-21).
         if let current = learningLoad, current.load == loadRequestCounter {
@@ -1635,16 +1773,34 @@ final class PlayerViewModel {
         if session.links.indices.contains(session.selectedLinkIndex) {
             failedLinkURLs.insert(session.links[session.selectedLinkIndex].url)
         }
-        let next = session.selectedLinkIndex + 1
-        if session.links.indices.contains(next) {
+        if let pick, returnFromFailedPick(pick) { return }
+        // After a return to an earlier source the walk passes links already
+        // tried: each would cost a load deadline to fail again.
+        if let next = session.links.indices.first(where: {
+            $0 > session.selectedLinkIndex && !failedLinkURLs.contains(session.links[$0].url)
+        }) {
             DaemonLog.client("player.mirror_next", fields: ["mirror": String(next + 1), "of": String(session.links.count)])
             failover(to: next)
+        } else if let pending = silentRefresh, pending.matches(SilentRefresh(generation: playGeneration, url: activeLink?.url)) {
+            awaitSilentRefresh()
         } else if !resolutionStreaming, canRefreshLinks {
             refreshLinks(reason: "all_failed")
         } else {
             // Links may still be arriving from the provider.
             fail("All \(session.links.count) mirrors failed — try another episode or provider", awaitingCandidate: resolution?.started == true)
         }
+    }
+
+    /// The user's pick could not open: back to the source that was playing,
+    /// where it was. Returns false when that source is gone.
+    private func returnFromFailedPick(_ pick: (load: Int, link: StreamLinkDto, position: Double)) -> Bool {
+        pickFallback = nil
+        guard let session, let back = session.links.firstIndex(of: pick.link), back != session.selectedLinkIndex else { return false }
+        let picked = activeLink.map(Self.mirrorName) ?? "That source"
+        DaemonLog.client("player.pick_failed", fields: ["mirror": String(session.selectedLinkIndex + 1), "back": String(back + 1)])
+        guard failover(to: back, startAt: pick.position) else { return true }
+        showNotice("\(picked) couldn't be opened, so it's back on \(Self.mirrorName(pick.link)).")
+        return true
     }
 
     /// A failure that means the link's address is no longer valid: the site
@@ -1710,6 +1866,23 @@ final class PlayerViewModel {
     /// Where the last fresh resolution resumed. One automatic refresh per
     /// failure, and another only after 60 s of playback past that point.
     @ObservationIgnored private var lastLinksRefresh: (generation: Int, position: Double)?
+    /// The refresh started behind a silent last mirror: the play and link it
+    /// serves (not one load: a retry after waking loads the same link again),
+    /// and the load that failed and now waits for it.
+    struct SilentRefresh {
+        let generation: Int
+        let url: String?
+        var awaitedLoad: Int?
+
+        init(generation: Int, url: String?) {
+            self.generation = generation
+            self.url = url
+        }
+
+        func matches(_ other: SilentRefresh) -> Bool { generation == other.generation && url == other.url }
+    }
+
+    @ObservationIgnored private var silentRefresh: SilentRefresh?
 
     /// What the provider resolves this title from; nil for live streams,
     /// local files and extras (trailers resolve through extractors).
@@ -1736,14 +1909,65 @@ final class PlayerViewModel {
     /// Signed addresses expire: after a pause or a slow start every mirror of
     /// the session can be dead although the title plays when reopened. Asks
     /// the provider for fresh links, puts them first among the untried
-    /// mirrors and resumes where playback stopped.
-    private func refreshLinks(reason: String) {
+    /// mirrors and resumes where playback stopped. With `retrying`, the fresh
+    /// link of that same source plays when there is one.
+    private func refreshLinks(reason: String, retrying: StreamLinkDto? = nil) {
         guard let session, let data = refreshableData else { return }
         let generation = playGeneration
         let load = loadRequestCounter
-        let position = elapsed
+        let pick = loadingPick
+        let position = pick?.position ?? elapsed
         let mirrors = session.links.count
         lastLinksRefresh = (generation: generation, position: position)
+        enterLinksRefresh()
+        DaemonLog.client("player.links_refresh_started", fields: ["reason": reason])
+        let refresh = freshLinks
+        linksRefreshTask?.cancel()
+        silentRefresh = nil
+        linksRefreshTask = Task { [weak self] in
+            let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
+            guard !Task.isCancelled, let self else { return }
+            self.linksRefreshTask = nil
+            guard self.playGeneration == generation, self.loadRequestCounter == load, let current = self.session else { return }
+            let fresh = (response?.links ?? []).filter { (try? MediaResourcePolicy.validate($0)) != nil }
+            DaemonLog.client("player.links_refreshed", fields: ["reason": reason, "outcome": fresh.isEmpty ? "none" : "ok",
+                                                                "links": String(fresh.count)])
+            guard !fresh.isEmpty else {
+                // The refused link was not replaced: it failed, and Try Again
+                // or a later walk does not pick it again.
+                if retrying != nil, current.links.indices.contains(current.selectedLinkIndex) {
+                    self.failedLinkURLs.insert(current.links[current.selectedLinkIndex].url)
+                }
+                if let pick, self.returnFromFailedPick(pick) { return }
+                if retrying != nil, let next = current.links.indices.first(where: {
+                    $0 > current.selectedLinkIndex && !self.failedLinkURLs.contains(current.links[$0].url)
+                }) {
+                    self.failover(to: next, startAt: position)
+                    return
+                }
+                self.fail("All \(mirrors) mirrors failed — try another episode or provider")
+                return
+            }
+            let links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+            self.session?.links = links
+            let target = retrying.flatMap { Self.sameSourceIndex(as: $0, in: links, after: current.selectedLinkIndex) }
+                ?? current.selectedLinkIndex + 1
+            guard self.failover(to: target, startAt: position) else { return }
+            // A retried pick that fails again still goes back.
+            if let pick { self.pickFallback = (load: self.loadRequestCounter, link: pick.link, position: pick.position) }
+        }
+    }
+
+    /// The first link after `current` from the same source as `link`, at its
+    /// quality when there is one.
+    static func sameSourceIndex(as link: StreamLinkDto, in links: [StreamLinkDto], after current: Int) -> Int? {
+        let key = LinkRanker.sourceKey(link)
+        let same = links.indices.filter { $0 > current && LinkRanker.sourceKey(links[$0]) == key }
+        return same.first { links[$0].quality == link.quality } ?? same.first
+    }
+
+    /// Stops the failed load and waits for fresh links (`.resolving`).
+    private func enterLinksRefresh() {
         phase = .resolving
         error = nil
         isBuffering = false
@@ -1754,24 +1978,6 @@ final class PlayerViewModel {
         releaseRelay()
         // The dead file's late events must not fail the fresh link.
         videoView?.suspendFileEvents()
-        DaemonLog.client("player.links_refresh_started", fields: ["reason": reason])
-        let refresh = freshLinks
-        linksRefreshTask?.cancel()
-        linksRefreshTask = Task { [weak self] in
-            let response = try? await refresh(session.details.providerKey, data, Self.linksRefreshBudgetMs)
-            guard !Task.isCancelled, let self, self.playGeneration == generation, self.loadRequestCounter == load,
-                  let current = self.session else { return }
-            self.linksRefreshTask = nil
-            let fresh = (response?.links ?? []).filter { (try? MediaResourcePolicy.validate($0)) != nil }
-            DaemonLog.client("player.links_refreshed", fields: ["reason": reason, "outcome": fresh.isEmpty ? "none" : "ok",
-                                                                "links": String(fresh.count)])
-            guard !fresh.isEmpty else {
-                self.fail("All \(mirrors) mirrors failed — try another episode or provider")
-                return
-            }
-            self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
-            self.failover(to: current.selectedLinkIndex + 1, startAt: position)
-        }
     }
 
     /// Paused this long, a signed address may have expired.
@@ -1895,6 +2101,7 @@ final class PlayerViewModel {
                 startTimeline = nil
             }
             phase = .ready
+            pickFallback = nil
             learnFirstFrame()
             // The first frame: a better link no longer replaces this one (PLAY-08).
             resolution?.switchWindowStart = nil
@@ -2028,6 +2235,8 @@ final class PlayerViewModel {
         starvationCheckTask?.cancel()
         starvationCheckTask = nil
         inputRates = []
+        cacheIdle = nil
+        cacheBusySince = nil
         videoBitrate = 0
         audioBitrate = 0
     }
@@ -2054,8 +2263,23 @@ final class PlayerViewModel {
     /// Sources this play request left because they starved. After two, the
     /// connection is the bottleneck, not the source.
     @ObservationIgnored private var starvedSources: (generation: Int, count: Int) = (0, 0)
-    /// mpv `cache-speed` samples (bytes/s) of the last 10 seconds.
-    @ObservationIgnored private var inputRates: [(at: ContinuousClock.Instant, bytesPerSecond: Double)] = []
+    /// mpv `cache-speed` samples (bytes/s) of the last `rateWindow`, and the
+    /// newest one before it (it held until the next). `saturated`: read while
+    /// the reader fetched as fast as it could.
+    @ObservationIgnored private var inputRates: [(at: ContinuousClock.Instant, bytesPerSecond: Double, saturated: Bool)] = []
+    private static let rateWindow: Duration = .seconds(10)
+    /// How long the reader must have been fetching before its rate counts,
+    /// and over how long a rate must hold before it is kept.
+    struct RateSampling {
+        var busyFor: Duration = .seconds(1)
+        var span: Duration = .seconds(5)
+    }
+
+    @ObservationIgnored var rateSampling = RateSampling()
+    /// mpv `demuxer-cache-idle`; nil until mpv reports it.
+    @ObservationIgnored private var cacheIdle: Bool?
+    /// When the reader last started fetching after resting.
+    @ObservationIgnored private var cacheBusySince: ContinuousClock.Instant?
     /// mpv `video-bitrate` / `audio-bitrate` (bits/s) of the current file.
     @ObservationIgnored private var videoBitrate: Double = 0
     @ObservationIgnored private var audioBitrate: Double = 0
@@ -2063,26 +2287,127 @@ final class PlayerViewModel {
     func handleCacheSpeed(_ bytesPerSecond: Double) {
         guard bytesPerSecond.isFinite, bytesPerSecond >= 0 else { return }
         let now = ContinuousClock.now
-        inputRates.removeAll { now - $0.at > .seconds(10) }
+        pruneInputRates(now: now)
         if inputRates.count >= 64 { inputRates.removeFirst() }
-        inputRates.append((at: now, bytesPerSecond: bytesPerSecond))
+        inputRates.append((at: now, bytesPerSecond: bytesPerSecond, saturated: readerIsSaturated(now: now)))
+        recordConnectionSpeed(now: now)
+        updateBufferPlan()
+    }
+
+    func handleCacheIdle(_ idle: Bool) {
+        if idle {
+            cacheBusySince = nil
+        } else if cacheIdle != false {
+            cacheBusySince = .now
+        }
+        cacheIdle = idle
+    }
+
+    /// Whether a rate read now says what the line can carry: the reader has
+    /// been fetching for a second or more. A full buffer reads only as fast
+    /// as playback drains it. Without the property (older mpv), every rate
+    /// counts, as before.
+    private func readerIsSaturated(now: ContinuousClock.Instant) -> Bool {
+        guard let cacheIdle else { return true }
+        guard !cacheIdle, let since = cacheBusySince else { return false }
+        return now - since >= rateSampling.busyFor
+    }
+
+    /// Drops samples older than the window, keeping the newest of them: mpv
+    /// reports a rate only when it changes, so it held into the window.
+    private func pruneInputRates(now: ContinuousClock.Instant) {
+        let start = now - Self.rateWindow
+        if let newestOld = inputRates.lastIndex(where: { $0.at <= start }), newestOld > 0 {
+            inputRates.removeFirst(newestOld)
+        }
     }
 
     func handleBitrate(_ name: String, _ bitsPerSecond: Double) {
-        guard bitsPerSecond.isFinite, bitsPerSecond >= 0 else { return }
-        if name == "video-bitrate" { videoBitrate = bitsPerSecond } else { audioBitrate = bitsPerSecond }
+        guard bitsPerSecond.isFinite, bitsPerSecond > 0 else { return }
+        // mpv measures each second; a variable-bitrate file swings widely.
+        func smoothed(_ old: Double) -> Double { old > 0 ? old * 0.8 + bitsPerSecond * 0.2 : bitsPerSecond }
+        if name == "video-bitrate" { videoBitrate = smoothed(videoBitrate) } else { audioBitrate = smoothed(audioBitrate) }
+        updateBufferPlan()
     }
 
-    private var averageInputRate: Double {
-        inputRates.isEmpty ? 0 : inputRates.reduce(0) { $0 + $1.bytesPerSecond } / Double(inputRates.count)
+    /// The playing link's host: what a measured rate belongs to.
+    private var activeHost: String? {
+        guard session?.localResource == nil, let link = activeLink else { return nil }
+        return URL(string: link.url)?.host(percentEncoded: false)?.lowercased()
     }
 
-    /// The stream downloads slower than it plays. Unknown counts as slower:
-    /// then the stalled time alone decides.
-    private var inputSlowerThanBitrate: Bool {
+    /// The source's sustained rate: the mean of the samples read flat out,
+    /// over at least 5 s. A resting reader measures playback, not the line,
+    /// and a live stream fetches only as fast as it is made.
+    private func recordConnectionSpeed(now: ContinuousClock.Instant) {
+        guard !isLive, let host = activeHost else { return }
+        let start = now - Self.rateWindow
+        let moving = inputRates.filter { $0.at > start && $0.saturated && $0.bytesPerSecond > 0 }
+        guard moving.count >= 3, let first = moving.first, now - first.at >= rateSampling.span else { return }
+        connectionSpeed.record(host: host, bytesPerSecond: moving.reduce(0) { $0 + $1.bytesPerSecond } / Double(moving.count), now: now)
+    }
+
+    /// The stream as the starvation rules see it: what it plays, what this
+    /// source delivers now, and the best any other host delivered.
+    private var currentFit: StreamFit {
         let bitrate = videoBitrate + audioBitrate
-        guard bitrate > 0, !inputRates.isEmpty else { return true }
-        return averageInputRate * 8 < bitrate
+        return StreamFit(bitrate: bitrate > 0 ? bitrate : nil, sourceRate: averageInputRate(),
+                         networkRate: connectionSpeed.bestRate(excluding: activeHost))
+    }
+
+    @ObservationIgnored private var appliedBufferPlan = StreamFit.BufferPlan.standard
+
+    /// Sizes the buffer for the playing stream from its bitrate and this
+    /// host's sustained rate. Driven by mpv's own reports; the plan moves in
+    /// steps, so the engine hears of it only when a step changes.
+    private func updateBufferPlan() {
+        guard phase == .ready, !isLive, let host = activeHost else { return }
+        let bitrate = videoBitrate + audioBitrate
+        let plan = StreamFit(bitrate: bitrate > 0 ? bitrate : nil, sourceRate: connectionSpeed.rate(of: host)).bufferPlan()
+        guard plan != appliedBufferPlan else { return }
+        appliedBufferPlan = plan
+        DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds)])
+        videoView?.setBufferPlan(plan)
+    }
+
+    /// HLS variants above what this link's own host has delivered would
+    /// starve; nil (the top variant) until that host is measured. Another
+    /// host's rate says nothing about this one: a fast line learns mostly
+    /// its slow hosts. A step down for this link in this play caps it lower still.
+    private func hlsBitrateCap(for link: StreamLinkDto) -> Int? {
+        let host = URL(string: link.url)?.host(percentEncoded: false)?.lowercased()
+        let measured = host.flatMap { connectionSpeed.rate(of: $0) }.map { Int($0 * 8 / StreamFit.headroom) }
+        let stepped = currentHLSStep(for: link.url)?.cap
+        if let measured, let stepped { return min(measured, stepped) }
+        return measured ?? stepped
+    }
+
+    /// The last HLS step down: the play, the link, its cap, and the bitrate
+    /// it played at before. A step that left the bitrate where it was found
+    /// no lower variant, and is not tried again. A new play starts uncapped.
+    @ObservationIgnored private var hlsStep: (generation: Int, url: String, cap: Int, from: Double)?
+
+    private func currentHLSStep(for url: String) -> (generation: Int, url: String, cap: Int, from: Double)? {
+        guard let hlsStep, hlsStep.generation == playGeneration, hlsStep.url == url else { return nil }
+        return hlsStep
+    }
+
+    /// This source's rate over the last `rateWindow`, each sample weighted by
+    /// how long it held: a rate mpv stopped reporting because it stayed the
+    /// same (a stalled download stays at zero) still counts until now.
+    private func averageInputRate(now: ContinuousClock.Instant = .now) -> Double? {
+        guard let last = inputRates.last else { return nil }
+        let start = now - Self.rateWindow
+        var weighted = 0.0
+        var span = Duration.zero
+        for (index, sample) in inputRates.enumerated() {
+            let from = max(sample.at, start)
+            let to = index + 1 < inputRates.count ? inputRates[index + 1].at : now
+            guard to > from else { continue }
+            weighted += sample.bytesPerSecond * ((to - from) / .seconds(1))
+            span += to - from
+        }
+        return span > .zero ? weighted / (span / .seconds(1)) : last.bytesPerSecond
     }
 
     /// A load, seek or resume: buffering right after one is expected.
@@ -2174,8 +2499,11 @@ final class PlayerViewModel {
         } else {
             return
         }
-        let fields = ["reason": reason, "stalledSeconds": String(Int(total / .seconds(1))),
-                      "cacheSpeed": String(Int(averageInputRate))]
+        let fit = currentFit
+        var fields = ["reason": reason, "stalledSeconds": String(Int(total / .seconds(1))),
+                      "cacheSpeed": String(Int(averageInputRate() ?? 0)), "verdict": fit.verdict.rawValue]
+        if let bitrate = fit.bitrate { fields["kbps"] = String(Int(bitrate / 1000)) }
+        if let network = fit.networkRate { fields["networkSpeed"] = String(Int(network)) }
         // Whatever is decided, the next decision needs as much starvation again.
         starvedSpans = []
         if stallStartedAt != nil {
@@ -2183,7 +2511,7 @@ final class PlayerViewModel {
             scheduleStarvationCheck()
         }
         // Waiting, but the data arrives as fast as it plays: it catches up.
-        if !inputSlowerThanBitrate {
+        if fit.verdict == .keepingUp {
             holdSource("keeping_up", fields)
             return
         }
@@ -2191,13 +2519,21 @@ final class PlayerViewModel {
             holdSource("offline", fields)
             return
         }
-        if starvedSources.generation == playGeneration, starvedSources.count >= 2 {
-            // The last two sources starved too: the connection is the bottleneck.
-            holdSource("network", fields)
+        // A measured rate is a lower bound: a fast line learns only the
+        // hosts that were slow. So one other source is tried before the
+        // connection is blamed; once a source has starved and nothing
+        // measured here could carry the stream, another source is no likelier
+        // to. After two starved sources the line has plainly slowed, whatever
+        // an earlier rate said.
+        let starved = starvedSources.generation == playGeneration ? starvedSources.count : 0
+        if (fit.verdict == .connectionSlow && starved >= 1) || starved >= 2 {
+            stepDownOrHold(fit, fields: fields)
             return
         }
         guard let target = Self.stallFailoverIndex(in: session.links, after: session.selectedLinkIndex) else {
-            holdSource("no_mirror", fields)
+            // No other source to try: a lower quality of this one is the
+            // only thing that helps, whichever is slow.
+            stepDownOrHold(fit, fields: fields, holding: "no_mirror")
             return
         }
         switch preferences.stallAction {
@@ -2211,6 +2547,60 @@ final class PlayerViewModel {
     private func holdSource(_ why: String, _ fields: [String: String]) {
         DaemonLog.client("player.stall_held", fields: fields.merging(["why": why]) { $1 })
     }
+
+    /// The load whose slow connection was already explained to the user.
+    @ObservationIgnored private var slowConnectionNoticeLoad = -1
+
+    /// The connection, not the source, cannot carry this stream: every host
+    /// would starve the same way. A lower quality of the stream plays
+    /// smoothly; the source stays trusted and is not marked failed.
+    private func stepDownOrHold(_ fit: StreamFit, fields: [String: String], holding why: String = "network") {
+        guard let session, session.links.indices.contains(session.selectedLinkIndex) else { return }
+        let current = session.links[session.selectedLinkIndex]
+        let lower = preferences.stallAction == .never ? nil : StreamFit.lowerQualityIndex(
+            in: session.links, current: session.selectedLinkIndex, excluding: failedLinkURLs,
+            bitrate: fit.bitrate, networkRate: connectionSpeed.bestRate())
+        if lower == nil, preferences.stallAction != .never, stepDownVariant(current, fit: fit, fields: fields) { return }
+        guard let lower else {
+            holdSource(preferences.stallAction == .never ? "setting" : why, fields)
+            // Explained once a load, and only with numbers to explain it by.
+            if fit.verdict == .connectionSlow, let bitrate = fit.bitrate, let network = fit.networkRate,
+               slowConnectionNoticeLoad != loadRequestCounter {
+                slowConnectionNoticeLoad = loadRequestCounter
+                showNotice("This stream needs about \(Self.mbps(bitrate)) Mbps and the fastest source so far gave about "
+                           + "\(Self.mbps(network * 8)) Mbps, so it may pause to buffer.")
+            }
+            return
+        }
+        let target = session.links[lower]
+        DaemonLog.client("player.stall_step_down", fields: fields.merging([
+            "mirror": String(lower + 1), "from": String(current.quality), "to": String(target.quality),
+        ]) { $1 })
+        guard failover(to: lower) else { return }
+        showNotice("The connection can't keep up with \(current.qualityLabel), so it's now playing in \(target.qualityLabel). "
+                   + "You can switch back in Quality & Sources.")
+    }
+
+    /// No lower link, but an HLS stream may hold lower variants: the same
+    /// link again, where it is, capped below what plays now. The source is
+    /// kept and nothing is marked failed.
+    private func stepDownVariant(_ current: StreamLinkDto, fit: StreamFit, fields: [String: String]) -> Bool {
+        guard let session, StreamFit.isAdaptive(current), let bitrate = fit.bitrate else { return false }
+        if let last = currentHLSStep(for: current.url), bitrate >= last.from * 0.9 { return false }
+        // What this source delivers: the rate while starving (the reader is
+        // busy, so it is the source's own), or its kept best when that is higher.
+        let delivered = [fit.sourceRate, activeHost.flatMap { connectionSpeed.rate(of: $0) }].compactMap { $0 }.max()
+        let cap = StreamFit.steppedHLSCap(bitrate: bitrate, sourceRate: delivered)
+        hlsStep = (generation: playGeneration, url: current.url, cap: cap, from: bitrate)
+        DaemonLog.client("player.stall_step_down", fields: fields.merging([
+            "mirror": String(session.selectedLinkIndex + 1), "variantCapKbps": String(cap / 1000),
+        ]) { $1 })
+        guard failover(to: session.selectedLinkIndex) else { return false }
+        showNotice("The connection can't keep up with this stream's quality, so it's now playing a lower one.")
+        return true
+    }
+
+    private static func mbps(_ bitsPerSecond: Double) -> Int { max(1, Int((bitsPerSecond / 1_000_000).rounded())) }
 
     private func switchForStarvation(to mirror: Int, fields: [String: String]) {
         guard let session, session.links.indices.contains(mirror) else { return }
@@ -2555,6 +2945,9 @@ final class PlayerViewModel {
         trackPrefsAppliedForLoad = loadRequest?.id
         activeAudioTrackId = id
         videoView?.selectAudioTrack(id)
+        // mpv reloads the stream at the current position to switch tracks: the
+        // buffering that follows is a seek's, not a starving source's.
+        noteDisruption()
         if let track = audioTracks.first(where: { $0.id == id }) {
             rememberForTitle { $0.audioLanguage = track.lang; $0.audioTrackKey = track.preferenceKey }
         }
@@ -2564,6 +2957,7 @@ final class PlayerViewModel {
         trackPrefsAppliedForLoad = loadRequest?.id
         activeSubtitleTrackId = id
         videoView?.selectSubtitleTrack(id)
+        noteDisruption()
         if id <= 0 {
             rememberForTitle { $0.subtitlesOff = true }
         } else if let track = subtitleTracks.first(where: { $0.id == id }) {
@@ -2633,10 +3027,12 @@ final class PlayerViewModel {
         if let audio = plan.audioTrack, audio != activeAudioTrackId {
             activeAudioTrackId = audio
             videoView?.selectAudioTrack(audio)
+            noteDisruption()
         }
         if let subtitle = plan.subtitleTrack, subtitle != activeSubtitleTrackId {
             activeSubtitleTrackId = subtitle
             videoView?.selectSubtitleTrack(subtitle)
+            noteDisruption()
         }
         if plan.isComplete { trackPrefsAppliedForLoad = request.id }
     }
@@ -3083,6 +3479,7 @@ final class PlayerViewModel {
         learnNearEnd()
         playGeneration += 1
         episodeTransition &+= 1
+        endStartTimeline("closed")
         startTimeline = nil
         claimedEpisodeData = nil
         transitionTargetEpisode = nil
