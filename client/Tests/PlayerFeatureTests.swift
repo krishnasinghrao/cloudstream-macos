@@ -1529,14 +1529,18 @@ final class PlayerFeatureTests: XCTestCase {
 
     // MARK: A source the user picks that the site refuses
 
-    private func pickRefused(persists: Bool, fresh: [StreamLinkDto]) -> PlayerViewModel {
+    private func pickRefused(persists: Bool, fresh: [StreamLinkDto], extra: [StreamLinkDto] = [],
+                             searched: @escaping @MainActor () -> Void = {}) -> PlayerViewModel {
         let vm = PlayerViewModel()
         vm.isOnline = { true }
         vm.networkSettled = { true }
-        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: fresh, subtitles: []) }
+        vm.freshLinks = { provider, _, _ in
+            searched()
+            return LinksResponseDto(provider: provider, links: fresh, subtitles: [])
+        }
         // Its own title: the pick is remembered for the title, and that memory
         // must not reorder the links of other tests that play "u/feature".
-        vm.playResolved(details: series(url: "u/feature-pick"), episode: episode(1), links: [link("a"), link("b"), link("c")],
+        vm.playResolved(details: series(url: "u/feature-pick"), episode: episode(1), links: [link("a"), link("b"), link("c")] + extra,
                         persistsProgress: persists)
         vm.videoView = FakeTransport()
         vm.handlePlaybackRestart()
@@ -1546,16 +1550,28 @@ final class PlayerFeatureTests: XCTestCase {
         return vm
     }
 
-    func testARefusedPickIsFetchedAgainThenTheSourceThatPlayedReturns() async {
-        let freshB = StreamLinkDto(url: "https://cdn/b-fresh.mp4", name: "b", source: "src-b", quality: 1080, type: "video")
-        let vm = pickRefused(persists: true, fresh: [freshLink("x"), freshB])
+    /// A link the user just picked was fetched moments ago: a refusal is not
+    /// an expiry, so there is no new search of the whole provider, and the
+    /// source that played comes back at once, where it was.
+    func testARefusedPickGoesBackAtOnceWithoutSearchingAgain() {
+        var searches = 0
+        let vm = pickRefused(persists: true, fresh: [freshLink("x")]) { searches += 1 }
         defer { vm.close() }
-        await settle { vm.activeLink?.url == freshB.url }
-        XCTAssertEqual(vm.loadRequest?.startAt, 600, "the same source, where it was")
-        vm.handlePlaybackError(reason: "loading_failed/http_403")
-        XCTAssertEqual(vm.activeLink?.name, "a", "refused again: back to what played, not on to c")
+        XCTAssertEqual(vm.activeLink?.name, "a", "back to what played, not on to c")
         XCTAssertEqual(vm.loadRequest?.startAt, 600)
+        XCTAssertEqual(searches, 0)
         XCTAssertTrue(vm.notice?.contains("back on") == true, vm.notice ?? "no notice")
+    }
+
+    func testARefusedPickTriesItsSourcesOtherLinkFirst() {
+        let other = StreamLinkDto(url: "https://cdn/b-720.mp4", name: "b", source: "src-b", quality: 720, type: "video")
+        let vm = pickRefused(persists: true, fresh: [], extra: [other])
+        defer { vm.close() }
+        XCTAssertEqual(vm.activeLink?.url, other.url, "the source the user picked, through its other link")
+        XCTAssertEqual(vm.loadRequest?.startAt, 600)
+        vm.handlePlaybackError(reason: "loading_failed/http_403")
+        XCTAssertEqual(vm.activeLink?.name, "a", "then back to what played")
+        XCTAssertEqual(vm.loadRequest?.startAt, 600)
     }
 
     func testAPickThatCannotBeFetchedAgainGoesBack() {
@@ -1563,6 +1579,28 @@ final class PlayerFeatureTests: XCTestCase {
         defer { vm.close() }
         XCTAssertEqual(vm.activeLink?.name, "a")
         XCTAssertEqual(vm.loadRequest?.startAt, 600)
+    }
+
+    /// A busy site ("too many requests") is tried once more after a pause,
+    /// then the walk skips that site's other mirrors.
+    func testABusySiteIsTriedOnceMoreThenAnotherSite() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.rateLimitRetryDelay = .milliseconds(10)
+        let busy = [link("a"), link("b")]
+        let elsewhere = StreamLinkDto(url: "https://elsewhere/c.mp4", name: "c", source: "src-c", quality: 1080, type: "video")
+        vm.playResolved(details: series(url: "u/feature-busy"), episode: episode(1), links: busy + [elsewhere], persistsProgress: false)
+        vm.videoView = FakeTransport()
+        let first = vm.loadRequest?.id
+        vm.handlePlaybackError(reason: "loading_failed/http_429")
+        await settle { vm.loadRequest?.id != first }
+        XCTAssertEqual(vm.activeLink?.name, "a", "the same link, once more")
+        vm.handlePlaybackError(reason: "loading_failed/http_429")
+        XCTAssertEqual(vm.activeLink?.name, "c", "then another site, not the busy site's next mirror")
+        XCTAssertTrue(PlayerViewModel.isRateLimitedFailure("loading_failed/http_429"))
+        XCTAssertFalse(PlayerViewModel.isRateLimitedFailure("loading_failed/http_403"))
     }
 
     func testAPlayingSourceTheSiteNowRefusesIsFetchedAgain() async {
@@ -2000,6 +2038,28 @@ final class PlayerGuardTests: XCTestCase {
         vm.handlePlaybackRestart()
         XCTAssertEqual(vm.lastStartTimeline?.path, .early)
         XCTAssertEqual(resolutions, 0, "no second search")
+    }
+
+    /// The links the page's search already holds are ranked together before
+    /// the first load: one load of the best, not a load of each in turn.
+    func testLinksTheEarlySearchHoldsAreRankedBeforeTheFirstLoad() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        var early: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        let feed = PrefetchFeed(AsyncThrowingStream { early = $0 })
+        vm.takeEarlyLinks = { _, _, _ in feed }
+        vm.linksStream = { _, _ in AsyncThrowingStream { _ in } }
+        for (name, quality) in [("low", 360), ("mid", 720), ("best", 1080)] {
+            early?.yield(LinksStreamEventDto(type: "link", link: link(name, quality: quality), subtitle: nil, error: nil))
+        }
+        await settle { feed.links.count == 3 }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { vm.activeLink != nil }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(vm.activeLink?.name, "best")
+        XCTAssertEqual(vm.loadRequest?.id, 1, "one load: no switch from a link that came first")
+        XCTAssertEqual(vm.session?.links.map(\.name), ["best", "mid", "low"])
     }
 
     func testAPlayOfAnotherEpisodeIgnoresThePagesEarlySearch() async {

@@ -7,6 +7,26 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Fixed
+
+- **Playback:** a start no longer reloads itself. The links a show's page
+  already found are ranked together before the first load, and a start
+  switches to a better link that arrives later at most once, instead of
+  reloading for each one, which sites answered with "too many requests".
+- **Playback:** a site that answers "too many requests" is tried once more
+  after a short pause, then the player moves to another site instead of
+  that site's next mirror, and it no longer counts against the source.
+- **Playback:** a source you pick that won't open no longer waits half a
+  minute for a new search. The player tries that source's other links, then
+  goes straight back to what was playing, and your pick no longer counts
+  against the source.
+- **Streams:** a link whose extension chose its own browser identity keeps
+  it, instead of being sent as Safari with a site pass meant for another
+  browser.
+- **Diagnostics:** a failed source in the app log now shows the source's
+  name, a code for its site that changes with each launch, and whether it
+  played through the engine, so repeated refusals can be traced.
+
 ## 1.3.0
 
 ### Fixed

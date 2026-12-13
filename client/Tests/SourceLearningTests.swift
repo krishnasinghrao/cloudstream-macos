@@ -170,6 +170,24 @@ final class SourceLearningTests: XCTestCase {
         XCTAssertEqual(events(), ["fastStart:src-b"], "a good start still counts")
     }
 
+    func testARefusedPickAndABusySiteDoNotCountAgainstTheirSource() async {
+        let (vm, events) = player()
+        defer { vm.close() }
+        vm.rateLimitRetryDelay = .zero
+        start(vm, ["src-a", "src-b", "src-c"])
+        vm.handlePlaybackRestart()
+        vm.selectMirror(1)
+        vm.handlePlaybackError(reason: "loading_failed/http_403") // the pick: back to src-a
+        vm.handlePlaybackRestart()
+        XCTAssertFalse(events().contains("failed:src-b"), "\(events())")
+        vm.selectMirror(2)
+        vm.handlePlaybackError(reason: "loading_failed/http_429") // tried once more
+        try? await Task.sleep(for: .milliseconds(100))
+        vm.handlePlaybackError(reason: "loading_failed/http_429")
+        vm.handlePlaybackRestart()
+        XCTAssertFalse(events().contains { $0.hasPrefix("failed") }, "\(events())")
+    }
+
     func testASlowStartCounts() {
         let (vm, events) = player()
         defer { vm.close() }

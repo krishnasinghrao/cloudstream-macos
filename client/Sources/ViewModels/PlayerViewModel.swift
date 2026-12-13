@@ -156,6 +156,9 @@ final class PlayerViewModel {
     @ObservationIgnored var networkSettled: @MainActor () -> Bool = { ConnectivityMonitor.shared.isSettled }
     /// A load that fails just after waking is tried again after this, once.
     @ObservationIgnored var wakeRetryDelay: Duration = .seconds(3)
+    /// How long a site that answered "too many requests" is left alone
+    /// before the same link is tried once more.
+    @ObservationIgnored var rateLimitRetryDelay: Duration = .seconds(3)
     @ObservationIgnored private var wakeRetried = false
     @ObservationIgnored private var usualSourceNoted = false
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
@@ -201,6 +204,8 @@ final class PlayerViewModel {
     /// Links of this session that failed or starved, so Try Again goes to
     /// one that has not had its turn yet.
     @ObservationIgnored private var failedLinkURLs: Set<String> = []
+    /// Links of this session already tried again after a "too many requests".
+    @ObservationIgnored private var rateLimitedLinkURLs: Set<String> = []
     /// The current start is a live channel, before its session exists.
     @ObservationIgnored private var requestedLive = false
     /// What the current start asked for, so Try Again can ask again when
@@ -543,12 +548,13 @@ final class PlayerViewModel {
             // rest as they arrive; a prefetch that ends with nothing usable
             // falls back to resolving the episode now (PERF-08).
             if let pending {
+                let inHand = pending.links.count
                 DaemonLog.client("player.prefetch", fields: [
-                    "reason": early != nil ? "early" : "adopted", "links": String(pending.links.count),
+                    "reason": early != nil ? "early" : "adopted", "links": String(inHand),
                 ])
                 if await self.resolveLinks(
                     generation: generation, details: details, episode: episode, label: label, data: dataString,
-                    resumeAt: resumeAt, events: pending.replay(), failsWhenEmpty: false,
+                    resumeAt: resumeAt, events: pending.replay(), failsWhenEmpty: false, inHand: inHand,
                 ) {
                     return
                 }
@@ -670,6 +676,8 @@ final class PlayerViewModel {
         /// one loading; nil once the first frame shows or the user picks a
         /// mirror (PLAY-08).
         var switchWindowStart: ContinuousClock.Instant?
+        /// A start switches to a better link at most once.
+        var switched = false
     }
 
     /// Consumes the progressive `/links/stream` (A2). Playback starts on the
@@ -682,6 +690,10 @@ final class PlayerViewModel {
     ///   - failsWhenEmpty: when false, events that end without a usable link
     ///     return false instead of showing the error, so the caller can
     ///     resolve again (an adopted prefetch, PERF-08).
+    ///   - inHand: how many link events `events` replays at once because
+    ///     they are already in hand (an early search or a prefetch): they are
+    ///     ranked together before the first load, instead of the first one
+    ///     starting and each better one replacing it.
     /// - Returns: false only in that case.
     @discardableResult
     private func resolveLinks(
@@ -693,6 +705,7 @@ final class PlayerViewModel {
         resumeAt: Double?,
         events: AsyncThrowingStream<LinksStreamEventDto, Error>? = nil,
         failsWhenEmpty: Bool = true,
+        inHand: Int = 0,
     ) async -> Bool {
         resolution = Resolution(generation: generation, details: details, episode: episode, label: label, resumeAt: resumeAt)
         resolutionStreaming = true
@@ -707,6 +720,7 @@ final class PlayerViewModel {
         loadLearnedSources(details)
         resolution?.usualSource = remembered?.key ?? sourcePreferences.priority.first
         var firstRejection: String?
+        var linkEvents = 0
 
         do {
             for try await event in events ?? linksStream(details.providerKey, data) {
@@ -715,10 +729,15 @@ final class PlayerViewModel {
                 switch event.type {
                 case "link":
                     guard let link = event.link else { continue }
+                    linkEvents += 1
                     // One unusable link never ends playback: the others may play (L1).
                     do { try MediaResourcePolicy.validate(link) }
                     catch {
                         firstRejection = firstRejection ?? error.localizedDescription
+                        // The last link in hand was unusable: start from the ones before it.
+                        if !started, inHand > 0, linkEvents == inHand {
+                            startFromLinksInHand(generation: generation, remembered: remembered, preferences: sourcePreferences)
+                        }
                         continue
                     }
                     startTimeline?.mark(.firstLink)
@@ -730,6 +749,13 @@ final class PlayerViewModel {
                         switchToBetterStartIfNeeded(link, generation: generation)
                     } else {
                         resolution?.links.append(link)
+                        // The links in hand arrive together: rank them as one
+                        // batch before the first load (PLAY-08).
+                        guard linkEvents >= inHand else { continue }
+                        if linkEvents == inHand {
+                            startFromLinksInHand(generation: generation, remembered: remembered, preferences: sourcePreferences)
+                            continue
+                        }
                         let learned = learnedScores(for: [link])[LinkRanker.sourceKey(link)]
                         if Self.startsImmediately(link, remembered: remembered, preferences: sourcePreferences, learnedScore: learned) {
                             startResolvedSessionIfNeeded(generation: generation)
@@ -789,6 +815,26 @@ final class PlayerViewModel {
         }
         noteUsualSourceIfMissing(searchDone: true)
         return true
+    }
+
+    /// The links that were in hand are all in: start at once when one of them
+    /// may start at once (the ranking then picks the best of them), else
+    /// after the grace window, as for links that arrive one by one.
+    private func startFromLinksInHand(generation: Int, remembered: RememberedSource?, preferences: SourcePreferences) {
+        let links = resolution?.links ?? []
+        guard !links.isEmpty else { return }
+        let learned = learnedScores(for: links)
+        if links.contains(where: {
+            Self.startsImmediately($0, remembered: remembered, preferences: preferences, learnedScore: learned[LinkRanker.sourceKey($0)])
+        }) {
+            startResolvedSessionIfNeeded(generation: generation)
+        } else if graceTask == nil {
+            graceTask = Task { [weak self] in
+                try? await Task.sleep(for: Self.resolutionGrace)
+                guard !Task.isCancelled else { return }
+                self?.startResolvedSessionIfNeeded(generation: generation)
+            }
+        }
     }
 
     /// Whether a first link starts playback at once (PLAY-08): the title's
@@ -873,11 +919,14 @@ final class PlayerViewModel {
     /// Before the first frame, within `startSwitchWindow` of the start, a
     /// link that ranks above the one loading replaces it without a notice:
     /// nothing has played yet. The replaced link stays as an untried mirror,
-    /// and the title's remembered source is not changed (PLAY-08).
+    /// and the title's remembered source is not changed (PLAY-08). Once per
+    /// start: every switch is another request to the sites, and a burst of
+    /// them is answered with "too many requests".
     private func switchToBetterStartIfNeeded(_ link: StreamLinkDto, generation: Int) {
         guard let pending = resolution, pending.generation == generation, let windowStart = pending.switchWindowStart,
               ContinuousClock.now - windowStart < startSwitchWindow, phase == .loading,
               let session, session.localResource == nil,
+              !pending.switched,
               let index = session.links.firstIndex(of: link), index > session.selectedLinkIndex else { return }
         let current = session.selectedLinkIndex
         let remembered = titlePrefs?.rememberedSource
@@ -887,6 +936,7 @@ final class PlayerViewModel {
         links.insert(link, at: current)
         let untried = rankLinks(Array(links[(current + 1)...]), remembered: remembered)
         self.session?.links = Array(links[...current]) + untried
+        resolution?.switched = true
         DaemonLog.client("player.start_switched", fields: ["ms": String(Int((ContinuousClock.now - windowStart) / .milliseconds(1)))])
         failover(to: current, startAt: pending.resumeAt ?? 0)
     }
@@ -925,6 +975,7 @@ final class PlayerViewModel {
         pendingFailures = []
         learningLoad = nil
         failedLinkURLs = []
+        rateLimitedLinkURLs = []
         guard generation == playGeneration else { return }
         let validatedSubtitles: [PlaybackSubtitle]
         do {
@@ -1718,7 +1769,16 @@ final class PlayerViewModel {
         // Only a file that is loading or playing can fail: a late report for
         // one already given up on must not advance a second mirror.
         guard phase == .ready || phase == .loading, let session else { return }
-        DaemonLog.client("player.mirror_failed", fields: ["mirror": String(session.selectedLinkIndex + 1), "reason": reason])
+        var failedFields = ["mirror": String(session.selectedLinkIndex + 1), "reason": reason]
+        // Which source and which site (as a code for this launch, never its
+        // name) refused, and whether through the relay: enough to tell a
+        // site's refusals from the app's.
+        if let link = activeLink {
+            failedFields["source"] = Self.mirrorName(link)
+            failedFields["site"] = LogRedactor.siteCode(SourceLearning.host(of: link))
+            failedFields["path"] = (try? Self.loadPlan(for: link)) == nil ? "relay" : "direct"
+        }
+        DaemonLog.client("player.mirror_failed", fields: failedFields)
         if isLive { recoverLive(reason: "stream_error"); return }
         // Offline, the other mirrors and fresh links would fail as well, and
         // the failure says nothing about this source: the start keeps its
@@ -1741,6 +1801,25 @@ final class PlayerViewModel {
             }
             return
         }
+        let pick = loadingPick
+        let manualLoad = learningLoad.map { $0.load == loadRequestCounter && $0.manual } ?? false
+        // A site that answers "too many requests" is busy, not broken: the
+        // same link is tried once more after a pause, then the walk moves on
+        // to another site. Neither counts against the source.
+        let rateLimited = Self.isRateLimitedFailure(reason)
+        if rateLimited, let url = activeLink?.url, !rateLimitedLinkURLs.contains(url) {
+            rateLimitedLinkURLs.insert(url)
+            DaemonLog.client("player.rate_limited", fields: ["mirror": String(session.selectedLinkIndex + 1)])
+            let (generation, load, index, position) = (playGeneration, loadRequestCounter, session.selectedLinkIndex, pick?.position ?? elapsed)
+            let delay = rateLimitRetryDelay
+            Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                guard let self, self.playGeneration == generation, self.loadRequestCounter == load else { return }
+                guard self.failover(to: index, startAt: position > 0 ? position : nil) else { return }
+                if let pick { self.pickFallback = (load: self.loadRequestCounter, link: pick.link, position: pick.position) }
+            }
+            return
+        }
         // The reload of a stream that broke off failed too (PLAY-02): its
         // address has likely expired, so fresh links come before other mirrors.
         if let reload = prematureReload, reload.load == loadRequestCounter, canRefreshLinks {
@@ -1752,33 +1831,49 @@ final class PlayerViewModel {
         // early search) that the site now refuses have expired: the other
         // mirrors were fetched at the same time, so fresh links come first
         // (PLAY-15).
-        if phase == .loading, Self.isExpiredLinkFailure(reason), let path = startTimeline?.path,
+        if phase == .loading, pick == nil, !manualLoad, Self.isExpiredLinkFailure(reason), let path = startTimeline?.path,
            path == .prepared || path == .prefetched || path == .early, canRefreshLinks {
             refreshLinks(reason: "expired")
             return
         }
-        // A source the user just picked, or one that was playing, that the
-        // site now refuses: its address has likely expired, and the user's
-        // choice is kept by fetching that same source again.
-        let pick = loadingPick
-        if Self.isExpiredLinkFailure(reason), pick != nil || phase == .ready, canRefreshLinks, let refused = activeLink {
+        // A link that was playing and that the site now refuses: its address
+        // has likely expired, and that same source is fetched again. A link
+        // the user just picked was fetched moments ago, so a refusal there is
+        // not an expiry: refetching would only fail the same way, later.
+        if Self.isExpiredLinkFailure(reason), pick == nil, phase == .ready, canRefreshLinks, let refused = activeLink {
             refreshLinks(reason: "refused", retrying: refused)
             return
         }
         // Held until another source plays: when every source fails, the
-        // fault is not theirs (PLAY-21).
-        if let current = learningLoad, current.load == loadRequestCounter {
+        // fault is not theirs (PLAY-21). A busy site, and a source the user
+        // picked, say nothing about how the source usually does.
+        if !rateLimited, pick == nil, !manualLoad, let current = learningLoad, current.load == loadRequestCounter {
             if current.firstFrameAt == nil { pendingFailures.append(current.link) } else { learn(.failed, current.link) }
         }
         if session.links.indices.contains(session.selectedLinkIndex) {
             failedLinkURLs.insert(session.links[session.selectedLinkIndex].url)
         }
-        if let pick, returnFromFailedPick(pick) { return }
+        // The user's pick: another link of the same source first, then back
+        // to what was playing, at once.
+        if let pick, let failing = activeLink {
+            if let sibling = Self.untriedSameSourceIndex(as: failing, in: session.links, current: session.selectedLinkIndex,
+                                                         failed: failedLinkURLs) {
+                DaemonLog.client("player.pick_retry", fields: ["mirror": String(sibling + 1)])
+                if failover(to: sibling, startAt: pick.position > 0 ? pick.position : nil) {
+                    pickFallback = (load: loadRequestCounter, link: pick.link, position: pick.position)
+                }
+                return
+            }
+            if returnFromFailedPick(pick) { return }
+        }
         // After a return to an earlier source the walk passes links already
-        // tried: each would cost a load deadline to fail again.
-        if let next = session.links.indices.first(where: {
+        // tried: each would cost a load deadline to fail again. After a busy
+        // site, another site comes first.
+        let untried = session.links.indices.filter {
             $0 > session.selectedLinkIndex && !failedLinkURLs.contains(session.links[$0].url)
-        }) {
+        }
+        let busyHost = rateLimited ? activeLink.flatMap(SourceLearning.host(of:)) : nil
+        if let next = untried.first(where: { busyHost == nil || SourceLearning.host(of: session.links[$0]) != busyHost }) ?? untried.first {
             DaemonLog.client("player.mirror_next", fields: ["mirror": String(next + 1), "of": String(session.links.count)])
             failover(to: next)
         } else if let pending = silentRefresh, pending.matches(SilentRefresh(generation: playGeneration, url: activeLink?.url)) {
@@ -1807,6 +1902,22 @@ final class PlayerViewModel {
     /// answered forbidden or gone (ffmpeg's HTTP status, PLAY-15).
     nonisolated static func isExpiredLinkFailure(_ reason: String) -> Bool {
         ["/http_403", "/http_404", "/http_410"].contains { reason.hasSuffix($0) }
+    }
+
+    /// The site answered "too many requests" (HTTP 429).
+    nonisolated static func isRateLimitedFailure(_ reason: String) -> Bool {
+        reason.hasSuffix("/http_429")
+    }
+
+    /// Another link of `link`'s source that has not failed, at its quality
+    /// when there is one: what a failed pick tries before going back.
+    nonisolated static func untriedSameSourceIndex(as link: StreamLinkDto, in links: [StreamLinkDto], current: Int,
+                                                   failed: Set<String>) -> Int? {
+        let key = LinkRanker.sourceKey(link)
+        let same = links.indices.filter {
+            $0 != current && links[$0].url != link.url && !failed.contains(links[$0].url) && LinkRanker.sourceKey(links[$0]) == key
+        }
+        return same.first { links[$0].quality == link.quality } ?? same.first
     }
 
     /// The best-ranked link of this session, other than the current one,
