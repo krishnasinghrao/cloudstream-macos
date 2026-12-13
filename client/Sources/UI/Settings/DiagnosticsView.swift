@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 
 /// Removes secrets and website names from log text before it is shown or exported.
@@ -18,6 +19,17 @@ enum LogRedactor {
     ].compactMap { pattern, template in
         (try? NSRegularExpression(pattern: pattern)).map { ($0, template) }
     }
+
+    /// A short code for a website: the same within one launch of the app,
+    /// unrelated between launches. A log can show that one site keeps
+    /// refusing without naming it.
+    static func siteCode(_ host: String?) -> String {
+        guard let host = host?.lowercased(), !host.isEmpty else { return "none" }
+        let digest = SHA256.hash(data: Data((launchSalt + host).utf8))
+        return "s" + digest.prefix(3).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static let launchSalt = UUID().uuidString
 
     static func redact(_ text: String) -> String {
         replacing(patterns + sitePatterns, in: text)

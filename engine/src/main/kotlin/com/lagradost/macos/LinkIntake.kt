@@ -108,21 +108,23 @@ internal class LinkIntake {
          * URL only, so a cookie never reaches a host it was not set for; the
          * relay keeps it on that origin across redirects.
          *
-         * One exception: a solved clearance holds only for the browser that
-         * earned it, so a link that gets one also gets that browser, whatever
-         * agent the extension set, as every request to that site already did
-         * ([SolveInterceptor]).
+         * A solved clearance holds only for the browser that earned it, so a
+         * link that gets one also gets that browser, as every request to that
+         * site already did ([SolveInterceptor]). A link whose extension set
+         * its own User-Agent keeps it and gets no clearance: the extension
+         * chose the agent the stream's host expects, and a clearance sent
+         * with another agent is refused anyway.
          */
         internal fun withSessionHeaders(url: String, headers: Map<String, String>): Map<String, String> {
             val result = LinkedHashMap(headers)
             fun has(name: String) = headers.keys.any { it.equals(name, ignoreCase = true) }
-            val addsClearance = !has("Cookie") &&
+            val ownAgent = has("User-Agent")
+            val addsClearance = !has("Cookie") && !ownAgent &&
                 SolveBridge.cookieHeaderFor(url)?.takeIf(SolveBridge::validCookieHeader) != null
-            if (!has("Cookie")) sessionCookies(url)?.let { result["Cookie"] = it }
+            if (!has("Cookie")) sessionCookies(url, withClearance = !ownAgent)?.let { result["Cookie"] = it }
             if (addsClearance) {
-                result.keys.removeAll { it.equals("User-Agent", ignoreCase = true) }
                 result["User-Agent"] = SolveBridge.SOLVER_USER_AGENT
-            } else if (!has("User-Agent")) {
+            } else if (!ownAgent) {
                 val agent = runCatching { app.defaultHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value }
                     .getOrNull()?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) } ?: USER_AGENT
                 result["User-Agent"] = agent
@@ -130,15 +132,18 @@ internal class LinkIntake {
             return result
         }
 
-        /** The engine's cookies for [url] as one RFC 6265 `Cookie` value, or null when it holds none. */
-        internal fun sessionCookies(url: String): String? {
+        /**
+         * The engine's cookies for [url] as one RFC 6265 `Cookie` value, or null
+         * when it holds none; solved clearances only [withClearance].
+         */
+        internal fun sessionCookies(url: String, withClearance: Boolean = true): String? {
             val httpUrl = url.toHttpUrlOrNull() ?: return null
             // An extension may install its own jar; one that throws must not lose the link.
             val jar = runCatching { app.baseClient.cookieJar.loadForRequest(httpUrl) }.getOrDefault(emptyList())
                 .filter { it.name.isNotEmpty() }
                 .joinToString("; ") { "${it.name}=${it.value}" }
                 .takeIf { it.isNotEmpty() }
-            val solved = SolveBridge.cookieHeaderFor(url)?.takeIf(SolveBridge::validCookieHeader)
+            val solved = if (withClearance) SolveBridge.cookieHeaderFor(url)?.takeIf(SolveBridge::validCookieHeader) else null
             val merged = when {
                 jar == null -> solved
                 solved == null -> jar
