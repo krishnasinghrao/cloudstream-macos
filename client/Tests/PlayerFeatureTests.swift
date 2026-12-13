@@ -1529,7 +1529,7 @@ final class PlayerFeatureTests: XCTestCase {
 
     // MARK: A source the user picks that the site refuses
 
-    private func pickRefused(persists: Bool, fresh: [StreamLinkDto], extra: [StreamLinkDto] = [],
+    private func pickRefused(persists: Bool, fresh: [StreamLinkDto], extra: [StreamLinkDto] = [], title: String = "u/feature-pick",
                              searched: @escaping @MainActor () -> Void = {}) -> PlayerViewModel {
         let vm = PlayerViewModel()
         vm.isOnline = { true }
@@ -1540,7 +1540,7 @@ final class PlayerFeatureTests: XCTestCase {
         }
         // Its own title: the pick is remembered for the title, and that memory
         // must not reorder the links of other tests that play "u/feature".
-        vm.playResolved(details: series(url: "u/feature-pick"), episode: episode(1), links: [link("a"), link("b"), link("c")] + extra,
+        vm.playResolved(details: series(url: title), episode: episode(1), links: [link("a"), link("b"), link("c")] + extra,
                         persistsProgress: persists)
         vm.videoView = FakeTransport()
         vm.handlePlaybackRestart()
@@ -1565,7 +1565,8 @@ final class PlayerFeatureTests: XCTestCase {
 
     func testARefusedPickTriesItsSourcesOtherLinkFirst() {
         let other = StreamLinkDto(url: "https://cdn/b-720.mp4", name: "b", source: "src-b", quality: 720, type: "video")
-        let vm = pickRefused(persists: true, fresh: [], extra: [other])
+        // A title of its own: a pick remembered by another test would reorder its links.
+        let vm = pickRefused(persists: true, fresh: [], extra: [other], title: "u/feature-pick-\(UUID().uuidString)")
         defer { vm.close() }
         XCTAssertEqual(vm.activeLink?.url, other.url, "the source the user picked, through its other link")
         XCTAssertEqual(vm.loadRequest?.startAt, 600)
