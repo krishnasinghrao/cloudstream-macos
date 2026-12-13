@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.3.0
+
 ### Fixed
 
 - **Site checks:** the app's hidden Cloudflare check page now identifies as
