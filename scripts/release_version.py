@@ -185,6 +185,26 @@ def notes(root: Path, version: str, repo: str = "") -> str:
     return body
 
 
+def released_sections(text: str) -> dict:
+    """Body of every '## X.Y.Z' section, by version."""
+    found = {}
+    for match in re.finditer(r"^## (\d+\.\d+\.\d+)[ \t]*$", text, flags=re.M):
+        bounds = section_bounds(text, match.group(0).rstrip())
+        found[match.group(1)] = text[bounds[0]:bounds[1]].strip()
+    return found
+
+
+def check_released(released: str, head: str) -> None:
+    """Refuses a changelog that changes a version already released. An entry
+    added while a release is cut can merge under the new version's heading
+    without a conflict, and would then be missing from the next release."""
+    now = released_sections(head)
+    changed = [v for v, body in released_sections(released).items() if now.get(v) != body]
+    if changed:
+        raise ReleaseError("CHANGELOG.md changes released versions: " + ", ".join(changed)
+                           + f" (new entries go under '{UNRELEASED}')")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
@@ -200,6 +220,8 @@ def main(argv=None) -> int:
     check_parser.add_argument("file", type=Path)
     check_parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""),
                               help="owner/name, whose owner the notes must not name (default: $GITHUB_REPOSITORY)")
+    released_parser = commands.add_parser("check-released")
+    released_parser.add_argument("released", type=Path, help="CHANGELOG.md as released (main's copy)")
     args = parser.parse_args(argv)
     try:
         if args.command == "current":
@@ -211,6 +233,9 @@ def main(argv=None) -> int:
         elif args.command == "check-notes":
             check_anonymous(args.file.read_text(encoding="utf-8"), args.repo)
             print("release notes name no one")
+        elif args.command == "check-released":
+            check_released(args.released.read_text(encoding="utf-8"), read(args.root, CHANGELOG))
+            print("released versions unchanged")
     except ReleaseError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

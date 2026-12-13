@@ -43,7 +43,9 @@ final class ConnectivityMonitor {
     }
 
     /// The network in use: its interfaces, gateways and kind. A change while
-    /// online (Wi-Fi to Ethernet, another Wi-Fi, a VPN) makes measured speeds stale.
+    /// online (Wi-Fi to Ethernet, a Wi-Fi with another gateway, a VPN) makes
+    /// measured speeds stale. Two Wi-Fi networks with the same gateway address
+    /// look alike; the speeds' own expiry covers that case.
     @ObservationIgnored private var networkSignature: String?
 
     /// Offline must persist this long before the app reacts.

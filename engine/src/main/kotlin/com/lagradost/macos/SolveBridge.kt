@@ -68,11 +68,22 @@ object SolveBridge {
      * Runs [solve] for [url]'s origin, or waits for the one already running
      * for it. A page load fires several challenged requests to one site at
      * once; each used to park its own challenge, so the app ran three or four
-     * attempts at the same site side by side. Within one process only, so a
-     * worker's clearance never reaches another worker (L3).
+     * attempts at the same site side by side. [solve] caches what it gets
+     * before returning, so a request challenged just after a solve ended
+     * finds that clearance here instead of starting another: [sent] is the
+     * clearance the request was refused with, if any.
+     *
+     * Within one process, so one worker never waits on another worker's
+     * solve. The app may still answer two workers' tasks for one site with
+     * the same fresh clearance; only `cf_clearance` crosses, and it is bound
+     * to the solver's browser, not to a worker.
      */
-    suspend fun solveOnce(url: String, solve: suspend () -> String?): String? {
+    suspend fun solveOnce(url: String, sent: String? = null, solve: suspend () -> String?): String? {
         val key = origin(url) ?: return solve()
+        cookieHeaderFor(url)?.takeIf { it != sent }?.let {
+            DaemonLog.info("solve.reused")
+            return it
+        }
         val mine = CompletableDeferred<String?>()
         val running = inFlight.putIfAbsent(key, mine)
         if (running != null) {
@@ -143,9 +154,12 @@ object SolveBridge {
         if (targetUrl != null && targetUrl != task.targetUrl) return false
         if (task.ageMs > SOLVE_TIMEOUT_MS) { cancel(task); return false }
         val origin = origin(task.targetUrl) ?: return false
+        if (task.deferred.isCompleted) return false
+        // Cached before the waiting request resumes, so a request challenged
+        // just after finds it ([solveOnce]).
+        if (task.shared) cache(origin, cookies)
         if (!task.deferred.complete(SolvedChallenge(taskId, cookies))) return false
         pending.remove(taskId, task)
-        if (task.shared) cache(origin, cookies)
         Metrics.recordSolveSolved()
         DaemonLog.info("solve.completed", mapOf("taskId" to taskId))
         true

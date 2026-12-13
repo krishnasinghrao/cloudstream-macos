@@ -64,6 +64,24 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
           git diff --stat
+      # Until the last release is merged back, Development still carries the
+      # old version, and a second run would make that version again.
+      - name: The last release is finished and this version is new
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "::error::v$VERSION is already released. Merge the last release back into Development first."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" == Development ]]; then
+            ahead="$(gh api "repos/$GITHUB_REPOSITORY/compare/Development...main" --jq .ahead_by)"
+            if [[ "$ahead" != 0 ]]; then
+              echo "::error::main has $ahead commit(s) Development lacks. Merge main back into Development first."
+              exit 1
+            fi
+          fi
       - name: Push release/${{ steps.bump.outputs.version }}
         env:
           VERSION: ${{ steps.bump.outputs.version }}
@@ -92,7 +110,7 @@ jobs:
           {
             echo "Merging this pull request starts the release workflow, which builds the DMG and creates **draft** release v$VERSION. Nothing reaches users until you check the draft under Releases and press **Publish release**."
             echo
-            echo "Merge with **Create a merge commit** (not squash), so main and Development keep one history."
+            echo "Merge with **Create a merge commit** (not squash), so main and Development keep one history. Merge only once the **package** run on this branch has passed (Actions tab): it builds the DMG, checks its size and launches it."
             echo
             echo "---"
             echo
@@ -111,3 +129,9 @@ jobs:
         env:
           VERSION: ${{ steps.bump.outputs.version }}
         run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "release/$VERSION"
+      # The package size and the launch check otherwise first run after the
+      # release pull request has merged, when a failure needs a hotfix.
+      - name: Build and check the package on the release branch
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: gh workflow run package.yml --repo "$GITHUB_REPOSITORY" --ref "release/$VERSION"

@@ -86,9 +86,10 @@ class WorkerPipeTest {
                 // helper process would: the line must reach the log (the
                 // JDK keeps what is in the pipe at exit, and the pump drains
                 // it), and the open pipe must not hold exit handling past its
-                // bounded drain. Nothing here depends on timing: the line is
-                // written before the exit, and each worker keeps the stderr
-                // mode it started with.
+                // bounded drain. The line is written before the exit, and
+                // each worker keeps the stderr mode it started with. The one
+                // timing assumption: exit handling ends within the 5 s wait,
+                // which also passes if it waits for the 3 s child.
                 WorkerClient("stderr-$verbose", listOf("/bin/sh", "-c", "(sleep 3) & echo 'printing mark-$verbose' >&2; exit 0"), home,
                     solve = { null }, onExit = { _, _, _ -> exited.complete(Unit) })
                 withTimeout(5_000) { exited.await() }

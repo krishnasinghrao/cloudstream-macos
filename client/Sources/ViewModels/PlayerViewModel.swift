@@ -1297,7 +1297,10 @@ final class PlayerViewModel {
     /// reaches its deadline first, the start waits for these links instead
     /// of asking again, and when they come back empty it ends there.
     private func fetchLinksBehindSilentLastMirror() {
-        guard !resolutionStreaming, canRefreshLinks, linksRefreshTask == nil,
+        // A pick that sends nothing goes back to the source that played at
+        // the deadline; fresh links for the whole title would only delay a
+        // real refresh later.
+        guard !resolutionStreaming, canRefreshLinks, linksRefreshTask == nil, loadingPick == nil,
               let session, let data = refreshableData else { return }
         let generation = playGeneration
         let position = elapsed
@@ -1771,8 +1774,11 @@ final class PlayerViewModel {
             failedLinkURLs.insert(session.links[session.selectedLinkIndex].url)
         }
         if let pick, returnFromFailedPick(pick) { return }
-        let next = session.selectedLinkIndex + 1
-        if session.links.indices.contains(next) {
+        // After a return to an earlier source the walk passes links already
+        // tried: each would cost a load deadline to fail again.
+        if let next = session.links.indices.first(where: {
+            $0 > session.selectedLinkIndex && !failedLinkURLs.contains(session.links[$0].url)
+        }) {
             DaemonLog.client("player.mirror_next", fields: ["mirror": String(next + 1), "of": String(session.links.count)])
             failover(to: next)
         } else if let pending = silentRefresh, pending.matches(SilentRefresh(generation: playGeneration, url: activeLink?.url)) {
@@ -1927,9 +1933,16 @@ final class PlayerViewModel {
             DaemonLog.client("player.links_refreshed", fields: ["reason": reason, "outcome": fresh.isEmpty ? "none" : "ok",
                                                                 "links": String(fresh.count)])
             guard !fresh.isEmpty else {
+                // The refused link was not replaced: it failed, and Try Again
+                // or a later walk does not pick it again.
+                if retrying != nil, current.links.indices.contains(current.selectedLinkIndex) {
+                    self.failedLinkURLs.insert(current.links[current.selectedLinkIndex].url)
+                }
                 if let pick, self.returnFromFailedPick(pick) { return }
-                if retrying != nil, current.links.indices.contains(current.selectedLinkIndex + 1) {
-                    self.failover(to: current.selectedLinkIndex + 1, startAt: position)
+                if retrying != nil, let next = current.links.indices.first(where: {
+                    $0 > current.selectedLinkIndex && !self.failedLinkURLs.contains(current.links[$0].url)
+                }) {
+                    self.failover(to: next, startAt: position)
                     return
                 }
                 self.fail("All \(mirrors) mirrors failed — try another episode or provider")
@@ -2353,25 +2366,31 @@ final class PlayerViewModel {
         let plan = StreamFit(bitrate: bitrate > 0 ? bitrate : nil, sourceRate: connectionSpeed.rate(of: host)).bufferPlan()
         guard plan != appliedBufferPlan else { return }
         appliedBufferPlan = plan
-        DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "seconds": String(plan.readaheadSeconds),
-                                                        "resume": String(plan.resumeSeconds)])
+        DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds)])
         videoView?.setBufferPlan(plan)
     }
 
-    /// HLS variants above what this connection has delivered would starve;
-    /// nil (the top variant) until something is measured. A step down for
-    /// this link caps it lower still.
+    /// HLS variants above what this link's own host has delivered would
+    /// starve; nil (the top variant) until that host is measured. Another
+    /// host's rate says nothing about this one: a fast line learns mostly
+    /// its slow hosts. A step down for this link in this play caps it lower still.
     private func hlsBitrateCap(for link: StreamLinkDto) -> Int? {
-        let measured = connectionSpeed.bestRate().map { Int($0 * 8 / StreamFit.headroom) }
-        let stepped = hlsStep?.url == link.url ? hlsStep?.cap : nil
+        let host = URL(string: link.url)?.host(percentEncoded: false)?.lowercased()
+        let measured = host.flatMap { connectionSpeed.rate(of: $0) }.map { Int($0 * 8 / StreamFit.headroom) }
+        let stepped = currentHLSStep(for: link.url)?.cap
         if let measured, let stepped { return min(measured, stepped) }
         return measured ?? stepped
     }
 
-    /// The last HLS step down: the link, its cap, and the bitrate it played
-    /// at before. A step that left the bitrate where it was found no lower
-    /// variant, and is not tried again.
-    @ObservationIgnored private var hlsStep: (url: String, cap: Int, from: Double)?
+    /// The last HLS step down: the play, the link, its cap, and the bitrate
+    /// it played at before. A step that left the bitrate where it was found
+    /// no lower variant, and is not tried again. A new play starts uncapped.
+    @ObservationIgnored private var hlsStep: (generation: Int, url: String, cap: Int, from: Double)?
+
+    private func currentHLSStep(for url: String) -> (generation: Int, url: String, cap: Int, from: Double)? {
+        guard let hlsStep, hlsStep.generation == playGeneration, hlsStep.url == url else { return nil }
+        return hlsStep
+    }
 
     /// This source's rate over the last `rateWindow`, each sample weighted by
     /// how long it held: a rate mpv stopped reporting because it stayed the
@@ -2500,16 +2519,21 @@ final class PlayerViewModel {
             holdSource("offline", fields)
             return
         }
-        // Another source helps only when this connection has shown it can
-        // carry the stream. After two starved sources, a third is no likelier
-        // to keep up, whatever an earlier rate said: the line has slowed.
-        let starvedTwice = starvedSources.generation == playGeneration && starvedSources.count >= 2
-        if fit.verdict == .connectionSlow || starvedTwice {
+        // A measured rate is a lower bound: a fast line learns only the
+        // hosts that were slow. So one other source is tried before the
+        // connection is blamed; once a source has starved and nothing
+        // measured here could carry the stream, another source is no likelier
+        // to. After two starved sources the line has plainly slowed, whatever
+        // an earlier rate said.
+        let starved = starvedSources.generation == playGeneration ? starvedSources.count : 0
+        if (fit.verdict == .connectionSlow && starved >= 1) || starved >= 2 {
             stepDownOrHold(fit, fields: fields)
             return
         }
         guard let target = Self.stallFailoverIndex(in: session.links, after: session.selectedLinkIndex) else {
-            holdSource("no_mirror", fields)
+            // No other source to try: a lower quality of this one is the
+            // only thing that helps, whichever is slow.
+            stepDownOrHold(fit, fields: fields, holding: "no_mirror")
             return
         }
         switch preferences.stallAction {
@@ -2530,7 +2554,7 @@ final class PlayerViewModel {
     /// The connection, not the source, cannot carry this stream: every host
     /// would starve the same way. A lower quality of the stream plays
     /// smoothly; the source stays trusted and is not marked failed.
-    private func stepDownOrHold(_ fit: StreamFit, fields: [String: String]) {
+    private func stepDownOrHold(_ fit: StreamFit, fields: [String: String], holding why: String = "network") {
         guard let session, session.links.indices.contains(session.selectedLinkIndex) else { return }
         let current = session.links[session.selectedLinkIndex]
         let lower = preferences.stallAction == .never ? nil : StreamFit.lowerQualityIndex(
@@ -2538,7 +2562,7 @@ final class PlayerViewModel {
             bitrate: fit.bitrate, networkRate: connectionSpeed.bestRate())
         if lower == nil, preferences.stallAction != .never, stepDownVariant(current, fit: fit, fields: fields) { return }
         guard let lower else {
-            holdSource(preferences.stallAction == .never ? "setting" : "network", fields)
+            holdSource(preferences.stallAction == .never ? "setting" : why, fields)
             // Explained once a load, and only with numbers to explain it by.
             if fit.verdict == .connectionSlow, let bitrate = fit.bitrate, let network = fit.networkRate,
                slowConnectionNoticeLoad != loadRequestCounter {
@@ -2562,9 +2586,12 @@ final class PlayerViewModel {
     /// kept and nothing is marked failed.
     private func stepDownVariant(_ current: StreamLinkDto, fit: StreamFit, fields: [String: String]) -> Bool {
         guard let session, StreamFit.isAdaptive(current), let bitrate = fit.bitrate else { return false }
-        if let last = hlsStep, last.url == current.url, bitrate >= last.from * 0.9 { return false }
-        let cap = StreamFit.steppedHLSCap(bitrate: bitrate, networkRate: connectionSpeed.bestRate())
-        hlsStep = (url: current.url, cap: cap, from: bitrate)
+        if let last = currentHLSStep(for: current.url), bitrate >= last.from * 0.9 { return false }
+        // What this source delivers: the rate while starving (the reader is
+        // busy, so it is the source's own), or its kept best when that is higher.
+        let delivered = [fit.sourceRate, activeHost.flatMap { connectionSpeed.rate(of: $0) }].compactMap { $0 }.max()
+        let cap = StreamFit.steppedHLSCap(bitrate: bitrate, sourceRate: delivered)
+        hlsStep = (generation: playGeneration, url: current.url, cap: cap, from: bitrate)
         DaemonLog.client("player.stall_step_down", fields: fields.merging([
             "mirror": String(session.selectedLinkIndex + 1), "variantCapKbps": String(cap / 1000),
         ]) { $1 })

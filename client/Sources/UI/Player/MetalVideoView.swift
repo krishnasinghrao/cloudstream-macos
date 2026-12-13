@@ -376,10 +376,10 @@ final class MetalVideoView: NSView {
         let standard = StreamFit.BufferPlan.standard
         setOption(mpv, "demuxer-max-bytes", String(standard.maxBytes))
         setOption(mpv, "demuxer-max-back-bytes", "32MiB")
-        // `cache-secs`, not `demuxer-readahead-secs`: with the cache on, mpv
-        // reads ahead the larger of the two, and `cache-secs` defaults to
-        // about 1000 hours, so only this one limits the seconds kept ahead.
-        setOption(mpv, "cache-secs", String(standard.readaheadSeconds))
+        // Only bytes limit the read-ahead: with the cache on, `cache-secs`
+        // (default about 1000 hours) wins over `demuxer-readahead-secs`, and
+        // a fast line should fill the whole buffer to ride out a source that
+        // pauses.
         setOption(mpv, "cache-pause-wait", String(standard.resumeSeconds))
         setOption(mpv, "network-timeout", "20")
         // Bounded range requests (`request_size`) instead of one open-ended
@@ -620,7 +620,6 @@ final class MetalVideoView: NSView {
 
     nonisolated private static func applyBufferPlan(_ mpv: OpaquePointer, _ plan: StreamFit.BufferPlan) {
         setStringAsync(mpv, "demuxer-max-bytes", String(plan.maxBytes))
-        setStringAsync(mpv, "cache-secs", String(plan.readaheadSeconds))
         setStringAsync(mpv, "cache-pause-wait", String(plan.resumeSeconds))
     }
 

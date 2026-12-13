@@ -73,10 +73,12 @@ class LocalDestinationGuardTest {
     fun `the test switch allows loopback and nothing else local`() {
         LocalDestinationGuard.allowed = LocalDestinationGuard.defaultPolicy() // the test task sets the switch
         app.baseClient.newCall(Request.Builder().url(url("/secret")).build()).execute().use { assertTrue(it.isSuccessful) }
-        val strict = RepositoryTransport::isPublicAddress
-        for (local in listOf("10.0.0.1", "192.168.1.1", "169.254.169.254", "127.0.0.1", "::1", "fd00::1")) {
-            assertFalse(strict(InetAddress.getByName(local)), local)
+        val policy = LocalDestinationGuard.defaultPolicy()
+        assertTrue(policy(InetAddress.getByName("127.0.0.1")))
+        assertTrue(policy(InetAddress.getByName("::1")))
+        for (local in listOf("10.0.0.1", "192.168.1.1", "169.254.169.254", "fd00::1")) {
+            assertFalse(policy(InetAddress.getByName(local)), local)
         }
-        assertTrue(strict(InetAddress.getByName("93.184.216.34")))
+        assertTrue(policy(InetAddress.getByName("93.184.216.34")))
     }
 }

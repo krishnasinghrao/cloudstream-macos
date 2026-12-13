@@ -101,19 +101,26 @@ internal class LinkIntake {
          * separate HTTP client: without this, a link that relies on the
          * session's cookies or its User-Agent fails with a 403 when played.
          *
-         * Adds what the extension did not set itself (its own headers always
-         * win): the cookies the engine holds for [url] — from the provider
-         * client's cookie jar and from solved challenges — and the
-         * User-Agent the provider client sends. Cookies are looked up for the
-         * stream's own URL only, so a cookie never reaches a host it was not
-         * set for; the relay keeps it on that origin across redirects.
+         * Adds what the extension did not set itself (its own headers win):
+         * the cookies the engine holds for [url] — from the provider client's
+         * cookie jar and from solved challenges — and the User-Agent the
+         * provider client sends. Cookies are looked up for the stream's own
+         * URL only, so a cookie never reaches a host it was not set for; the
+         * relay keeps it on that origin across redirects.
+         *
+         * One exception: a solved clearance holds only for the browser that
+         * earned it, so a link that gets one also gets that browser, whatever
+         * agent the extension set, as every request to that site already did
+         * ([SolveInterceptor]).
          */
         internal fun withSessionHeaders(url: String, headers: Map<String, String>): Map<String, String> {
             val result = LinkedHashMap(headers)
             fun has(name: String) = headers.keys.any { it.equals(name, ignoreCase = true) }
+            val addsClearance = !has("Cookie") &&
+                SolveBridge.cookieHeaderFor(url)?.takeIf(SolveBridge::validCookieHeader) != null
             if (!has("Cookie")) sessionCookies(url)?.let { result["Cookie"] = it }
-            if (!has("User-Agent") && !has("Cookie") && SolveBridge.cookieHeaderFor(url) != null) {
-                // The stream's site gave a clearance: it holds only for the browser that earned it.
+            if (addsClearance) {
+                result.keys.removeAll { it.equals("User-Agent", ignoreCase = true) }
                 result["User-Agent"] = SolveBridge.SOLVER_USER_AGENT
             } else if (!has("User-Agent")) {
                 val agent = runCatching { app.defaultHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value }

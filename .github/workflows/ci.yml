@@ -66,6 +66,24 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           if [[ "$code" == true ]]; then echo "Code changed: the build and test jobs run"; else echo "Docs only: the build and test jobs are skipped"; fi
 
+  changelog:
+    name: Changelog — released versions unchanged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # An entry merged while a release is cut can land under the version
+      # being released without a conflict; it would then ship in no release.
+      # Compared with main as this branch last took it in, so changes waiting
+      # for a release's back-merge are fine until that merge.
+      - name: Check no released version's section changed
+        run: |
+          set -euo pipefail
+          git show "$(git merge-base HEAD origin/main)":CHANGELOG.md > "$RUNNER_TEMP/released.md"
+          python3 scripts/release_version.py check-released "$RUNNER_TEMP/released.md"
+
   engine:
     name: Engine — ABI, tests + fat jar
     needs: changes
@@ -266,19 +284,21 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, engine, client]
+    needs: [changes, changelog, engine, client]
     runs-on: ubuntu-latest
     steps:
       - name: Every build and test job passed
         env:
           CODE: ${{ needs.changes.outputs.code }}
           CHANGES: ${{ needs.changes.result }}
+          CHANGELOG: ${{ needs.changelog.result }}
           ENGINE: ${{ needs.engine.result }}
           CLIENT: ${{ needs.client.result }}
         run: |
           set -euo pipefail
           echo "changes=$CHANGES engine=$ENGINE client=$CLIENT (code changed: ${CODE:-unknown})"
           [[ "$CHANGES" == success ]] || { echo "::error::Could not tell what changed"; exit 1; }
+          [[ "$CHANGELOG" == success ]] || { echo "::error::The changelog check did not pass ($CHANGELOG)"; exit 1; }
           for job in "engine:$ENGINE" "client:$CLIENT"; do
             result="${job#*:}"
             if [[ "$result" == success ]]; then continue; fi
