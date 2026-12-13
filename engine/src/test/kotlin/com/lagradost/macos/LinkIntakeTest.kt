@@ -72,15 +72,16 @@ class LinkIntakeTest {
         assertEquals(SolveBridge.SOLVER_USER_AGENT, link.headers["User-Agent"], "the clearance holds only for that browser")
     }
 
-    @Test fun `a clearance added to a link brings its browser even when the extension set another`() = runBlocking<Unit> {
+    @Test fun `an extension's own User-Agent is kept on a cleared site, without the clearance`() = runBlocking<Unit> {
         SolveBridge.applySolvedCookies("https://cleared.example/", "cf_clearance=ok")
+        withJar(jar(cookie("session", "abc", "cleared.example")))
         val link = LinkIntake().link(newExtractorLink("Src", "Name", "https://cleared.example/v.mp4") {
             headers = mapOf("user-agent" to "Custom/1")
         })
         assertNotNull(link)
-        assertEquals("cf_clearance=ok", link.headers["Cookie"])
-        assertEquals(SolveBridge.SOLVER_USER_AGENT, link.headers["User-Agent"], "a clearance sent with another browser is refused")
+        assertEquals("Custom/1", link.headers["user-agent"], "the agent the extension chose for the stream's host")
         assertEquals(1, link.headers.keys.count { it.equals("user-agent", ignoreCase = true) })
+        assertEquals("session=abc", link.headers["Cookie"], "the site's own cookies still go; its clearance would be refused with that agent")
     }
 
     @Test fun `audio tracks get cookies for their own URL`() = runBlocking<Unit> {
