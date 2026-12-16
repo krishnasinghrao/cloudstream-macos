@@ -13,7 +13,8 @@ final class LearnedSource {
     var itemID: String = ""
     /// The extension (`providerKey`), for the head start across its shows.
     var providerKey: String = ""
-    /// `LinkRanker.sourceKey`.
+    /// `SourceLearning.key`: the source and its quality ("source@1080").
+    /// Records from before that held the source alone and are cleared once.
     var sourceKey: String = ""
     var host: String?
     var quality: Int?

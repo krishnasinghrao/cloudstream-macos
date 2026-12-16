@@ -756,7 +756,7 @@ final class PlayerViewModel {
                             startFromLinksInHand(generation: generation, remembered: remembered, preferences: sourcePreferences)
                             continue
                         }
-                        let learned = learnedScores(for: [link])[LinkRanker.sourceKey(link)]
+                        let learned = learnedScores(for: [link])[SourceLearning.key(link)]
                         if Self.startsImmediately(link, remembered: remembered, preferences: sourcePreferences, learnedScore: learned) {
                             startResolvedSessionIfNeeded(generation: generation)
                         } else if graceTask == nil {
@@ -825,7 +825,7 @@ final class PlayerViewModel {
         guard !links.isEmpty else { return }
         let learned = learnedScores(for: links)
         if links.contains(where: {
-            Self.startsImmediately($0, remembered: remembered, preferences: preferences, learnedScore: learned[LinkRanker.sourceKey($0)])
+            Self.startsImmediately($0, remembered: remembered, preferences: preferences, learnedScore: learned[SourceLearning.key($0)])
         }) {
             startResolvedSessionIfNeeded(generation: generation)
         } else if graceTask == nil {
@@ -1845,9 +1845,11 @@ final class PlayerViewModel {
             return
         }
         // Held until another source plays: when every source fails, the
-        // fault is not theirs (PLAY-21). A busy site, and a source the user
-        // picked, say nothing about how the source usually does.
-        if !rateLimited, pick == nil, !manualLoad, let current = learningLoad, current.load == loadRequestCounter {
+        // fault is not theirs (PLAY-21). A busy site, a refusal (most often
+        // the request's identity, which the app sets) and a source the user
+        // picked say nothing about how the source usually does.
+        if !rateLimited, !Self.isRefusedFailure(reason), pick == nil, !manualLoad,
+           let current = learningLoad, current.load == loadRequestCounter {
             if current.firstFrameAt == nil { pendingFailures.append(current.link) } else { learn(.failed, current.link) }
         }
         if session.links.indices.contains(session.selectedLinkIndex) {
@@ -1902,6 +1904,11 @@ final class PlayerViewModel {
     /// answered forbidden or gone (ffmpeg's HTTP status, PLAY-15).
     nonisolated static func isExpiredLinkFailure(_ reason: String) -> Bool {
         ["/http_403", "/http_404", "/http_410"].contains { reason.hasSuffix($0) }
+    }
+
+    /// The site refused the request (HTTP 401 or 403).
+    nonisolated static func isRefusedFailure(_ reason: String) -> Bool {
+        ["/http_401", "/http_403"].contains { reason.hasSuffix($0) }
     }
 
     /// The site answered "too many requests" (HTTP 429).
@@ -2740,7 +2747,7 @@ final class PlayerViewModel {
     /// Records one play event for a title's source. Tests replace it.
     @ObservationIgnored var recordSourceSignal: @MainActor (SourceLearning.Signal, DetailsDto, StreamLinkDto) -> Void = { signal, details, link in
         do {
-            try LibraryStore.shared.recordSourceSignal(signal, details: details, sourceKey: LinkRanker.sourceKey(link),
+            try LibraryStore.shared.recordSourceSignal(signal, details: details, sourceKey: SourceLearning.key(link),
                                                        host: SourceLearning.host(of: link), quality: link.quality)
         } catch {
             DaemonLog.client("player.learn_failed", fields: ["error": error.localizedDescription])
@@ -2838,7 +2845,7 @@ final class PlayerViewModel {
     /// this title has enough history with it (PLAY-23).
     func learnedLabel(for link: StreamLinkDto) -> String? {
         guard preferences.learnSourceRanking else { return nil }
-        let key = LinkRanker.sourceKey(link)
+        let key = SourceLearning.key(link)
         return SourceLearning.label(learnedRecords.show.first { $0.sourceKey == key }, now: Date())
     }
 
@@ -2859,14 +2866,15 @@ final class PlayerViewModel {
         showNotice("Learned sources reset for this title.")
     }
 
-    /// Learned score per source key for `links`; empty with learning off.
+    /// Learned score per learning key (source and quality) for `links`;
+    /// empty with learning off.
     func learnedScores(for links: [StreamLinkDto]) -> [String: Double] {
         guard preferences.learnSourceRanking, !learnedRecords.show.isEmpty || !learnedRecords.others.isEmpty else { return [:] }
         return SourceLearning.scores(for: links, show: learnedRecords.show, otherShows: learnedRecords.others, now: Date())
     }
 
-    /// Trust order: the title's hand-picked source, the show's learned
-    /// ranking, the global order, the extension's order.
+    /// Trust order: the title's hand-picked source, the global order, the
+    /// quality setting, the show's learned ranking, the extension's order.
     func rankLinks(_ links: [StreamLinkDto], remembered: RememberedSource?) -> [StreamLinkDto] {
         LinkRanker.rank(links, preferences.sourcePreferences, remembered: remembered, learned: learnedScores(for: links))
     }

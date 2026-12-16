@@ -71,22 +71,25 @@ enum LinkRanker {
         rank(links, prefs, learned: [:])
     }
 
-    /// With a show's learned scores by source key (3.5, PLAY-22): a higher
-    /// score goes first, above the global order; a source without one
-    /// counts as 0. Avoided sources stay last whatever they scored, as
-    /// avoiding one is the user's own choice.
+    /// With a show's learned scores by learning key (`SourceLearning.key`,
+    /// source and quality): the user's source order and quality setting
+    /// come first, and a learned score only orders links they leave equal
+    /// (a higher score first; a link without one counts as 0). Learning
+    /// never lifts a source above one the user ranked higher, or a lower
+    /// quality above a higher one. Avoided sources stay last whatever they
+    /// scored, as avoiding one is the user's own choice.
     static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences, learned: [String: Double]) -> [StreamLinkDto] {
         // Normalize source names and classify HDR once per link, rather than
         // repeating that work for every comparison in the sort.
-        typealias First = (Int, Int, Double)
-        typealias Then = (Int, Int, Int, Int, Int)
+        typealias First = (Int, Int)
+        typealias Then = (Int, Int, Int, Int, Double, Int)
         let keyed: [(link: StreamLinkDto, first: First, then: Then)] = links.enumerated().map { offset, link in
             let tier = sourceTier(link, prefs)
             let avoided = tier.0 == 2
-            let score: Double = avoided ? 0 : -(learned[sourceKey(link)] ?? 0)
+            let score: Double = avoided ? 0 : -(learned[SourceLearning.key(link)] ?? 0)
             let quality = qualityRank(link.quality, cap: prefs.maxQuality)
-            let first: First = (isDolbyVisionOnly(link) ? 1 : 0, avoided ? 1 : 0, score)
-            let then: Then = (tier.0, tier.1, quality.0, quality.1, offset)
+            let first: First = (isDolbyVisionOnly(link) ? 1 : 0, avoided ? 1 : 0)
+            let then: Then = (tier.0, tier.1, quality.0, quality.1, score, offset)
             return (link: link, first: first, then: then)
         }
         return keyed.sorted { a, b in

@@ -5,9 +5,13 @@ import Foundation
 /// play events (PLAY-21).
 ///
 /// Trust order, highest first: the title's hand-picked source (the user's
-/// explicit choice always wins), the show's learned ranking, the global
-/// source order, the extension's order. Avoided sources stay last: avoiding
-/// one is an explicit choice too.
+/// explicit choice always wins), the global source order, the quality
+/// setting, then the show's learned ranking, then the extension's order.
+/// Learning only orders links the user's own settings leave equal. Avoided
+/// sources stay last: avoiding one is an explicit choice too.
+///
+/// A record is kept per source and quality (`key(_:)`): a source's 720p
+/// file starting fast says nothing about its 4K file.
 enum SourceLearning {
     /// What happened with a source, and what it is worth.
     enum Signal: String, CaseIterable, Sendable {
@@ -42,7 +46,25 @@ enum SourceLearning {
     static let worksScore = 3.0
     static let failsScore = -3.0
 
-    /// One source's counters for one show.
+    /// The learning key of a link: its source and its quality, as
+    /// "source@quality" (0 when the quality is unknown).
+    static func key(_ link: StreamLinkDto) -> String {
+        "\(LinkRanker.sourceKey(link))@\(max(0, link.quality))"
+    }
+
+    /// Whether `key` is a per-quality learning key; records from before
+    /// learning was kept per quality are not.
+    static func isLearningKey(_ key: String) -> Bool {
+        guard let at = key.lastIndex(of: "@") else { return false }
+        return Int(key[key.index(after: at)...]) != nil
+    }
+
+    /// The quality part of a learning key.
+    private static func quality(ofKey key: String) -> Substring? {
+        key.lastIndex(of: "@").map { key[key.index(after: $0)...] }
+    }
+
+    /// One source's counters at one quality for one show.
     struct Record: Sendable, Equatable {
         var sourceKey: String
         /// The stream host it was last seen on: a renamed source still
@@ -81,18 +103,20 @@ enum SourceLearning {
         return decayed(record.score, from: record.updatedAt, to: now)
     }
 
-    /// Learned score per source key for `links`: the show's own record when
-    /// it has enough events, else a small head start from the same
-    /// extension's other shows. A link whose source has no record but whose
-    /// host matches a record of a source not offered (a rename) uses that
-    /// record.
+    /// Learned score per learning key (`key(_:)`) for `links`: the show's
+    /// own record when it has enough events, else a small head start from
+    /// the same extension's other shows. A link whose source has no record
+    /// but whose host matches a record, at the same quality, of a source not
+    /// offered (a rename) uses that record.
     static func scores(for links: [StreamLinkDto], show: [Record], otherShows: [Record], now: Date) -> [String: Double] {
-        let offered = Set(links.map(LinkRanker.sourceKey))
+        let offered = Set(links.map(Self.key))
         var byKey = Dictionary(show.map { ($0.sourceKey, $0) }, uniquingKeysWith: { $0.updatedAt > $1.updatedAt ? $0 : $1 })
         for link in links {
-            let key = LinkRanker.sourceKey(link)
-            guard byKey[key] == nil, let host = host(of: link),
-                  let renamed = show.first(where: { $0.host == host && !offered.contains($0.sourceKey) }) else { continue }
+            let key = Self.key(link)
+            guard byKey[key] == nil, let host = host(of: link), let quality = Self.quality(ofKey: key),
+                  let renamed = show.first(where: {
+                      $0.host == host && !offered.contains($0.sourceKey) && Self.quality(ofKey: $0.sourceKey) == quality
+                  }) else { continue }
             byKey[key] = renamed
         }
         var result: [String: Double] = [:]
@@ -107,11 +131,6 @@ enum SourceLearning {
             result[key] = min(headStartLimit, max(-headStartLimit, average * headStartShare))
         }
         return result
-    }
-
-    /// The quality each source last played well at, for `links`' sources.
-    static func learnedQualities(show: [Record]) -> [String: Int] {
-        Dictionary(show.compactMap { record in record.quality.map { (record.sourceKey, $0) } }, uniquingKeysWith: { a, _ in a })
     }
 
     /// The picker's label for a source with enough history in this show.
