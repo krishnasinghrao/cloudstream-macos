@@ -111,6 +111,7 @@ internal class WorkerHandle(
             val slot = WorkerPool.admit(this, if (waitForCapacity) WorkerPool.capacityWaitMs else 0L).also { reservation = it }
             val admitted = System.nanoTime()
             val home = homePreparation?.invoke() ?: prepareHome()
+            val prepared = System.nanoTime()
             currentCoroutineContext().ensureActive()
             check(!retired) { "This extension version was replaced or removed." }
             val worker = WorkerClient(record.id, workerCommand(home, artifact), launcher.workingDirectory(home), launcher.environment(home),
@@ -131,8 +132,10 @@ internal class WorkerHandle(
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
             val request = InitRequest(record, artifact.canonicalPath, reuseTranslation || record.jarHashes.isNotEmpty(),
                 NetworkSetup.current, ProviderOverrides.workerConfig(record.id), egress = WorkerEgressProxy.active.settings)
+            val spawned = System.nanoTime()
             val result = FrameCodec.json.decodeFromJsonElement(InitResult.serializer(),
                 worker.call(Op.INIT, FrameCodec.json.encodeToJsonElement(InitRequest.serializer(), request), INIT_TIMEOUT_MS))
+            val initialized = System.nanoTime()
             validate(result)
             currentCoroutineContext().ensureActive()
             if (result.jarHashes != record.jarHashes) WorkerPool.onTranslation(record.id, record.generation, result.jarHashes)
@@ -147,7 +150,14 @@ internal class WorkerHandle(
             DaemonLog.info("worker.started", mapOf("installation" to record.id, "pid" to worker.pid, "sandboxed" to launcher.sandboxed,
                 // ms: from the request for a worker to its first answer;
                 // waitMs: the part spent waiting for a free slot.
-                "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000))
+                "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000,
+                // Where the rest went: preparing its home, launching the
+                // process, the INIT call (which waits for the JVM to boot), and
+                // the worker's own account of that call (boot, network,
+                // runtime, load), so a slow start can be traced to its part.
+                "homeMs" to (prepared - admitted) / 1_000_000, "spawnMs" to (spawned - prepared) / 1_000_000,
+                "initMs" to (initialized - spawned) / 1_000_000) +
+                result.phasesMs.entries.associate { (name, ms) -> "${name}Ms" to ms })
             return worker
         } finally {
             if (!published) {
@@ -249,8 +259,18 @@ internal object WorkerPool {
     private val defaultLimits = limitsFor(physicalMemoryBytes)
 
     @Volatile var maxRunning = defaultLimits.first
-    /** With the class archive loaded a worker restarts quickly, so idle ones stop sooner. */
+    /** An idle worker stops after this long; see [keepWarm] for the recent ones. */
     @Volatile var idleStopMs = 5 * 60_000L
+    /**
+     * The most recently used workers stay this long instead: a worker's cold
+     * start costs about 9 s even with the class archive (13 Dec log), and the
+     * extensions just used are the ones a user comes back to. The rest still
+     * stop after [idleStopMs], and the memory checks apply to all of them.
+     */
+    @Volatile var warmIdleStopMs = 20 * 60_000L
+    /** How many of the most recently used workers [warmIdleStopMs] covers. */
+    @Volatile var keepWarm = DEFAULT_KEEP_WARM
+    const val DEFAULT_KEEP_WARM = 2
     /**
      * An idle worker whose resident memory has grown past this is restarted
      * (Remediation 5.2): long sessions with many loaded classes and caches
@@ -564,8 +584,11 @@ internal object WorkerPool {
             if (bytes > maxIdleResidentBytes) slot to bytes else null
         }.toMap()
         val victims = synchronized(poolLock) {
+            val recent = reservations.values.filter { it.state == State.RUNNING && it.client != null }
+                .sortedByDescending { it.client?.lastUsed ?: 0L }.take(keepWarm.coerceAtLeast(0)).toSet()
             reservations.values.filter {
-                idle(it) && (now - (it.client?.lastUsed ?: now) > idleStopMs || it in oversized || it.client?.recycleRequested == true)
+                val limit = if (it in recent) warmIdleStopMs else idleStopMs
+                idle(it) && (now - (it.client?.lastUsed ?: now) > limit || it in oversized || it.client?.recycleRequested == true)
             }
                 .onEach { it.state = State.STOPPING }
         }
@@ -648,6 +671,9 @@ internal object WorkerPool {
         maxRunning = 8
         overflow = 4
         idleStopMs = 5 * 60_000L
+        warmIdleStopMs = 20 * 60_000L
+        // Tests that idle-stop by [idleStopMs] keep nothing warm; one test sets it.
+        keepWarm = 0
         capacityWaitMs = DEFAULT_CAPACITY_WAIT_MS
         maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
         residentBytes = ::processResidentBytes

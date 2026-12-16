@@ -206,12 +206,24 @@ internal object WorkerMain {
 
     private fun init(request: InitRequest): InitResult {
         check(installationId.isEmpty() && providers.isEmpty()) { "Worker already initialized" }
+        val phases = linkedMapOf<String, Long>()
+        var mark = System.nanoTime()
+        fun phase(name: String) {
+            val now = System.nanoTime()
+            phases[name] = (now - mark) / 1_000_000
+            mark = now
+        }
+        ProcessHandle.current().info().startInstant().ifPresent {
+            phases["boot"] = java.time.Duration.between(it, java.time.Instant.now()).toMillis().coerceAtLeast(0)
+        }
         // Before any client is built: every connection goes through the engine's egress proxy.
         request.egress?.let(WorkerEgress::install)
         // The roots the Mac trusts, from the one file the sandbox lets it read.
         com.lagradost.macos.SystemTrust.install(System.getProperty(com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY))
         NetworkSetup.apply(request.network)
+        phase("network")
         ProviderRuntimeBootstrap.initialize()
+        phase("runtime")
         val prepared = PluginBridge.prepare(request.record, File(request.artifactPath), request.reuseTranslation)
         PluginBridge.publish(prepared)
         installationId = request.record.id
@@ -226,6 +238,7 @@ internal object WorkerMain {
             unsupportedFeatures = prepared.unsupportedFeatures,
             compatibility = prepared.compatibility,
             extractors = prepared.extractors.map(WorkerDescriptors::extractor),
+            phasesMs = phases.also { phase("load") },
         )
     }
 
