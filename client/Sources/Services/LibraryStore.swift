@@ -2357,35 +2357,28 @@ final class LibraryStore {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
         let now = now ?? mutationClock()
-        let onPages = Array(Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID)))
-        let downloadPrefix = "local-download-v2:"
+        let onPages = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID))
+        // Kept simple for SwiftData; the rest is filtered below.
         let predicate: Predicate<StoredMediaItem>
         if includeTMDb {
-            predicate = #Predicate {
-                $0.mergedIntoID == nil && ($0.providerMetadataAt == nil || $0.tmdbCheckedAt == nil)
-                    && ($0.watchTypeRaw != -1 || $0.isFavorite || onPages.contains($0.id))
-                    && !$0.id.starts(with: downloadPrefix)
-            }
+            predicate = #Predicate { $0.mergedIntoID == nil && ($0.providerMetadataAt == nil || $0.tmdbCheckedAt == nil) }
         } else {
-            predicate = #Predicate {
-                $0.mergedIntoID == nil && $0.providerMetadataAt == nil
-                    && ($0.watchTypeRaw != -1 || $0.isFavorite || onPages.contains($0.id))
-                    && !$0.id.starts(with: downloadPrefix)
-            }
+            predicate = #Predicate { $0.mergedIntoID == nil && $0.providerMetadataAt == nil }
         }
         let rows = try context.fetch(FetchDescriptor<StoredMediaItem>(
             predicate: predicate, sortBy: [SortDescriptor(\.lastUpdated, order: .reverse)],
-        ))
+        )).filter { row in
+            (row.watchTypeRaw != -1 || row.isFavorite || onPages.contains(row.id))
+                && row.mediaType != "Download" && LibraryIdentity.downloadID(from: row.id) == nil
+                && (row.metadataRetryAt.map { $0 <= now } ?? true)
+        }
         let rank = Dictionary(priority.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return rows
-            .filter { row in
-                row.mediaType != "Download" && LibraryIdentity.downloadID(from: row.id) == nil
-                    && (row.metadataRetryAt.map { $0 <= now } ?? true)
-            }
-            .enumerated()
-            .sorted { lhs, rhs in
-                (rank[lhs.element.id] ?? Int.max, lhs.offset) < (rank[rhs.element.id] ?? Int.max, rhs.offset)
-            }
+        let ordered = rows.enumerated().sorted { lhs, rhs in
+            let left = rank[lhs.element.id] ?? Int.max
+            let right = rank[rhs.element.id] ?? Int.max
+            return left != right ? left < right : lhs.offset < rhs.offset
+        }
+        return ordered
             .map { _, row in
                 MetadataCandidate(
                     id: row.id, title: row.title, mediaType: row.mediaType, provider: row.providerKey,

@@ -122,7 +122,7 @@ final class LibraryMetadataHydrator {
     }
 
     private func pause(_ duration: Duration) async {
-        let wait = Task { try? await Task.sleep(for: duration) }
+        let wait = Task { _ = try? await Task.sleep(for: duration) }
         sleeper = wait
         await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
         if sleeper == wait { sleeper = nil }
