@@ -213,9 +213,10 @@ internal object WorkerMain {
             phases[name] = (now - mark) / 1_000_000
             mark = now
         }
-        ProcessHandle.current().info().startInstant().ifPresent {
-            phases["boot"] = java.time.Duration.between(it, java.time.Instant.now()).toMillis().coerceAtLeast(0)
-        }
+        // From the JVM starting to INIT arriving. The JVM's own clock: the
+        // process table (ProcessHandle.info) is closed to the sandbox.
+        runCatching { java.lang.management.ManagementFactory.getRuntimeMXBean().uptime }
+            .onSuccess { phases["boot"] = it.coerceAtLeast(0) }
         // Before any client is built: every connection goes through the engine's egress proxy.
         request.egress?.let(WorkerEgress::install)
         // The roots the Mac trusts, from the one file the sandbox lets it read.
