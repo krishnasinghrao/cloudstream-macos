@@ -244,6 +244,13 @@ internal class WorkerClient(
         runCatching { send(Frame(0, Op.SHUTDOWN)) }
     }
 
+    /** Waits up to [timeoutMs] for the process to exit; ends it if not. True when it exited by itself. */
+    fun awaitExit(timeoutMs: Long): Boolean {
+        val exited = runCatching { process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!exited && process.isAlive) process.toHandle().destroyForcibly()
+        return exited
+    }
+
     private fun send(frame: Frame) = output.send(frame)
 
     private val strayOutputReported = AtomicBoolean(false)

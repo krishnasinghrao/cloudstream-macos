@@ -623,13 +623,25 @@ internal object WorkerPool {
 
     /**
      * Engine shutdown: recorded before workers are stopped, so their exits —
-     * however they end — never count towards quarantine.
+     * however they end — never count towards quarantine. With [waitMs], waits
+     * that long in all for the workers to exit and ends any that have not, so
+     * none outlives the engine.
      */
-    fun beginShutdown() {
+    fun beginShutdown(waitMs: Long = 0) {
         shuttingDown = true
         val owned = synchronized(poolLock) { reservations.values.onEach { it.state = State.STOPPING }.toList() }
-        owned.forEach { it.client?.stop() }
+        val clients = owned.mapNotNull { it.client }
+        clients.forEach { it.stop() }
+        if (waitMs <= 0 || clients.isEmpty()) return
+        val started = System.nanoTime()
+        val deadline = started + waitMs * 1_000_000
+        val forced = clients.count { !it.awaitExit(maxOf(0L, (deadline - System.nanoTime()) / 1_000_000)) }
+        DaemonLog.info("worker.pool_stopped", mapOf("workers" to clients.size, "forced" to forced,
+            "ms" to (System.nanoTime() - started) / 1_000_000))
     }
+
+    /** How long engine shutdown waits for workers to finish their own shutdown. */
+    const val SHUTDOWN_WAIT_MS = 1_500L
 
     /** Installations whose worker ran out of memory this session: they restart with [WorkerLauncher.RAISED_HEAP_MB] (W2). */
     private val raisedHeap = ConcurrentHashMap.newKeySet<String>()
