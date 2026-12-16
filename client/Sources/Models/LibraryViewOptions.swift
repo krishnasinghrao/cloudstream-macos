@@ -109,7 +109,7 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .recentActivity: return "Recent Activity"
         case .dateAdded: return "Date Added"
-        case .releaseYear: return "Release Year"
+        case .releaseYear: return "Release Date"
         case .alphabetical: return "Name"
         case .rating: return "My Rating"
         case .newEpisodes: return "New Episodes"

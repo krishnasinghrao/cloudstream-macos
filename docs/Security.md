@@ -160,7 +160,7 @@ Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirec
 
 Noted by the October 2026 audit and kept on purpose:
 
-- **TMDB API key in `Info.plist`.** A client key for public metadata, so anyone can extract it. Abuse costs only request quota; proxy it through a server if that ever matters.
+- **TMDB API key in `Info.plist`.** A client key for public metadata (search suggestions and library release dates), so anyone can extract it. Abuse costs only request quota; proxy it through a server if that ever matters. Release builds take it from the `TMDB_API_KEY` repository secret (`package.yml`); requests send only a title's name, year and IMDb/TMDB ID, never anything about the user.
 - **`NSAllowsArbitraryLoads`.** Provider artwork and direct downloads are often plain HTTP, so App Transport Security is relaxed app-wide. That content is untrusted anyway: images go through the bounded decoder, downloads through the protocol whitelist, and anything carrying credentials through the relay. Engine IPC is loopback only and authenticated.
 - **Development builds are ad-hoc signed.** They carry the Hardened Runtime like a release, but no Developer ID or notarization, and library validation is disabled (see Entitlements). Never distribute a development DMG.
 

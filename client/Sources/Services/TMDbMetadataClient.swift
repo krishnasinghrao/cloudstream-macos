@@ -1,0 +1,184 @@
+import Foundation
+
+/// What TMDB knows about one title, as the library keeps it.
+struct TMDbFacts: Equatable, Sendable {
+    let tmdbID: Int
+    let releaseDate: Date?
+    let runtimeMinutes: Int?
+    let imdbID: String?
+}
+
+/// One saved title as the TMDB lookup sees it.
+struct TMDbTitleQuery: Equatable, Sendable {
+    enum Kind: String, Sendable { case movie, tv }
+
+    let title: String
+    let kind: Kind
+    /// The provider's year; a name search only accepts a match from it.
+    let year: Int?
+    let tmdbID: Int?
+    let imdbID: String?
+
+    /// nil for media TMDB does not catalogue (live TV, music, torrents…).
+    init?(title: String, mediaType: String, year: Int?, tmdbID: Int?, imdbID: String?) {
+        switch LibraryStore.typeFamily(mediaType) {
+        case "movie": kind = .movie
+        case "series": kind = .tv
+        default: return nil
+        }
+        self.title = title
+        self.year = year
+        self.tmdbID = tmdbID
+        self.imdbID = imdbID
+    }
+}
+
+enum TMDbLookupError: Error, Equatable {
+    /// The API key was refused; no further lookup can succeed.
+    case unauthorized
+    /// Too many requests; try again later.
+    case rateLimited
+    /// Network failure, server error or an unreadable answer.
+    case unavailable
+}
+
+/// Release date, runtime and IDs from TMDB for titles the provider left
+/// incomplete. A title is matched by the IMDb or TMDB ID its provider gave
+/// when there is one; otherwise only by a name search with exactly one
+/// result of the same normalized title and type from the provider's year
+/// (or, with no year known, one such result in total). Anything less certain
+/// is left unmatched rather than guessed.
+///
+/// Off when the build carries no API key (`TMDbApiKey` in Info.plist, from
+/// the `TMDB_API_KEY` build setting).
+struct TMDbMetadataClient: Sendable {
+    typealias Fetch = @Sendable (URL) async throws -> (Data, Int)
+
+    let apiKey: String
+    let fetch: Fetch
+
+    init(apiKey: String, fetch: @escaping Fetch = TMDbMetadataClient.urlSessionFetch) {
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.fetch = fetch
+    }
+
+    static var live: TMDbMetadataClient {
+        TMDbMetadataClient(apiKey: Bundle.main.object(forInfoDictionaryKey: "TMDbApiKey") as? String ?? "")
+    }
+
+    /// An unexpanded `$(TMDB_API_KEY)` counts as no key.
+    var isEnabled: Bool { !apiKey.isEmpty && !apiKey.contains("$(") }
+
+    static let urlSessionFetch: Fetch = { url in
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    /// nil when TMDB has no certain match.
+    func lookup(_ query: TMDbTitleQuery) async throws -> TMDbFacts? {
+        guard isEnabled else { return nil }
+        if let id = query.tmdbID, let facts = try await details(kind: query.kind, id: id, expectedYear: query.year) {
+            return facts
+        }
+        if let imdb = query.imdbID, let id = try await find(imdb: imdb, kind: query.kind),
+           let facts = try await details(kind: query.kind, id: id, expectedYear: query.year) {
+            return facts
+        }
+        guard let id = try await search(query) else { return nil }
+        return try await details(kind: query.kind, id: id, expectedYear: query.year)
+    }
+
+    // MARK: Requests
+
+    private func details(kind: TMDbTitleQuery.Kind, id: Int, expectedYear: Int?) async throws -> TMDbFacts? {
+        let path = kind == .movie ? "movie/\(id)" : "tv/\(id)"
+        var extra: [URLQueryItem] = []
+        if kind == .tv { extra.append(URLQueryItem(name: "append_to_response", value: "external_ids")) }
+        guard let json = try await get(path, extra) else { return nil }
+        let date: Date?
+        let runtime: Int?
+        let imdb: String?
+        switch kind {
+        case .movie:
+            date = TitleMetadata.day(fromISO: json["release_date"] as? String)
+            runtime = (json["runtime"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            imdb = (json["imdb_id"] as? String).flatMap(TitleMetadata.imdbID)
+        case .tv:
+            date = TitleMetadata.day(fromISO: json["first_air_date"] as? String)
+            runtime = (json["episode_run_time"] as? [Int])?.first { $0 > 0 }
+            imdb = ((json["external_ids"] as? [String: Any])?["imdb_id"] as? String).flatMap(TitleMetadata.imdbID)
+        }
+        // An ID that points at a title from another era is a provider mistake;
+        // keep its IDs out and its date off the library.
+        if let expectedYear, let date, abs(TitleMetadata.year(of: date) - expectedYear) > 1 { return nil }
+        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb)
+    }
+
+    private func find(imdb: String, kind: TMDbTitleQuery.Kind) async throws -> Int? {
+        guard let json = try await get("find/\(imdb)", [URLQueryItem(name: "external_source", value: "imdb_id")]) else { return nil }
+        let results = json[kind == .movie ? "movie_results" : "tv_results"] as? [[String: Any]] ?? []
+        return results.count == 1 ? results[0]["id"] as? Int : nil
+    }
+
+    private func search(_ query: TMDbTitleQuery) async throws -> Int? {
+        let wanted = LibraryStore.normalizedTitle(query.title)
+        guard !wanted.isEmpty else { return nil }
+        let path = query.kind == .movie ? "search/movie" : "search/tv"
+        guard let json = try await get(path, [
+            URLQueryItem(name: "query", value: wanted),
+            URLQueryItem(name: "include_adult", value: "false"),
+            URLQueryItem(name: "page", value: "1"),
+        ]) else { return nil }
+        let results = json["results"] as? [[String: Any]] ?? []
+        let dateKey = query.kind == .movie ? "release_date" : "first_air_date"
+        let titleKeys = query.kind == .movie ? ["title", "original_title"] : ["name", "original_name"]
+        let candidates: [(id: Int, year: Int?)] = results.compactMap { result in
+            guard let id = result["id"] as? Int else { return nil }
+            let names = titleKeys.compactMap { result[$0] as? String }.map(LibraryStore.normalizedTitle)
+            guard names.contains(wanted) else { return nil }
+            return (id, TitleMetadata.day(fromISO: result[dateKey] as? String).map(TitleMetadata.year(of:)))
+        }
+        return Self.pick(candidates, year: query.year)
+    }
+
+    /// One clear match or none: the only same-name result from the year,
+    /// else the only one a year off; with no year, the only same-name result.
+    static func pick(_ candidates: [(id: Int, year: Int?)], year: Int?) -> Int? {
+        guard let year else { return candidates.count == 1 ? candidates[0].id : nil }
+        let exact = candidates.filter { $0.year == year }
+        if exact.count == 1 { return exact[0].id }
+        guard exact.isEmpty else { return nil }
+        let near = candidates.filter { $0.year.map { abs($0 - year) == 1 } ?? false }
+        return near.count == 1 ? near[0].id : nil
+    }
+
+    /// The decoded object, or nil for 404.
+    private func get(_ path: String, _ items: [URLQueryItem]) async throws -> [String: Any]? {
+        guard var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)") else { return nil }
+        components.queryItems = [URLQueryItem(name: "api_key", value: apiKey)] + items
+        // URLComponents leaves "+" literal, which servers decode as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacing("+", with: "%2B")
+        guard let url = components.url else { return nil }
+        let data: Data
+        let status: Int
+        do { (data, status) = try await fetch(url) } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw TMDbLookupError.unavailable
+        }
+        switch status {
+        case 200: break
+        case 404: return nil
+        case 401: throw TMDbLookupError.unauthorized
+        case 429: throw TMDbLookupError.rateLimited
+        default: throw TMDbLookupError.unavailable
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TMDbLookupError.unavailable
+        }
+        return json
+    }
+}

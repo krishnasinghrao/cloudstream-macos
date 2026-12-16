@@ -1,38 +1,71 @@
 import Foundation
 
-/// Quietly fills the release year into saved titles that were filed without
-/// one (from a card whose provider listed none, or by an older version), so
-/// the Release Year sort orders the whole library instead of parking those
-/// titles at the end until each page is opened by hand.
+/// Fills in what saved titles were filed without (release date and year,
+/// runtime, IMDb and TMDB IDs) in the background, so sorting by release date
+/// orders the whole library instead of only the titles opened by hand.
 ///
-/// Same discipline as `EpisodeUpdateChecker`: installed providers only, a
-/// small batch per run, requests spaced out, and every suspension fenced by
-/// the captured profile, lock generation and engine generation.
+/// Each title has two steps, both recorded on its row so they are done once,
+/// not once per launch:
+/// 1. **Provider**: load its details page from its own provider, like opening
+///    it would. Only while the engine is usable, nothing is playing and the
+///    episode checker is idle, spaced out like `EpisodeUpdateChecker`.
+/// 2. **TMDB** (when the build has a key): the release date and runtime, by
+///    the IMDb/TMDB ID the provider gave or one certain name match. These are
+///    light requests to another service, so they also run during playback.
+///
+/// A provider the engine reports unavailable (not installed, turned off, or
+/// its name shared by two extensions) is skipped for the rest of the session
+/// after one answer, and tried again when the installed extensions change.
+/// Other failures wait 10 minutes, then an hour, 6 hours, a day, then 3 days
+/// before the title is tried again (`TitleMetadata.retryDelay`).
+///
+/// Runs a batch, pauses briefly while work remains, and otherwise looks again
+/// every few minutes; choosing the Release Date sort moves the titles it
+/// shows to the front and wakes it. Every suspension is fenced by the
+/// captured profile, lock generation and (for provider steps) engine
+/// generation.
 @MainActor
 final class LibraryMetadataHydrator {
     static let shared = LibraryMetadataHydrator()
 
     static let batchSize = 20
+    /// Between provider requests.
     static let spacing: Duration = .seconds(3)
-    /// After the episode checker's first run, so the two never overlap at launch.
-    static let launchDelay: Duration = .seconds(150)
-    static let runInterval: Duration = .seconds(30 * 60)
+    /// Between TMDB requests (its limit is about 50 a second).
+    static let tmdbSpacing: Duration = .milliseconds(400)
+    static let launchDelay: Duration = .seconds(45)
+    /// Pause between batches while titles remain.
+    static let batchPause: Duration = .seconds(5)
+    /// How often to look again when nothing could be done.
+    static let idleInterval: Duration = .seconds(10 * 60)
+    /// Back-off after TMDB says too many requests.
+    static let tmdbRateLimitPause: TimeInterval = 60
 
     private let library: LibraryStore
     private let backoff: ProviderBackoff
+    private let tmdb: TMDbMetadataClient
     private let loadDetails: @MainActor (String, String) async throws -> DetailsDto
     private let authorization: @MainActor () -> UInt64?
     private let spacingDuration: Duration
+    private let tmdbSpacingDuration: Duration
+    private let now: () -> Date
     private var loop: Task<Void, Never>?
-    private var run: Task<Void, Never>?
-    /// Titles already tried this session, by row ID: a title whose provider is
-    /// gone or lists no year is not asked again until the next launch.
-    private(set) var attempted: Set<String> = []
+    private var run: Task<Int, Never>?
+    private var sleeper: Task<Void, Never>?
+    /// Provider keys the engine answered "unavailable" for this session.
+    private(set) var unavailableProviders: Set<String> = []
+    private var installedProviderKeys: Set<String>?
+    private(set) var tmdbDisabled = false
+    private var tmdbPausedUntil: Date?
+    private var priority: [String] = []
     var isRunning: Bool { run != nil }
 
     init(library: LibraryStore = .shared,
          backoff: ProviderBackoff = .shared,
+         tmdb: TMDbMetadataClient = .live,
          spacing: Duration = LibraryMetadataHydrator.spacing,
+         tmdbSpacing: Duration = LibraryMetadataHydrator.tmdbSpacing,
+         now: @escaping () -> Date = Date.init,
          authorization: @escaping @MainActor () -> UInt64? = {
              AppLock.shared.isLocked ? nil : AppLock.shared.generation
          },
@@ -41,7 +74,10 @@ final class LibraryMetadataHydrator {
          }) {
         self.library = library
         self.backoff = backoff
+        self.tmdb = tmdb
         self.spacingDuration = spacing
+        self.tmdbSpacingDuration = tmdbSpacing
+        self.now = now
         self.authorization = authorization
         self.loadDetails = loadDetails
     }
@@ -49,85 +85,178 @@ final class LibraryMetadataHydrator {
     func start(appState: AppState) {
         guard loop == nil else { return }
         loop = Task { [weak self] in
-            do { try await Task.sleep(for: Self.launchDelay) } catch { return }
+            await self?.pause(Self.launchDelay)
             while !Task.isCancelled {
-                await self?.runOnce(appState: appState)
-                do { try await Task.sleep(for: Self.runInterval) } catch { return }
+                guard let self else { return }
+                let worked = await self.runOnce(appState: appState)
+                await self.pause(worked > 0 ? Self.batchPause : Self.idleInterval)
             }
         }
     }
+
+    /// The library shows these titles in Release Date order: fill them first.
+    func prioritize(_ itemIDs: [String]) {
+        var seen = Set<String>()
+        let ids = Array(itemIDs.lazy.filter { seen.insert($0).inserted }.prefix(500))
+        guard ids != priority else { return }
+        priority = ids
+        nudge()
+    }
+
+    /// Ends the current wait so the next batch starts now.
+    func nudge() { sleeper?.cancel() }
 
     func cancelCurrentRun() { run?.cancel() }
 
     func stop() {
         loop?.cancel()
         loop = nil
+        sleeper?.cancel()
         cancelCurrentRun()
     }
 
     /// A profile switch starts over: the other profile's rows are different.
-    func resetAttempts() { attempted.removeAll() }
-
-    func runOnce(appState: AppState) async {
-        // Never compete with the user's own provider requests or the
-        // episode checker for the same providers.
-        await runOnce(canRun: {
-            appState.isEngineBootstrapped && ConnectivityMonitor.shared.isOnline
-                && appState.player.session == nil && !EpisodeUpdateChecker.shared.isRunning
-        }, engineGeneration: { appState.connection.generation })
+    func resetAttempts() {
+        unavailableProviders.removeAll()
+        priority.removeAll()
     }
 
-    func runOnce(canRun: @escaping @MainActor () -> Bool, engineGeneration: @escaping @MainActor () -> UInt64) async {
-        guard run == nil, canRun(), let lockGeneration = authorization() else { return }
+    private func pause(_ duration: Duration) async {
+        let wait = Task { try? await Task.sleep(for: duration) }
+        sleeper = wait
+        await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
+        if sleeper == wait { sleeper = nil }
+    }
+
+    /// One batch. Returns how many titles it worked on.
+    @discardableResult
+    func runOnce(appState: AppState) async -> Int {
+        let keys = appState.installedProviderKeys
+        if keys != nil, keys != installedProviderKeys {
+            // An extension was installed, removed, turned on or off.
+            installedProviderKeys = keys
+            unavailableProviders.removeAll()
+        }
+        // Provider steps never compete with the user's own provider requests
+        // or the episode checker for the same providers.
+        return await runOnce(
+            online: { ConnectivityMonitor.shared.isOnline },
+            canUseProviders: {
+                appState.isEngineBootstrapped && appState.player.session == nil && !EpisodeUpdateChecker.shared.isRunning
+            },
+            engineGeneration: { appState.connection.generation }
+        )
+    }
+
+    @discardableResult
+    func runOnce(online: @escaping @MainActor () -> Bool = { true },
+                 canUseProviders: @escaping @MainActor () -> Bool,
+                 engineGeneration: @escaping @MainActor () -> UInt64) async -> Int {
+        guard run == nil, online(), let lockGeneration = authorization() else { return 0 }
+        let useTMDb = tmdb.isEnabled && !tmdbDisabled && !(tmdbPausedUntil.map { $0 > now() } ?? false)
         let owner: LibraryStore.ProfileOperationContext
-        let due: [Candidate]
+        let due: [LibraryStore.MetadataCandidate]
         do {
             owner = try library.captureProfileOperation()
-            due = try library.titlesMissingReleaseYear(excluding: attempted, limit: Self.batchSize)
-                .map { Candidate(id: $0.id, provider: $0.providerKey, url: $0.providerURL) }
-        } catch { return }
-        guard !due.isEmpty else { return }
+            due = try library.titlesNeedingMetadata(includeTMDb: useTMDb, priority: priority, now: now())
+        } catch { return 0 }
+        guard !due.isEmpty else { return 0 }
         let engine = engineGeneration()
         let current = {
-            !Task.isCancelled && self.library.owns(owner) && self.authorization() == lockGeneration
-                && canRun() && engineGeneration() == engine
+            !Task.isCancelled && self.library.owns(owner) && self.authorization() == lockGeneration && online()
         }
-        let task = Task {
-            var learned = 0
-            for (index, item) in due.enumerated() {
-                guard current() else { break }
-                if self.backoff.isPaused(item.provider) {
-                    // Its site stopped resolving: like a title whose provider is gone,
-                    // not asked again until the next launch.
-                    self.attempted.insert(item.id)
-                    continue
-                }
-                if index > 0 {
-                    do { try await Task.sleep(for: self.spacingDuration) } catch { break }
-                    guard current() else { break }
-                }
-                self.attempted.insert(item.id)
-                let details: DetailsDto
-                do { details = try await self.loadDetails(item.provider, item.url) } catch {
-                    if current() { self.backoff.recordFailure(item.provider, error: error) }
-                    continue
-                }
-                guard current() else { continue }
-                self.backoff.recordSuccess(item.provider)
-                // Only the captured row is written; a provider payload cannot
-                // redirect the update to another title.
-                if (try? self.library.absorbMetadata(details: details, itemID: item.id)) == true { learned += 1 }
+        let providersUsable = { canUseProviders() && engineGeneration() == engine }
+        let task = Task { () -> Int in
+            var worked = 0, providerFacts = 0, tmdbMatched = 0, failed = 0
+            var tmdbOn = useTMDb
+            var requested = false
+            /// Spaces requests out; false when the run should end.
+            func spaced(_ duration: Duration) async -> Bool {
+                defer { requested = true }
+                guard requested, duration > .zero else { return current() }
+                do { try await Task.sleep(for: duration) } catch { return false }
+                return current()
             }
-            if learned > 0 { DaemonLog.client("library.metadata_hydrated", fields: ["titles": String(learned)]) }
+            for item in due {
+                guard current(), worked < Self.batchSize else { break }
+                let providerGone = self.unavailableProviders.contains(item.provider) || self.backoff.isPaused(item.provider)
+                let doProvider = item.needsProvider && !providerGone && providersUsable()
+                // TMDB matches better with the provider's year and IDs, so it
+                // waits for the provider step unless that step cannot happen
+                // or keeps failing.
+                let doTMDb = item.needsTMDb && tmdbOn
+                    && (!item.needsProvider || doProvider || providerGone || item.failures >= 2)
+                guard doProvider || doTMDb else { continue }
+                worked += 1
+
+                var providerFailed = false
+                if doProvider {
+                    guard await spaced(self.spacingDuration), providersUsable() else { break }
+                    do {
+                        let details = try await self.loadDetails(item.provider, item.url)
+                        guard current() else { break }
+                        self.backoff.recordSuccess(item.provider)
+                        // Only the captured row is written; a provider payload
+                        // cannot redirect the update to another title.
+                        if (try? self.library.absorbMetadata(details: details, itemID: item.id)) == true { providerFacts += 1 }
+                    } catch {
+                        guard current() else { break }
+                        if Self.isProviderUnavailable(error) {
+                            self.unavailableProviders.insert(item.provider)
+                        } else {
+                            providerFailed = true
+                            failed += 1
+                            self.backoff.recordFailure(item.provider, error: error)
+                            try? self.library.recordMetadataFailure(itemID: item.id)
+                        }
+                    }
+                }
+
+                // After a failed provider step the title already waits for
+                // its retry; TMDB goes ahead only once that keeps happening.
+                guard doTMDb, tmdbOn, !providerFailed || item.failures >= 2 else { continue }
+                guard let query = try? self.library.tmdbQuery(itemID: item.id) else {
+                    // A kind of media TMDB does not list: nothing to ask.
+                    try? self.library.absorbTMDb(nil, itemID: item.id)
+                    continue
+                }
+                guard await spaced(self.tmdbSpacingDuration) else { break }
+                do {
+                    let facts = try await self.tmdb.lookup(query)
+                    guard current() else { break }
+                    if (try? self.library.absorbTMDb(facts, itemID: item.id)) != nil, facts != nil { tmdbMatched += 1 }
+                } catch TMDbLookupError.unauthorized {
+                    self.tmdbDisabled = true
+                    tmdbOn = false
+                    DaemonLog.client("library.tmdb_key_refused")
+                } catch TMDbLookupError.rateLimited {
+                    self.tmdbPausedUntil = self.now().addingTimeInterval(Self.tmdbRateLimitPause)
+                    tmdbOn = false
+                } catch {
+                    guard current() else { break }
+                    failed += 1
+                    try? self.library.recordMetadataFailure(itemID: item.id)
+                }
+            }
+            if worked > 0 {
+                DaemonLog.client("library.metadata_run", fields: [
+                    "titles": String(worked), "provider_facts": String(providerFacts),
+                    "tmdb_matched": String(tmdbMatched), "failed": String(failed),
+                    "providers_unavailable": String(self.unavailableProviders.count),
+                ])
+            }
+            return worked
         }
         run = task
-        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        let worked = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         run = nil
+        return worked
     }
 
-    private struct Candidate {
-        let id: String
-        let provider: String
-        let url: String
+    /// The engine's 422: the title's provider is not installed, turned off,
+    /// or its name is shared by two extensions. No retry can fix that.
+    nonisolated static func isProviderUnavailable(_ error: Error) -> Bool {
+        if case .http(statusCode: 422, _)? = error as? DaemonClient.DaemonError { return true }
+        return false
     }
 }
