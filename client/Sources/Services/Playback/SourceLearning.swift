@@ -49,7 +49,7 @@ enum SourceLearning {
     /// The learning key of a link: its source and its quality, as
     /// "source@quality" (0 when the quality is unknown).
     static func key(_ link: StreamLinkDto) -> String {
-        "\(LinkRanker.sourceKey(link))@\(max(0, link.quality))"
+        LinkRanker.learningKey(link)
     }
 
     /// Whether `key` is a per-quality learning key; records from before

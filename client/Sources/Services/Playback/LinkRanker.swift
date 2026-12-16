@@ -35,6 +35,12 @@ enum LinkRanker {
         name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    /// A link's learning key: its source and its quality, as "source@quality"
+    /// (0 when the quality is unknown). Learned scores are kept by it.
+    static func learningKey(_ link: StreamLinkDto) -> String {
+        "\(sourceKey(link))@\(max(0, link.quality))"
+    }
+
     /// 0 = preferred sources (by list position), then unranked, then avoided.
     static func sourceTier(_ link: StreamLinkDto, _ prefs: SourcePreferences) -> (Int, Int) {
         let key = sourceKey(link)
@@ -71,7 +77,7 @@ enum LinkRanker {
         rank(links, prefs, learned: [:])
     }
 
-    /// With a show's learned scores by learning key (`SourceLearning.key`,
+    /// With a show's learned scores by learning key (`learningKey`,
     /// source and quality): the user's source order and quality setting
     /// come first, and a learned score only orders links they leave equal
     /// (a higher score first; a link without one counts as 0). Learning
@@ -86,7 +92,7 @@ enum LinkRanker {
         let keyed: [(link: StreamLinkDto, first: First, then: Then)] = links.enumerated().map { offset, link in
             let tier = sourceTier(link, prefs)
             let avoided = tier.0 == 2
-            let score: Double = avoided ? 0 : -(learned[SourceLearning.key(link)] ?? 0)
+            let score: Double = avoided ? 0 : -(learned[learningKey(link)] ?? 0)
             let quality = qualityRank(link.quality, cap: prefs.maxQuality)
             let first: First = (isDolbyVisionOnly(link) ? 1 : 0, avoided ? 1 : 0)
             let then: Then = (tier.0, tier.1, quality.0, quality.1, score, offset)
