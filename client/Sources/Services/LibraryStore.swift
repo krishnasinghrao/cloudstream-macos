@@ -2358,16 +2358,23 @@ final class LibraryStore {
         try persistenceFault?(.queryRead)
         let now = now ?? mutationClock()
         let onPages = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID))
-        // Kept simple for SwiftData; the rest is filtered below.
-        let predicate: Predicate<StoredMediaItem>
+        // One condition per query keeps SwiftData's predicates quick to
+        // type-check; the rest is filtered below.
+        let sort = [SortDescriptor(\StoredMediaItem.lastUpdated, order: .reverse)]
+        var fetched = try context.fetch(FetchDescriptor<StoredMediaItem>(
+            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.providerMetadataAt == nil },
+            sortBy: sort,
+        ))
         if includeTMDb {
-            predicate = #Predicate { $0.mergedIntoID == nil && ($0.providerMetadataAt == nil || $0.tmdbCheckedAt == nil) }
-        } else {
-            predicate = #Predicate { $0.mergedIntoID == nil && $0.providerMetadataAt == nil }
+            let known = Set(fetched.map(\.id))
+            let unchecked = try context.fetch(FetchDescriptor<StoredMediaItem>(
+                predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.tmdbCheckedAt == nil },
+                sortBy: sort,
+            ))
+            fetched += unchecked.filter { !known.contains($0.id) }
+            fetched.sort { $0.lastUpdated > $1.lastUpdated }
         }
-        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>(
-            predicate: predicate, sortBy: [SortDescriptor(\.lastUpdated, order: .reverse)],
-        )).filter { row in
+        let rows = fetched.filter { row in
             (row.watchTypeRaw != -1 || row.isFavorite || onPages.contains(row.id))
                 && row.mediaType != "Download" && LibraryIdentity.downloadID(from: row.id) == nil
                 && (row.metadataRetryAt.map { $0 <= now } ?? true)
