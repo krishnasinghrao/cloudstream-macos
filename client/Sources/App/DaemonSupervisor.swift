@@ -31,7 +31,10 @@ final class DaemonSupervisor {
         /// checked less often; an exit is noticed at once either way.
         var idleHeartbeatInterval: TimeInterval = 15
         var heartbeatMisses = 4
-        var terminateGrace: TimeInterval = 1.5
+        /// The engine ends itself within 4 s of being asked (its shutdown
+        /// watchdog): HTTP server, workers, data lock. A shorter wait cut that
+        /// short and force-stopped it, which left workers to die on a closed pipe.
+        var terminateGrace: TimeInterval = 5
         var forceWait: TimeInterval = 3
         var stableHealthWindow: TimeInterval = 60
         var recovery = EngineRecoveryPolicy()

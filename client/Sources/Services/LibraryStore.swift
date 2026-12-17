@@ -170,7 +170,10 @@ final class LibraryStore {
         }
         do { try backfillEpisodeProgressIfNeeded() }
         catch { profileStoreHealth = .failed(error.localizedDescription) }
-        if container != nil { removeDownloadOrphansLogged() }
+        if container != nil {
+            removeDownloadOrphansLogged()
+            clearLegacyLearnedSourcesLogged()
+        }
         loadProgressJournal()
     }
 
@@ -271,6 +274,7 @@ final class LibraryStore {
             adoptUnownedProgress()
             mergeStrongMatchesLogged()
             removeDownloadOrphansLogged()
+            clearLegacyLearnedSourcesLogged()
         } catch {
             // Retain the previous store/context until a replacement opens.
             profileContainer = previousContainer
@@ -2036,6 +2040,7 @@ final class LibraryStore {
 
     static let historyMigrationName = "history-backfill-v2"
     static let downloadOrphansMigrationName = "download-orphans-v1"
+    static let learnedSourcesMigrationName = "learned-sources-v2"
     private static let seriesMediaTypes: Set<String> = ["tvseries", "anime", "cartoon", "asiandrama", "ova"]
 
     /// One-time history migration per profile store. Its marker commits with
@@ -2105,6 +2110,34 @@ final class LibraryStore {
             }
         } catch {
             DaemonLog.client("store.download_orphans_failed", fields: ["error": error.localizedDescription])
+        }
+    }
+
+    /// One-time cleanup per profile store: learned sources from before
+    /// learning was kept per source and quality. Those scores were gathered
+    /// while the app's own bursts and refusals counted against sources, so
+    /// they are dropped rather than carried over. Housekeeping: a failure is
+    /// logged and retried at the next opening.
+    private func clearLegacyLearnedSourcesLogged() {
+        do { try clearLegacyLearnedSources() } catch {
+            DaemonLog.client("store.learned_sources_clear_failed", fields: ["error": error.localizedDescription])
+        }
+    }
+
+    /// `again` runs it even after its marker (tests).
+    func clearLegacyLearnedSources(again: Bool = false) throws {
+        try withMutation(shared: false) { context in
+            let name = Self.learnedSourcesMigrationName
+            let done = try context.fetchCount(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == name })) > 0
+            guard again || !done else { return }
+            var removed = 0
+            for row in try context.fetch(FetchDescriptor<LearnedSource>()) where !SourceLearning.isLearningKey(row.sourceKey) {
+                context.delete(row)
+                removed += 1
+            }
+            if !done { context.insert(LibraryMigrationRecord(name: name)) }
+            try save(context: context, notify: false)
+            if removed > 0 { DaemonLog.client("store.learned_sources_cleared", fields: ["count": String(removed)]) }
         }
     }
 

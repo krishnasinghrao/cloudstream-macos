@@ -26,6 +26,31 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Diagnostics:** a failed source in the app log now shows the source's
   name, a code for its site that changes with each launch, and whether it
   played through the engine, so repeated refusals can be traced.
+- **Source choice:** what the app learns from your playback no longer
+  outranks your source order or the quality you chose. It is kept for each
+  source and quality apart, so a fast 720p start no longer pushes that
+  source's 4K link down, and it only decides between links that are
+  otherwise equal. A site refusing a link no longer counts against the
+  source. What was learned before this version is cleared once.
+- **Speed:** opening a show's page and leaving it within two seconds no
+  longer starts a search for its links, so a quick look around no longer
+  holds up the page you stay on.
+- **Speed:** the two extensions used most recently stay ready for 20 minutes
+  instead of 5, so coming back to them skips their roughly 9 second start.
+- **Speed:** the engine remembers each site's address for a minute and a
+  failed lookup for 15 seconds, instead of asking again for every
+  connection.
+- **Engine:** reports the app's version instead of 1.2.0.
+- **Engine:** quitting or restarting gives the engine time to close its
+  extensions cleanly instead of force-stopping it after 1.5 seconds.
+
+### Changed
+
+- **Diagnostics:** the app log records where each extension's start time
+  goes and why a site's address could not be found, to guide further speed
+  work.
+- **Playback:** every limit after which the player gives up on a link, and
+  the order in which a failed link is handled, are now set in one place.
 
 ## 1.3.0
 

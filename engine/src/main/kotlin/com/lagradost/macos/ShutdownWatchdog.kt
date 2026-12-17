@@ -9,7 +9,11 @@ package com.lagradost.macos
  * pipes close.
  */
 internal object ShutdownWatchdog {
-    const val DEFAULT_GRACE_MS = 10_000L
+    /**
+     * Shorter than the app's own wait before it force-stops the engine
+     * (DaemonSupervisor terminateGrace, 5 s), so the engine always ends itself.
+     */
+    const val DEFAULT_GRACE_MS = 4_000L
 
     fun install(graceMs: Long = DEFAULT_GRACE_MS, halt: () -> Unit = { Runtime.getRuntime().halt(0) }) {
         Runtime.getRuntime().addShutdownHook(Thread({ arm(graceMs, halt) }, "shutdown-watchdog-arm"))

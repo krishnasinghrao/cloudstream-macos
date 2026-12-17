@@ -177,9 +177,15 @@ internal class WorkerEgressProxy(
      */
     private fun connect(target: Target): Pair<Socket?, Int> {
         val port = target.port
-        val addresses = target.address?.let(::listOf) ?: runCatching { resolve(requireNotNull(target.host)) }.getOrNull().orEmpty()
+        val lookup = target.address?.let { Result.success(listOf(it)) } ?: runCatching { resolve(requireNotNull(target.host)) }
+        val addresses = lookup.getOrNull().orEmpty()
         if (addresses.isEmpty() || addresses.any { !addressAllowed(it) }) {
-            DaemonLog.info("worker.egress_refused", mapOf("reason" to if (addresses.isEmpty()) "unresolved" else "restricted address"))
+            // For a name that didn't resolve, why (never the name): the
+            // resolver's answer, or that it couldn't be reached.
+            val fields = if (addresses.isEmpty()) mapOf("reason" to "unresolved",
+                "dns" to com.lagradost.macos.network.unresolvedKind(lookup.exceptionOrNull()))
+            else mapOf("reason" to "restricted address")
+            DaemonLog.info("worker.egress_refused", fields)
             return null to if (addresses.isEmpty()) REPLY_HOST_UNREACHABLE else REPLY_NOT_ALLOWED
         }
         for (address in addresses) {

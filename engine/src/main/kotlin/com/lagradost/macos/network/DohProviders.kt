@@ -73,7 +73,68 @@ object DnsResolverFactory {
         if (provider.bootstrap.isNotEmpty()) {
             builder.bootstrapDnsHosts(provider.bootstrap.map { InetAddress.getByName(it) })
         }
-        return FallbackDns(builder.build(), Dns.SYSTEM)
+        return CachingDns(FallbackDns(builder.build(), Dns.SYSTEM))
+    }
+}
+
+/**
+ * A short-lived cache in front of a DNS-over-HTTPS resolver. Without it,
+ * every new connection an extension opens costs a DoH round trip, and a
+ * search that opens dozens of connections to the same few sites asks the
+ * resolver the same names again and again (which some resolvers answer with
+ * SERVFAIL or slow replies under load). The system resolver has its own
+ * cache; DoH has none.
+ *
+ * Answers are kept for [ttlMs]; a resolver's verdict that a name doesn't
+ * resolve for [negativeTtlMs]. A transport failure is never kept: the next
+ * lookup asks again.
+ */
+class CachingDns(
+    private val upstream: Dns,
+    private val ttlMs: Long = 60_000,
+    private val negativeTtlMs: Long = 15_000,
+    private val maxEntries: Int = 512,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+) : Dns {
+    private class Entry(val addresses: List<InetAddress>?, val failure: UnknownHostException?, val expiresAt: Long)
+    private val entries = object : LinkedHashMap<String, Entry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?) = size > maxEntries
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val key = hostname.lowercase()
+        val now = clock()
+        synchronized(entries) { entries[key]?.takeIf { it.expiresAt > now } }?.let { entry ->
+            entry.failure?.let { throw UnknownHostException(it.message).apply { initCause(it.cause) } }
+            return entry.addresses.orEmpty()
+        }
+        val addresses = try {
+            upstream.lookup(hostname)
+        } catch (e: UnknownHostException) {
+            // Only the resolver's own answer is kept; a failure to reach it is not.
+            if (e.cause == null) synchronized(entries) { entries[key] = Entry(null, e, clock() + negativeTtlMs) }
+            throw e
+        }
+        if (addresses.isNotEmpty()) synchronized(entries) { entries[key] = Entry(addresses, null, clock() + ttlMs) }
+        return addresses
+    }
+}
+
+/**
+ * Why a name didn't resolve, as a short code for the log (never the name):
+ * the resolver said it doesn't exist (`nxdomain`) or failed it (`servfail`),
+ * blocked it (`blocked`), answered without addresses (`no_address`), or
+ * couldn't be reached (`transport`).
+ */
+fun unresolvedKind(failure: Throwable?): String {
+    val message = failure?.message.orEmpty()
+    return when {
+        failure == null -> "no_address"
+        message.endsWith("NXDOMAIN") -> "nxdomain"
+        message.endsWith("SERVFAIL") -> "servfail"
+        message.endsWith("blocked by the DNS resolver") -> "blocked"
+        failure is UnknownHostException && failure.cause == null -> "no_address"
+        else -> "transport"
     }
 }
 

@@ -1852,7 +1852,7 @@ final class PlayerGuardTests: XCTestCase {
         let sent = ContinuousClock.now
         send(link("first", quality: 720))
         await settle { vm.session != nil }
-        XCTAssertLessThan(ContinuousClock.now - sent, PlayerViewModel.resolutionGrace, "no grace period for a usable first link")
+        XCTAssertLessThan(ContinuousClock.now - sent, vm.giveUp.betterFirstLinkWait, "no grace period for a usable first link")
         send(link("low", quality: 360))
         await settle { vm.session?.links.count == 2 }
         XCTAssertEqual(vm.activeLink?.name, "first", "a link that ranks lower only joins the list")

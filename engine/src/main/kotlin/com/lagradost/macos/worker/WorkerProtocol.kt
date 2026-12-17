@@ -179,6 +179,13 @@ internal data class InitResult(
     val unsupportedFeatures: List<String> = emptyList(),
     val compatibility: com.lagradost.macos.CapabilityReport? = null,
     val extractors: List<ExtractorDescriptor> = emptyList(),
+    /**
+     * Where the worker's own start went, in ms (for the log): `boot`, from
+     * the process starting to INIT arriving (the JVM and the worker's own
+     * classes); `network`, its network setup; `runtime`, the extension
+     * runtime; `load`, verifying, translating and loading the extension.
+     */
+    val phasesMs: Map<String, Long> = emptyMap(),
 )
 
 @Serializable internal data class SearchRequest(val provider: String, val query: String)
