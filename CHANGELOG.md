@@ -9,6 +9,14 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **Library:** sorting by release date now works for the whole library
+  without opening each title. CloudStream fills in every saved title's
+  release date, runtime and IDs in the background, once, from its provider
+  and, in builds with a TMDB key, from TMDB. Titles whose provider is not
+  installed are skipped instead of asked again and again, and a failed title
+  is tried again later. The sort is now "Release Date": titles of the same
+  year are ordered by day, then name. Pages can sort by release date too.
+
 - **Playback:** a start no longer reloads itself. The links a show's page
   already found are ranked together before the first load, and a start
   switches to a better link that arrives later at most once, instead of

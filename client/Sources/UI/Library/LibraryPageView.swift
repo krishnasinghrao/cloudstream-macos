@@ -57,7 +57,10 @@ struct LibraryPageView: View {
             let store = LibraryStore.shared
             let page = store.readForDisplay(or: nil, { try store.page(id: pageID) })
             let entries = store.readForDisplay(or: [], { try store.pageEntries(pageID: pageID) })
-            return (page, Self.content(entries, query: query, options: options))
+            let releaseKeys = options.sort == .releaseYear
+                ? store.readForDisplay(or: [:], { try store.releaseKeys(itemIDs: Set(entries.map(\.itemID))) })
+                : [:]
+            return (page, Self.content(entries, query: query, options: options, releaseKeys: releaseKeys))
         }
         let content = cache.content
 
@@ -113,18 +116,20 @@ struct LibraryPageView: View {
         }
     }
 
+    /// The orders a page offers; any other remembered order shows as Date Added.
+    static let sortOrders: [LibrarySortOrder] = [.dateAdded, .releaseYear, .alphabetical]
+
     private var sortMenu: some View {
-        let byName = Binding(
-            get: { options.sort == .alphabetical },
-            set: { update(\.sort, $0 ? .alphabetical : .dateAdded) },
+        let order = Binding(
+            get: { Self.sortOrders.contains(options.sort) ? options.sort : .dateAdded },
+            set: { update(\.sort, $0) },
         )
         return Menu {
-            Picker("Sort By", selection: byName) {
-                Text(LibrarySortOrder.dateAdded.title).tag(false)
-                Text(LibrarySortOrder.alphabetical.title).tag(true)
+            Picker("Sort By", selection: order) {
+                ForEach(Self.sortOrders) { Text($0.title).tag($0) }
             }
             .pickerStyle(.inline)
-            let directions = (byName.wrappedValue ? LibrarySortOrder.alphabetical : .dateAdded).directionTitles
+            let directions = order.wrappedValue.directionTitles
             if let directions {
                 Picker("Order", selection: Binding(get: { options.reversed }, set: { update(\.reversed, $0) })) {
                     Text(directions.natural).tag(false)
@@ -181,8 +186,10 @@ struct LibraryPageView: View {
     // MARK: - Pure helpers (unit-tested)
 
     /// Filters by title or episode name and sorts: newest first by default,
-    /// or by name (episodes by show, then season and number).
-    static func content(_ entries: [LibraryPageEntry], query rawQuery: String, options: LibraryViewOptions) -> Content {
+    /// by name (episodes by show, then season and number), or by release
+    /// date (`releaseKeys` by title ID; episodes by their show's date).
+    static func content(_ entries: [LibraryPageEntry], query rawQuery: String, options: LibraryViewOptions,
+                        releaseKeys: [String: Date] = [:]) -> Content {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let matching = query.isEmpty ? entries : entries.filter {
             $0.title.localizedStandardContains(query) || ($0.episodeName?.localizedStandardContains(query) ?? false)
@@ -202,7 +209,12 @@ struct LibraryPageView: View {
             }
             return lhs.id < rhs.id
         }
-        let sorted = matching.sorted(by: ordered)
+        let sorted = options.sort == .releaseYear
+            ? TitleMetadata.sortedByRelease(matching, reversed: options.reversed, key: { releaseKeys[$0.itemID] }, title: \.title) {
+                let left = ($0.season ?? 0, $0.episode ?? 0), right = ($1.season ?? 0, $1.episode ?? 0)
+                return left != right ? left < right : $0.id < $1.id
+            }
+            : matching.sorted(by: ordered)
         let episodes = sorted.filter(\.isEpisode)
         var progress: [String: EpisodeProgressSnapshot] = [:]
         for (itemID, group) in Dictionary(grouping: episodes, by: \.itemID) {

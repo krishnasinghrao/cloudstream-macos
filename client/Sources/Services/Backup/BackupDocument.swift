@@ -67,6 +67,11 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var progressUpdatedAt: Date? = nil
         var lastAudio: String? = nil
         var releaseYear: Int? = nil
+        /// Release facts the background fill learned; older apps ignore them.
+        var releaseDate: Date? = nil
+        var runtimeMinutes: Int? = nil
+        var imdbID: String? = nil
+        var tmdbID: Int? = nil
         var sortPosition: Double? = nil
         var favoriteSortPosition: Double? = nil
         /// The title this source was merged into (ADR-0020); older apps ignore it.

@@ -30,9 +30,26 @@ final class StoredMediaItem {
     /// When the entry entered the library ("Date Added" sort). New property
     /// with a default — SwiftData lightweight-migrates existing stores.
     var createdAt: Date = Date()
-    /// Release year the provider reports ("Release Year" sort); nil until a
+    /// Release year the provider reports (with `releaseDate`, the "Release
+    /// Date" sort; also the auto-merge key, ADR-0020); nil until a
     /// details page or search result that carries one has been seen.
     var releaseYear: Int?
+    /// Day of release (movies) or first airing (series), from TMDB or the
+    /// provider's episode dates; nil while only the year is known. The
+    /// Release Date sort reads this first, then `releaseYear`. TMDB never
+    /// writes `releaseYear`: auto-merge (ADR-0020) keys on the provider's.
+    var releaseDate: Date?
+    var runtimeMinutes: Int?
+    var imdbID: String?
+    /// TMDB's ID in its movie or TV catalog (which one follows `mediaType`).
+    var tmdbID: Int?
+    /// Background enrichment bookkeeping (`LibraryMetadataHydrator`): when the
+    /// provider's details were last absorbed, when TMDB was asked (matched or
+    /// not), and the backoff after failed attempts. Local only, not backed up.
+    var providerMetadataAt: Date?
+    var tmdbCheckedAt: Date?
+    var metadataFailures: Int = 0
+    var metadataRetryAt: Date?
     /// Place in the user's hand-arranged order ("Custom Order" sort) of the
     /// title's watch-status collection and of Favorites; lower comes first,
     /// nil = not placed yet (shown first, newest first).
