@@ -1,0 +1,8 @@
+# Issues use the bug and feature forms, so every report says which version
+# and which Mac it is about. Security problems go to private reporting, never
+# a public issue (SECURITY.md).
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/krishnasinghrao/cloudstream-macos/security/advisories/new
+    about: Report it privately here, not in a public issue.

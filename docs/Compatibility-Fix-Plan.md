@@ -359,4 +359,4 @@ Answered 8 October 2026:
   search, open a title and load links on 2–3 extensions, check the log for
   `worker.killed`, `worker.crashed` or `daemon.recovery`.
 - For phases 1–6, a C1 catalog run, with the delta recorded here.
-- Commits disclose AI assistance (`Rules.md` §1).
+- Pull requests disclose AI assistance (`Rules.md` §1).
