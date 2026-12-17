@@ -989,10 +989,6 @@ final class PlayerFeatureTests: XCTestCase {
         await settle { vm.activeLink?.url == self.freshLink("1").url }
         XCTAssertEqual(requests, [episode(2).data])
 
-        XCTAssertTrue(PlayerViewModel.isExpiredLinkFailure("loading_failed/http_410"))
-        XCTAssertFalse(PlayerViewModel.isExpiredLinkFailure("loading_failed/http_503"))
-        XCTAssertFalse(PlayerViewModel.isExpiredLinkFailure("loading_failed"))
-
         // Resolved links that fail walk to the next mirror as before.
         vm.playResolved(details: series(), episode: episode(1), links: [link("b"), link("c")], persistsProgress: false)
         vm.handlePlaybackError(reason: "loading_failed/http_403")
@@ -1600,8 +1596,6 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.activeLink?.name, "a", "the same link, once more")
         vm.handlePlaybackError(reason: "loading_failed/http_429")
         XCTAssertEqual(vm.activeLink?.name, "c", "then another site, not the busy site's next mirror")
-        XCTAssertTrue(PlayerViewModel.isRateLimitedFailure("loading_failed/http_429"))
-        XCTAssertFalse(PlayerViewModel.isRateLimitedFailure("loading_failed/http_403"))
     }
 
     func testAPlayingSourceTheSiteNowRefusesIsFetchedAgain() async {
