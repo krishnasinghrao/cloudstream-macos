@@ -51,6 +51,11 @@ struct LibraryView: View {
         private(set) var artwork: [LibraryArtworkItem] = []
         private(set) var artworkByID: [String: LibraryArtworkItem] = [:]
         private(set) var itemsByID: [String: StoredMediaItem] = [:]
+        /// Release Date sort only: titles shown without a full release date
+        /// (asked for first by the background fill), and how many of them
+        /// have no year either and are listed last.
+        private(set) var undatedIDs: [String] = []
+        private(set) var unknownCount = 0
 
         func update(_ key: Key, unfiltered: () -> [StoredMediaItem], arranged: ([StoredMediaItem]) -> [StoredMediaItem]) {
             guard key != self.key else { return }
@@ -64,6 +69,14 @@ struct LibraryView: View {
             artwork = self.arranged.map { LibraryArtworkItem(id: $0.id, url: $0.posterURL ?? $0.bannerURL) }
             artworkByID = Dictionary(artwork.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             itemsByID = Dictionary(self.arranged.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if key.options.sort == .releaseYear {
+                let undated = self.arranged.filter { $0.releaseDate == nil }
+                undatedIDs = undated.map(\.id)
+                unknownCount = undated.lazy.filter { $0.releaseYear == nil }.count
+            } else {
+                undatedIDs = []
+                unknownCount = 0
+            }
             self.key = key
         }
     }
@@ -171,6 +184,13 @@ struct LibraryView: View {
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 }
 
+                if options.sort == .releaseYear, arrangement.unknownCount > 0 {
+                    let count = arrangement.unknownCount
+                    Text("\(count) \(count == 1 ? "title has" : "titles have") no release date yet and \(count == 1 ? "is" : "are") listed last.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
                 if let selection {
                     bulkBar(selection: selection, items: items)
                 }
@@ -220,6 +240,11 @@ struct LibraryView: View {
         }
         .onChange(of: collection) { _, _ in
             selection = nil
+        }
+        // Sorting by release date asks for the missing dates of what is shown first.
+        .task(id: arrangement.undatedIDs) {
+            guard !arrangement.undatedIDs.isEmpty else { return }
+            LibraryMetadataHydrator.shared.prioritize(arrangement.undatedIDs)
         }
         .sheet(item: $providerAssignment) { assignment in
             ProviderAssignmentSheet(assignment: assignment)
@@ -537,8 +562,9 @@ struct LibraryView: View {
     }
 
     /// Pure: text filter + sort (unit-tested).
-    /// Ties fall back to recent activity; `reversed` flips the primary key
-    /// only, and titles without a release year stay last either way.
+    /// Ties fall back to recent activity (Release Date: to the name);
+    /// `reversed` flips the primary key only, and titles without a release
+    /// date or year stay last either way.
     static func filterAndSort(_ items: [StoredMediaItem], query rawQuery: String, order: SortOrder,
                               reversed: Bool = false,
                               customPosition: KeyPath<StoredMediaItem, Double?> = \.sortPosition) -> [StoredMediaItem] {
@@ -575,10 +601,10 @@ struct LibraryView: View {
         case .dateAdded:
             return sorted(raw, by: \.createdAt, descending)
         case .releaseYear:
-            let years = raw.map { (item: $0, year: $0.releaseYear) }
-            let undated = years.filter { $0.year == nil }.map { (item: $0.item, title: $0.item.title) }
-            return sorted(years.filter { $0.year != nil }.map(\.item), by: { $0.releaseYear ?? 0 }, descending)
-                + undated.sorted { alphabetical($0.title, $1.title) < 0 }.map(\.item)
+            // The day when known, else the year; same day by name.
+            return TitleMetadata.sortedByRelease(raw, reversed: reversed,
+                                                 key: { TitleMetadata.releaseKey(date: $0.releaseDate, year: $0.releaseYear) },
+                                                 title: \.title, tieBreak: { $0.id < $1.id })
         case .alphabetical:
             return sorted(raw, by: \.title, alphabetical)
         case .rating:

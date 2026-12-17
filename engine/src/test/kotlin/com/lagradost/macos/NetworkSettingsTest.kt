@@ -4,7 +4,9 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.macos.DaemonState.NetworkSettings
 import com.lagradost.macos.network.DnsResolverFactory
 import com.lagradost.macos.network.DohProvider
+import com.lagradost.macos.network.CachingDns
 import com.lagradost.macos.network.FallbackDns
+import com.lagradost.macos.network.unresolvedKind
 import com.lagradost.macos.network.RetryInterceptor
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -63,7 +65,7 @@ class NetworkSettingsTest {
     fun `system resolver builds no custom dns`() {
         assertNull(DnsResolverFactory.build(DohProvider.SYSTEM, null, OkHttpClient()))
         assertNull(DnsResolverFactory.build(DohProvider.CUSTOM, "not a url", OkHttpClient()))
-        assertIs<FallbackDns>(DnsResolverFactory.build(DohProvider.CLOUDFLARE, null, OkHttpClient()))
+        assertIs<CachingDns>(DnsResolverFactory.build(DohProvider.CLOUDFLARE, null, OkHttpClient()))
     }
 
     @Test
@@ -76,6 +78,44 @@ class NetworkSettingsTest {
         val primaryAnswer = listOf(InetAddress.getByAddress(byteArrayOf(10, 0, 0, 1)))
         val healthy = FallbackDns(Dns { primaryAnswer }, fallback)
         assertEquals(primaryAnswer, healthy.lookup("example.com"))
+    }
+
+    @Test
+    fun `a DoH answer is kept briefly, a resolver's no for less, a transport failure not at all`() {
+        var now = 0L
+        var asked = 0
+        val answer = listOf(InetAddress.getByAddress(byteArrayOf(10, 0, 0, 1)))
+        var upstream: (String) -> List<InetAddress> = { answer }
+        val dns = CachingDns(Dns { asked++; upstream(it) }, ttlMs = 1_000, negativeTtlMs = 100, clock = { now })
+        assertEquals(answer, dns.lookup("Example.com"))
+        assertEquals(answer, dns.lookup("example.com"))
+        assertEquals(1, asked, "the same name within the TTL is answered from the cache")
+        now = 1_001
+        dns.lookup("example.com")
+        assertEquals(2, asked, "asked again once the answer is old")
+
+        upstream = { throw UnknownHostException("$it: NXDOMAIN") }
+        assertFailsWith<UnknownHostException> { dns.lookup("gone.example") }
+        val again = assertFailsWith<UnknownHostException> { dns.lookup("gone.example") }
+        assertEquals("nxdomain", unresolvedKind(again))
+        assertEquals(3, asked, "the resolver's no is kept briefly")
+        now += 101
+        assertFailsWith<UnknownHostException> { dns.lookup("gone.example") }
+        assertEquals(4, asked)
+
+        upstream = { throw UnknownHostException(it).apply { initCause(IOException("timeout")) } }
+        repeat(2) { assertFailsWith<UnknownHostException> { dns.lookup("flaky.example") } }
+        assertEquals(6, asked, "a resolver that couldn't be reached is asked again")
+    }
+
+    @Test
+    fun `an unresolved name is logged by why, never by name`() {
+        assertEquals("nxdomain", unresolvedKind(UnknownHostException("a.example: NXDOMAIN")))
+        assertEquals("servfail", unresolvedKind(UnknownHostException("a.example: SERVFAIL")))
+        assertEquals("blocked", unresolvedKind(UnknownHostException("a.example: blocked by the DNS resolver")))
+        assertEquals("no_address", unresolvedKind(UnknownHostException("a.example")))
+        assertEquals("no_address", unresolvedKind(null))
+        assertEquals("transport", unresolvedKind(UnknownHostException("a.example").apply { initCause(IOException("reset")) }))
     }
 
     // ---- normalize / apply
@@ -111,7 +151,7 @@ class NetworkSettingsTest {
     @Test
     fun `resolver choice reaches the provider client`() {
         NetworkSetup.apply(NetworkSettings(dns = "quad9"))
-        assertIs<FallbackDns>(app.baseClient.dns)
+        assertIs<CachingDns>(app.baseClient.dns)
         assertEquals("quad9", NetworkSetup.current.dns)
     }
 

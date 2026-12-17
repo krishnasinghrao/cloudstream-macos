@@ -23,7 +23,8 @@ data class HealthDto(
     val proof: String? = null,
 ) {
     companion object {
-        const val DAEMON_VERSION: String = "1.2.0"
+        /** The app's release version (client/project.yml), set at build time. */
+        const val DAEMON_VERSION: String = EngineRelease.VERSION
 
         /** Bump on any breaking IPC change; the client checks this at connect. */
         const val IPC_VERSION: Int = 7

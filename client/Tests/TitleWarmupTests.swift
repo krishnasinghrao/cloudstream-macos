@@ -12,7 +12,8 @@ final class TitleWarmupTests: XCTestCase {
     private let warmup = TitleWarmup.shared
     private var saved: (linger: Duration, warm: @MainActor (String) async -> Void,
                         pin: @MainActor (String) async throws -> String?, unpin: @MainActor (String) async -> Void)!
-    private var savedLinks: (stream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error>, lifetime: Duration)!
+    private var savedLinks: (stream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error>, lifetime: Duration,
+                              dwell: Duration)!
     private var savedLookup: (lookUp: @Sendable (String) async -> Void, preferred: @MainActor (StreamLinkDto, DetailsDto) -> Bool)!
     private var searches: [String] = []
 
@@ -28,7 +29,8 @@ final class TitleWarmupTests: XCTestCase {
         }
         warmup.unpinWorker = { [weak self] in self?.unpinned.append($0) }
         warmup.linger = .milliseconds(150)
-        savedLinks = (warmup.linksStream, warmup.earlyLifetime)
+        savedLinks = (warmup.linksStream, warmup.earlyLifetime, warmup.dwell)
+        warmup.dwell = .zero
         savedLookup = (warmup.lookUpAddress, warmup.isPreferred)
         warmup.lookUpAddress = { _ in }
         warmup.linksStream = { [weak self] _, data in
@@ -40,7 +42,7 @@ final class TitleWarmupTests: XCTestCase {
     override func tearDown() async throws {
         warmup.reset()
         (warmup.linger, warmup.warmWorker, warmup.pinWorker, warmup.unpinWorker) = saved
-        (warmup.linksStream, warmup.earlyLifetime) = savedLinks
+        (warmup.linksStream, warmup.earlyLifetime, warmup.dwell) = savedLinks
         (warmup.lookUpAddress, warmup.isPreferred) = savedLookup
     }
 
@@ -136,6 +138,25 @@ final class TitleWarmupTests: XCTestCase {
         XCTAssertNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-3"), "links are tokens with a lifetime")
         warmup.findLinksEarly(page, data: "ep-3")
         XCTAssertEqual(searches, ["ep-3", "ep-3"])
+    }
+
+    func testAPageOnlyGlancedAtStartsNoSearch() async throws {
+        warmup.dwell = .milliseconds(100)
+        let page = show("alpha")
+        warmup.findLinksEarly(page, data: "ep-3")
+        warmup.pageClosed(page)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(searches.isEmpty, "closed before the dwell")
+        warmup.findLinksEarly(page, data: "ep-3")
+        warmup.findLinksEarly(page, data: "ep-3")
+        XCTAssertTrue(searches.isEmpty, "not before the dwell")
+        await settle { searches == ["ep-3"] }
+        XCTAssertNotNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-3"))
+        // Play pressed before the dwell: no search starts behind the player's own.
+        warmup.findLinksEarly(page, data: "ep-4")
+        XCTAssertNil(warmup.takeEarlyLinks(provider: "alpha", detailsURL: page.url, data: "ep-4"))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(searches, ["ep-3"])
     }
 
     func testLiveTitlesTitlesNotOutAndMissingDataAreNotSearched() {

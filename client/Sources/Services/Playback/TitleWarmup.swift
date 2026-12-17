@@ -6,8 +6,10 @@ import Network
 /// - its extension's worker is started and kept running while the page is
 ///   open and for `linger` after (PERF-11);
 /// - the links of the episode the Play button would play are searched for
-///   while the page is open, and a play of that episode starts from them
-///   (PERF-12);
+///   once the page has stayed open for `dwell`, and a play of that episode
+///   starts from them (PERF-12). A page only glanced at starts no search: a
+///   search uses the same worker, site limits and Cloudflare checks as the
+///   pages and plays the user is waiting on;
 /// - the address of the preferred source's stream is looked up as soon as
 ///   its link arrives (PERF-13).
 ///
@@ -21,6 +23,8 @@ final class TitleWarmup {
     var linger: Duration = .seconds(10 * 60)
     /// How long early links are used: they are tokens with a lifetime.
     var earlyLifetime: Duration = PlayerViewModel.preparedEpisodeLifetime
+    /// How long a page stays open before its early search starts.
+    var dwell: Duration = .seconds(2)
 
     // Replaced by tests.
     var warmWorker: @MainActor (String) async -> Void = { await DaemonClient.shared.warmWorker(provider: $0) }
@@ -63,6 +67,8 @@ final class TitleWarmup {
         var watcher: Task<Void, Never>?
     }
     private var early: Early?
+    /// An early search waiting for the page's dwell.
+    private var pendingEarly: (key: String, provider: String, detailsURL: String, task: Task<Void, Never>)?
 
     // MARK: Page events
 
@@ -81,6 +87,25 @@ final class TitleWarmup {
            ContinuousClock.now < early.expiresAt {
             return
         }
+        let key = "\(details.providerKey)|\(details.url)|\(data)"
+        if pendingEarly?.key == key { return }
+        pendingEarly?.task.cancel()
+        pendingEarly = nil
+        guard dwell > .zero else {
+            startEarlySearch(details, data: data)
+            return
+        }
+        let dwell = dwell
+        let task = Task { [weak self] in
+            do { try await Task.sleep(for: dwell) } catch { return }
+            guard let self, self.pendingEarly?.key == key else { return }
+            self.pendingEarly = nil
+            self.startEarlySearch(details, data: data)
+        }
+        pendingEarly = (key, details.providerKey, details.url, task)
+    }
+
+    private func startEarlySearch(_ details: DetailsDto, data: String) {
         early?.watcher?.cancel()
         early?.feed.cancel()
         let feed = PrefetchFeed(linksStream(details.providerKey, data))
@@ -106,6 +131,11 @@ final class TitleWarmup {
     /// The early search for exactly this episode, if it is still fresh. The
     /// caller owns it from now on.
     func takeEarlyLinks(provider: String, detailsURL: String, data: String?) -> PrefetchFeed? {
+        // Play pressed before the dwell: the player searches itself.
+        if let pending = pendingEarly, pending.provider == provider, pending.detailsURL == detailsURL {
+            pending.task.cancel()
+            pendingEarly = nil
+        }
         guard let early, early.provider == provider, early.detailsURL == detailsURL, early.data == data else { return nil }
         self.early = nil
         early.watcher?.cancel()
@@ -119,6 +149,10 @@ final class TitleWarmup {
     /// The page closed: the worker stays for `linger`; an early search
     /// nobody took is stopped.
     func pageClosed(_ details: DetailsDto) {
+        if let pending = pendingEarly, pending.provider == details.providerKey, pending.detailsURL == details.url {
+            pending.task.cancel()
+            pendingEarly = nil
+        }
         if let early, early.provider == details.providerKey, early.detailsURL == details.url {
             early.watcher?.cancel()
             early.feed.cancel()
@@ -140,6 +174,8 @@ final class TitleWarmup {
         lingerTask?.cancel()
         lingerTask = nil
         releaseWorker()
+        pendingEarly?.task.cancel()
+        pendingEarly = nil
         early?.watcher?.cancel()
         early?.feed.cancel()
         early = nil

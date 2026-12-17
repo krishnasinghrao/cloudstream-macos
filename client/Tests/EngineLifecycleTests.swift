@@ -84,6 +84,11 @@ final class EngineLifecycleTests: XCTestCase {
     }
     private func exists(_ root: URL, _ file: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(file).path) }
 
+    func testTheEngineHasTimeToEndItselfBeforeItIsForceStopped() {
+        // The engine's shutdown watchdog ends it within 4 s (ShutdownWatchdog.kt).
+        XCTAssertGreaterThan(DaemonSupervisor.Configuration().terminateGrace, 4)
+    }
+
     func testRestartWaitsForDataLockReleaseAndCoalescesRequests() async throws {
         let root = try fixture()
         var launched = 0
