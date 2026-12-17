@@ -17,6 +17,9 @@ final class GiveUpPolicyTests: XCTestCase {
         XCTAssertEqual(GiveUpPolicy.FailureKind(reason: "loading_failed/http_403"), .forbidden)
         XCTAssertEqual(GiveUpPolicy.FailureKind(reason: "loading_failed/http_410"), .gone)
         XCTAssertEqual(GiveUpPolicy.FailureKind(reason: "load_deadline"), .other)
+        XCTAssertEqual(GiveUpPolicy.FailureKind(reason: "loading_failed/http_503"), .other)
+        XCTAssertEqual(GiveUpPolicy.FailureKind(reason: "loading_failed"), .other)
+        XCTAssertTrue(GiveUpPolicy.FailureKind(reason: "loading_failed/http_404").mayBeExpired)
         XCTAssertFalse(GiveUpPolicy.FailureKind.unauthorized.mayBeExpired, "a missing login is not an expired address")
     }
 

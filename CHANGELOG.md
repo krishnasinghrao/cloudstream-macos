@@ -16,7 +16,6 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   installed are skipped instead of asked again and again, and a failed title
   is tried again later. The sort is now "Release Date": titles of the same
   year are ordered by day, then name. Pages can sort by release date too.
-
 - **Playback:** a start no longer reloads itself. The links a show's page
   already found are ranked together before the first load, and a start
   switches to a better link that arrives later at most once, instead of
@@ -57,8 +56,6 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Diagnostics:** the app log records where each extension's start time
   goes and why a site's address could not be found, to guide further speed
   work.
-- **Playback:** every limit after which the player gives up on a link, and
-  the order in which a failed link is handled, are now set in one place.
 
 ## 1.3.0
 

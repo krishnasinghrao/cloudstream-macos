@@ -1899,17 +1899,6 @@ final class PlayerViewModel {
         return true
     }
 
-    /// A failure that means the link's address is no longer valid: the site
-    /// answered forbidden or gone (ffmpeg's HTTP status, PLAY-15).
-    nonisolated static func isExpiredLinkFailure(_ reason: String) -> Bool {
-        GiveUpPolicy.FailureKind(reason: reason).mayBeExpired
-    }
-
-    /// The site answered "too many requests" (HTTP 429).
-    nonisolated static func isRateLimitedFailure(_ reason: String) -> Bool {
-        GiveUpPolicy.FailureKind(reason: reason) == .rateLimited
-    }
-
     /// Another link of `link`'s source that has not failed, at its quality
     /// when there is one: what a failed pick tries before going back.
     nonisolated static func untriedSameSourceIndex(as link: StreamLinkDto, in links: [StreamLinkDto], current: Int,
