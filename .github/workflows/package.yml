@@ -18,6 +18,10 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      TMDB_API_KEY:
+        description: TMDB API key (v3) for release dates and search suggestions
+        required: false
   workflow_dispatch:
   pull_request:
     branches: [Development, main]
@@ -102,6 +106,20 @@ jobs:
       - name: Generate Xcode project
         working-directory: client
         run: xcodegen generate
+      # TMDB fills in release dates and search suggestions. The key comes from
+      # the TMDB_API_KEY repository secret; without it the build still works
+      # and both features are off. Pull requests from forks never see it.
+      - name: Add the TMDB key
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TMDB_API_KEY:-}" ]]; then
+            echo "::notice::No TMDB_API_KEY secret: TMDB release dates and search suggestions are off in this build."
+            exit 0
+          fi
+          [[ "$TMDB_API_KEY" =~ ^[A-Za-z0-9]+$ ]] || { echo "::error::TMDB_API_KEY should be the v3 API key (letters and digits only)"; exit 1; }
+          printf 'TMDB_API_KEY = %s\n' "$TMDB_API_KEY" > client/LocalSecrets.xcconfig
       - name: Package (ad-hoc sign, build the DMG, verify)
         id: package
         run: |

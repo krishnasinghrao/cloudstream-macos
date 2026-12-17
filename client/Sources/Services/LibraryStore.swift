@@ -170,7 +170,10 @@ final class LibraryStore {
         }
         do { try backfillEpisodeProgressIfNeeded() }
         catch { profileStoreHealth = .failed(error.localizedDescription) }
-        if container != nil { removeDownloadOrphansLogged() }
+        if container != nil {
+            removeDownloadOrphansLogged()
+            clearLegacyLearnedSourcesLogged()
+        }
         loadProgressJournal()
     }
 
@@ -271,6 +274,7 @@ final class LibraryStore {
             adoptUnownedProgress()
             mergeStrongMatchesLogged()
             removeDownloadOrphansLogged()
+            clearLegacyLearnedSourcesLogged()
         } catch {
             // Retain the previous store/context until a replacement opens.
             profileContainer = previousContainer
@@ -655,13 +659,51 @@ final class LibraryStore {
         }
     }
 
-    /// Provider facts a saved title may have been filed without. Returns
-    /// whether anything changed.
+    /// Provider facts a saved title may have been filed without: the year,
+    /// runtime, IMDb and TMDB IDs, and a series' first air date from its
+    /// first listed episode. Returns whether anything changed.
     @discardableResult
     private func absorbMetadata(_ item: StoredMediaItem, from details: DetailsDto) -> Bool {
-        guard let year = details.year, year > 0, item.releaseYear != year else { return false }
-        item.releaseYear = year
-        return true
+        var changed = false
+        var identityChanged = false
+        if let year = details.year, year > 0, TitleMetadata.plausible(year: year), item.releaseYear != year {
+            item.releaseYear = year
+            changed = true
+            identityChanged = true
+        }
+        if item.runtimeMinutes == nil, let minutes = details.durationMinutes, (1..<1000).contains(minutes) {
+            item.runtimeMinutes = minutes
+            changed = true
+        }
+        let ids = TitleMetadata.externalIDs(from: details.syncIds)
+        if item.imdbID == nil, let imdb = ids.imdb {
+            item.imdbID = imdb
+            changed = true
+            identityChanged = true
+        }
+        if item.tmdbID == nil, let tmdb = ids.tmdb {
+            item.tmdbID = tmdb
+            changed = true
+            identityChanged = true
+        }
+        if item.releaseDate == nil, details.isSeries,
+           let aired = TitleMetadata.firstAired(details.episodes, year: item.releaseYear) {
+            item.releaseDate = aired
+            changed = true
+        }
+        // New facts can turn an earlier "no match" on TMDB into a match.
+        if identityChanged, item.tmdbCheckedAt != nil, item.releaseDate == nil || item.runtimeMinutes == nil {
+            item.tmdbCheckedAt = nil
+        }
+        return changed
+    }
+
+    /// A full provider load reached this row: it has the provider's facts
+    /// and leaves the background queue's provider step.
+    private func markProviderMetadata(_ item: StoredMediaItem) {
+        item.providerMetadataAt = mutationClock()
+        item.metadataFailures = 0
+        item.metadataRetryAt = nil
     }
 
     /// A new, not yet inserted library row for `details`.
@@ -2036,6 +2078,7 @@ final class LibraryStore {
 
     static let historyMigrationName = "history-backfill-v2"
     static let downloadOrphansMigrationName = "download-orphans-v1"
+    static let learnedSourcesMigrationName = "learned-sources-v2"
     private static let seriesMediaTypes: Set<String> = ["tvseries", "anime", "cartoon", "asiandrama", "ova"]
 
     /// One-time history migration per profile store. Its marker commits with
@@ -2105,6 +2148,34 @@ final class LibraryStore {
             }
         } catch {
             DaemonLog.client("store.download_orphans_failed", fields: ["error": error.localizedDescription])
+        }
+    }
+
+    /// One-time cleanup per profile store: learned sources from before
+    /// learning was kept per source and quality. Those scores were gathered
+    /// while the app's own bursts and refusals counted against sources, so
+    /// they are dropped rather than carried over. Housekeeping: a failure is
+    /// logged and retried at the next opening.
+    private func clearLegacyLearnedSourcesLogged() {
+        do { try clearLegacyLearnedSources() } catch {
+            DaemonLog.client("store.learned_sources_clear_failed", fields: ["error": error.localizedDescription])
+        }
+    }
+
+    /// `again` runs it even after its marker (tests).
+    func clearLegacyLearnedSources(again: Bool = false) throws {
+        try withMutation(shared: false) { context in
+            let name = Self.learnedSourcesMigrationName
+            let done = try context.fetchCount(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == name })) > 0
+            guard again || !done else { return }
+            var removed = 0
+            for row in try context.fetch(FetchDescriptor<LearnedSource>()) where !SourceLearning.isLearningKey(row.sourceKey) {
+                context.delete(row)
+                removed += 1
+            }
+            if !done { context.insert(LibraryMigrationRecord(name: name)) }
+            try save(context: context, notify: false)
+            if removed > 0 { DaemonLog.client("store.learned_sources_cleared", fields: ["count": String(removed)]) }
         }
     }
 
@@ -2253,7 +2324,9 @@ final class LibraryStore {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: try resolvedItemID(for: details, in: context), in: context) else { return }
             var changed = absorbMetadata(item, from: details)
-            guard details.isSeries || changed else { return }
+            let firstLoad = item.providerMetadataAt == nil
+            if firstLoad { markProviderMetadata(item) }
+            guard details.isSeries || changed || firstLoad else { return }
             if details.isSeries {
                 let count = Self.episodeCount(details)
                 changed = changed || item.knownEpisodeCount != count || item.newEpisodeCount != 0
@@ -2275,6 +2348,7 @@ final class LibraryStore {
             let previous = item.knownEpisodeCount
             item.lastEpisodeCheck = mutationClock()
             let learned = absorbMetadata(item, from: details)
+            markProviderMetadata(item)
             guard previous > 0 else {
                 item.knownEpisodeCount = count
                 try save(context: context, notify: learned)
@@ -2292,41 +2366,146 @@ final class LibraryStore {
         }
     }
 
-    /// Saved titles still missing the sort keys a provider can supply (the
-    /// release year), most recently used first. Titles filed before a year
-    /// was known otherwise sink to the end of a Release Year sort until the
-    /// user happens to open each one.
-    func titlesMissingReleaseYear(excluding attempted: Set<String>, limit: Int) throws -> [StoredMediaItem] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        // Bounded: titles a provider never gives a year for stay in this set
-        // for good, and this runs on the main actor. Downloads are excluded in
-        // the query, so at most `attempted` rows can precede `limit` usable ones.
-        let downloadPrefix = "local-download-v2:"
-        var descriptor = FetchDescriptor<StoredMediaItem>(
-            predicate: #Predicate {
-                $0.mergedIntoID == nil && $0.releaseYear == nil && ($0.watchTypeRaw != -1 || $0.isFavorite)
-                    && !$0.id.starts(with: downloadPrefix)
-            },
-            sortBy: [SortDescriptor(\.lastUpdated, order: .reverse)],
-        )
-        descriptor.fetchLimit = limit + attempted.count
-        let rows = try context.fetch(descriptor)
-        return Array(rows.lazy
-            .filter { !attempted.contains($0.id) && LibraryIdentity.downloadID(from: $0.id) == nil }
-            .prefix(limit))
+    // MARK: - Background metadata (LibraryMetadataHydrator)
+
+    /// What the background fill needs to know about one title, copied out of
+    /// SwiftData so the hydrator never holds a model across a suspension.
+    struct MetadataCandidate: Equatable, Sendable {
+        let id: String
+        let title: String
+        let mediaType: String
+        let provider: String
+        let url: String
+        let needsProvider: Bool
+        let needsTMDb: Bool
+        /// Failed attempts in a row (`StoredMediaItem.metadataFailures`).
+        let failures: Int
     }
 
-    /// Fills provider facts (the release year) into the captured row from a
-    /// background details load. Returns whether anything changed.
+    /// Titles whose provider facts or TMDB lookup are still to come and whose
+    /// retry time has passed: everything in the library or favorites, and
+    /// titles on a page. `priority` IDs come first in that order, then the
+    /// most recently used.
+    func titlesNeedingMetadata(includeTMDb: Bool, priority: [String] = [], now: Date? = nil) throws -> [MetadataCandidate] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let now = now ?? mutationClock()
+        let onPages = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID))
+        // One condition per query keeps SwiftData's predicates quick to
+        // type-check; the rest is filtered below.
+        let sort = [SortDescriptor(\StoredMediaItem.lastUpdated, order: .reverse)]
+        var fetched = try context.fetch(FetchDescriptor<StoredMediaItem>(
+            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.providerMetadataAt == nil },
+            sortBy: sort,
+        ))
+        if includeTMDb {
+            let known = Set(fetched.map(\.id))
+            let unchecked = try context.fetch(FetchDescriptor<StoredMediaItem>(
+                predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.tmdbCheckedAt == nil },
+                sortBy: sort,
+            ))
+            fetched += unchecked.filter { !known.contains($0.id) }
+            fetched.sort { $0.lastUpdated > $1.lastUpdated }
+        }
+        let rows = fetched.filter { row in
+            (row.watchTypeRaw != -1 || row.isFavorite || onPages.contains(row.id))
+                && row.mediaType != "Download" && LibraryIdentity.downloadID(from: row.id) == nil
+                && (row.metadataRetryAt.map { $0 <= now } ?? true)
+        }
+        let rank = Dictionary(priority.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let ordered = rows.enumerated().sorted { lhs, rhs in
+            let left = rank[lhs.element.id] ?? Int.max
+            let right = rank[rhs.element.id] ?? Int.max
+            return left != right ? left < right : lhs.offset < rhs.offset
+        }
+        return ordered
+            .map { _, row in
+                MetadataCandidate(
+                    id: row.id, title: row.title, mediaType: row.mediaType, provider: row.providerKey,
+                    url: row.providerURL, needsProvider: row.providerMetadataAt == nil,
+                    needsTMDb: includeTMDb && row.tmdbCheckedAt == nil, failures: row.metadataFailures
+                )
+            }
+    }
+
+    /// The TMDB question for the captured row as it stands now (after any
+    /// provider facts just absorbed); nil when the row is gone or TMDB does
+    /// not catalogue its kind of media.
+    func tmdbQuery(itemID: String) throws -> TMDbTitleQuery? {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        guard let item = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == itemID })).first else {
+            return nil
+        }
+        return TMDbTitleQuery(title: item.title, mediaType: item.mediaType, year: item.releaseYear,
+                              tmdbID: item.tmdbID, imdbID: item.imdbID)
+    }
+
+    /// Fills provider facts into the captured row from a background details
+    /// load and takes it off the provider step. Returns whether any fact
+    /// changed.
     @discardableResult
     func absorbMetadata(details: DetailsDto, itemID: String) throws -> Bool {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: itemID, in: context) else { return false }
             let learned = absorbMetadata(item, from: details)
-            if learned { try save(context: context) }
+            markProviderMetadata(item)
+            try save(context: context, notify: learned)
             return learned
         }
+    }
+
+    /// Records a TMDB answer for the captured row: its release date, runtime
+    /// and IDs when matched, and either way that TMDB was asked, so the title
+    /// leaves the queue. The provider's year is never changed: auto-merge
+    /// (ADR-0020) keys on it. Returns whether any fact changed.
+    @discardableResult
+    func absorbTMDb(_ facts: TMDbFacts?, itemID: String) throws -> Bool {
+        try withMutation(shared: false) { context in
+            guard let item = try mutationItem(id: itemID, in: context) else { return false }
+            item.tmdbCheckedAt = mutationClock()
+            item.metadataFailures = 0
+            item.metadataRetryAt = nil
+            var changed = false
+            if let facts {
+                if item.tmdbID != facts.tmdbID { item.tmdbID = facts.tmdbID; changed = true }
+                if item.imdbID == nil, let imdb = facts.imdbID { item.imdbID = imdb; changed = true }
+                if let date = facts.releaseDate, item.releaseDate != date { item.releaseDate = date; changed = true }
+                if let minutes = facts.runtimeMinutes, item.runtimeMinutes != minutes { item.runtimeMinutes = minutes; changed = true }
+            }
+            try save(context: context, notify: changed)
+            return changed
+        }
+    }
+
+    /// A failed background attempt: the title waits longer after each one
+    /// (`TitleMetadata.retryDelay`), across launches.
+    func recordMetadataFailure(itemID: String) throws {
+        try withMutation(shared: false) { context in
+            guard let item = try mutationItem(id: itemID, in: context) else { return }
+            item.metadataFailures += 1
+            item.metadataRetryAt = mutationClock().addingTimeInterval(TitleMetadata.retryDelay(afterFailures: item.metadataFailures))
+            try save(context: context, notify: false)
+        }
+    }
+
+    /// Release Date sort keys (`TitleMetadata.releaseKey`) for page entries'
+    /// titles, following a merged source to its primary. Titles with no
+    /// saved row or no known date are absent.
+    func releaseKeys(itemIDs: Set<String>) throws -> [String: Date] {
+        guard let context, !itemIDs.isEmpty else { return [:] }
+        try persistenceFault?(.queryRead)
+        let ids = Array(itemIDs)
+        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { ids.contains($0.id) }))
+        let primaries = Array(Set(rows.compactMap(\.mergedIntoID)))
+        let primaryRows = try primaries.isEmpty ? [] : context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { primaries.contains($0.id) }))
+        let byID = Dictionary((rows + primaryRows).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var keys: [String: Date] = [:]
+        for row in rows {
+            let title = row.mergedIntoID.flatMap { byID[$0] } ?? row
+            if let key = TitleMetadata.releaseKey(date: title.releaseDate, year: title.releaseYear) { keys[row.id] = key }
+        }
+        return keys
     }
 
     /// Records that an episode check was attempted for `itemID`, updating `lastEpisodeCheck`
@@ -2455,7 +2634,8 @@ final class LibraryStore {
                     noteUpdatedAt: item.noteUpdatedAt, ratingUpdatedAt: item.ratingUpdatedAt,
                     favoriteUpdatedAt: item.favoriteUpdatedAt, watchTypeUpdatedAt: item.watchTypeUpdatedAt,
                     progressUpdatedAt: item.progressUpdatedAt, lastAudio: item.lastAudio,
-                    releaseYear: item.releaseYear,
+                    releaseYear: item.releaseYear, releaseDate: item.releaseDate,
+                    runtimeMinutes: item.runtimeMinutes, imdbID: item.imdbID, tmdbID: item.tmdbID,
                     sortPosition: item.sortPosition, favoriteSortPosition: item.favoriteSortPosition,
                     mergedIntoID: item.mergedIntoID,
                 )
@@ -2734,6 +2914,10 @@ final class LibraryStore {
                 item.posterURL = item.posterURL ?? entry.posterURL
                 item.bannerURL = item.bannerURL ?? entry.bannerURL
                 item.releaseYear = item.releaseYear ?? entry.releaseYear
+                item.releaseDate = item.releaseDate ?? entry.releaseDate
+                item.runtimeMinutes = item.runtimeMinutes ?? entry.runtimeMinutes
+                item.imdbID = item.imdbID ?? entry.imdbID.flatMap(TitleMetadata.imdbID)
+                item.tmdbID = item.tmdbID ?? entry.tmdbID.flatMap { $0 > 0 ? $0 : nil }
                 if item.watchTypeRaw == entry.watchTypeRaw { item.sortPosition = item.sortPosition ?? entry.sortPosition }
                 item.favoriteSortPosition = item.favoriteSortPosition ?? entry.favoriteSortPosition
             } else {
@@ -2756,6 +2940,10 @@ final class LibraryStore {
                 item.lastUpdated = entry.lastUpdated
                 item.createdAt = entry.createdAt
                 item.releaseYear = entry.releaseYear
+                item.releaseDate = entry.releaseDate
+                item.runtimeMinutes = entry.runtimeMinutes
+                item.imdbID = entry.imdbID.flatMap(TitleMetadata.imdbID)
+                item.tmdbID = entry.tmdbID.flatMap { $0 > 0 ? $0 : nil }
                 item.sortPosition = entry.sortPosition
                 item.favoriteSortPosition = entry.favoriteSortPosition
                 // Resolved below, once every imported title has its local ID.
@@ -2995,6 +3183,7 @@ extension LibraryStore {
         source.favoriteSortPosition = old.favoriteSortPosition
         source.createdAt = min(source.createdAt, old.createdAt)
         source.releaseYear = source.releaseYear ?? old.releaseYear
+        Self.absorbFacts(of: old, into: source)
         Self.clearTitleState(old)
         try repoint(from: old.id, to: source.id, in: context)
         old.mergedIntoID = source.id
@@ -3027,9 +3216,19 @@ extension LibraryStore {
         }
         primary.createdAt = min(primary.createdAt, source.createdAt)
         primary.releaseYear = primary.releaseYear ?? source.releaseYear
+        absorbFacts(of: source, into: primary)
         primary.posterURL = primary.posterURL ?? source.posterURL
         primary.bannerURL = primary.bannerURL ?? source.bannerURL
         clearTitleState(source)
+    }
+
+    /// Release facts another source of the same title already learned fill
+    /// the gaps of the one that keeps them.
+    static func absorbFacts(of source: StoredMediaItem, into primary: StoredMediaItem) {
+        primary.releaseDate = primary.releaseDate ?? source.releaseDate
+        primary.runtimeMinutes = primary.runtimeMinutes ?? source.runtimeMinutes
+        primary.imdbID = primary.imdbID ?? source.imdbID
+        primary.tmdbID = primary.tmdbID ?? source.tmdbID
     }
 
     /// A merged source shows nowhere on its own: every library query keys on these.

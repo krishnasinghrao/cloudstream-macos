@@ -7,6 +7,7 @@
 ## Verification & Testing
 - [ ] Built cleanly with `make build`
 - [ ] All tests passed with `make test`
+- [ ] Added a line under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md) for any change a user would notice
 - [ ] No regressions in runtime or worker sandbox isolation
 
 ## Compliance Checklist

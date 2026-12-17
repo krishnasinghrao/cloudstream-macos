@@ -8,6 +8,14 @@ body:
         Thank you for reporting an issue! Please check if a similar issue has already been reported.
         **Note:** CloudStream for macOS does not provide video content. If an issue is specific to a third-party extension, please report it to that extension's repository.
   - type: input
+    id: app-version
+    attributes:
+      label: CloudStream Version
+      description: From CloudStream ▸ About CloudStream.
+      placeholder: e.g. 1.3.0
+    validations:
+      required: true
+  - type: input
     id: macos-version
     attributes:
       label: macOS Version

@@ -9,7 +9,7 @@ CloudStream for macOS is an open-source native media workstation designed for Ap
 ## 1. Code of Conduct & AI Policy
 
 All contributors must respect community members and adhere to our [AI Policy](AI-POLICY.md):
-1. **Disclose AI Usage:** Disclose AI assistance in commit messages and PR descriptions.
+1. **Disclose AI Usage:** Disclose AI assistance in PR descriptions (not in commit messages).
 2. **Empirical Verification:** Always compile and test locally (`make test`) before opening a pull request.
 3. **Understand Your Code:** You must be able to explain and defend all submitted changes.
 
@@ -106,4 +106,12 @@ All pull requests must respect the project's security and performance invariants
 4. **Swift 6 Concurrency:** No data races. Strict concurrency checking is enabled.
 5. **No Built-in Piracy Scrapers:** Never submit PRs containing default streaming provider URLs or scrapers into the core repository.
 
-For questions, open a GitHub Discussion or submit an Issue.
+---
+
+## 6. Pull Requests
+
+* Branch from `Development` and open the pull request into `Development`. `main` only changes when a release is made.
+* Add a line under `## Unreleased` at the top of [CHANGELOG.md](CHANGELOG.md) for any change a user would notice. Release notes are built from that section only.
+* A pull request merges once the `ci-ok` check passes. Its branch is deleted after the merge.
+
+For questions, open an Issue.

@@ -11,11 +11,13 @@ final class SourceLearningTests: XCTestCase {
         StreamLinkDto(url: "https://\(host)/\(source).m3u8", name: source, source: source, quality: quality, type: "video")
     }
 
+    /// A record for `source`'s links at `quality` (1080 by default, as `link`).
     private func record(_ source: String, _ signals: [SourceLearning.Signal], at date: Date? = nil,
-                        host: String? = nil) -> SourceLearning.Record {
+                        host: String? = nil, quality: Int = 1080) -> SourceLearning.Record {
         var record: SourceLearning.Record?
         for signal in signals {
-            record = SourceLearning.recording(signal, into: record, sourceKey: source, host: host, quality: 1080, now: date ?? start)
+            record = SourceLearning.recording(signal, into: record, sourceKey: "\(source)@\(quality)", host: host, quality: quality,
+                                              now: date ?? start)
         }
         return record!
     }
@@ -37,7 +39,7 @@ final class SourceLearningTests: XCTestCase {
         XCTAssertEqual(SourceLearning.decayed(4, from: start, to: start), 4)
         // A new event adds to the faded score, not the old one.
         let old = record("src-a", [.failed, .failed, .failed])
-        let later = SourceLearning.recording(.playedToTheEnd, into: old, sourceKey: "src-a", host: nil, quality: nil,
+        let later = SourceLearning.recording(.playedToTheEnd, into: old, sourceKey: "src-a@1080", host: nil, quality: nil,
                                              now: start.addingTimeInterval(14 * day))
         XCTAssertEqual(later.score, -9 / 2 + 2, accuracy: 0.001)
         XCTAssertEqual(later.events, 4)
@@ -56,26 +58,42 @@ final class SourceLearningTests: XCTestCase {
                          record("src-a", [.fastStart, .fastStart, .fastStart]),              // +3
                          record("src-b", [.failed, .failed, .failed, .failed])]              // -12
         let scores = SourceLearning.scores(for: [link("src-a"), link("src-b"), link("src-c")], show: [], otherShows: elsewhere, now: start)
-        XCTAssertEqual(scores["src-a"] ?? 0, 1, accuracy: 0.001, "a quarter of the average (4), capped at 1")
-        XCTAssertEqual(scores["src-b"] ?? 0, -1, accuracy: 0.001, "capped either way")
-        XCTAssertNil(scores["src-c"])
+        XCTAssertEqual(scores["src-a@1080"] ?? 0, 1, accuracy: 0.001, "a quarter of the average (4), capped at 1")
+        XCTAssertEqual(scores["src-b@1080"] ?? 0, -1, accuracy: 0.001, "capped either way")
+        XCTAssertNil(scores["src-c@1080"])
         // The show's own record, once it counts, wins over the head start.
         let own = SourceLearning.scores(for: [link("src-a")], show: [record("src-a", [.failed, .failed, .failed])],
                                         otherShows: elsewhere, now: start)
-        XCTAssertEqual(own["src-a"], -9)
+        XCTAssertEqual(own["src-a@1080"], -9)
     }
 
     func testARenamedSourceKeepsItsRecordThroughItsHost() {
         let learned = record("old-name", [.playedToTheEnd, .playedToTheEnd, .playedToTheEnd], host: "video.example")
         let scores = SourceLearning.scores(for: [link("new-name", host: "video.example"), link("other", host: "elsewhere.example")],
                                            show: [learned], otherShows: [], now: start)
-        XCTAssertEqual(scores["new-name"], 6)
-        XCTAssertNil(scores["other"])
+        XCTAssertEqual(scores["new-name@1080"], 6)
+        XCTAssertNil(scores["other@1080"])
         // Not when the old name is still offered: then it is a different source.
         let both = SourceLearning.scores(for: [link("new-name", host: "video.example"), link("old-name", host: "video.example")],
                                          show: [learned], otherShows: [], now: start)
-        XCTAssertNil(both["new-name"])
-        XCTAssertEqual(both["old-name"], 6)
+        XCTAssertNil(both["new-name@1080"])
+        XCTAssertEqual(both["old-name@1080"], 6)
+        // Nor at another quality: the old name's 1080p record says nothing about a 720p link.
+        let other = SourceLearning.scores(for: [link("new-name", host: "video.example", quality: 720)],
+                                          show: [learned], otherShows: [], now: start)
+        XCTAssertNil(other["new-name@720"])
+    }
+
+    func testEachQualityOfASourceIsLearnedApart() {
+        XCTAssertEqual(SourceLearning.key(link("Src-A", quality: 2160)), "src-a@2160")
+        XCTAssertEqual(SourceLearning.key(link("src-a", quality: 0)), "src-a@0")
+        XCTAssertTrue(SourceLearning.isLearningKey("src-a@2160"))
+        XCTAssertFalse(SourceLearning.isLearningKey("src-a"), "a record from before learning was per quality")
+        XCTAssertFalse(SourceLearning.isLearningKey("user@example"))
+        let fast720 = record("src-a", [.fastStart, .fastStart, .fastStart], quality: 720)
+        let scores = SourceLearning.scores(for: [link("src-a", quality: 720), link("src-a", quality: 2160)],
+                                           show: [fast720], otherShows: [], now: start)
+        XCTAssertEqual(scores, ["src-a@720": 3], "the 720p file's fast starts say nothing about the 4K file")
     }
 
     func testLabelsNeedEnoughHistory() {
@@ -91,7 +109,6 @@ final class SourceLearningTests: XCTestCase {
         XCTAssertEqual(r.quality, 720)
         let failed = SourceLearning.recording(.failed, into: r, sourceKey: "a", host: nil, quality: 1080, now: start)
         XCTAssertEqual(failed.quality, 720, "a failure does not teach a quality")
-        XCTAssertEqual(SourceLearning.learnedQualities(show: [failed]), ["a": 720])
     }
 
     func testTheStoreKeepsEachShowsCountersAndResetsOneShow() throws {
@@ -267,13 +284,13 @@ final class SourceLearningTests: XCTestCase {
 
     // MARK: Using what was learned (PLAY-22)
 
-    func testTheTrustOrderIsHandPickThenLearnedThenGlobalOrder() {
+    func testTheTrustOrderIsHandPickThenTheUsersOrderThenQualityThenLearned() {
         let links = [link("src-a"), link("src-b"), link("src-c")]
         var prefs = SourcePreferences()
         prefs.priority = ["src-a"]
-        let learned = ["src-b": 6.0, "src-a": -9.0]
-        XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: nil, learned: learned).map(LinkRanker.sourceKey), ["src-b", "src-c", "src-a"],
-                       "learned above the global order; a source that kept failing below the unknown")
+        let learned = ["src-b@1080": 6.0, "src-a@1080": -9.0, "src-c@1080": -3.0]
+        XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: nil, learned: learned).map(LinkRanker.sourceKey), ["src-a", "src-b", "src-c"],
+                       "the user's first source stays first whatever it scored; learning orders the sources the user left unranked")
         XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: RememberedSource(key: "src-a", quality: nil), learned: learned)
             .map(LinkRanker.sourceKey).first, "src-a", "the title's hand-picked source always wins")
         XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: nil, learned: [:]).map(LinkRanker.sourceKey), ["src-a", "src-b", "src-c"],
@@ -281,6 +298,30 @@ final class SourceLearningTests: XCTestCase {
         prefs.avoided = ["src-b"]
         XCTAssertEqual(LinkRanker.rank(links, prefs, remembered: nil, learned: learned).map(LinkRanker.sourceKey).last, "src-b",
                        "an avoided source stays last whatever it scored")
+    }
+
+    func testLearningNeverPutsALowerQualityFirst() {
+        let links = [link("fast", quality: 720), link("slow", quality: 2160)]
+        let learned = ["fast@720": 9.0, "slow@2160": -3.0]
+        XCTAssertEqual(LinkRanker.rank(links, SourcePreferences(), remembered: nil, learned: learned).map(\.quality), [2160, 720])
+    }
+
+    func testARefusedLinkDoesNotCountAgainstItsSource() {
+        let (vm, events) = player()
+        defer { vm.close() }
+        start(vm, ["src-a", "src-b"])
+        vm.handlePlaybackError(reason: "loading_failed/http_403")
+        vm.handlePlaybackRestart()
+        XCTAssertEqual(events(), ["fastStart:src-b"], "a refusal is most often the request's identity, not the source")
+    }
+
+    func testRecordsFromBeforeQualityLearningAreClearedOnce() throws {
+        let store = LibraryStore(inMemory: true)
+        let details = show("legacy")
+        try store.recordSourceSignal(.failed, details: details, sourceKey: "src-a", host: nil, quality: 1080, now: start)
+        try store.recordSourceSignal(.failed, details: details, sourceKey: "src-a@1080", host: nil, quality: 1080, now: start)
+        try store.clearLegacyLearnedSources(again: true)
+        XCTAssertEqual(try store.learnedSources(details: details).map(\.sourceKey), ["src-a@1080"])
     }
 
     func testASourceThatOftenFailsDoesNotStartAtOnce() {

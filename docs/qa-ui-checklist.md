@@ -40,7 +40,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Home updates within ~a beat of any library mutation without scroll jumps.
 - [ ] "0m left" never appears; unknown-duration items show position only; <1 min shows "<1m".
 - [ ] "Mark as Watched" moves the title to Completed and clears its resume position.
-- [ ] Library "Date Added" differs from "Recent Activity" for old entries; "Release Year" keeps titles without a year last in both directions.
+- [ ] Library "Date Added" differs from "Recent Activity" for old entries; "Release Date" orders titles of one year by day, then name, and keeps titles with no date or year last in both directions; Pages offer the same sort.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.

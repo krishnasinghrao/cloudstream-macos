@@ -11,8 +11,8 @@
   optional-field defaults, identity generation and IPC version compatibility.
   The engine mirrors these domains in
   `engine/src/main/kotlin/com/lagradost/macos/models/`; moving a DTO must preserve
-  its package, serializer, fields and defaults. `EngineDtos.kt` owns the daemon
-  version used by the SBOM task.
+  its package, serializer, fields and defaults. The daemon version comes from
+  `client/project.yml` (see Releasing).
 - `client/Sources/Services/DaemonClient.swift` owns authenticated loopback
   requests, endpoint wrappers and NDJSON streams. All streams share completion,
   cancellation and line decoding. Only unsupported link-stream endpoints
@@ -75,9 +75,10 @@ Both development builds and packaging regenerate the project before compiling.
 
 The app version is `MARKETING_VERSION` in `client/project.yml` (shown in
 About and written to `BUILD_INFO.json`); `CURRENT_PROJECT_VERSION` is the build
-number and increases with every release. The engine reports its own component
-version, `HealthDto.DAEMON_VERSION`, which feeds the engine SBOM and is
-versioned independently.
+number and increases with every release. The engine reports the same
+version: the engine build reads `MARKETING_VERSION` into
+`HealthDto.DAEMON_VERSION`, which also feeds the engine SBOM, so it never
+needs a bump of its own.
 
 Releases are community builds: ad-hoc signed and not notarized, so the
 release notes carry the Open Anyway steps for the first launch. Everything
