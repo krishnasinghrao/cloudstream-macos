@@ -21,6 +21,15 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: "org.mozilla:rhino"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Parked library updates: these move together in one planned update,
+      # not one pull request at a time. Patch releases still come through.
+      # Remove an entry when its update is taken on.
+      - dependency-name: "io.ktor:*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "org.jsoup:jsoup"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "com.google.code.gson:gson"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     target-branch: Development

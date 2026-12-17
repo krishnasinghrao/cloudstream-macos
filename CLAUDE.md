@@ -20,10 +20,11 @@ Rules for every Claude session that changes this repository.
   the release check refuses a bare `@name`, because GitHub turns it into a
   link to that account.
 - Keep the project anonymous: commits use `Anonymous Contributor
-  <noreply@github.com>`, and no commit, pull request or changelog line names
-  a person or account.
-- End each commit message with `AI use: written with Claude Code.`
-  (AI-POLICY.md).
+  <anonymous@cloudstream-macos.invalid>`, an address no GitHub account can
+  own, so commits add no one to the contributors list. No commit, pull
+  request or changelog line names a person or account.
+- Commit messages carry no AI attribution: no `AI use` line and no
+  `Co-authored-by` trailer.
 - Build and test what you changed (`make build`, `make test`) and say in the
   commit message what you ran.
 
