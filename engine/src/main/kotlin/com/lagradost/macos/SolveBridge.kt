@@ -64,6 +64,9 @@ object SolveBridge {
     /** Solves in progress in this process, by origin: requests to one site share one. */
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
 
+    /** Requests that joined another request's solve, for tests to wait on. */
+    internal val joins = java.util.concurrent.atomic.AtomicInteger()
+
     /**
      * Runs [solve] for [url]'s origin, or waits for the one already running
      * for it. A page load fires several challenged requests to one site at
@@ -88,6 +91,7 @@ object SolveBridge {
         val running = inFlight.putIfAbsent(key, mine)
         if (running != null) {
             DaemonLog.info("solve.joined")
+            joins.incrementAndGet()
             return running.await()
         }
         return try {
