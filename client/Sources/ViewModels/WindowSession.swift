@@ -57,6 +57,20 @@ final class WindowSession {
     var stillToDelete: GalleryStillSummary?
     /// The still shown large over this window.
     var openStill: GalleryStillSummary?
+    /// The stills the open one steps through with the arrow keys, in the
+    /// order the screen showed them.
+    var stillSequence: [String] = []
+    /// The board the still was opened from, for Use as Cover.
+    var stillBoardID: String?
+    /// The still view put the window in full screen, so closing it leaves.
+    var stillViewerOwnsFullScreen = false
+
+    /// Opens a still large over the window.
+    func open(_ still: GalleryStillSummary, in sequence: [String], boardID: String?) {
+        stillSequence = sequence
+        stillBoardID = boardID
+        openStill = still
+    }
     @ObservationIgnored private let searchStream: (String) -> AsyncThrowingStream<SearchStreamEventDto, Error>
 
     init(searchStream: @escaping (String) -> AsyncThrowingStream<SearchStreamEventDto, Error> = {

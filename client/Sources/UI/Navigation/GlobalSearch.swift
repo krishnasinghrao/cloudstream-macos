@@ -28,8 +28,8 @@ struct GlobalSearchModifier: ViewModifier {
         case .board(let id):
             let name = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.galleryBoard(id: id)?.name })
             return name.map { "Filter \($0)…" } ?? "Filter board…"
-        case .gallery, .unsortedStills:
-            return "Filter stills…"
+        case .gallery:
+            return "Filter gallery…"
         default:
             return windowSession.selection.libraryCollection.map { "Filter \($0.title)…" } ?? "Filter…"
         }

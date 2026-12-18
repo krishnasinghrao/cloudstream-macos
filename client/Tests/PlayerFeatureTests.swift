@@ -1240,7 +1240,7 @@ final class PlayerFeatureTests: XCTestCase {
         let id = try XCTUnwrap(vm.savedStillID)
         let store = LibraryStore.shared
         defer { try? store.deleteGalleryStill(id: id) }
-        XCTAssertEqual(vm.notice, "Still saved to Unsorted")
+        XCTAssertEqual(vm.notice, "Still saved to the Gallery")
         let still = try XCTUnwrap(store.galleryStill(id: id))
         XCTAssertEqual(still.title, "Feature")
         XCTAssertEqual(still.episodeLabel, "S1 · E1")

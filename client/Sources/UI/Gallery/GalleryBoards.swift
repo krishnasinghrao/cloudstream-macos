@@ -15,11 +15,38 @@ struct BoardEditorRequest: Identifiable {
     let mode: Mode
 }
 
-/// Drag payload for a still: a plain string, so it never reads as a file.
+/// Drag payloads for stills and boards: plain strings, so they never read
+/// as files.
 enum GalleryDrag {
     static let prefix = "cloudstream-still:"
+    static let boardPrefix = "cloudstream-board:"
 
     static func payload(_ stillID: String) -> String { prefix + stillID }
+
+    static func boardPayload(_ boardID: String) -> String { boardPrefix + boardID }
+
+    static func boardIDs(_ items: [String]) -> [String] {
+        items.compactMap { item in
+            guard item.hasPrefix(boardPrefix) else { return nil }
+            let id = String(item.dropFirst(boardPrefix.count))
+            return id.isEmpty || id.count > 64 ? nil : id
+        }
+    }
+
+    /// A board dropped on a board beside it takes that board's place.
+    /// Returns false for a board from elsewhere: Move To files it inside.
+    @MainActor
+    static func place(_ boardID: String, at target: GalleryBoardSummary) -> Bool {
+        guard boardID != target.id, !AppLock.shared.isLocked else { return false }
+        let store = LibraryStore.shared
+        let siblings = store.readForDisplay(or: [], { try store.galleryBoards(parentID: target.parentID) })
+        guard let from = siblings.firstIndex(where: { $0.id == boardID }),
+              let to = siblings.firstIndex(where: { $0.id == target.id }) else { return false }
+        return store.perform {
+            try store.moveGalleryBoards(parentID: target.parentID, fromOffsets: IndexSet(integer: from),
+                                        toOffset: to > from ? to + 1 : to)
+        }
+    }
 
     static func stillIDs(_ items: [String]) -> [String] {
         items.compactMap { item in
@@ -143,10 +170,6 @@ private struct BoardEditing: ViewModifier {
                 BoardEditorSheet(request: request)
                     .environment(windowSession)
             }
-            .sheet(item: $windowSession.openStill) { still in
-                StillDetailSheet(stillID: still.id)
-                    .environment(windowSession)
-            }
             .confirmationDialog(
                 windowSession.boardToDelete.map { "Delete “\($0.name)”?" } ?? "",
                 isPresented: Binding(get: { windowSession.boardToDelete != nil },
@@ -160,12 +183,13 @@ private struct BoardEditing: ViewModifier {
                     if case .board(let shown) = windowSession.selection,
                        store.readForDisplay(or: nil, { try store.galleryBoard(id: shown) }) == nil {
                         windowSession.navigateTo(.gallery)
+                        UserPreferences.shared.galleryViewOptions[GalleryViewOptions.key(boardID: nil), default: GalleryViewOptions()].section = .boards
                     }
                 }
             } message: { board in
                 Text(board.boardCount > 0
-                    ? "The boards inside it go too. Its stills stay in All Stills."
-                    : "Its stills stay in All Stills.")
+                    ? "The boards inside it go too. Its stills stay in the gallery."
+                    : "Its stills stay in the gallery.")
             }
             .confirmationDialog(
                 windowSession.stillToDelete.map { "Delete this still from \($0.title)?" } ?? "",
@@ -190,7 +214,7 @@ private struct BoardEditing: ViewModifier {
 /// window can show the sheet.
 struct AddToBoardMenu: View {
     let stillID: String
-    /// Nil where no board sheet can open (the player window, the still view).
+    /// Nil where no board sheet can open (the player window).
     var onNewBoard: (() -> Void)? = nil
 
     var body: some View {
@@ -277,6 +301,11 @@ struct BoardActions: View {
             windowSession.boardEditor = BoardEditorRequest(mode: .rename(boardID: board.id, currentName: board.name))
         }
         MoveBoardMenu(board: board)
+        if board.pinnedCoverID != nil {
+            Button("Use Newest Stills as Cover") {
+                LibraryStore.shared.perform { try LibraryStore.shared.setGalleryBoardCover(boardID: board.id, stillID: nil) }
+            }
+        }
         Divider()
         Button("Import Stills to This Board…") {
             GalleryTransferService.shared.importInteractively(onto: board.id, appState: appState)
@@ -293,49 +322,15 @@ struct BoardActions: View {
 
 // MARK: - Sidebar
 
-/// All Stills, Unsorted and the top-level boards. Boards inside boards open
-/// from their parent's screen.
-struct GallerySidebarRows: View {
-    @Environment(WindowSession.self) private var windowSession
-
+/// The one Gallery row: stills and boards are both inside the tab, so the
+/// sidebar stays short however many boards there are.
+struct GallerySidebarRow: View {
     var body: some View {
         let _ = LibraryStore.shared.version
         let store = LibraryStore.shared
         let counts = store.readForDisplay(or: (all: 0, unsorted: 0), { try store.galleryCounts() })
-        let boards = store.readForDisplay(or: [], { try store.galleryBoards(parentID: nil) })
-        Label("All Stills", systemImage: "photo.on.rectangle").badge(counts.all).tag(AppDestination.gallery)
-        Label("Unsorted", systemImage: "tray").badge(counts.unsorted).tag(AppDestination.unsortedStills)
-        ForEach(boards) { board in
-            Label(board.name, systemImage: board.boardCount > 0 ? "square.stack" : "square.grid.2x2")
-                .badge(board.stillCount)
-                .tag(AppDestination.board(board.id))
-                .contextMenu { BoardActions(board: board) }
-                .dropDestination(for: String.self) { items, _ in GalleryDrag.drop(items, on: board) }
-        }
-        .onMove { source, destination in
-            store.perform { try store.moveGalleryBoards(parentID: nil, fromOffsets: source, toOffset: destination) }
-        }
-    }
-}
-
-/// "Gallery" with its New Board button.
-struct GallerySectionHeader: View {
-    @Environment(WindowSession.self) private var windowSession
-
-    var body: some View {
-        HStack {
-            Text("Gallery")
-            Spacer(minLength: 0)
-            Button("New Board", systemImage: "plus") {
-                windowSession.boardEditor = BoardEditorRequest(mode: .create(parentID: nil, adding: nil))
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .disabled(AppLock.shared.isLocked)
-            .help("Create a new board")
-        }
-        // Keeps the button off the sidebar's edge, over the rows' badges.
-        .padding(.trailing, 8)
+        Label("Gallery", systemImage: "photo.on.rectangle.angled")
+            .badge(counts.all)
+            .tag(AppDestination.gallery)
     }
 }
