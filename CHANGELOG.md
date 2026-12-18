@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.3.1
+
 ### Fixed
 
 - **Library:** sorting by release date now works for the whole library
