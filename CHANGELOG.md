@@ -21,6 +21,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   five main colours as swatches you can click to copy, and you can add your
   own tags. The filter field finds stills by film, tag or ratio, and each
   gallery screen has Ratio and Tag pickers.
+- **Gallery stills, part 3:** export a board, Unsorted or the whole gallery
+  as a folder of images, and import images, folders of old screenshots or
+  an exported gallery. Old screenshot names give the film and moment, and
+  importing an export on another Mac brings back its boards and tags. In
+  builds with a TMDB key, stills show the film's director and
+  cinematographer, and the filter field finds stills by either.
 
 ## 1.3.1
 

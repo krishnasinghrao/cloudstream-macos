@@ -58,13 +58,15 @@ struct GalleryFiles: Sendable {
     /// Trims a saved frame's black bars in place, writes a card-sized copy
     /// beside it and reads its palette. nil when the file is missing or not
     /// an image.
-    static func finishCapture(imageURL: URL, thumbnailURL: URL) -> Capture? {
+    /// - Parameter trimBars: false for a frame already trimmed (or kept
+    ///   whole) where it was taken.
+    static func finishCapture(imageURL: URL, thumbnailURL: URL, trimBars: Bool = true) -> Capture? {
         guard var data = try? Data(contentsOf: imageURL, options: .mappedIfSafe),
               let pixels = BoundedImageDecoder.sourcePixels(of: data), pixels > 0 else { return nil }
         var barsTrimmed = false
         // Untrimmed is still a good still: keep the original if the cut
         // copy can't be written.
-        if let trimmed = StillAnalysis.trimmedPNG(data), (try? trimmed.write(to: imageURL, options: .atomic)) != nil {
+        if trimBars, let trimmed = StillAnalysis.trimmedPNG(data), (try? trimmed.write(to: imageURL, options: .atomic)) != nil {
             data = trimmed
             barsTrimmed = true
         }

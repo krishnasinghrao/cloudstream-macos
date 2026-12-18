@@ -59,6 +59,12 @@ final class GalleryStill {
     var paletteData: String = ""
     /// Black bars were cut from the saved frame; the size is the picture's.
     var barsTrimmed: Bool = false
+    /// From TMDB, in builds with a key; names joined with ", ". Empty when
+    /// unknown.
+    var director: String = ""
+    var cinematographer: String = ""
+    /// When TMDB was last asked for the credits; nil when never.
+    var creditsCheckedAt: Date?
 
     init(id: String = UUID().uuidString, capture: GalleryCapture, pixelWidth: Int, pixelHeight: Int,
          palette: [UInt32] = [], barsTrimmed: Bool = false, capturedAt: Date = Date()) {
@@ -123,6 +129,25 @@ struct GalleryCapture: Equatable, Sendable {
     var localDownloadID: String?
     var positionSeconds: Double
 
+    /// An image brought in from outside the gallery: an old screenshot whose
+    /// name gave its title and moment, or any other picture. Nothing to play.
+    init(importedTitle title: String, season: Int? = nil, episode: Int? = nil, positionSeconds: Double = 0) {
+        self.title = title
+        year = nil
+        mediaType = GalleryPolicy.importedMediaType
+        posterURL = nil
+        providerName = ""
+        providerID = nil
+        providerURL = ""
+        episodeData = nil
+        self.season = season
+        self.episode = episode
+        episodeName = nil
+        audio = nil
+        localDownloadID = nil
+        self.positionSeconds = positionSeconds.isFinite ? max(0, positionSeconds) : 0
+    }
+
     /// `resumable` false (a trailer) keeps the title for the caption but
     /// nothing to play from.
     init(details: DetailsDto, episode: EpisodeDto?, positionSeconds: Double, resumable: Bool = true) {
@@ -152,6 +177,7 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
     let title: String
     let year: Int?
     let mediaType: String
+    let posterURL: String?
     let providerName: String
     let providerID: String?
     let providerURL: String
@@ -166,6 +192,10 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
     /// "#RRGGBB", most common first.
     let palette: [String]
     let barsTrimmed: Bool
+    /// Empty when unknown.
+    let director: String
+    let cinematographer: String
+    let creditsChecked: Bool
 
     init(_ still: GalleryStill) {
         id = still.id
@@ -175,6 +205,7 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
         title = still.title
         year = still.year
         mediaType = still.mediaType
+        posterURL = still.posterURL
         providerName = still.providerName
         providerID = still.providerID
         providerURL = still.providerURL
@@ -188,6 +219,18 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
         tags = GalleryPolicy.tags(from: still.tagList)
         palette = GalleryPolicy.palette(from: still.paletteData)
         barsTrimmed = still.barsTrimmed
+        director = still.director
+        cinematographer = still.cinematographer
+        creditsChecked = still.creditsCheckedAt != nil
+    }
+
+    /// "Directed by Denis Villeneuve · Shot by Bradford Young"; nil when
+    /// neither is known.
+    var creditsLine: String? {
+        var parts: [String] = []
+        if !director.isEmpty { parts.append("Directed by \(director)") }
+        if !cinematographer.isEmpty { parts.append("Shot by \(cinematographer)") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Width over height; nil when the size is unknown.
@@ -223,8 +266,9 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
         PlaybackKind.catalogue(mediaType) != .live && (localDownloadID != nil || !providerURL.isEmpty)
     }
 
-    /// Matches the window's filter field: title, episode name, year, a tag
-    /// or the ratio ("2.39", "Scope"). "#noir" looks at tags only.
+    /// Matches the window's filter field: title, episode name, year, a tag,
+    /// the ratio ("2.39", "Scope"), the director or the cinematographer.
+    /// "#noir" looks at tags only.
     func matches(_ filter: String) -> Bool {
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
@@ -232,7 +276,8 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
             let tag = query.dropFirst().trimmingCharacters(in: .whitespaces)
             return tag.isEmpty ? !tags.isEmpty : tags.contains { $0.localizedCaseInsensitiveContains(tag) }
         }
-        let fields = [title, episodeName ?? "", year.map(String.init) ?? "", ratioLabel ?? "", ratioName ?? ""] + tags
+        let fields = [title, episodeName ?? "", year.map(String.init) ?? "", ratioLabel ?? "", ratioName ?? "",
+                      director, cinematographer] + tags
         return fields.contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }
@@ -262,6 +307,9 @@ enum GalleryPolicy {
     static func normalizedName(_ raw: String) -> String? {
         LibraryPagePolicy.normalizedName(raw)
     }
+
+    /// The media type of an image imported from outside the gallery.
+    static let importedMediaType = "Image"
 
     /// Longest a tag may be.
     static let maxTagLength = 40

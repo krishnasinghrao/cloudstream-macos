@@ -182,3 +182,44 @@ struct TMDbMetadataClient: Sendable {
         return json
     }
 }
+
+/// Who directed and who shot a film or one episode, from TMDB's crew list.
+struct TMDbCrew: Equatable, Sendable {
+    let directors: [String]
+    let cinematographers: [String]
+}
+
+extension TMDbMetadataClient {
+    /// The directors and directors of photography of a film, or of one
+    /// episode of a series. nil when TMDB has no certain match for the
+    /// title, or a series still has no episode.
+    func crew(_ query: TMDbTitleQuery, season: Int?, episode: Int?) async throws -> TMDbCrew? {
+        guard isEnabled, let facts = try await lookup(query) else { return nil }
+        let path: String
+        switch query.kind {
+        case .movie:
+            path = "movie/\(facts.tmdbID)/credits"
+        case .tv:
+            guard let season, let episode else { return nil }
+            path = "tv/\(facts.tmdbID)/season/\(season)/episode/\(episode)/credits"
+        }
+        guard let json = try await get(path, []) else { return nil }
+        return Self.crew(fromCredits: json)
+    }
+
+    /// Names in TMDB's order, each once.
+    static func crew(fromCredits json: [String: Any]) -> TMDbCrew {
+        let members = json["crew"] as? [[String: Any]] ?? []
+        func names(for jobs: Set<String>) -> [String] {
+            var seen = Set<String>()
+            return members.compactMap { member -> String? in
+                guard let job = member["job"] as? String, jobs.contains(job),
+                      let name = (member["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty, seen.insert(name).inserted else { return nil }
+                return name
+            }
+        }
+        return TMDbCrew(directors: names(for: ["Director"]),
+                        cinematographers: names(for: ["Director of Photography", "Cinematography"]))
+    }
+}

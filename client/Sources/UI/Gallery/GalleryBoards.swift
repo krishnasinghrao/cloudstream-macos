@@ -267,6 +267,7 @@ struct MoveBoardMenu: View {
 struct BoardActions: View {
     let board: GalleryBoardSummary
     @Environment(WindowSession.self) private var windowSession
+    @Environment(AppState.self) private var appState
 
     var body: some View {
         Button("New Board Inside…") {
@@ -276,6 +277,15 @@ struct BoardActions: View {
             windowSession.boardEditor = BoardEditorRequest(mode: .rename(boardID: board.id, currentName: board.name))
         }
         MoveBoardMenu(board: board)
+        Divider()
+        Button("Import Stills to This Board…") {
+            GalleryTransferService.shared.importInteractively(onto: board.id, appState: appState)
+        }
+        .disabled(GalleryTransferService.shared.isBusy)
+        Button("Export Board…") {
+            GalleryTransferService.shared.exportInteractively(.board(board.id), appState: appState)
+        }
+        .disabled(GalleryTransferService.shared.isBusy)
         Divider()
         Button("Delete Board…", role: .destructive) { windowSession.boardToDelete = board }
     }

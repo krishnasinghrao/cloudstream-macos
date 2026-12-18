@@ -299,4 +299,154 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(GalleryPolicy.timestamp(59.9), "0:59")
         XCTAssertEqual(GalleryPolicy.timestamp(.nan), "0:00")
     }
+    // MARK: Part 3: export, import and credits
+
+    private func temporaryFolder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("GalleryTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func testOldScreenshotNamesGiveTheirTitleAndMoment() {
+        typealias Name = GalleryTransfer.ScreenshotName
+        XCTAssertEqual(GalleryTransfer.parseScreenshotName("Arrival  1.02.15"), Name(title: "Arrival", positionSeconds: 3735))
+        XCTAssertEqual(GalleryTransfer.parseScreenshotName("Dark S1, E4 12.34"),
+                       Name(title: "Dark", season: 1, episode: 4, positionSeconds: 754))
+        XCTAssertEqual(GalleryTransfer.parseScreenshotName("Dark Episode 7 0.05 2"), Name(title: "Dark", episode: 7, positionSeconds: 5))
+        XCTAssertEqual(GalleryTransfer.parseScreenshotName("Blade Runner 2049 1.02.15 3"),
+                       Name(title: "Blade Runner 2049", positionSeconds: 3735))
+        XCTAssertEqual(GalleryTransfer.parseScreenshotName("Holiday photo"), Name(title: "Holiday photo"))
+        XCTAssertEqual(GalleryTransfer.parseScreenshotName("Clip 1.75.00"), Name(title: "Clip 1.75.00"), "not a moment")
+        XCTAssertEqual(GalleryTransfer.parseScreenshotName("  "), Name(title: "Image"))
+    }
+
+    func testAnExportsFilesStayInsideItsFolder() throws {
+        let folder = URL(fileURLWithPath: "/tmp/Export", isDirectory: true)
+        XCTAssertEqual(GalleryTransfer.resolve("Lighting/Night/a.png", in: folder)?.path, "/tmp/Export/Lighting/Night/a.png")
+        XCTAssertNil(GalleryTransfer.resolve("../a.png", in: folder))
+        XCTAssertNil(GalleryTransfer.resolve("Lighting/../../a.png", in: folder))
+        XCTAssertNil(GalleryTransfer.resolve("/etc/a.png", in: folder))
+        XCTAssertNil(GalleryTransfer.resolve("./a.png", in: folder))
+        XCTAssertNil(GalleryTransfer.resolve("", in: folder))
+    }
+
+    func testImportedImagesAreFiledWithTheirNamesMoment() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let source = try temporaryFolder()
+        try GalleryFixture.letterboxed(width: 240, height: 136, top: 18, bottom: 18)
+            .write(to: source.appendingPathComponent("Arrival  1.02.15.png"))
+        try Data("not an image".utf8).write(to: source.appendingPathComponent("Broken.png"))
+        try Data("notes".utf8).write(to: source.appendingPathComponent("notes.txt"))
+        let board = try store.createGalleryBoard(named: "Old Screenshots", parentID: nil)
+
+        let report = try await store.importGalleryImages([source], onto: board, owner: store.captureProfileOperation())
+        XCTAssertEqual(report, GalleryTransfer.ImportReport(added: 1, unreadable: 1))
+        XCTAssertEqual(report.summary, "Added 1 still. 1 file couldn’t be read as an image.")
+        let still = try XCTUnwrap(store.galleryStills(in: .board(board)).first)
+        XCTAssertEqual(still.title, "Arrival")
+        XCTAssertEqual(still.positionSeconds, 3735)
+        XCTAssertEqual(still.mediaType, GalleryPolicy.importedMediaType)
+        XCTAssertTrue(still.barsTrimmed, "outside images lose their bars too")
+        XCTAssertEqual(still.pixelHeight, 100)
+        XCTAssertFalse(still.canPlayFromHere, "an outside image has nothing to play")
+        XCTAssertEqual(try store.galleryStills(in: .all).count, 1)
+    }
+
+    func testAnExportComesBackOnAnotherMacWithItsBoardsAndTags() async throws {
+        let here = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let still = try await addStill(here)
+        let loose = try await addStill(here, capture: GalleryCapture(details: film("Dune"), episode: nil, positionSeconds: 5))
+        try here.setGalleryTags(["noir"], stillID: still.id)
+        let lighting = try here.createGalleryBoard(named: "Lighting", parentID: nil)
+        let night = try here.createGalleryBoard(named: "Night", parentID: lighting)
+        try here.setGalleryMembership(stillID: still.id, boardID: night, isMember: true)
+        let original = try XCTUnwrap(here.galleryStill(id: still.id))
+
+        let out = try temporaryFolder()
+        let result = try await here.exportGallery(.all, to: out)
+        XCTAssertEqual(result.stills, 2)
+        XCTAssertEqual(result.missing, 0)
+        XCTAssertEqual(result.folder.lastPathComponent, "CloudStream Gallery")
+        let manager = FileManager.default
+        XCTAssertTrue(manager.fileExists(atPath: result.folder.appendingPathComponent("Lighting/Night/Arrival (2016) 1.02.15.png").path))
+        XCTAssertTrue(manager.fileExists(atPath: result.folder.appendingPathComponent("Unsorted/Dune (2016) 0.05.png").path))
+        let again = try await here.exportGallery(.board(night), to: out)
+        XCTAssertEqual(again.folder.lastPathComponent, "Night", "a board exports on its own")
+        XCTAssertTrue(manager.fileExists(atPath: again.folder.appendingPathComponent("Arrival (2016) 1.02.15.png").path))
+
+        let there = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let manifest = try XCTUnwrap(GalleryTransfer.readManifest(in: result.folder))
+        var report = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        XCTAssertEqual(report, GalleryTransfer.ImportReport(added: 2, boardsCreated: 2))
+        let lightingThere = try XCTUnwrap(there.galleryBoards(parentID: nil).first)
+        XCTAssertEqual(lightingThere.name, "Lighting")
+        let nightThere = try XCTUnwrap(there.galleryBoards(parentID: lightingThere.id).first)
+        XCTAssertEqual(nightThere.name, "Night")
+        XCTAssertEqual(try there.galleryStills(in: .board(nightThere.id)).map(\.id), [still.id])
+        XCTAssertEqual(try there.galleryStills(in: .unsorted).map(\.id), [loose.id])
+        let copy = try XCTUnwrap(there.galleryStill(id: still.id))
+        XCTAssertEqual(copy.tags, ["noir"])
+        XCTAssertEqual(copy.palette, original.palette)
+        XCTAssertEqual(copy.positionSeconds, 3735)
+        XCTAssertEqual(copy.caption, "Arrival (2016)")
+        XCTAssertEqual(copy.capturedAt.timeIntervalSince1970, original.capturedAt.timeIntervalSince1970, accuracy: 1)
+        XCTAssertTrue(copy.canPlayFromHere, "it plays from its provider on the other Mac")
+
+        report = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        XCTAssertEqual(report, GalleryTransfer.ImportReport(alreadyHere: 2), "importing twice adds nothing")
+        XCTAssertEqual(try there.galleryBoards(parentID: nil).count, 1)
+
+        var outside = manifest
+        outside.stills[0].id = UUID().uuidString
+        outside.stills[0].file = "../escape.png"
+        outside.stills = [outside.stills[0]]
+        report = try await there.importGallery(outside, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        XCTAssertEqual(report.unreadable, 1, "a file outside the export is never read")
+
+        var newer = manifest
+        newer.version = GalleryTransfer.version + 1
+        do {
+            _ = try await there.importGallery(newer, from: result.folder, into: nil, owner: there.captureProfileOperation())
+            XCTFail("a newer export is refused")
+        } catch {}
+    }
+
+    func testCreditsComeFromTMDbOnceAndAFailureIsAskedAgain() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let still = try await addStill(store)
+        XCTAssertFalse(still.creditsChecked, "tests never ask TMDB on their own")
+
+        let failing = TMDbMetadataClient(apiKey: "test") { _ in (Data(), 500) }
+        await store.lookUpGalleryCredits(stillID: still.id, client: failing)
+        XCTAssertEqual(try store.galleryStill(id: still.id)?.creditsChecked, false, "asked again next time")
+
+        let tmdb = TMDbMetadataClient(apiKey: "test") { url in
+            let body: String
+            switch url.path {
+            case "/3/search/movie": body = #"{"results":[{"id":329865,"title":"Arrival","release_date":"2016-11-10"}]}"#
+            case "/3/movie/329865": body = #"{"release_date":"2016-11-10","runtime":116,"imdb_id":"tt2543164"}"#
+            case "/3/movie/329865/credits":
+                body = #"{"crew":[{"job":"Director","name":"Denis Villeneuve"},{"job":"Director of Photography","name":"Bradford Young"},{"job":"Director","name":"Denis Villeneuve"},{"job":"Editor","name":"Joe Walker"}]}"#
+            default: return (Data(), 404)
+            }
+            return (Data(body.utf8), 200)
+        }
+        await store.lookUpGalleryCredits(stillID: still.id, client: tmdb)
+        let credited = try XCTUnwrap(store.galleryStill(id: still.id))
+        XCTAssertEqual(credited.director, "Denis Villeneuve")
+        XCTAssertEqual(credited.cinematographer, "Bradford Young")
+        XCTAssertEqual(credited.creditsLine, "Directed by Denis Villeneuve · Shot by Bradford Young")
+        XCTAssertTrue(credited.matches("villeneuve"))
+        XCTAssertTrue(credited.matches("bradford"))
+
+        let never = TMDbMetadataClient(apiKey: "test") { _ in
+            XCTFail("a still is asked about once")
+            return (Data(), 500)
+        }
+        await store.lookUpGalleryCredits(stillID: still.id, client: never)
+
+        let crew = TMDbMetadataClient.crew(fromCredits: ["crew": [["job": "Cinematography", "name": " Roger Deakins "]]])
+        XCTAssertEqual(crew, TMDbCrew(directors: [], cinematographers: ["Roger Deakins"]))
+    }
 }

@@ -24,6 +24,8 @@ final class LibraryStore {
     @ObservationIgnored private let storeDirectory: URL?
     /// The shot gallery's image folders, one per profile store (ADR-0024).
     @ObservationIgnored let galleryFiles: GalleryFiles
+    /// Stills whose credits are being asked of TMDB now.
+    @ObservationIgnored var galleryCreditsInFlight = Set<String>()
     @ObservationIgnored private var libraryContext: ModelContext?
     @ObservationIgnored private var downloadsContext: ModelContext?
     @ObservationIgnored private let containerFactory: (Schema, [ModelConfiguration]) throws -> ModelContainer
@@ -3566,6 +3568,7 @@ extension LibraryStore {
         case tooDeep
         case invalidMove
         case imageUnreadable
+        case notAnExport
 
         var errorDescription: String? {
             switch self {
@@ -3576,6 +3579,7 @@ extension LibraryStore {
             case .tooDeep: return "Boards can sit at most \(GalleryPolicy.maxDepth) levels deep."
             case .invalidMove: return "A board can't go inside itself or one of its own boards."
             case .imageUnreadable: return "The frame couldn't be saved as an image."
+            case .notAnExport: return "This folder's gallery file is from a newer CloudStream or isn't a gallery export."
             }
         }
     }
@@ -3790,7 +3794,7 @@ extension LibraryStore {
     /// that was active when it was taken. The frame is dropped when that
     /// profile is no longer the active one.
     func addGalleryStill(id: String, capture: GalleryCapture, owner: ProfileOperationContext,
-                         storeName: String) async throws -> GalleryStillSummary {
+                         storeName: String, capturedAt: Date = Date()) async throws -> GalleryStillSummary {
         guard GalleryFiles.isValidStillID(id) else { throw GalleryError.imageUnreadable }
         let files = galleryFiles
         let image = files.imageURL(stillID: id, storeName: storeName)
@@ -3807,13 +3811,18 @@ extension LibraryStore {
             throw CancellationError()
         }
         do {
-            return try withMutation(shared: false) { context in
+            let summary: GalleryStillSummary = try withMutation(shared: false) { context in
                 let still = GalleryStill(id: id, capture: capture, pixelWidth: finished.width, pixelHeight: finished.height,
-                                         palette: finished.palette, barsTrimmed: finished.barsTrimmed)
+                                         palette: finished.palette, barsTrimmed: finished.barsTrimmed, capturedAt: capturedAt)
                 context.insert(still)
                 try save(context: context)
                 return GalleryStillSummary(still)
             }
+            if !AppEnvironment.isIsolated(), TMDbTitleQuery(title: capture.title, mediaType: capture.mediaType, year: capture.year,
+                                                            tmdbID: nil, imdbID: nil) != nil {
+                Task { [weak self] in await self?.lookUpGalleryCredits(stillID: id) }
+            }
+            return summary
         } catch {
             files.removeFiles(stillID: id, storeName: storeName)
             throw error
@@ -3979,5 +3988,249 @@ extension LibraryStore {
         }
         if clash { throw GalleryError.duplicateName(name) }
         return name
+    }
+}
+
+// MARK: - Gallery, part 3: export, import and credits (ADR-0024)
+
+extension LibraryStore {
+    /// What exporting `scope` writes: a board with the boards inside it as
+    /// folders, Unsorted, or the whole gallery (each top-level board a
+    /// folder, unfiled stills in "Unsorted").
+    func galleryExportPlan(_ scope: GalleryScope) throws -> GalleryTransfer.Plan {
+        var plan = GalleryTransfer.Plan(name: "CloudStream Gallery", folders: [], boards: [], memberships: [:])
+        func walk(_ board: GalleryBoardSummary, parentID: String?, path: [String]) throws {
+            plan.boards.append(.init(id: board.id, name: board.name, parentID: parentID))
+            let stills = try galleryStills(in: .board(board.id))
+            plan.folders.append(.init(path: path, stills: stills))
+            for still in stills { plan.memberships[still.id, default: []].append(board.id) }
+            guard path.count < GalleryPolicy.maxDepth + 1 else { return }
+            for child in try galleryBoards(parentID: board.id) {
+                try walk(child, parentID: board.id, path: path + [child.name])
+            }
+        }
+        switch scope {
+        case .board(let id):
+            guard let board = try galleryBoard(id: id) else { throw GalleryError.boardNotFound }
+            plan.name = board.name
+            try walk(board, parentID: nil, path: [])
+        case .unsorted:
+            plan.name = "Unsorted"
+            plan.folders.append(.init(path: [], stills: try galleryStills(in: .unsorted)))
+        case .all:
+            for board in try galleryBoards(parentID: nil) {
+                try walk(board, parentID: nil, path: [board.name])
+            }
+            let unsorted = try galleryStills(in: .unsorted)
+            if !unsorted.isEmpty { plan.folders.append(.init(path: ["Unsorted"], stills: unsorted)) }
+        }
+        return plan
+    }
+
+    /// Writes `scope` as a folder inside `destination`. Copies run off the
+    /// main thread.
+    func exportGallery(_ scope: GalleryScope, to destination: URL) async throws -> GalleryTransfer.ExportResult {
+        let plan = try galleryExportPlan(scope)
+        let files = galleryFiles
+        let storeName = activeProfileStoreName
+        return try await Task.detached(priority: .userInitiated) {
+            try GalleryTransfer.write(plan, to: destination) { files.imageURL(stillID: $0, storeName: storeName) }
+        }.value
+    }
+
+    /// Files images from outside the gallery (old screenshots, photos) as
+    /// stills, in Unsorted or on `boardID`. An old CloudStream screenshot's
+    /// name gives its title and moment.
+    func importGalleryImages(_ urls: [URL], onto boardID: String?,
+                             owner: ProfileOperationContext) async throws -> GalleryTransfer.ImportReport {
+        let storeName = activeProfileStoreName
+        let files = galleryFiles
+        try files.prepareFolder(storeName: storeName)
+        let images = await Task.detached(priority: .userInitiated) { GalleryTransfer.imageFiles(in: urls) }.value
+        var report = GalleryTransfer.ImportReport()
+        for source in images {
+            guard owns(owner), storeName == activeProfileStoreName else { throw CancellationError() }
+            let id = UUID().uuidString
+            let target = files.imageURL(stillID: id, storeName: storeName)
+            let copied = await Task.detached(priority: .userInitiated) { GalleryTransfer.copyAsPNG(from: source, to: target) }.value
+            guard copied else {
+                files.removeFiles(stillID: id, storeName: storeName)
+                report.unreadable += 1
+                continue
+            }
+            let name = GalleryTransfer.parseScreenshotName(source.deletingPathExtension().lastPathComponent)
+            let capture = GalleryCapture(importedTitle: name.title, season: name.season, episode: name.episode,
+                                         positionSeconds: name.positionSeconds ?? 0)
+            do {
+                _ = try await addGalleryStill(id: id, capture: capture, owner: owner, storeName: storeName,
+                                              capturedAt: GalleryTransfer.creationDate(of: source) ?? Date())
+            } catch GalleryError.imageUnreadable {
+                report.unreadable += 1
+                continue
+            }
+            if let boardID { try setGalleryMembership(stillID: id, boardID: boardID, isMember: true) }
+            report.added += 1
+        }
+        return report
+    }
+
+    /// Brings an export back: its boards (joining a board of the same name
+    /// in the same place), its stills (skipping ones already here, but
+    /// putting them on the export's boards) with their tags, palettes and
+    /// credits. The export's top boards go inside `parentID`, or at the top
+    /// level.
+    func importGallery(_ manifest: GalleryTransfer.Manifest, from folder: URL, into parentID: String?,
+                       owner: ProfileOperationContext) async throws -> GalleryTransfer.ImportReport {
+        guard manifest.format == GalleryTransfer.format, manifest.version <= GalleryTransfer.version else {
+            throw GalleryError.notAnExport
+        }
+        let storeName = activeProfileStoreName
+        let files = galleryFiles
+        try files.prepareFolder(storeName: storeName)
+        var report = GalleryTransfer.ImportReport()
+
+        // Boards, parents first, in the export's order: the export's ID to
+        // the board here.
+        var seenBoards = Set<String>()
+        var pending = manifest.boards.prefix(GalleryTransfer.maxImportBoards).filter { seenBoards.insert($0.id).inserted }
+        let exported = Set(pending.map(\.id))
+        var local: [String: String] = [:]
+        var failed = Set<String>()
+        while !pending.isEmpty {
+            var waiting: [GalleryTransfer.Manifest.Board] = []
+            var placed = false
+            for board in pending {
+                var parent = parentID
+                if let exportParent = board.parentID, exported.contains(exportParent), exportParent != board.id {
+                    guard let mapped = local[exportParent] else {
+                        if failed.contains(exportParent) { failed.insert(board.id) } else { waiting.append(board) }
+                        continue
+                    }
+                    parent = mapped
+                }
+                placed = true
+                guard let name = GalleryPolicy.normalizedName(board.name) else {
+                    failed.insert(board.id)
+                    continue
+                }
+                if let same = try galleryBoards(parentID: parent).first(where: {
+                    $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+                }) {
+                    local[board.id] = same.id
+                } else if let created = try? createGalleryBoard(named: name, parentID: parent) {
+                    local[board.id] = created
+                    report.boardsCreated += 1
+                } else {
+                    failed.insert(board.id)
+                }
+            }
+            // Boards whose parents form a loop have no place.
+            guard placed else { break }
+            pending = waiting
+        }
+
+        var seen = Set<String>()
+        for still in manifest.stills.prefix(GalleryTransfer.maxImportFiles) where seen.insert(still.id).inserted {
+            guard owns(owner), storeName == activeProfileStoreName else { throw CancellationError() }
+            guard GalleryFiles.isValidStillID(still.id) else { report.unreadable += 1; continue }
+            if try galleryStill(id: still.id) != nil {
+                report.alreadyHere += 1
+            } else {
+                guard try await addImportedStill(still, from: folder, owner: owner, storeName: storeName) else {
+                    report.unreadable += 1
+                    continue
+                }
+                report.added += 1
+            }
+            for boardID in still.boardIDs.compactMap({ local[$0] }) {
+                try setGalleryMembership(stillID: still.id, boardID: boardID, isMember: true)
+            }
+        }
+        return report
+    }
+
+    /// Copies one exported still's image in and files it as the export
+    /// describes it. false when its image is missing or unreadable.
+    private func addImportedStill(_ entry: GalleryTransfer.Manifest.Still, from folder: URL,
+                                  owner: ProfileOperationContext, storeName: String) async throws -> Bool {
+        guard let source = GalleryTransfer.resolve(entry.file, in: folder) else { return false }
+        let files = galleryFiles
+        let image = files.imageURL(stillID: entry.id, storeName: storeName)
+        let thumbnail = files.thumbnailURL(stillID: entry.id, storeName: storeName)
+        let finished = await Task.detached(priority: .userInitiated) { () -> GalleryFiles.Capture? in
+            guard GalleryTransfer.copyAsPNG(from: source, to: image) else { return nil }
+            // Already trimmed (or kept whole) where it was taken.
+            return GalleryFiles.finishCapture(imageURL: image, thumbnailURL: thumbnail, trimBars: false)
+        }.value
+        guard let finished else {
+            files.removeFiles(stillID: entry.id, storeName: storeName)
+            return false
+        }
+        guard owns(owner), storeName == activeProfileStoreName else {
+            files.removeFiles(stillID: entry.id, storeName: storeName)
+            throw CancellationError()
+        }
+        do {
+            try withMutation(shared: false) { context in
+                let still = GalleryStill(id: entry.id, capture: GalleryCapture(manifest: entry),
+                                         pixelWidth: finished.width, pixelHeight: finished.height,
+                                         palette: finished.palette, barsTrimmed: entry.barsTrimmed,
+                                         capturedAt: entry.capturedAt)
+                let palette = entry.palette.filter { !GalleryPolicy.palette(from: $0).isEmpty }
+                if !palette.isEmpty { still.paletteData = palette.joined(separator: ",") }
+                still.tagList = GalleryPolicy.tagList(entry.tags)
+                still.director = entry.director
+                still.cinematographer = entry.cinematographer
+                if !entry.director.isEmpty || !entry.cinematographer.isEmpty { still.creditsCheckedAt = Date() }
+                context.insert(still)
+                try save(context: context)
+            }
+        } catch {
+            files.removeFiles(stillID: entry.id, storeName: storeName)
+            throw error
+        }
+        return true
+    }
+
+    /// The TMDB question for a still: its title, with the IDs of the
+    /// library's copy of the title when there is one.
+    func galleryCreditsQuery(stillID: String) throws -> TMDbTitleQuery? {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        guard let still = try stillRow(id: stillID, in: context) else { return nil }
+        let url = still.providerURL
+        let name = still.providerName
+        let item = url.isEmpty ? nil : try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
+            $0.providerURL == url && $0.providerName == name && $0.mediaType != "Download"
+        })).first
+        return TMDbTitleQuery(title: still.title, mediaType: still.mediaType, year: still.year ?? item?.releaseYear,
+                              tmdbID: item?.tmdbID, imdbID: item?.imdbID)
+    }
+
+    /// Asks TMDB once, in builds with a key, who directed and who shot the
+    /// still's film or episode. A failed request is asked again next time.
+    func lookUpGalleryCredits(stillID: String, client: TMDbMetadataClient = .live) async {
+        guard client.isEnabled, !galleryCreditsInFlight.contains(stillID),
+              let still = try? galleryStill(id: stillID), !still.creditsChecked,
+              let owner = try? captureProfileOperation() else { return }
+        galleryCreditsInFlight.insert(stillID)
+        defer { galleryCreditsInFlight.remove(stillID) }
+        var crew: TMDbCrew?
+        if let query = try? galleryCreditsQuery(stillID: stillID) {
+            do {
+                crew = try await client.crew(query, season: still.season, episode: still.episode)
+            } catch {
+                return
+            }
+        }
+        guard owns(owner) else { return }
+        try? withMutation(shared: false) { context in
+            guard let row = try stillRow(id: stillID, in: context), row.creditsCheckedAt == nil else { return }
+            row.director = crew?.directors.joined(separator: ", ") ?? ""
+            row.cinematographer = crew?.cinematographers.joined(separator: ", ") ?? ""
+            row.creditsCheckedAt = Date()
+            try save(context: context)
+        }
     }
 }
