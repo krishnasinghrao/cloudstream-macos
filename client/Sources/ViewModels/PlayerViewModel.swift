@@ -3379,7 +3379,7 @@ final class PlayerViewModel {
 
     private func stillSaved(_ id: String) {
         savedStillID = id
-        showNotice("Still saved to Unsorted")
+        showNotice("Still saved to the Gallery")
         savedStillTask?.cancel()
         savedStillTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))

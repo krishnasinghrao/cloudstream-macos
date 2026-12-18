@@ -13,6 +13,9 @@ final class GalleryBoard {
     var createdAt: Date
     /// Order among its siblings; lower comes first.
     var sortPosition: Double
+    /// The still the person chose to lead the board's cover; nil for the
+    /// newest stills. Ignored once that still leaves the board.
+    var coverStillID: String? = nil
 
     init(id: String = UUID().uuidString, name: String, parentID: String?, createdAt: Date = Date(), sortPosition: Double) {
         self.id = id
@@ -291,10 +294,28 @@ struct GalleryBoardSummary: Identifiable, Hashable, Sendable {
     let stillCount: Int
     /// Boards directly inside this one.
     let boardCount: Int
-    /// The newest still on the board, for its cover.
-    let coverStillID: String?
+    /// Up to three stills for the board's collage cover, the large one
+    /// first: the chosen cover, then the newest. A board with no stills of
+    /// its own shows the newest from the boards inside it.
+    let collageStillIDs: [String]
+    /// The still chosen with Use as Cover, while it is still on the board.
+    let pinnedCoverID: String?
     /// How deep it sits, 0 at the top level (set in tree listings only).
     var depth: Int = 0
+
+    init(id: String, name: String, parentID: String?, stillCount: Int, boardCount: Int,
+         collageStillIDs: [String], pinnedCoverID: String? = nil) {
+        self.id = id
+        self.name = name
+        self.parentID = parentID
+        self.stillCount = stillCount
+        self.boardCount = boardCount
+        self.collageStillIDs = collageStillIDs
+        self.pinnedCoverID = pinnedCoverID
+    }
+
+    /// The large still of the cover.
+    var coverStillID: String? { collageStillIDs.first }
 }
 
 /// Shared gallery rules, without SwiftData.
@@ -306,6 +327,20 @@ enum GalleryPolicy {
 
     static func normalizedName(_ raw: String) -> String? {
         LibraryPagePolicy.normalizedName(raw)
+    }
+
+    /// Stills a board's collage cover shows.
+    static let collageSize = 3
+
+    /// The collage: the chosen cover first, when there is one, then the
+    /// newest stills, without repeats.
+    static func collage(pinned: String?, newest: [String], limit: Int = collageSize) -> [String] {
+        var result: [String] = []
+        for id in [pinned].compactMap({ $0 }) + newest where !result.contains(id) {
+            guard result.count < limit else { break }
+            result.append(id)
+        }
+        return result
     }
 
     /// The media type of an image imported from outside the gallery.

@@ -18,16 +18,39 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     /// Last aspect ratio the window was fitted to (D8) — refit only on change.
     private var fittedAspect: CGFloat?
 
+    /// Set by the gallery's still view in full screen: the next player
+    /// window to open goes full screen too. Expires, so a stream that never
+    /// starts can't carry it to a later, unrelated one.
+    private var fullScreenRequestDeadline: Date?
+
     func present(player: PlayerViewModel) {
         self.player = player
 
         guard let window else {
             makeWindow(for: player)
+            applyFullScreenRequest()
             return
         }
         window.title = Self.title(for: player)
         if !window.isVisible || !window.isKeyWindow {
             window.makeKeyAndOrderFront(nil)
+        }
+        applyFullScreenRequest()
+    }
+
+    /// Asks for the next presented player to open in full screen.
+    func requestFullScreenOnPresent() {
+        fullScreenRequestDeadline = Date().addingTimeInterval(60)
+    }
+
+    private func applyFullScreenRequest() {
+        guard let deadline = fullScreenRequestDeadline else { return }
+        fullScreenRequestDeadline = nil
+        guard deadline > Date(), !isFullScreen else { return }
+        // On the next turn of the run loop, once the window is on screen.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isFullScreen else { return }
+            self.toggleFullScreen()
         }
     }
 

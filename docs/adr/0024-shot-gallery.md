@@ -130,6 +130,50 @@ importing that folder (Part 3).
   name. A failed request is asked again the next time the still is
   opened; an answer, even an empty one, is kept.
 
+### Redesign: one Gallery, collage boards and a still viewer
+
+The first interface spread the gallery over a sidebar section (All Stills,
+Unsorted and every top-level board) and showed a still in a sheet. It is
+replaced by:
+
+- **One sidebar row, Gallery.** Its page switches between Stills and Boards.
+  Unsorted is gone as a place: the stills on no board are a filter (Boards:
+  Not on a Board), and Export uses that filter to export them.
+- **Boards as collage cards.** A card shows one large still and two small
+  ones with "12 stills · 2 boards". The large one is the still chosen with
+  Use as Board Cover (`GalleryBoard.coverStillID`, kept only while that
+  still is on the board), then the newest stills on the board
+  (`GalleryPolicy.collage`). A board with no stills of its own shows the
+  newest from the boards inside it. Stills dropped on a card go onto that
+  board, and a board dropped on another card takes its place among them.
+- **A board is its own page**, with its path ("Gallery › Lighting ›
+  Night"), the boards inside it as cards and then its stills. New Board
+  sits in the toolbar.
+- **Views like library pages.** Layout (Rows keeps each frame's shape,
+  Columns stacks them, Grid gives every still one size), Group By (film
+  with its poster, aspect ratio, month saved or tag), Sort (date added,
+  film name, film year, moment in film, aspect ratio or colour, either
+  way), filters (ratio, tag, kind, on a board or not) and a card size
+  slider. `GalleryArrangement` does the filtering, sorting and grouping
+  without SwiftUI. The Gallery page and each board remember their own
+  view (`UserPreferences.galleryViewOptions`, keyed "all" or
+  "board:<id>"), and an unknown value falls back to its default.
+- **Colour sort** orders by the hue of a still's first clearly coloured
+  swatch, red to violet, then grey stills light to dark, then stills with
+  no palette.
+- **The still viewer** covers the window on black, with the window's
+  toolbar hidden. The arrow keys step through the stills in the order the
+  page showed them, F or a double-click goes full screen (and leaving the
+  viewer leaves full screen if the viewer entered it), I shows or hides
+  the details, and Esc goes back. The title, moment and Play from Here sit
+  in a bar that fades while the pointer rests. Play from Here from full
+  screen opens the player in full screen.
+- **The details panel** beside the viewer has labelled sections: Film,
+  Moment, Credits, Frame (size, ratio, bars), Colours, Tags and Boards
+  (each a link to the board), with the date saved, Use as Board Cover and
+  Delete at the bottom. It stays hidden in full screen unless I is
+  pressed.
+
 ## Consequences
 
 - A still's copy of the title does not follow later changes on the

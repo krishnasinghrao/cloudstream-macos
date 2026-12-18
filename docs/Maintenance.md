@@ -20,9 +20,11 @@
 - `client/Sources/Services/EngineDemand.swift` owns bridge-poll activity.
   Health and bridge polls are passive. Provider diagnostics retain their
   existing passive accounting.
-- `client/Sources/Models/WatchType.swift` and `LibraryViewOptions.swift` contain
-  library values used by preferences, persistence and UI. They do not require
-  constructing a view or a SwiftData container.
+- `client/Sources/Models/WatchType.swift`, `LibraryViewOptions.swift` and
+  `GalleryViewOptions.swift` contain library values used by preferences,
+  persistence and UI. They do not require constructing a view or a SwiftData
+  container, and must not use other app types: the isolated preferences
+  tests (`scripts/test_swift_core.sh backup`) compile them alone.
 - `client/Sources/Models/MediaPresentation.swift` owns media categories and
   display formatting without SwiftUI. `DesignSystem.swift` contains palette,
   button styling and loading UI; detail components live beside `MediaDetailView`.

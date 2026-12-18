@@ -3681,6 +3681,31 @@ extension LibraryStore {
         return try stillRow(id: id, in: context).map(GalleryStillSummary.init)
     }
 
+    /// IDs of the stills on any board.
+    func galleryFiledStillIDs() throws -> Set<String> {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return Set(try context.fetch(FetchDescriptor<GalleryBoardEntry>()).map(\.stillID))
+    }
+
+    /// Makes a still on the board lead its cover; nil goes back to the
+    /// newest stills.
+    func setGalleryBoardCover(boardID: String, stillID: String?) throws {
+        try withMutation(shared: false) { context in
+            guard let board = try boardRow(id: boardID, in: context) else { throw GalleryError.boardNotFound }
+            if let stillID {
+                let key = GalleryBoardEntry.key(boardID: boardID, stillID: stillID)
+                guard try context.fetchCount(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.id == key })) > 0 else {
+                    throw GalleryError.stillNotFound
+                }
+            }
+            guard board.coverStillID != stillID else { return }
+            board.coverStillID = stillID
+            try save(context: context)
+        }
+    }
+
     /// IDs of the boards a still is on.
     func galleryBoardIDs(containingStill stillID: String) throws -> Set<String> {
         let context = context
@@ -3972,11 +3997,30 @@ extension LibraryStore {
         let id = board.id
         let stills = try context.fetchCount(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.boardID == id }))
         let boards = try context.fetchCount(FetchDescriptor<GalleryBoard>(predicate: #Predicate { $0.parentID == id }))
-        var newest = FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.boardID == id },
-                                                        sortBy: [SortDescriptor(\.addedAt, order: .reverse)])
-        newest.fetchLimit = 1
-        return GalleryBoardSummary(id: id, name: board.name, parentID: board.parentID, stillCount: stills,
-                                   boardCount: boards, coverStillID: try context.fetch(newest).first?.stillID)
+        var pinned: String?
+        if let cover = board.coverStillID {
+            let key = GalleryBoardEntry.key(boardID: id, stillID: cover)
+            if try context.fetchCount(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.id == key })) > 0 {
+                pinned = cover
+            }
+        }
+        var newest = try newestEntries(boardID: id, in: context)
+        if newest.isEmpty, boards > 0 {
+            // An empty board shows what the boards inside it hold.
+            newest = try boardRows(parentID: id, in: context)
+                .flatMap { try newestEntries(boardID: $0.id, in: context) }
+                .sorted { $0.addedAt > $1.addedAt }
+        }
+        return GalleryBoardSummary(id: id, name: board.name, parentID: board.parentID, stillCount: stills, boardCount: boards,
+                                   collageStillIDs: GalleryPolicy.collage(pinned: pinned, newest: newest.map(\.stillID)),
+                                   pinnedCoverID: pinned)
+    }
+
+    private func newestEntries(boardID: String, in context: ModelContext) throws -> [GalleryBoardEntry] {
+        var newest = FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.boardID == boardID },
+                                                        sortBy: [SortDescriptor(\.addedAt, order: .reverse), SortDescriptor(\.id)])
+        newest.fetchLimit = GalleryPolicy.collageSize + 1
+        return try context.fetch(newest)
     }
 
     /// Board names are unique among the boards beside them, ignoring case.

@@ -449,4 +449,180 @@ final class GalleryTests: XCTestCase {
         let crew = TMDbMetadataClient.crew(fromCredits: ["crew": [["job": "Cinematography", "name": " Roger Deakins "]]])
         XCTAssertEqual(crew, TMDbCrew(directors: [], cinematographers: ["Roger Deakins"]))
     }
+
+    // MARK: - Redesign: collages, arranging, options
+
+    func testTheCollageLeadsWithTheChosenCoverThenTheNewest() async throws {
+        XCTAssertEqual(GalleryPolicy.collage(pinned: nil, newest: ["a", "b", "c", "d"]), ["a", "b", "c"])
+        XCTAssertEqual(GalleryPolicy.collage(pinned: "c", newest: ["a", "b", "c", "d"]), ["c", "a", "b"], "no repeats")
+        XCTAssertEqual(GalleryPolicy.collage(pinned: "z", newest: []), ["z"])
+
+        let store = LibraryStore(inMemory: true)
+        let lighting = try store.createGalleryBoard(named: "Lighting", parentID: nil)
+        let night = try store.createGalleryBoard(named: "Night", parentID: lighting)
+        var stills: [GalleryStillSummary] = []
+        for _ in 0..<4 { stills.append(try await addStill(store)) }
+        for still in stills { try store.setGalleryMembership(stillID: still.id, boardID: night, isMember: true) }
+        let newestFirst = stills.reversed().map(\.id)
+
+        var board = try XCTUnwrap(store.galleryBoard(id: night))
+        XCTAssertEqual(board.collageStillIDs, Array(newestFirst.prefix(3)), "the newest three")
+        XCTAssertNil(board.pinnedCoverID)
+        let parent = try XCTUnwrap(store.galleryBoard(id: lighting))
+        XCTAssertEqual(parent.collageStillIDs, Array(newestFirst.prefix(3)), "an empty board shows the boards inside it")
+        XCTAssertEqual(parent.stillCount, 0)
+
+        let oldest = stills[0].id
+        try store.setGalleryBoardCover(boardID: night, stillID: oldest)
+        board = try XCTUnwrap(store.galleryBoard(id: night))
+        XCTAssertEqual(board.pinnedCoverID, oldest)
+        XCTAssertEqual(board.collageStillIDs, [oldest] + newestFirst.prefix(2))
+        XCTAssertEqual(board.coverStillID, oldest)
+
+        let outsider = try await addStill(store)
+        XCTAssertThrowsError(try store.setGalleryBoardCover(boardID: night, stillID: outsider.id), "only a still on the board")
+        XCTAssertThrowsError(try store.setGalleryBoardCover(boardID: UUID().uuidString, stillID: nil))
+        XCTAssertEqual(try store.galleryFiledStillIDs(), Set(stills.map(\.id)))
+
+        try store.setGalleryMembership(stillID: oldest, boardID: night, isMember: false)
+        board = try XCTUnwrap(store.galleryBoard(id: night))
+        XCTAssertNil(board.pinnedCoverID, "a cover taken off the board stops leading")
+        XCTAssertEqual(board.collageStillIDs, newestFirst.prefix(3).map { $0 })
+
+        try store.setGalleryBoardCover(boardID: night, stillID: stills[1].id)
+        try store.setGalleryBoardCover(boardID: night, stillID: nil)
+        XCTAssertNil(try store.galleryBoard(id: night)?.pinnedCoverID, "back to the newest")
+    }
+
+    func testStillsSortFilterAndGroupLikeLibraryPages() async throws {
+        let store = LibraryStore(inMemory: true)
+        var wide = GalleryCapture(details: film("Arrival"), episode: nil, positionSeconds: 100)
+        wide.year = 2016
+        let arrivalLate = try await addStill(store, width: 239, height: 100, capture: wide)
+        var blade = GalleryCapture(details: film("Blade Runner"), episode: nil, positionSeconds: 50)
+        blade.year = 1982
+        let bladeRunner = try await addStill(store, width: 185, height: 100, capture: blade)
+        let arrivalEarly = try await addStill(store, width: 178, height: 100,
+                                              capture: GalleryCapture(details: film("Arrival"), episode: nil, positionSeconds: 30))
+        let zebra = try await addStill(store, width: 133, height: 100, capture: GalleryCapture(importedTitle: "Zebra"))
+        try store.setGalleryTags(["noir"], stillID: bladeRunner.id)
+        try store.setGalleryTags(["Noir", "wide"], stillID: arrivalLate.id)
+        let all = try store.galleryStills(in: .all)
+        XCTAssertEqual(Set(all.map(\.id)), [arrivalLate.id, bladeRunner.id, arrivalEarly.id, zebra.id])
+
+        func ids(_ sort: GallerySort, reversed: Bool = false, configure: (inout GalleryViewOptions) -> Void = { _ in },
+                 query: String = "", filed: Set<String> = []) -> [String] {
+            var options = GalleryViewOptions()
+            options.sort = sort
+            options.reversed = reversed
+            configure(&options)
+            return GalleryArrangement.arranged(all, query: query, options: options, filed: filed).map(\.id)
+        }
+
+        XCTAssertEqual(ids(.added), all.map(\.id), "date added keeps the store's newest-first order")
+        XCTAssertEqual(ids(.added, reversed: true), all.reversed().map(\.id))
+        XCTAssertEqual(GalleryArrangement.arranged(all, query: "", options: {
+            var options = GalleryViewOptions(); options.sort = .filmName; return options
+        }(), filed: []).map(\.title), ["Arrival", "Arrival", "Blade Runner", "Zebra"])
+        XCTAssertEqual(ids(.moment), [arrivalEarly.id, arrivalLate.id, bladeRunner.id, zebra.id], "the film, then the moment")
+        XCTAssertEqual(ids(.moment, reversed: true), [zebra.id, bladeRunner.id, arrivalLate.id, arrivalEarly.id])
+        XCTAssertEqual(ids(.filmYear).suffix(2), [bladeRunner.id, zebra.id], "newest films first, no year last")
+        XCTAssertEqual(ids(.ratio), [arrivalLate.id, bladeRunner.id, arrivalEarly.id, zebra.id], "widest first")
+        XCTAssertEqual(ids(.ratio, reversed: true), [zebra.id, arrivalEarly.id, bladeRunner.id, arrivalLate.id])
+
+        XCTAssertEqual(ids(.added) { $0.ratio = "2.39:1" }, [arrivalLate.id])
+        XCTAssertEqual(Set(ids(.added) { $0.tag = "NOIR" }), [bladeRunner.id, arrivalLate.id], "tags ignore case")
+        XCTAssertEqual(ids(.added) { $0.kind = .image }, [zebra.id])
+        XCTAssertEqual(Set(ids(.added) { $0.kind = .film }), [arrivalLate.id, bladeRunner.id, arrivalEarly.id])
+        XCTAssertEqual(ids(.added, configure: { $0.boardFilter = .onBoard }, filed: [zebra.id]), [zebra.id])
+        XCTAssertEqual(Set(ids(.added, configure: { $0.boardFilter = .notOnBoard }, filed: [zebra.id])),
+                       [arrivalLate.id, bladeRunner.id, arrivalEarly.id])
+        XCTAssertEqual(ids(.added, query: "blade"), [bladeRunner.id], "the filter field still works")
+
+        let sorted = GalleryArrangement.sorted(all, by: .moment, reversed: false)
+        let byFilm = GalleryArrangement.groups(sorted, by: .film)
+        XCTAssertEqual(byFilm.map(\.title), ["Arrival (2016)", "Blade Runner (1982)", "Imported Images"])
+        XCTAssertEqual(byFilm.first?.stills.map(\.id), [arrivalEarly.id, arrivalLate.id])
+        XCTAssertEqual(GalleryArrangement.groups(sorted, by: .ratio).map(\.id), ["2.39:1", "1.85:1", "1.78:1", "1.33:1"])
+        let byTag = GalleryArrangement.groups(sorted, by: .tag)
+        XCTAssertEqual(byTag.map(\.title).last, "No Tags", "untagged stills come last")
+        XCTAssertEqual(byTag.first?.stills.map(\.id), [arrivalLate.id, bladeRunner.id], "noir, in either case")
+        XCTAssertEqual(byTag.map(\.title).dropLast(), ["Noir", "wide"], "a tag group takes the first spelling shown")
+        let sequence = GalleryArrangement.sequence(byTag)
+        XCTAssertEqual(sequence.count, 4, "a still under two tags is stepped through once")
+        XCTAssertEqual(GalleryArrangement.groups(sorted, by: .flat).map(\.stills.count), [4])
+        XCTAssertEqual(GalleryArrangement.groups([], by: .film), [])
+        XCTAssertEqual(GalleryArrangement.groups(sorted, by: .month).map(\.stills.count), [4])
+
+        XCTAssertEqual(GalleryKind.of(zebra), .image)
+        XCTAssertEqual(GalleryKind.of(bladeRunner), .film)
+    }
+
+    func testColourSortRunsRedToVioletThenGreys() throws {
+        XCTAssertEqual(GalleryArrangement.colourKey(["#FF0000"]), 0, accuracy: 0.001)
+        XCTAssertEqual(GalleryArrangement.colourKey(["#00FF00"]), 1.0 / 3, accuracy: 0.001)
+        XCTAssertEqual(GalleryArrangement.colourKey(["#0000FF"]), 2.0 / 3, accuracy: 0.001)
+        XCTAssertEqual(GalleryArrangement.colourKey(["#808080", "#00FF00"]), 1.0 / 3, accuracy: 0.001,
+                       "the first clearly coloured swatch decides")
+        XCTAssertEqual(GalleryArrangement.colourKey(["#FFFFFF"]), 2, accuracy: 0.001, "greys after colours, light first")
+        XCTAssertEqual(GalleryArrangement.colourKey(["#000000"]), 3, accuracy: 0.001)
+        XCTAssertEqual(GalleryArrangement.colourKey([]), 4)
+        XCTAssertEqual(GalleryArrangement.colourKey(["nonsense"]), 4)
+        let orange = try XCTUnwrap(GalleryArrangement.hsv("#FF8000"))
+        XCTAssertEqual(orange.hue, 30.0 / 360, accuracy: 0.003)
+        XCTAssertEqual(orange.saturation, 1, accuracy: 0.001)
+        XCTAssertNil(GalleryArrangement.hsv("FF8000"))
+    }
+
+    func testColumnsFillTheShortestFirst() {
+        let ratios = ["a": 1.0, "b": 2.0, "c": 2.0, "d": 1.0]
+        XCTAssertEqual(GalleryArrangement.columns(ids: ["a", "b", "c", "d"], ratios: ratios, count: 2), [["a", "d"], ["b", "c"]])
+        XCTAssertEqual(GalleryArrangement.columns(ids: ["a"], ratios: [:], count: 3), [["a"], [], []])
+        XCTAssertEqual(GalleryArrangement.columns(ids: ["a"], ratios: [:], count: 0), [])
+        XCTAssertEqual(GalleryArrangement.columnCount(width: 1000, target: 240, spacing: 10), 4)
+        XCTAssertEqual(GalleryArrangement.columnCount(width: 0, target: 240, spacing: 10), 1)
+        XCTAssertEqual(GalleryArrangement.columnCount(width: 100, target: 240, spacing: 10), 1)
+    }
+
+    func testViewOptionsAreKeptPerScreenAndTolerateUnknownValues() throws {
+        let suite = AppEnvironment.scratchDefaults(UUID().uuidString)!
+        let preferences = UserPreferences(defaults: suite)
+        XCTAssertTrue(preferences.galleryViewOptions.isEmpty)
+        var tab = GalleryViewOptions()
+        tab.section = .boards
+        tab.layout = .columns
+        tab.grouping = .film
+        tab.sort = .colour
+        tab.reversed = true
+        tab.boardFilter = .notOnBoard
+        tab.cardSize = 1.3
+        var board = GalleryViewOptions()
+        board.layout = .grid
+        board.tag = "noir"
+        preferences.galleryViewOptions[GalleryViewOptions.key(boardID: nil)] = tab
+        preferences.galleryViewOptions[GalleryViewOptions.key(boardID: "B1")] = board
+
+        let reloaded = UserPreferences(defaults: suite)
+        XCTAssertEqual(reloaded.galleryViewOptions["all"], tab)
+        XCTAssertEqual(reloaded.galleryViewOptions["board:B1"], board, "each board keeps its own view")
+        XCTAssertTrue(board.isFiltered)
+        board.clearFilters()
+        XCTAssertFalse(board.isFiltered)
+
+        var resized = tab
+        resized.layout = .grid
+        resized.cardSize = 0.7
+        XCTAssertEqual(resized.arrangement, tab.arrangement, "layout and size don't change which stills show")
+        resized.cardSize = 9
+        XCTAssertEqual(resized.scale, GalleryViewOptions.cardSizeRange.upperBound)
+
+        suite.set(Data(#"{"all":{"grouping":"future","sort":"film-stock","reversed":true,"tag":"noir","layout":"grid"}}"#.utf8),
+                  forKey: "galleryViewOptions")
+        let tolerant = try XCTUnwrap(UserPreferences(defaults: suite).galleryViewOptions["all"])
+        XCTAssertEqual(tolerant.grouping, .flat)
+        XCTAssertEqual(tolerant.sort, .added)
+        XCTAssertEqual(tolerant.reversed, true)
+        XCTAssertEqual(tolerant.tag, "noir")
+        XCTAssertEqual(tolerant.layout, .grid)
+    }
 }

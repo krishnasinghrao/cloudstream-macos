@@ -27,6 +27,14 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   importing an export on another Mac brings back its boards and tags. In
   builds with a TMDB key, stills show the film's director and
   cinematographer, and the filter field finds stills by either.
+- **Gallery redesign:** the gallery is now one Gallery row in the sidebar,
+  with Stills and Boards. Boards show as collage cards and open as their
+  own pages, with the boards inside them on top. Stills can be shown in
+  rows, columns or a grid, grouped by film, ratio, month or tag, sorted
+  six ways including by colour, filtered by ratio, tag, kind or whether
+  they're on a board, and resized. Each board remembers its own view. A
+  still opens large on a dark background, goes full screen with F, steps
+  with the arrow keys and shows its details in clear sections beside it.
 
 ## 1.3.1
 

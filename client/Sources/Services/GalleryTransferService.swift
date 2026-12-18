@@ -11,11 +11,11 @@ final class GalleryTransferService {
 
     private(set) var isBusy = false
 
-    /// "Export Board…", "Export Unsorted…" or "Export Gallery…".
+    /// "Export Board…", "Export Stills Not on a Board…" or "Export Gallery…".
     static func exportTitle(_ scope: GalleryScope) -> String {
         switch scope {
         case .all: return "Export Gallery…"
-        case .unsorted: return "Export Unsorted…"
+        case .unsorted: return "Export Stills Not on a Board…"
         case .board: return "Export Board…"
         }
     }

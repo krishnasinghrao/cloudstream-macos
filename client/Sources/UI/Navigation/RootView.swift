@@ -76,6 +76,16 @@ struct RootView: View {
         .sheet(isPresented: $windowSession.showShortcuts) { KeyboardShortcutsView() }
         .pageEditing(windowSession)
         .boardEditing(windowSession)
+        // A still opened from the gallery fills the window, sidebar too.
+        .overlay {
+            if windowSession.openStill != nil {
+                StillViewer()
+                    .environment(windowSession)
+                    .transition(.opacity)
+            }
+        }
+        .toolbar(windowSession.openStill == nil ? .automatic : .hidden, for: .windowToolbar)
+        .animation(.easeInOut(duration: 0.18), value: windowSession.openStill == nil)
         .overlay {
             if AppLock.shared.isLocked {
                 LockView()
@@ -199,8 +209,6 @@ struct RootView: View {
             LibraryPageView(pageID: id)
         case .gallery:
             GalleryView(scope: .all)
-        case .unsortedStills:
-            GalleryView(scope: .unsorted)
         case .board(let id):
             GalleryView(scope: .board(id))
         }
@@ -380,9 +388,7 @@ struct SidebarView: View {
             }
 
             Section {
-                GallerySidebarRows()
-            } header: {
-                GallerySectionHeader()
+                GallerySidebarRow()
             }
 
             Section {
@@ -407,7 +413,9 @@ struct SidebarView: View {
     /// filter clears. The list never empties the selection.
     private var selection: Binding<AppDestination?> {
         Binding {
-            windowSession.selection
+            // A board's page sits inside the Gallery tab.
+            if case .board = windowSession.selection { return .gallery }
+            return windowSession.selection
         } set: { destination in
             if let destination { windowSession.navigateTo(destination) }
         }

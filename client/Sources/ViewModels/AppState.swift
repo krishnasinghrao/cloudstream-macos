@@ -17,10 +17,9 @@ enum AppDestination: Hashable {
     case extensions
     /// One of the user's library pages (ADR-0021), by ID.
     case page(String)
-    /// The shot gallery (ADR-0024): every still, the stills on no board, or
-    /// one board by ID.
+    /// The shot gallery (ADR-0024): the Gallery tab with its stills and
+    /// boards, or one board's page by ID.
     case gallery
-    case unsortedStills
     case board(String)
 
     /// The Library collection this destination shows, if any.
@@ -32,7 +31,7 @@ enum AppDestination: Hashable {
         case .onHold: .onHold
         case .dropped: .dropped
         case .favorites: .favorites
-        case .home, .search, .downloaded, .history, .extensions, .page, .gallery, .unsortedStills, .board: nil
+        case .home, .search, .downloaded, .history, .extensions, .page, .gallery, .board: nil
         }
     }
 
@@ -51,8 +50,7 @@ enum AppDestination: Hashable {
         case .history: "History"
         case .extensions: "Extensions"
         case .page: "Page"
-        case .gallery: "All Stills"
-        case .unsortedStills: "Unsorted"
+        case .gallery: "Gallery"
         case .board: "Board"
         }
     }
@@ -60,7 +58,7 @@ enum AppDestination: Hashable {
     /// Screens whose titles the window's search field filters instead of searching providers.
     var filtersLibrary: Bool {
         switch self {
-        case .page, .gallery, .unsortedStills, .board: return true
+        case .page, .gallery, .board: return true
         default: return libraryCollection != nil
         }
     }
