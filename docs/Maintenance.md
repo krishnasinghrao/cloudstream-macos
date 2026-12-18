@@ -99,7 +99,9 @@ runs on GitHub; no Mac is needed to build or publish. To release:
    on the released commit at that moment, and only then does the in-app
    updater see the release.
 4. Merge the **Back-merge main into Development** pull request that the
-   release workflow opens, also with a merge commit.
+   release workflow opens, also with a merge commit. It comes from
+   `back-merge/main`, a copy of `main`, so deleting its branch after the
+   merge leaves `main` alone.
 
 A hotfix goes into `main` by pull request; then run prepare-release from
 `main` (patch) and continue from step 2.
