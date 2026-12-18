@@ -53,8 +53,15 @@ final class GalleryStill {
     var localDownloadID: String?
     /// Where in the film or episode the frame was taken, in seconds.
     var positionSeconds: Double
+    /// The person's own tags, one per line (`GalleryPolicy.tagList`).
+    var tagList: String = ""
+    /// Main colours, most common first: "#RRGGBB,#RRGGBB" (`GalleryPolicy`).
+    var paletteData: String = ""
+    /// Black bars were cut from the saved frame; the size is the picture's.
+    var barsTrimmed: Bool = false
 
-    init(id: String = UUID().uuidString, capture: GalleryCapture, pixelWidth: Int, pixelHeight: Int, capturedAt: Date = Date()) {
+    init(id: String = UUID().uuidString, capture: GalleryCapture, pixelWidth: Int, pixelHeight: Int,
+         palette: [UInt32] = [], barsTrimmed: Bool = false, capturedAt: Date = Date()) {
         self.id = id
         self.capturedAt = capturedAt
         self.pixelWidth = pixelWidth
@@ -73,6 +80,8 @@ final class GalleryStill {
         audio = capture.audio
         localDownloadID = capture.localDownloadID
         positionSeconds = capture.positionSeconds
+        paletteData = GalleryPolicy.paletteData(palette)
+        self.barsTrimmed = barsTrimmed
     }
 }
 
@@ -153,6 +162,10 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
     let audio: String?
     let localDownloadID: String?
     let positionSeconds: Double
+    let tags: [String]
+    /// "#RRGGBB", most common first.
+    let palette: [String]
+    let barsTrimmed: Bool
 
     init(_ still: GalleryStill) {
         id = still.id
@@ -172,6 +185,9 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
         audio = still.audio
         localDownloadID = still.localDownloadID
         positionSeconds = still.positionSeconds
+        tags = GalleryPolicy.tags(from: still.tagList)
+        palette = GalleryPolicy.palette(from: still.paletteData)
+        barsTrimmed = still.barsTrimmed
     }
 
     /// Width over height; nil when the size is unknown.
@@ -185,6 +201,12 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
         guard let episode else { return nil }
         return season.map { "S\($0) · E\(episode)" } ?? "E\(episode)"
     }
+
+    /// "2.39:1"; nil when the size is unknown.
+    var ratioLabel: String? { StillAnalysis.ratio(width: pixelWidth, height: pixelHeight)?.label }
+
+    /// "Scope", when the ratio is a standard one with a name.
+    var ratioName: String? { StillAnalysis.ratio(width: pixelWidth, height: pixelHeight)?.name }
 
     /// "1:02:15" or "4:05".
     var timestamp: String { GalleryPolicy.timestamp(positionSeconds) }
@@ -201,13 +223,17 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
         PlaybackKind.catalogue(mediaType) != .live && (localDownloadID != nil || !providerURL.isEmpty)
     }
 
-    /// Matches the window's filter field: title, episode name or year.
+    /// Matches the window's filter field: title, episode name, year, a tag
+    /// or the ratio ("2.39", "Scope"). "#noir" looks at tags only.
     func matches(_ filter: String) -> Bool {
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
-        return [title, episodeName ?? "", year.map(String.init) ?? ""].contains {
-            $0.localizedCaseInsensitiveContains(query)
+        if query.hasPrefix("#") {
+            let tag = query.dropFirst().trimmingCharacters(in: .whitespaces)
+            return tag.isEmpty ? !tags.isEmpty : tags.contains { $0.localizedCaseInsensitiveContains(tag) }
         }
+        let fields = [title, episodeName ?? "", year.map(String.init) ?? "", ratioLabel ?? "", ratioName ?? ""] + tags
+        return fields.contains { $0.localizedCaseInsensitiveContains(query) }
     }
 }
 
@@ -235,6 +261,54 @@ enum GalleryPolicy {
 
     static func normalizedName(_ raw: String) -> String? {
         LibraryPagePolicy.normalizedName(raw)
+    }
+
+    /// Longest a tag may be.
+    static let maxTagLength = 40
+    /// Most tags one still may carry.
+    static let maxTagsPerStill = 30
+
+    /// A tag as typed, cleaned: one line, spaces collapsed, no leading "#".
+    /// nil when nothing is left.
+    static func normalizedTag(_ raw: String) -> String? {
+        let words = raw.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+        var tag = words.joined(separator: " ")
+        while tag.hasPrefix("#") { tag.removeFirst() }
+        tag = String(tag.trimmingCharacters(in: .whitespaces).prefix(maxTagLength))
+            .trimmingCharacters(in: .whitespaces)
+        return tag.isEmpty ? nil : tag
+    }
+
+    /// Cleaned tags in their order, each once (ignoring case), at most
+    /// `maxTagsPerStill`.
+    static func cleanTags(_ tags: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in tags {
+            guard let tag = normalizedTag(raw), seen.insert(tag.lowercased()).inserted else { continue }
+            result.append(tag)
+            if result.count == maxTagsPerStill { break }
+        }
+        return result
+    }
+
+    static func tagList(_ tags: [String]) -> String {
+        cleanTags(tags).joined(separator: "\n")
+    }
+
+    static func tags(from list: String) -> [String] {
+        list.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    static func paletteData(_ colours: [UInt32]) -> String {
+        colours.map(StillAnalysis.hex).joined(separator: ",")
+    }
+
+    /// The "#RRGGBB" colours of a stored palette, skipping anything else.
+    static func palette(from data: String) -> [String] {
+        data.split(separator: ",").map(String.init).filter { colour in
+            colour.count == 7 && colour.hasPrefix("#") && colour.dropFirst().allSatisfy(\.isHexDigit)
+        }
     }
 
     static func timestamp(_ seconds: Double) -> String {

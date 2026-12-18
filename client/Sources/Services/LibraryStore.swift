@@ -3795,10 +3795,10 @@ extension LibraryStore {
         let files = galleryFiles
         let image = files.imageURL(stillID: id, storeName: storeName)
         let thumbnail = files.thumbnailURL(stillID: id, storeName: storeName)
-        let size = await Task.detached(priority: .utility) {
+        let finished = await Task.detached(priority: .utility) {
             GalleryFiles.finishCapture(imageURL: image, thumbnailURL: thumbnail)
         }.value
-        guard let size else {
+        guard let finished else {
             files.removeFiles(stillID: id, storeName: storeName)
             throw GalleryError.imageUnreadable
         }
@@ -3808,7 +3808,8 @@ extension LibraryStore {
         }
         do {
             return try withMutation(shared: false) { context in
-                let still = GalleryStill(id: id, capture: capture, pixelWidth: size.width, pixelHeight: size.height)
+                let still = GalleryStill(id: id, capture: capture, pixelWidth: finished.width, pixelHeight: finished.height,
+                                         palette: finished.palette, barsTrimmed: finished.barsTrimmed)
                 context.insert(still)
                 try save(context: context)
                 return GalleryStillSummary(still)
@@ -3817,6 +3818,33 @@ extension LibraryStore {
             files.removeFiles(stillID: id, storeName: storeName)
             throw error
         }
+    }
+
+    /// Replaces a still's tags with `tags`, cleaned (`GalleryPolicy`).
+    func setGalleryTags(_ tags: [String], stillID: String) throws {
+        try withMutation(shared: false) { context in
+            guard let still = try stillRow(id: stillID, in: context) else { throw GalleryError.stillNotFound }
+            let list = GalleryPolicy.tagList(tags)
+            guard list != still.tagList else { return }
+            still.tagList = list
+            try save(context: context)
+        }
+    }
+
+    /// Every tag in the profile's gallery, each once (ignoring case), in
+    /// name order: suggestions and the Tag filter.
+    func galleryTags() throws -> [String] {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        var seen = Set<String>()
+        var tags: [String] = []
+        for still in try context.fetch(FetchDescriptor<GalleryStill>(sortBy: [SortDescriptor(\.capturedAt), SortDescriptor(\.id)])) {
+            for tag in GalleryPolicy.tags(from: still.tagList) where seen.insert(tag.lowercased()).inserted {
+                tags.append(tag)
+            }
+        }
+        return tags.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     /// Deletes a still from the gallery and every board, and its image.
