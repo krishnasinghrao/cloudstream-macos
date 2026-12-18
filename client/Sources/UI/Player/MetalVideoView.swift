@@ -214,7 +214,7 @@ final class MetalVideoView: NSView {
             if error != nil { reportPlaybackFailure("load_refused") }
             return
         }
-        let url = kind == .screenshot ? pendingScreenshots.removeValue(forKey: userdata) : nil
+        let url = kind == .screenshot || kind == .still ? pendingScreenshots.removeValue(forKey: userdata) : nil
         // Untagged commands only matter when they fail.
         guard kind != .other || error != nil else { return }
         onCommandReply?(MpvCommandReply(kind: kind, error: error, url: url))
@@ -1534,6 +1534,18 @@ final class MetalVideoView: NSView {
         let tag = nextCommandTag(.screenshot)
         pendingScreenshots[tag] = url
         Self.commandAsync(mpv, ["screenshot-to-file", url.path, "subtitles"], tag: tag)
+    }
+
+    /// Writes the current frame as the film shows it, without subtitles or
+    /// the player's controls, at the video's own size (ADR-0024).
+    func takeStill(to url: URL) {
+        guard let mpv = mpvHandle else {
+            onCommandReply?(MpvCommandReply(kind: .still, error: "the player is not running", url: url))
+            return
+        }
+        let tag = nextCommandTag(.still)
+        pendingScreenshots[tag] = url
+        Self.commandAsync(mpv, ["screenshot-to-file", url.path, "video"], tag: tag)
     }
 
     /// Single-frame step; pauses playback like mpv's `.` / `,`.

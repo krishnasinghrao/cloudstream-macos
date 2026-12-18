@@ -145,6 +145,7 @@ struct PlayerToolsMenuContent: View {
         }
 
         Button("Take Screenshot") { player.takeScreenshot() }
+        Button("Save Still to Gallery (G)") { player.saveStill() }
         Button("Next Frame") { player.frameStep(forward: true) }
         Button("Previous Frame") { player.frameStep(forward: false) }
     }

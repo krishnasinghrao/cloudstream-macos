@@ -1,0 +1,426 @@
+import AppKit
+import SwiftUI
+
+/// A gallery screen (ADR-0024): All Stills, Unsorted or one board with the
+/// boards inside it. Stills sit in justified rows that keep each frame's
+/// own shape, filtered by the window's search field.
+struct GalleryView: View {
+    let scope: GalleryScope
+
+    @Environment(WindowSession.self) private var windowSession
+    @Environment(AppState.self) private var appState
+    @State private var cache = Cache()
+    @State private var width: CGFloat = 0
+
+    /// The screen as last read, reused until the gallery, the profile or
+    /// the filter changes: hovering re-renders the body.
+    @MainActor
+    final class Cache {
+        struct Key: Equatable {
+            var profileID: UUID
+            var version: UInt64
+            var scope: GalleryScope
+            var query: String
+        }
+
+        private var key: Key?
+        private(set) var board: GalleryBoardSummary?
+        private(set) var path: [GalleryBoardSummary] = []
+        private(set) var boards: [GalleryBoardSummary] = []
+        private(set) var stills: [GalleryStillSummary] = []
+        private var rowsKey: (ids: [String], width: CGFloat)?
+        private var rows: [LibraryGalleryLayout.Row] = []
+
+        func update(_ key: Key) {
+            guard key != self.key else { return }
+            let store = LibraryStore.shared
+            board = nil
+            path = []
+            boards = []
+            if case .board(let id) = key.scope {
+                board = store.readForDisplay(or: nil, { try store.galleryBoard(id: id) })
+                path = store.readForDisplay(or: [], { try store.galleryBoardPath(id: id) })
+                boards = store.readForDisplay(or: [], { try store.galleryBoards(parentID: id) })
+                    .filter { key.query.isEmpty || $0.name.localizedCaseInsensitiveContains(key.query.trimmingCharacters(in: .whitespaces)) }
+            }
+            stills = store.readForDisplay(or: [], { try store.galleryStills(in: key.scope) }).filter { $0.matches(key.query) }
+            rowsKey = nil
+            self.key = key
+        }
+
+        /// Rows for the current stills at `width`, kept while neither changes.
+        func rows(width: CGFloat) -> [LibraryGalleryLayout.Row] {
+            let ids = stills.map(\.id)
+            let width = width.rounded(.down)
+            if let rowsKey, rowsKey.ids == ids, rowsKey.width == width { return rows }
+            let ratios = Dictionary(stills.compactMap { still in still.aspectRatio.map { (still.id, CGFloat($0)) } },
+                                    uniquingKeysWith: { first, _ in first })
+            let target = GalleryView.targetHeight(width: width)
+            let membership = LibraryGalleryLayout.rowMembership(ids: ids, ratios: ratios, width: width, targetHeight: target,
+                                                                bounds: LibraryGalleryLayout.stillBounds)
+            rows = LibraryGalleryLayout.rows(membership: membership, ratios: ratios, width: width, targetHeight: target,
+                                             bounds: LibraryGalleryLayout.stillBounds)
+            rowsKey = (ids, width)
+            return rows
+        }
+    }
+
+    /// Frames are wide, so rows run a little lower than poster rows.
+    static func targetHeight(width: CGFloat) -> CGFloat {
+        guard width.isFinite, width > 0 else { return 200 }
+        return min(280, max(160, width / 5))
+    }
+
+    private var title: String {
+        switch scope {
+        case .all: return "All Stills"
+        case .unsorted: return "Unsorted"
+        case .board: return cache.board?.name ?? "Board"
+        }
+    }
+
+    var body: some View {
+        let query = windowSession.libraryFilter
+        let _ = cache.update(.init(profileID: ProfileStore.shared.activeID, version: LibraryStore.shared.version,
+                                   scope: scope, query: query))
+
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 20) {
+                if case .board = scope, cache.board == nil {
+                    ContentUnavailableView("Board Not Found", systemImage: "square.grid.2x2",
+                                           description: Text("This board was deleted."))
+                        .frame(maxWidth: .infinity, minHeight: 300)
+                } else {
+                    if let board = cache.board { header(board) }
+                    if !cache.boards.isEmpty { boardGrid }
+                    if cache.stills.isEmpty {
+                        if cache.boards.isEmpty { emptyState(query: query) }
+                    } else {
+                        if !cache.boards.isEmpty { Text("Stills").font(.title3.weight(.semibold)) }
+                        stillRows
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 16)
+            .padding(.bottom, 48)
+        }
+        .navigationTitle(title)
+    }
+
+    // MARK: - Header
+
+    private func header(_ board: GalleryBoardSummary) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            // The boards it sits in, each one click away.
+            ForEach(cache.path.dropLast()) { parent in
+                Button(parent.name) { windowSession.navigateTo(.board(parent.id)) }
+                    .buttonStyle(.link)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+            if cache.path.count > 1 {
+                Text(board.name).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("New Board Inside", systemImage: "plus.square.on.square") {
+                windowSession.boardEditor = BoardEditorRequest(mode: .create(parentID: board.id, adding: nil))
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .imageScale(.large)
+            .disabled(AppLock.shared.isLocked)
+            .help("Make a board inside this one")
+            Menu {
+                BoardActions(board: board)
+            } label: {
+                Image(systemName: "ellipsis.circle").imageScale(.large)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Board Actions")
+            .help("Rename, move or delete this board")
+        }
+    }
+
+    // MARK: - Boards inside a board
+
+    private var boardGrid: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Boards").font(.title3.weight(.semibold))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 280), spacing: 20)], spacing: 20) {
+                ForEach(cache.boards) { board in
+                    BoardCard(board: board)
+                }
+            }
+        }
+    }
+
+    // MARK: - Stills
+
+    private var stillRows: some View {
+        let rows = cache.rows(width: width)
+        let byID = Dictionary(cache.stills.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return LazyVStack(alignment: .leading, spacing: LibraryGalleryLayout.rowSpacing) {
+            ForEach(rows) { row in
+                HStack(alignment: .top, spacing: LibraryGalleryLayout.spacing) {
+                    ForEach(row.slots) { slot in
+                        if let still = byID[slot.id] {
+                            StillCard(still: still, height: row.height, boardID: boardID)
+                                .frame(width: slot.width)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    private var boardID: String? {
+        if case .board(let id) = scope { return id }
+        return nil
+    }
+
+    private func emptyState(query: String) -> some View {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (heading, symbol, text): (String, String, String) = {
+            if !trimmed.isEmpty {
+                return ("No matches for “\(trimmed)”", "magnifyingglass", "Check your spelling or clear the filter.")
+            }
+            switch scope {
+            case .all:
+                return ("No stills yet", "photo.on.rectangle",
+                        "While something plays, press G to save the frame. It goes to Unsorted, ready for a board.")
+            case .unsorted:
+                return ("Nothing unsorted", "tray",
+                        "Stills you save with G wait here until you put them on a board.")
+            case .board:
+                return ("Nothing on \(cache.board?.name ?? "this board") yet", "square.grid.2x2",
+                        "Drag stills here, or right-click a still and choose Add to Board.")
+            }
+        }()
+        return ContentUnavailableView(heading, systemImage: symbol, description: Text(text))
+            .frame(maxWidth: .infinity, minHeight: 300)
+    }
+}
+
+/// A still in the rows: the frame at its own shape with its source below.
+/// Click to open it large; drag it onto a board.
+struct StillCard: View {
+    let still: GalleryStillSummary
+    let height: CGFloat
+    /// The board on screen, for Remove from This Board.
+    let boardID: String?
+    @Environment(WindowSession.self) private var windowSession
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            StillImage(stillID: still.id, thumbnail: true)
+                .frame(height: height)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(still.caption).font(.callout).lineLimit(1)
+                Text(still.timestamp).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { windowSession.openStill = still }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(still.caption), \(still.timestamp)")
+        .accessibilityAction { windowSession.openStill = still }
+        .draggable(GalleryDrag.payload(still.id)) {
+            StillImage(stillID: still.id, thumbnail: true)
+                .frame(width: 160, height: 160 / CGFloat(max(0.5, still.aspectRatio ?? 16 / 9)))
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+        }
+        .help("Open this still")
+        .contextMenu {
+            Button("Open") { windowSession.openStill = still }
+            if still.canPlayFromHere {
+                Button("Play from Here") { LibraryStore.shared.playGalleryStill(still, appState: appState) }
+            }
+            AddToBoardMenu(stillID: still.id) {
+                windowSession.boardEditor = BoardEditorRequest(mode: .create(parentID: nil, adding: still.id))
+            }
+            if let boardID {
+                Button("Remove from This Board") {
+                    LibraryStore.shared.perform {
+                        try LibraryStore.shared.setGalleryMembership(stillID: still.id, boardID: boardID, isMember: false)
+                    }
+                }
+            }
+            Divider()
+            Button("Delete Still…", role: .destructive) { windowSession.stillToDelete = still }
+        }
+    }
+}
+
+/// A board inside a board: its newest still as a cover, its name and counts.
+/// Stills dropped on it go onto it.
+struct BoardCard: View {
+    let board: GalleryBoardSummary
+    @Environment(WindowSession.self) private var windowSession
+    @State private var isTargeted = false
+
+    var body: some View {
+        Button {
+            windowSession.navigateTo(.board(board.id))
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    Rectangle().fill(.quaternary)
+                    if let cover = board.coverStillID {
+                        StillImage(stillID: cover, thumbnail: true)
+                    } else {
+                        Image(systemName: board.boardCount > 0 ? "square.stack" : "square.grid.2x2")
+                            .font(.largeTitle).foregroundStyle(.secondary)
+                    }
+                }
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(isTargeted ? Color.accentColor : Color.clear, lineWidth: 3))
+                Text(board.name).font(.callout.weight(.medium)).lineLimit(1)
+                Text(Self.counts(board)).font(.caption).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open \(board.name)")
+        .contextMenu { BoardActions(board: board) }
+        .dropDestination(for: String.self) { items, _ in
+            GalleryDrag.drop(items, on: board)
+        } isTargeted: { isTargeted = $0 }
+    }
+
+    /// "12 stills · 2 boards".
+    static func counts(_ board: GalleryBoardSummary) -> String {
+        var parts = [board.stillCount == 1 ? "1 still" : "\(board.stillCount) stills"]
+        if board.boardCount > 0 { parts.append(board.boardCount == 1 ? "1 board" : "\(board.boardCount) boards") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Still view
+
+/// A still shown large, with where it came from and what to do with it.
+struct StillDetailSheet: View {
+    let stillID: String
+    @Environment(WindowSession.self) private var windowSession
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    /// Asked here: the window can't show its own dialog over this sheet.
+    @State private var confirmDelete = false
+
+    var body: some View {
+        let _ = LibraryStore.shared.version
+        let store = LibraryStore.shared
+        if let still = store.readForDisplay(or: nil, { try store.galleryStill(id: stillID) }) {
+            VStack(alignment: .leading, spacing: 14) {
+                StillImage(stillID: still.id, thumbnail: false)
+                    .aspectRatio(CGFloat(still.aspectRatio ?? 16 / 9), contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(still.caption).font(.headline)
+                        Text(details(still)).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    AddToBoardMenu(stillID: still.id)
+                        .fixedSize()
+                    if still.canPlayFromHere {
+                        Button("Play from Here", systemImage: "play.fill") {
+                            dismiss()
+                            store.playGalleryStill(still, appState: appState)
+                        }
+                    }
+                    Button("Delete…", role: .destructive) { confirmDelete = true }
+                    Button("Done") { dismiss() }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 640, idealWidth: 960, maxWidth: 1400)
+            .confirmationDialog("Delete this still from \(still.title)?", isPresented: $confirmDelete) {
+                Button("Delete Still", role: .destructive) {
+                    guard store.perform({ try store.deleteGalleryStill(id: still.id) }) else { return }
+                    dismiss()
+                }
+            } message: {
+                Text("The image is removed from the gallery and every board.")
+            }
+            .onChange(of: ProfileStore.shared.activeID) { dismiss() }
+            .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { dismiss() } }
+        } else {
+            ContentUnavailableView("Still Not Found", systemImage: "photo", description: Text("This still was deleted."))
+                .padding(20)
+                .frame(width: 420)
+                .onAppear { dismiss() }
+        }
+    }
+
+    /// "1:02:15 · 3840 × 1608 · 2.39:1 · Saved 3 Dec 2026".
+    private func details(_ still: GalleryStillSummary) -> String {
+        var parts = [still.timestamp]
+        if let name = still.episodeName, !name.isEmpty { parts.insert(name, at: 0) }
+        if still.pixelWidth > 0, still.pixelHeight > 0 {
+            parts.append("\(still.pixelWidth) × \(still.pixelHeight)")
+            if let ratio = still.aspectRatio { parts.append(String(format: "%.2f:1", ratio)) }
+        }
+        parts.append("Saved \(still.capturedAt.formatted(date: .abbreviated, time: .omitted))")
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Images
+
+/// A still's image, filled into its frame. Thumbnails for the rows; the
+/// full frame, bounded for the screen, in the still view.
+struct StillImage: View {
+    let stillID: String
+    let thumbnail: Bool
+    @State private var image: NSImage?
+
+    var body: some View {
+        let store = LibraryStore.shared
+        let url = thumbnail ? store.stillThumbnailURL(id: stillID) : store.stillImageURL(id: stillID)
+        ZStack {
+            Rectangle().fill(.quaternary)
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+            }
+        }
+        .clipped()
+        .task(id: url) {
+            image = await StillImageCache.shared.image(at: url, fallback: thumbnail ? store.stillImageURL(id: stillID) : nil,
+                                                       maxDimension: thumbnail ? GalleryFiles.thumbnailDimension : 3200)
+        }
+    }
+}
+
+/// Decoded still images, shared by every gallery view. Small: thumbnails
+/// are cheap to decode again.
+@MainActor
+final class StillImageCache {
+    static let shared = StillImageCache()
+    private let cache = NSCache<NSURL, NSImage>()
+
+    private init() {
+        cache.countLimit = 400
+    }
+
+    /// The image at `url`, or at `fallback` when it can't be read (a
+    /// thumbnail that was never written).
+    func image(at url: URL, fallback: URL?, maxDimension: Int) async -> NSImage? {
+        if let cached = cache.object(forKey: url as NSURL) { return cached }
+        var image = await GalleryFiles.load(url, maxDimension: maxDimension)
+        if image == nil, let fallback { image = await GalleryFiles.load(fallback, maxDimension: maxDimension) }
+        if let image { cache.setObject(image, forKey: url as NSURL) }
+        return image
+    }
+}

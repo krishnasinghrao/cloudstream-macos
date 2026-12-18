@@ -23,6 +23,8 @@ protocol PlayerTransport: AnyObject {
     func addSubtitles(_ subtitles: [PlaybackSubtitle])
     func setSubtitleLayout(font: String?, bold: Bool?, shadowOffset: Double?, position: Int?)
     func takeScreenshot(to url: URL)
+    /// A clean frame, without subtitles, for the gallery.
+    func takeStill(to url: URL)
     func frameStep(forward: Bool)
     func queueNext(url: String)
     func cancelQueuedNext()
@@ -326,6 +328,20 @@ final class PlayerViewModel {
 
     /// Short, non-blocking status message (e.g. a source that cannot resume).
     private(set) var notice: String?
+
+    /// A gallery still being written (ADR-0024): its ID, what it shows and
+    /// whose gallery it belongs to.
+    private struct PendingStill {
+        let id: String
+        let capture: GalleryCapture
+        let owner: LibraryStore.ProfileOperationContext
+        let storeName: String
+    }
+
+    @ObservationIgnored private var pendingStills: [URL: PendingStill] = [:]
+    @ObservationIgnored private var savedStillTask: Task<Void, Never>?
+    /// The still just saved, while its Add to Board button shows over the video.
+    private(set) var savedStillID: String?
 
     // MARK: Phase 4 state (skip, up next, per-title memory, sleep timer)
 
@@ -1515,6 +1531,24 @@ final class PlayerViewModel {
             let saved = reply.error == nil && reply.url.map { FileManager.default.fileExists(atPath: $0.path) } == true
             showNotice(saved ? "Screenshot saved to \(reply.url?.deletingLastPathComponent().lastPathComponent ?? "folder")"
                              : "Couldn’t save the screenshot.")
+        case .still:
+            guard let url = reply.url, let pending = pendingStills.removeValue(forKey: url) else { return }
+            guard reply.error == nil else {
+                LibraryStore.shared.galleryFiles.removeFiles(stillID: pending.id, storeName: pending.storeName)
+                showNotice("Couldn’t save the still.")
+                return
+            }
+            Task { [weak self] in
+                do {
+                    _ = try await LibraryStore.shared.addGalleryStill(id: pending.id, capture: pending.capture,
+                                                                      owner: pending.owner, storeName: pending.storeName)
+                    self?.stillSaved(pending.id)
+                } catch is CancellationError {
+                    // The profile changed while the frame was written.
+                } catch {
+                    self?.showNotice("Couldn’t save the still.")
+                }
+            }
         case .load, .other:
             break // a refused load arrives as a playback failure; the rest is logged
         }
@@ -3317,6 +3351,47 @@ final class PlayerViewModel {
         // Success is announced by the engine's reply, once the file exists.
         guard let videoView else { showNotice("Couldn’t save the screenshot."); return }
         videoView.takeScreenshot(to: url)
+    }
+
+    /// G: saves the frame on screen, without subtitles, to the gallery's
+    /// Unsorted (ADR-0024). Playback carries on; the engine's reply files it.
+    func saveStill() {
+        guard let session, !AppLock.shared.isLocked else { return }
+        let store = LibraryStore.shared
+        let storeName = store.galleryStoreName
+        let owner: LibraryStore.ProfileOperationContext
+        do {
+            owner = try store.captureProfileOperation()
+            try store.galleryFiles.prepareFolder(storeName: storeName)
+        } catch {
+            showNotice("Couldn’t save the still.")
+            return
+        }
+        guard let videoView else { showNotice("Couldn’t save the still."); return }
+        let id = UUID().uuidString
+        let url = store.galleryFiles.imageURL(stillID: id, storeName: storeName)
+        // A trailer keeps the title for its caption but has no moment to return to.
+        let capture = GalleryCapture(details: session.details, episode: session.episode, positionSeconds: elapsed,
+                                     resumable: session.persistsProgress)
+        pendingStills[url] = PendingStill(id: id, capture: capture, owner: owner, storeName: storeName)
+        videoView.takeStill(to: url)
+    }
+
+    private func stillSaved(_ id: String) {
+        savedStillID = id
+        showNotice("Still saved to Unsorted")
+        savedStillTask?.cancel()
+        savedStillTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, self?.savedStillID == id else { return }
+            self?.savedStillID = nil
+        }
+    }
+
+    /// Hides the Add to Board button once the still is filed.
+    func dismissSavedStill() {
+        savedStillTask?.cancel()
+        savedStillID = nil
     }
 
     /// Hands the current stream (with its headers and position) to an

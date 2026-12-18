@@ -1,0 +1,93 @@
+import AppKit
+import ImageIO
+import Foundation
+
+/// Where the shot gallery's images live (ADR-0024): one folder per profile
+/// store, `<root>/<store name>/`, holding `<still id>.png` (the frame at its
+/// full size) and `<still id>.thumb.jpg` (the card's smaller copy). The
+/// folder is the app's own; nothing else writes there.
+struct GalleryFiles: Sendable {
+    let root: URL
+
+    /// Application Support/CloudStream/Gallery, or under the isolated test
+    /// root; `storeDirectory` keeps fixtures beside their stores.
+    static func defaultRoot(storeDirectory: URL?) -> URL {
+        if let storeDirectory { return storeDirectory.appendingPathComponent("Gallery", isDirectory: true) }
+        if let isolated = AppEnvironment.directory("Gallery") { return isolated }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return support.appendingPathComponent("CloudStream", isDirectory: true)
+            .appendingPathComponent("Gallery", isDirectory: true)
+    }
+
+    /// Longest side of a card's copy, in pixels.
+    static let thumbnailDimension = 960
+
+    func folder(storeName: String) -> URL {
+        root.appendingPathComponent(storeName, isDirectory: true)
+    }
+
+    func imageURL(stillID: String, storeName: String) -> URL {
+        folder(storeName: storeName).appendingPathComponent(stillID).appendingPathExtension("png")
+    }
+
+    func thumbnailURL(stillID: String, storeName: String) -> URL {
+        folder(storeName: storeName).appendingPathComponent(stillID + ".thumb").appendingPathExtension("jpg")
+    }
+
+    /// A still's ID must be a plain UUID: it names files in the folder.
+    static func isValidStillID(_ id: String) -> Bool {
+        UUID(uuidString: id) != nil
+    }
+
+    func prepareFolder(storeName: String) throws {
+        try FileManager.default.createDirectory(at: folder(storeName: storeName), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    /// Pixel size of a saved frame and a card-sized copy beside it. nil when
+    /// the file is missing or not an image.
+    static func finishCapture(imageURL: URL, thumbnailURL: URL) -> (width: Int, height: Int)? {
+        guard let data = try? Data(contentsOf: imageURL, options: .mappedIfSafe),
+              let pixels = BoundedImageDecoder.sourcePixels(of: data), pixels > 0,
+              let rendition = BoundedImageDecoder.decode(data, maxDimension: thumbnailDimension) else { return nil }
+        let size = originalSize(of: data) ?? (rendition.pixelWidth, rendition.pixelHeight)
+        // The card can always fall back to the full image.
+        if let thumbnail = BoundedImageDecoder.encode(rendition.image) {
+            try? thumbnail.write(to: thumbnailURL, options: .atomic)
+        }
+        return size
+    }
+
+    private static func originalSize(of data: Data) -> (Int, Int)? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0 else { return nil }
+        return (width, height)
+    }
+
+    /// Removes a still's image and its card copy.
+    func removeFiles(stillID: String, storeName: String) {
+        guard Self.isValidStillID(stillID) else { return }
+        try? FileManager.default.removeItem(at: imageURL(stillID: stillID, storeName: storeName))
+        try? FileManager.default.removeItem(at: thumbnailURL(stillID: stillID, storeName: storeName))
+    }
+
+    /// Removes a deleted profile's whole gallery folder.
+    func removeFolder(storeName: String) {
+        guard !storeName.isEmpty, storeName != ".", storeName != "..", !storeName.contains("/") else { return }
+        try? FileManager.default.removeItem(at: folder(storeName: storeName))
+    }
+
+    /// Decodes a saved image for display, at most `maxDimension` on its
+    /// longest side. Runs off the main thread.
+    static func load(_ url: URL, maxDimension: Int) async -> NSImage? {
+        await Task.detached(priority: .userInitiated) { () -> NSImage? in
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            return BoundedImageDecoder.decode(data, maxDimension: maxDimension)?.image
+        }.value
+    }
+}

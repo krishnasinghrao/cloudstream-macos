@@ -1,0 +1,245 @@
+import Foundation
+import SwiftData
+
+/// A board in the shot gallery (ADR-0024), such as "Symmetry". Boards nest:
+/// `parentID` is the board it sits in, nil at the top level. Boards belong to
+/// the profile whose store they live in.
+@Model
+final class GalleryBoard {
+    @Attribute(.unique) var id: String
+    var name: String
+    /// The board this one sits in; nil for a top-level board.
+    var parentID: String?
+    var createdAt: Date
+    /// Order among its siblings; lower comes first.
+    var sortPosition: Double
+
+    init(id: String = UUID().uuidString, name: String, parentID: String?, createdAt: Date = Date(), sortPosition: Double) {
+        self.id = id
+        self.name = name
+        self.parentID = parentID
+        self.createdAt = createdAt
+        self.sortPosition = sortPosition
+    }
+}
+
+/// One frame saved from the player. The image lives in the profile's gallery
+/// folder (`GalleryFiles`); the row keeps what is needed to show it and to
+/// play the film again from that moment, so it outlives the title leaving
+/// the library.
+@Model
+final class GalleryStill {
+    @Attribute(.unique) var id: String
+    var capturedAt: Date
+    /// Pixel size of the saved frame.
+    var pixelWidth: Int
+    var pixelHeight: Int
+    var title: String
+    var year: Int?
+    var mediaType: String
+    var posterURL: String?
+    var providerName: String
+    var providerID: String?
+    var providerURL: String
+    /// Episode identity; nil for a film.
+    var episodeData: String?
+    var season: Int?
+    var episode: Int?
+    var episodeName: String?
+    /// Edition (sub/dub) of the episode.
+    var audio: String?
+    /// The download the frame was taken from, when it played from a file
+    /// in Downloads; it plays from that file again.
+    var localDownloadID: String?
+    /// Where in the film or episode the frame was taken, in seconds.
+    var positionSeconds: Double
+
+    init(id: String = UUID().uuidString, capture: GalleryCapture, pixelWidth: Int, pixelHeight: Int, capturedAt: Date = Date()) {
+        self.id = id
+        self.capturedAt = capturedAt
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        title = capture.title
+        year = capture.year
+        mediaType = capture.mediaType
+        posterURL = capture.posterURL
+        providerName = capture.providerName
+        providerID = capture.providerID
+        providerURL = capture.providerURL
+        episodeData = capture.episodeData
+        season = capture.season
+        episode = capture.episode
+        episodeName = capture.episodeName
+        audio = capture.audio
+        localDownloadID = capture.localDownloadID
+        positionSeconds = capture.positionSeconds
+    }
+}
+
+/// One still on one board. A still can sit on any number of boards; a still
+/// on none is Unsorted.
+@Model
+final class GalleryBoardEntry {
+    /// `GalleryBoardEntry.key(boardID:stillID:)`.
+    @Attribute(.unique) var id: String
+    var boardID: String
+    var stillID: String
+    var addedAt: Date
+
+    init(boardID: String, stillID: String, addedAt: Date = Date()) {
+        id = Self.key(boardID: boardID, stillID: stillID)
+        self.boardID = boardID
+        self.stillID = stillID
+        self.addedAt = addedAt
+    }
+
+    static func key(boardID: String, stillID: String) -> String { boardID + "|" + stillID }
+}
+
+/// What the player knows about a frame when it is saved: plain values, taken
+/// at the key press, so a later episode change cannot mislabel the still.
+struct GalleryCapture: Equatable, Sendable {
+    var title: String
+    var year: Int?
+    var mediaType: String
+    var posterURL: String?
+    var providerName: String
+    var providerID: String?
+    var providerURL: String
+    var episodeData: String?
+    var season: Int?
+    var episode: Int?
+    var episodeName: String?
+    var audio: String?
+    var localDownloadID: String?
+    var positionSeconds: Double
+
+    /// `resumable` false (a trailer) keeps the title for the caption but
+    /// nothing to play from.
+    init(details: DetailsDto, episode: EpisodeDto?, positionSeconds: Double, resumable: Bool = true) {
+        title = details.name
+        year = details.year
+        mediaType = details.type
+        posterURL = details.posterUrl
+        providerName = details.provider
+        providerID = details.providerId
+        providerURL = resumable ? details.url : ""
+        episodeData = episode?.data
+        season = episode?.season
+        self.episode = episode?.episode
+        episodeName = episode?.name
+        audio = episode?.audio
+        localDownloadID = resumable ? details.localDownloadID?.uuidString : nil
+        self.positionSeconds = positionSeconds.isFinite ? max(0, positionSeconds) : 0
+    }
+}
+
+/// A still as views show it: plain values, safe to keep across saves.
+struct GalleryStillSummary: Identifiable, Hashable, Sendable {
+    let id: String
+    let capturedAt: Date
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let title: String
+    let year: Int?
+    let mediaType: String
+    let providerName: String
+    let providerID: String?
+    let providerURL: String
+    let episodeData: String?
+    let season: Int?
+    let episode: Int?
+    let episodeName: String?
+    let audio: String?
+    let localDownloadID: String?
+    let positionSeconds: Double
+
+    init(_ still: GalleryStill) {
+        id = still.id
+        capturedAt = still.capturedAt
+        pixelWidth = still.pixelWidth
+        pixelHeight = still.pixelHeight
+        title = still.title
+        year = still.year
+        mediaType = still.mediaType
+        providerName = still.providerName
+        providerID = still.providerID
+        providerURL = still.providerURL
+        episodeData = still.episodeData
+        season = still.season
+        episode = still.episode
+        episodeName = still.episodeName
+        audio = still.audio
+        localDownloadID = still.localDownloadID
+        positionSeconds = still.positionSeconds
+    }
+
+    /// Width over height; nil when the size is unknown.
+    var aspectRatio: Double? {
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+        return Double(pixelWidth) / Double(pixelHeight)
+    }
+
+    /// "S1 · E4", "E4" or nil.
+    var episodeLabel: String? {
+        guard let episode else { return nil }
+        return season.map { "S\($0) · E\(episode)" } ?? "E\(episode)"
+    }
+
+    /// "1:02:15" or "4:05".
+    var timestamp: String { GalleryPolicy.timestamp(positionSeconds) }
+
+    /// "Arrival (2016)", "Dark · S1 · E4".
+    var caption: String {
+        var parts = [year.map { "\(title) (\($0))" } ?? title]
+        if let episodeLabel { parts.append(episodeLabel) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Live channels have no moment to go back to; downloads play their file.
+    var canPlayFromHere: Bool {
+        PlaybackKind.catalogue(mediaType) != .live && (localDownloadID != nil || !providerURL.isEmpty)
+    }
+
+    /// Matches the window's filter field: title, episode name or year.
+    func matches(_ filter: String) -> Bool {
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+        return [title, episodeName ?? "", year.map(String.init) ?? ""].contains {
+            $0.localizedCaseInsensitiveContains(query)
+        }
+    }
+}
+
+/// A board as views show it.
+struct GalleryBoardSummary: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let parentID: String?
+    /// Stills directly on this board.
+    let stillCount: Int
+    /// Boards directly inside this one.
+    let boardCount: Int
+    /// The newest still on the board, for its cover.
+    let coverStillID: String?
+    /// How deep it sits, 0 at the top level (set in tree listings only).
+    var depth: Int = 0
+}
+
+/// Shared gallery rules, without SwiftData.
+enum GalleryPolicy {
+    static let maxNameLength = LibraryPagePolicy.maxNameLength
+    /// Deepest a board may sit, counting the top level as 1. Deep enough for
+    /// any filing; a bound keeps every path walk finite.
+    static let maxDepth = 12
+
+    static func normalizedName(_ raw: String) -> String? {
+        LibraryPagePolicy.normalizedName(raw)
+    }
+
+    static func timestamp(_ seconds: Double) -> String {
+        let total = seconds.isFinite ? max(0, Int(seconds.rounded(.down))) : 0
+        let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60)
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
+    }
+}

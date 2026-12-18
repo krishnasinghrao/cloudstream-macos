@@ -7,6 +7,16 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Added
+
+- **Gallery** ([ADR-0024](docs/adr/0024-shot-gallery.md)): press G while
+  something plays to save the frame, without subtitles, at the film's own
+  size. Stills land in Unsorted and can go on boards you make in the
+  sidebar's new Gallery section, with boards inside boards and a still on as
+  many boards as you like. Stills sit in rows that keep each frame's shape,
+  open large with their film, episode and moment, and Play from Here goes
+  back to that moment. Backups don't include the gallery yet.
+
 ## 1.3.1
 
 ### Fixed

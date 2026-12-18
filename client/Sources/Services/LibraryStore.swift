@@ -22,6 +22,8 @@ final class LibraryStore {
     private var profileContainer: ModelContainer?
     private let inMemory: Bool
     @ObservationIgnored private let storeDirectory: URL?
+    /// The shot gallery's image folders, one per profile store (ADR-0024).
+    @ObservationIgnored let galleryFiles: GalleryFiles
     @ObservationIgnored private var libraryContext: ModelContext?
     @ObservationIgnored private var downloadsContext: ModelContext?
     @ObservationIgnored private let containerFactory: (Schema, [ModelConfiguration]) throws -> ModelContainer
@@ -141,6 +143,7 @@ final class LibraryStore {
         self.inMemory = inMemory || (AppEnvironment.isIsolated() && storeDirectory == nil)
         self.storeDirectory = storeDirectory
         Self.defaultStoreDirectory = storeDirectory
+        galleryFiles = GalleryFiles(root: GalleryFiles.defaultRoot(storeDirectory: storeDirectory))
         self.containerFactory = containerFactory
         if let progressJournalURL {
             self.progressJournalURL = progressJournalURL
@@ -188,6 +191,9 @@ final class LibraryStore {
         LibraryMigrationRecord.self,
         LibraryPage.self,
         LibraryPageEntry.self,
+        GalleryBoard.self,
+        GalleryStill.self,
+        GalleryBoardEntry.self,
     ]
 
     nonisolated static let defaultStoreName = "CloudStreamMac"
@@ -228,6 +234,9 @@ final class LibraryStore {
         LibraryMigrationRecord.self,
         LibraryPage.self,
         LibraryPageEntry.self,
+        GalleryBoard.self,
+        GalleryStill.self,
+        GalleryBoardEntry.self,
     ]
 
     /// Library, history and playback memory of the active profile.
@@ -364,6 +373,8 @@ final class LibraryStore {
         for suffix in ["", "-wal", "-shm"] {
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: baseURL.path + suffix))
         }
+        // The profile's saved stills go with its store (ADR-0024).
+        GalleryFiles(root: GalleryFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
     }
 
     /// Runs `body` in a context owned by `storeName`'s profile library without
@@ -3531,6 +3542,414 @@ extension LibraryStore {
             $0.id != pageID && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
         }
         if clash { throw PageError.duplicateName(name) }
+        return name
+    }
+}
+
+// MARK: - Shot gallery (ADR-0024)
+
+/// Which stills a gallery screen shows.
+enum GalleryScope: Hashable, Sendable {
+    /// Every still of the profile.
+    case all
+    /// Stills on no board.
+    case unsorted
+    case board(String)
+}
+
+extension LibraryStore {
+    enum GalleryError: LocalizedError {
+        case emptyName
+        case duplicateName(String)
+        case boardNotFound
+        case stillNotFound
+        case tooDeep
+        case invalidMove
+        case imageUnreadable
+
+        var errorDescription: String? {
+            switch self {
+            case .emptyName: return "Give the board a name."
+            case .duplicateName(let name): return "A board named “\(name)” is already there."
+            case .boardNotFound: return "That board no longer exists."
+            case .stillNotFound: return "That still no longer exists."
+            case .tooDeep: return "Boards can sit at most \(GalleryPolicy.maxDepth) levels deep."
+            case .invalidMove: return "A board can't go inside itself or one of its own boards."
+            case .imageUnreadable: return "The frame couldn't be saved as an image."
+            }
+        }
+    }
+
+    /// The active profile's gallery folder.
+    var galleryStoreName: String { activeProfileStoreName }
+
+    func stillImageURL(id: String) -> URL {
+        galleryFiles.imageURL(stillID: id, storeName: activeProfileStoreName)
+    }
+
+    func stillThumbnailURL(id: String) -> URL {
+        galleryFiles.thumbnailURL(stillID: id, storeName: activeProfileStoreName)
+    }
+
+    /// Every still, and the stills on no board.
+    func galleryCounts() throws -> (all: Int, unsorted: Int) {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let ids = try context.fetch(FetchDescriptor<GalleryStill>()).map(\.id)
+        let filed = Set(try context.fetch(FetchDescriptor<GalleryBoardEntry>()).map(\.stillID))
+        return (ids.count, ids.filter { !filed.contains($0) }.count)
+    }
+
+    /// Boards directly inside `parentID` (nil: the top level), in their order.
+    func galleryBoards(parentID: String?) throws -> [GalleryBoardSummary] {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return try boardRows(parentID: parentID, in: context).map { try boardSummary(of: $0, in: context) }
+    }
+
+    /// Every board, each followed by the boards inside it, with its depth:
+    /// the order menus list them in.
+    func galleryBoardTree() throws -> [GalleryBoardSummary] {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let all = try context.fetch(Self.boardOrder)
+        let children = Dictionary(grouping: all, by: { $0.parentID ?? "" })
+        var result: [GalleryBoardSummary] = []
+        var visited: Set<String> = []
+        func visit(_ parent: String, depth: Int) throws {
+            guard depth < GalleryPolicy.maxDepth else { return }
+            for board in children[parent] ?? [] where visited.insert(board.id).inserted {
+                var summary = try boardSummary(of: board, in: context)
+                summary.depth = depth
+                result.append(summary)
+                try visit(board.id, depth: depth + 1)
+            }
+        }
+        try visit("", depth: 0)
+        return result
+    }
+
+    func galleryBoard(id: String) throws -> GalleryBoardSummary? {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return try boardRow(id: id, in: context).map { try boardSummary(of: $0, in: context) }
+    }
+
+    /// The board and the boards it sits in, top level first.
+    func galleryBoardPath(id: String) throws -> [GalleryBoardSummary] {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return try ancestry(of: id, in: context).reversed().map { try boardSummary(of: $0, in: context) }
+    }
+
+    /// The stills a screen shows, newest first (on a board: most recently added first).
+    func galleryStills(in scope: GalleryScope) throws -> [GalleryStillSummary] {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let newest = FetchDescriptor<GalleryStill>(sortBy: [SortDescriptor(\.capturedAt, order: .reverse), SortDescriptor(\.id)])
+        switch scope {
+        case .all:
+            return try context.fetch(newest).map(GalleryStillSummary.init)
+        case .unsorted:
+            let filed = Set(try context.fetch(FetchDescriptor<GalleryBoardEntry>()).map(\.stillID))
+            return try context.fetch(newest).filter { !filed.contains($0.id) }.map(GalleryStillSummary.init)
+        case .board(let boardID):
+            let entries = try context.fetch(FetchDescriptor<GalleryBoardEntry>(
+                predicate: #Predicate { $0.boardID == boardID },
+                sortBy: [SortDescriptor(\.addedAt, order: .reverse), SortDescriptor(\.id)],
+            ))
+            let stills = Dictionary(try context.fetch(FetchDescriptor<GalleryStill>()).map { ($0.id, $0) },
+                                    uniquingKeysWith: { first, _ in first })
+            return entries.compactMap { stills[$0.stillID] }.map(GalleryStillSummary.init)
+        }
+    }
+
+    func galleryStill(id: String) throws -> GalleryStillSummary? {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return try stillRow(id: id, in: context).map(GalleryStillSummary.init)
+    }
+
+    /// IDs of the boards a still is on.
+    func galleryBoardIDs(containingStill stillID: String) throws -> Set<String> {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return Set(try context.fetch(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.stillID == stillID })).map(\.boardID))
+    }
+
+    /// Creates a board at the end of `parentID`'s boards (nil: the top level)
+    /// and returns its ID.
+    @discardableResult
+    func createGalleryBoard(named rawName: String, parentID: String?) throws -> String {
+        try withMutation(shared: false) { context in
+            if let parentID {
+                guard try boardRow(id: parentID, in: context) != nil else { throw GalleryError.boardNotFound }
+                guard try ancestry(of: parentID, in: context).count < GalleryPolicy.maxDepth else { throw GalleryError.tooDeep }
+            }
+            let name = try uniqueBoardName(rawName, parentID: parentID, excluding: nil, in: context)
+            let last = try boardRows(parentID: parentID, in: context).last?.sortPosition ?? 0
+            let board = GalleryBoard(name: name, parentID: parentID, sortPosition: last + 1)
+            context.insert(board)
+            try save(context: context)
+            return board.id
+        }
+    }
+
+    func renameGalleryBoard(id: String, to rawName: String) throws {
+        try withMutation(shared: false) { context in
+            guard let board = try boardRow(id: id, in: context) else { throw GalleryError.boardNotFound }
+            let name = try uniqueBoardName(rawName, parentID: board.parentID, excluding: id, in: context)
+            guard name != board.name else { return }
+            board.name = name
+            try save(context: context)
+        }
+    }
+
+    /// Puts a board (with everything inside it) into another board, or at
+    /// the top level when `parentID` is nil. It goes last there.
+    func moveGalleryBoard(id: String, toParent parentID: String?) throws {
+        try withMutation(shared: false) { context in
+            guard let board = try boardRow(id: id, in: context) else { throw GalleryError.boardNotFound }
+            guard board.parentID != parentID else { return }
+            var targetDepth = 0
+            if let parentID {
+                let path = try ancestry(of: parentID, in: context)
+                guard !path.isEmpty else { throw GalleryError.boardNotFound }
+                guard !path.contains(where: { $0.id == id }) else { throw GalleryError.invalidMove }
+                targetDepth = path.count
+            }
+            guard targetDepth + (try subtreeHeight(of: id, in: context)) <= GalleryPolicy.maxDepth else { throw GalleryError.tooDeep }
+            board.name = try uniqueBoardName(board.name, parentID: parentID, excluding: id, in: context)
+            board.sortPosition = (try boardRows(parentID: parentID, in: context).last?.sortPosition ?? 0) + 1
+            board.parentID = parentID
+            try save(context: context)
+        }
+    }
+
+    /// Drag-to-reorder among one board's boards: `List.onMove` semantics.
+    func moveGalleryBoards(parentID: String?, fromOffsets source: IndexSet, toOffset destination: Int) throws {
+        try withMutation(shared: false) { context in
+            var boards = try boardRows(parentID: parentID, in: context)
+            boards.move(fromOffsets: source, toOffset: destination)
+            for (index, board) in boards.enumerated() where board.sortPosition != Double(index + 1) {
+                board.sortPosition = Double(index + 1)
+            }
+            guard context.hasChanges else { return }
+            try save(context: context)
+        }
+    }
+
+    /// Deletes the board and every board inside it. The stills stay in the
+    /// gallery; one left on no board is Unsorted again.
+    func deleteGalleryBoard(id: String) throws {
+        try withMutation(shared: false) { context in
+            guard try boardRow(id: id, in: context) != nil else { return }
+            var doomed: [String] = []
+            var queue = [id]
+            var seen: Set<String> = []
+            while let next = queue.popLast() {
+                guard seen.insert(next).inserted else { continue }
+                doomed.append(next)
+                queue += try boardRows(parentID: next, in: context).map(\.id)
+            }
+            for boardID in doomed {
+                for entry in try context.fetch(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.boardID == boardID })) {
+                    context.delete(entry)
+                }
+                if let board = try boardRow(id: boardID, in: context) { context.delete(board) }
+            }
+            try save(context: context)
+        }
+    }
+
+    /// Puts a still on a board, or takes it off.
+    func setGalleryMembership(stillID: String, boardID: String, isMember: Bool) throws {
+        try withMutation(shared: false) { context in
+            guard try boardRow(id: boardID, in: context) != nil else { throw GalleryError.boardNotFound }
+            guard try stillRow(id: stillID, in: context) != nil else { throw GalleryError.stillNotFound }
+            let key = GalleryBoardEntry.key(boardID: boardID, stillID: stillID)
+            let existing = try context.fetch(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.id == key })).first
+            switch (isMember, existing) {
+            case (true, nil): context.insert(GalleryBoardEntry(boardID: boardID, stillID: stillID))
+            case (false, let entry?): context.delete(entry)
+            default: return
+            }
+            try save(context: context)
+        }
+    }
+
+    /// Files a frame the player wrote to `stillImageURL(id:)` of the profile
+    /// that was active when it was taken. The frame is dropped when that
+    /// profile is no longer the active one.
+    func addGalleryStill(id: String, capture: GalleryCapture, owner: ProfileOperationContext,
+                         storeName: String) async throws -> GalleryStillSummary {
+        guard GalleryFiles.isValidStillID(id) else { throw GalleryError.imageUnreadable }
+        let files = galleryFiles
+        let image = files.imageURL(stillID: id, storeName: storeName)
+        let thumbnail = files.thumbnailURL(stillID: id, storeName: storeName)
+        let size = await Task.detached(priority: .utility) {
+            GalleryFiles.finishCapture(imageURL: image, thumbnailURL: thumbnail)
+        }.value
+        guard let size else {
+            files.removeFiles(stillID: id, storeName: storeName)
+            throw GalleryError.imageUnreadable
+        }
+        guard owns(owner), storeName == activeProfileStoreName else {
+            files.removeFiles(stillID: id, storeName: storeName)
+            throw CancellationError()
+        }
+        do {
+            return try withMutation(shared: false) { context in
+                let still = GalleryStill(id: id, capture: capture, pixelWidth: size.width, pixelHeight: size.height)
+                context.insert(still)
+                try save(context: context)
+                return GalleryStillSummary(still)
+            }
+        } catch {
+            files.removeFiles(stillID: id, storeName: storeName)
+            throw error
+        }
+    }
+
+    /// Deletes a still from the gallery and every board, and its image.
+    func deleteGalleryStill(id: String) throws {
+        let storeName = activeProfileStoreName
+        try withMutation(shared: false) { context in
+            for entry in try context.fetch(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.stillID == id })) {
+                context.delete(entry)
+            }
+            if let still = try stillRow(id: id, in: context) { context.delete(still) }
+            guard context.hasChanges else { return }
+            try save(context: context)
+        }
+        galleryFiles.removeFiles(stillID: id, storeName: storeName)
+    }
+
+    /// Opens the film or episode a still came from at the moment it was taken.
+    func playGalleryStill(_ still: GalleryStillSummary, appState: AppState) {
+        guard !AppLock.shared.isLocked, still.canPlayFromHere else { return }
+        let resumeAt = still.positionSeconds >= 1 ? still.positionSeconds : nil
+        if let downloadID = still.localDownloadID.flatMap(UUID.init(uuidString:)) {
+            let record = readForDisplay(or: nil) { try downloadRecords().first { $0.id == downloadID && $0.statusRaw == 4 } }
+            guard let record, FileManager.default.fileExists(atPath: record.destinationPath) else {
+                appState.presentError("The downloaded file of \(still.title) is no longer on this Mac.")
+                return
+            }
+            var details = DetailsDto(provider: record.provider, url: record.destinationPath, name: record.title, type: "Download",
+                posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil,
+                durationMinutes: record.durationSeconds.map { Int($0 / 60) }, score: nil, tags: [], actors: [],
+                contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
+            details.localDownloadID = record.id
+            Task {
+                await appState.player.play(details: details, episode: nil, resumeAt: resumeAt,
+                                           preferences: UserPreferences.shared, localMediaURL: record.destinationURL)
+            }
+            return
+        }
+        guard appState.isEngineBootstrapped else {
+            appState.presentError("The engine is still preparing providers. Try again when it is ready.")
+            return
+        }
+        let owner: ProfileOperationContext
+        do { owner = try captureProfileOperation() }
+        catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
+        let provider = still.providerID ?? still.providerName
+        let engine = appState.connection.generation
+        let lock = AppLock.shared.generation
+        let id = UUID()
+        let pending = appState.player.beginPending(title: still.title)
+        resumeTasks[id] = Task { [weak self] in
+            guard let self else { return }
+            defer { self.resumeTasks.removeValue(forKey: id) }
+            defer { if let pending { appState.player.endPending(pending) } }
+            let current = { !Task.isCancelled && self.owns(owner) && !AppLock.shared.isLocked && AppLock.shared.generation == lock
+                && appState.isEngineBootstrapped && appState.connection.generation == engine }
+            do {
+                let details = try await DaemonClient.shared.details(provider: provider, url: still.providerURL)
+                guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
+                var episode: EpisodeDto?
+                if still.episodeData != nil || still.episode != nil {
+                    episode = try Self.resumeEpisode(in: details, data: still.episodeData, season: still.season,
+                                                     episode: still.episode, audio: still.audio)
+                }
+                guard current() else { return }
+                if let pending, !appState.player.isPending(pending) { return }
+                await appState.player.play(details: details, episode: episode, resumeAt: resumeAt,
+                                           preferences: UserPreferences.shared)
+            } catch {
+                guard current(), !(error is CancellationError) else { return }
+                if let pending { appState.player.endPending(pending) }
+                appState.presentError("Couldn't play \(still.title): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static var boardOrder: FetchDescriptor<GalleryBoard> {
+        FetchDescriptor(sortBy: [SortDescriptor(\.sortPosition), SortDescriptor(\.createdAt), SortDescriptor(\.id)])
+    }
+
+    private func boardRows(parentID: String?, in context: ModelContext) throws -> [GalleryBoard] {
+        var descriptor = Self.boardOrder
+        descriptor.predicate = #Predicate { $0.parentID == parentID }
+        return try context.fetch(descriptor)
+    }
+
+    private func boardRow(id: String, in context: ModelContext) throws -> GalleryBoard? {
+        try context.fetch(FetchDescriptor<GalleryBoard>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    private func stillRow(id: String, in context: ModelContext) throws -> GalleryStill? {
+        try context.fetch(FetchDescriptor<GalleryStill>(predicate: #Predicate { $0.id == id })).first
+    }
+
+    /// The board and the boards it sits in, innermost first; empty when it
+    /// does not exist. Bounded, so a damaged parent link can't loop.
+    private func ancestry(of id: String, in context: ModelContext) throws -> [GalleryBoard] {
+        var path: [GalleryBoard] = []
+        var next: String? = id
+        while let current = next, path.count <= GalleryPolicy.maxDepth, !path.contains(where: { $0.id == current }) {
+            guard let board = try boardRow(id: current, in: context) else { break }
+            path.append(board)
+            next = board.parentID
+        }
+        return path
+    }
+
+    /// Levels in a board's subtree, the board itself counting as 1.
+    private func subtreeHeight(of id: String, in context: ModelContext, depth: Int = 1) throws -> Int {
+        guard depth <= GalleryPolicy.maxDepth else { return depth }
+        return try boardRows(parentID: id, in: context).reduce(1) { height, child in
+            max(height, 1 + (try subtreeHeight(of: child.id, in: context, depth: depth + 1)))
+        }
+    }
+
+    private func boardSummary(of board: GalleryBoard, in context: ModelContext) throws -> GalleryBoardSummary {
+        let id = board.id
+        let stills = try context.fetchCount(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.boardID == id }))
+        let boards = try context.fetchCount(FetchDescriptor<GalleryBoard>(predicate: #Predicate { $0.parentID == id }))
+        var newest = FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.boardID == id },
+                                                        sortBy: [SortDescriptor(\.addedAt, order: .reverse)])
+        newest.fetchLimit = 1
+        return GalleryBoardSummary(id: id, name: board.name, parentID: board.parentID, stillCount: stills,
+                                   boardCount: boards, coverStillID: try context.fetch(newest).first?.stillID)
+    }
+
+    /// Board names are unique among the boards beside them, ignoring case.
+    private func uniqueBoardName(_ rawName: String, parentID: String?, excluding boardID: String?,
+                                 in context: ModelContext) throws -> String {
+        guard let name = GalleryPolicy.normalizedName(rawName) else { throw GalleryError.emptyName }
+        let clash = try boardRows(parentID: parentID, in: context).contains {
+            $0.id != boardID && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+        }
+        if clash { throw GalleryError.duplicateName(name) }
         return name
     }
 }

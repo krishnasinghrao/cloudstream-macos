@@ -137,15 +137,22 @@ enum LibraryGalleryLayout {
 
     /// The shape a card is laid out with: the measured ratio, bounded like the
     /// cards themselves, or a poster's 2:3 while it is unknown.
-    static func ratio(_ value: CGFloat?) -> CGFloat {
+    static func ratio(_ value: CGFloat?, bounds: ClosedRange<CGFloat> = artworkBounds) -> CGFloat {
         guard let value, value.isFinite, value > 0 else { return 2 / 3 }
-        return min(2.2, max(0.55, value))
+        return min(bounds.upperBound, max(bounds.lowerBound, value))
     }
+
+    /// Shapes artwork cards may take.
+    static let artworkBounds: ClosedRange<CGFloat> = 0.55...2.2
+    /// Film frames run wider than artwork: 2.39:1 scope and 2.76:1 Ultra
+    /// Panavision keep their true shape (ADR-0024).
+    static let stillBounds: ClosedRange<CGFloat> = 0.5...3.0
 
     /// Which cards share a row. Greedy and deterministic: a row closes at the
     /// card count whose height lands closest to the target.
     static func rowMembership(ids: [String], ratios: [String: CGFloat], width: CGFloat,
-                              targetHeight: CGFloat, spacing: CGFloat = spacing) -> [[String]] {
+                              targetHeight: CGFloat, spacing: CGFloat = spacing,
+                              bounds: ClosedRange<CGFloat> = artworkBounds) -> [[String]] {
         guard width.isFinite, width > 0, targetHeight > 0 else { return ids.map { [$0] } }
         func height(_ sum: CGFloat, count: Int) -> CGFloat {
             max(1, width - CGFloat(count - 1) * spacing) / sum
@@ -154,7 +161,7 @@ enum LibraryGalleryLayout {
         var current: [String] = []
         var sum: CGFloat = 0
         for id in ids {
-            let next = ratio(ratios[id])
+            let next = ratio(ratios[id], bounds: bounds)
             let filled = height(sum + next, count: current.count + 1)
             if filled > targetHeight {
                 current.append(id)
@@ -186,9 +193,10 @@ enum LibraryGalleryLayout {
     /// Sizes for fixed membership. Full rows fill the width exactly; the last
     /// row keeps the target height and stays leading-aligned.
     static func rows(membership: [[String]], ratios: [String: CGFloat], width: CGFloat,
-                     targetHeight: CGFloat, spacing: CGFloat = spacing) -> [Row] {
+                     targetHeight: CGFloat, spacing: CGFloat = spacing,
+                     bounds: ClosedRange<CGFloat> = artworkBounds) -> [Row] {
         membership.enumerated().map { index, ids in
-            let shapes = ids.map { ratio(ratios[$0]) }
+            let shapes = ids.map { ratio(ratios[$0], bounds: bounds) }
             let available = max(1, width - CGFloat(ids.count - 1) * spacing)
             let fitted = available / shapes.reduce(0, +)
             let height = index == membership.count - 1 ? min(targetHeight, fitted) : fitted

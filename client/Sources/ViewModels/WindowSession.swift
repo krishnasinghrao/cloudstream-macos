@@ -49,6 +49,14 @@ final class WindowSession {
     var pageEditor: PageEditorRequest?
     /// The page waiting for delete confirmation.
     var pageToDelete: LibraryPageSummary?
+    /// The New Board / Rename Board sheet over this window (ADR-0024).
+    var boardEditor: BoardEditorRequest?
+    /// The board waiting for delete confirmation.
+    var boardToDelete: GalleryBoardSummary?
+    /// The still waiting for delete confirmation.
+    var stillToDelete: GalleryStillSummary?
+    /// The still shown large over this window.
+    var openStill: GalleryStillSummary?
     @ObservationIgnored private let searchStream: (String) -> AsyncThrowingStream<SearchStreamEventDto, Error>
 
     init(searchStream: @escaping (String) -> AsyncThrowingStream<SearchStreamEventDto, Error> = {
