@@ -8,7 +8,9 @@ name: release
 #   maintainer checks the draft and presses Publish; GitHub creates the
 #   v<version> tag on the released commit at that moment.
 # - Whenever main is ahead of Development, it opens the back-merge pull
-#   request, so the version bump and any hotfix land on Development too.
+#   request, so the version bump and any hotfix land on Development too. It
+#   comes from back-merge/main, a copy of main, so the repository's
+#   "Automatically delete head branches" deletes that copy, never main.
 #
 # The release notes come only from that version's CHANGELOG.md section and
 # the first-launch steps. GitHub's generated notes are never used: they list
@@ -144,11 +146,15 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write        # create or move the back-merge/main branch
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ needs.plan.outputs.sha }}
+      # The pull request comes from this copy of main, never from main
+      # itself: with "Automatically delete head branches" on, merging a pull
+      # request whose head is main deletes main.
+      BRANCH: back-merge/main
     steps:
       - name: Open the back-merge pull request if main is ahead
         run: |
@@ -158,11 +164,18 @@ jobs:
             echo "Development already has everything on main."
             exit 0
           fi
-          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --base Development --head main --state open --json number --jq length)"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" > /dev/null 2>&1; then
+            # Its pull request is still open, or the branch outlived one:
+            # main only moves forward, so this is a fast-forward.
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" -f sha="$SHA" -F force=false > /dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$SHA" > /dev/null
+          fi
+          open="$(gh pr list --repo "$GITHUB_REPOSITORY" --base Development --head "$BRANCH" --state open --json number --jq length)"
           if [[ "$open" != 0 ]]; then
             echo "The back-merge pull request is already open; it now includes the latest main."
             exit 0
           fi
-          gh pr create --repo "$GITHUB_REPOSITORY" --base Development --head main \
+          gh pr create --repo "$GITHUB_REPOSITORY" --base Development --head "$BRANCH" \
             --title "Back-merge main into Development" \
-            --body "main has $ahead commit(s) that Development doesn't, such as a release's version bump or a hotfix. Merge this with **Create a merge commit** (not squash), so the two branches share history."
+            --body "main has $ahead commit(s) that Development doesn't, such as a release's version bump or a hotfix. Merge this with **Create a merge commit** (not squash), so the two branches share history. It comes from $BRANCH, a copy of main, so the branch deleted after the merge is never main."
