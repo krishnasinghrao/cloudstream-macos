@@ -11,6 +11,10 @@ struct GalleryView: View {
     @Environment(AppState.self) private var appState
     @State private var cache = Cache()
     @State private var width: CGFloat = 0
+    /// Only stills with this ratio label ("2.39:1"); nil for any.
+    @State private var ratioFilter: String?
+    /// Only stills with this tag; nil for any.
+    @State private var tagFilter: String?
 
     /// The screen as last read, reused until the gallery, the profile or
     /// the filter changes: hovering re-renders the body.
@@ -21,6 +25,10 @@ struct GalleryView: View {
             var version: UInt64
             var scope: GalleryScope
             var query: String
+            var ratio: String?
+            var tag: String?
+
+            var isFiltered: Bool { ratio != nil || tag != nil }
         }
 
         private var key: Key?
@@ -28,6 +36,9 @@ struct GalleryView: View {
         private(set) var path: [GalleryBoardSummary] = []
         private(set) var boards: [GalleryBoardSummary] = []
         private(set) var stills: [GalleryStillSummary] = []
+        /// Ratio labels and tags among the screen's stills, for the filters.
+        private(set) var ratios: [String] = []
+        private(set) var tags: [String] = []
         private var rowsKey: (ids: [String], width: CGFloat)?
         private var rows: [LibraryGalleryLayout.Row] = []
 
@@ -43,9 +54,29 @@ struct GalleryView: View {
                 boards = store.readForDisplay(or: [], { try store.galleryBoards(parentID: id) })
                     .filter { key.query.isEmpty || $0.name.localizedCaseInsensitiveContains(key.query.trimmingCharacters(in: .whitespaces)) }
             }
-            stills = store.readForDisplay(or: [], { try store.galleryStills(in: key.scope) }).filter { $0.matches(key.query) }
+            let all = store.readForDisplay(or: [], { try store.galleryStills(in: key.scope) })
+            ratios = Set(all.compactMap(\.ratioLabel)).sorted { Self.ratioValue($0) < Self.ratioValue($1) }
+            var seenTags = Set<String>()
+            tags = all.flatMap(\.tags).filter { seenTags.insert($0.lowercased()).inserted }
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            stills = all.filter { Self.shows($0, key) }
             rowsKey = nil
             self.key = key
+        }
+
+        /// The still passes the filter field and the Ratio and Tag pickers.
+        static func shows(_ still: GalleryStillSummary, _ key: Key) -> Bool {
+            guard still.matches(key.query) else { return false }
+            if let ratio = key.ratio, still.ratioLabel != ratio { return false }
+            if let tag = key.tag, !still.tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                return false
+            }
+            return true
+        }
+
+        /// 2.39 for "2.39:1".
+        static func ratioValue(_ label: String) -> Double {
+            Double(label.split(separator: ":").first ?? "") ?? 0
         }
 
         /// Rows for the current stills at `width`, kept while neither changes.
@@ -81,8 +112,9 @@ struct GalleryView: View {
 
     var body: some View {
         let query = windowSession.libraryFilter
-        let _ = cache.update(.init(profileID: ProfileStore.shared.activeID, version: LibraryStore.shared.version,
-                                   scope: scope, query: query))
+        let key = Cache.Key(profileID: ProfileStore.shared.activeID, version: LibraryStore.shared.version,
+                            scope: scope, query: query, ratio: ratioFilter, tag: tagFilter)
+        let _ = cache.update(key)
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 20) {
@@ -93,8 +125,9 @@ struct GalleryView: View {
                 } else {
                     if let board = cache.board { header(board) }
                     if !cache.boards.isEmpty { boardGrid }
+                    if !cache.ratios.isEmpty || key.isFiltered { filterBar }
                     if cache.stills.isEmpty {
-                        if cache.boards.isEmpty { emptyState(query: query) }
+                        if cache.boards.isEmpty || key.isFiltered { emptyState(query: query, filtered: key.isFiltered) }
                     } else {
                         if !cache.boards.isEmpty { Text("Stills").font(.title3.weight(.semibold)) }
                         stillRows
@@ -106,6 +139,10 @@ struct GalleryView: View {
             .padding(.bottom, 48)
         }
         .navigationTitle(title)
+        .onChange(of: scope) {
+            ratioFilter = nil
+            tagFilter = nil
+        }
     }
 
     // MARK: - Header
@@ -141,6 +178,53 @@ struct GalleryView: View {
             .accessibilityLabel("Board Actions")
             .help("Rename, move or delete this board")
         }
+    }
+
+    // MARK: - Filters
+
+    /// Ratio and Tag pickers over the stills on screen.
+    private var filterBar: some View {
+        HStack(spacing: 16) {
+            Picker("Ratio", selection: $ratioFilter) {
+                Text("Any").tag(String?.none)
+                ForEach(Self.options(cache.ratios, keeping: ratioFilter), id: \.self) { label in
+                    Text(Self.ratioTitle(label)).tag(String?.some(label))
+                }
+            }
+            .fixedSize()
+            .help("Show only stills of one aspect ratio")
+            if !cache.tags.isEmpty || tagFilter != nil {
+                Picker("Tag", selection: $tagFilter) {
+                    Text("Any").tag(String?.none)
+                    ForEach(Self.options(cache.tags, keeping: tagFilter), id: \.self) { tag in
+                        Text(tag).tag(String?.some(tag))
+                    }
+                }
+                .fixedSize()
+                .help("Show only stills with one of your tags")
+            }
+            if ratioFilter != nil || tagFilter != nil {
+                Button("Clear Filters") {
+                    ratioFilter = nil
+                    tagFilter = nil
+                }
+                .buttonStyle(.link)
+            }
+            Spacer()
+        }
+        .pickerStyle(.menu)
+    }
+
+    /// The choices, keeping the one in use even when no still has it now.
+    private static func options(_ values: [String], keeping selected: String?) -> [String] {
+        guard let selected, !values.contains(selected) else { return values }
+        return values + [selected]
+    }
+
+    /// "2.39:1 · Scope".
+    private static func ratioTitle(_ label: String) -> String {
+        guard let name = StillAnalysis.standardRatios.first(where: { $0.label == label })?.name else { return label }
+        return "\(label) · \(name)"
     }
 
     // MARK: - Boards inside a board
@@ -182,9 +266,13 @@ struct GalleryView: View {
         return nil
     }
 
-    private func emptyState(query: String) -> some View {
+    private func emptyState(query: String, filtered: Bool) -> some View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let (heading, symbol, text): (String, String, String) = {
+            if filtered {
+                return ("No stills match these filters", "line.3.horizontal.decrease.circle",
+                        "Choose Any, or clear the filters.")
+            }
             if !trimmed.isEmpty {
                 return ("No matches for “\(trimmed)”", "magnifyingglass", "Check your spelling or clear the filter.")
             }
@@ -223,7 +311,8 @@ struct StillCard: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
             VStack(alignment: .leading, spacing: 1) {
                 Text(still.caption).font(.callout).lineLimit(1)
-                Text(still.timestamp).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text([still.timestamp, still.ratioLabel].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         }
         .contentShape(Rectangle())
@@ -246,6 +335,7 @@ struct StillCard: View {
             AddToBoardMenu(stillID: still.id) {
                 windowSession.boardEditor = BoardEditorRequest(mode: .create(parentID: nil, adding: still.id))
             }
+            StillTagsMenu(still: still) { windowSession.openStill = still }
             if let boardID {
                 Button("Remove from This Board") {
                     LibraryStore.shared.perform {
@@ -329,6 +419,7 @@ struct StillDetailSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(still.caption).font(.headline)
                         Text(details(still)).font(.callout).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
                     Spacer()
                     AddToBoardMenu(stillID: still.id)
@@ -342,6 +433,13 @@ struct StillDetailSheet: View {
                     Button("Delete…", role: .destructive) { confirmDelete = true }
                     Button("Done") { dismiss() }
                         .keyboardShortcut(.defaultAction)
+                }
+                HStack(alignment: .top, spacing: 20) {
+                    StillTagEditor(still: still)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !still.palette.isEmpty {
+                        StillPalette(colours: still.palette)
+                    }
                 }
             }
             .padding(20)
@@ -364,13 +462,16 @@ struct StillDetailSheet: View {
         }
     }
 
-    /// "1:02:15 · 3840 × 1608 · 2.39:1 · Saved 3 Dec 2026".
+    /// "1:02:15 · 3840 × 1608 · 2.39:1 (Scope) · Bars trimmed · Saved 3 Dec 2026".
     private func details(_ still: GalleryStillSummary) -> String {
         var parts = [still.timestamp]
         if let name = still.episodeName, !name.isEmpty { parts.insert(name, at: 0) }
         if still.pixelWidth > 0, still.pixelHeight > 0 {
             parts.append("\(still.pixelWidth) × \(still.pixelHeight)")
-            if let ratio = still.aspectRatio { parts.append(String(format: "%.2f:1", ratio)) }
+            if let label = still.ratioLabel {
+                parts.append(still.ratioName.map { "\(label) (\($0))" } ?? label)
+            }
+            if still.barsTrimmed { parts.append("Bars trimmed") }
         }
         parts.append("Saved \(still.capturedAt.formatted(date: .abbreviated, time: .omitted))")
         return parts.joined(separator: " · ")

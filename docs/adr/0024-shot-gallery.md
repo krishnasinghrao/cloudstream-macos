@@ -69,10 +69,37 @@ nothing on another Mac, and the images don't fit the single JSON document
 (ADR-0012). Moving a gallery between Macs comes with board export and
 import in part 3.
 
+### Part 2: bars, ratios, tags, palettes and search
+
+- **Black bars.** When a frame is saved, `StillAnalysis.letterboxCrop`
+  looks for rows and columns of near-black (luma 24 or less, allowing 1% of
+  stray bright pixels) at the edges. Bars are trimmed in pairs, top with
+  bottom and left with right: when the pair is uneven by more than a few
+  pixels, both lose only the thinner bar's depth, so a dark sky above one
+  bar stays in the picture. A bar under 1% of the side is left alone, the
+  picture must keep at least half of each side, and a wholly dark frame is
+  never trimmed. The trimmed PNG replaces the saved one; the still's size
+  is the picture's and `barsTrimmed` records the cut.
+- **Ratio.** The size gives a label such as "2.39:1"; within 1.5% of a
+  standard ratio it also takes that ratio's name (Academy, Flat, Scope and
+  so on). Cards show the label beside the moment.
+- **Palette.** Five main colours, by k-means over a 64-pixel copy with
+  seeds spread evenly by brightness, so the same frame always gives the
+  same colours. Stored as "#RRGGBB" values; the still view shows them as
+  swatches that copy their code.
+- **Tags.** The person's own words, one line each, cleaned of extra spaces
+  and a leading "#", each kept once ignoring case, at most 30 a still.
+  Added in the still view (with tags used before one click away) or from
+  the card's Tags menu.
+- **Search.** The filter field also matches tags and the ratio's label or
+  name; "#rain" looks at tags only. Each gallery screen has Ratio and Tag
+  pickers over the stills it shows.
+- The new fields have defaults, so existing stores move over without a
+  migration step; stills saved before Part 2 keep their bars and show no
+  palette.
+
 ## Later parts
 
-- Part 2: trimming letterbox bars with an aspect ratio label, tags, colour
-  palettes, search.
 - Part 3: exporting a board as a folder, importing old screenshots and other
   images, and the director and cinematographer from TMDB in builds with a
   TMDB key.

@@ -45,18 +45,38 @@ struct GalleryFiles: Sendable {
                                                 attributes: [.posixPermissions: 0o700])
     }
 
-    /// Pixel size of a saved frame and a card-sized copy beside it. nil when
-    /// the file is missing or not an image.
-    static func finishCapture(imageURL: URL, thumbnailURL: URL) -> (width: Int, height: Int)? {
-        guard let data = try? Data(contentsOf: imageURL, options: .mappedIfSafe),
-              let pixels = BoundedImageDecoder.sourcePixels(of: data), pixels > 0,
-              let rendition = BoundedImageDecoder.decode(data, maxDimension: thumbnailDimension) else { return nil }
+    /// What a finished capture holds: its size after trimming, its main
+    /// colours and whether black bars were cut away.
+    struct Capture: Equatable, Sendable {
+        var width: Int
+        var height: Int
+        /// 0xRRGGBB, most common first.
+        var palette: [UInt32]
+        var barsTrimmed: Bool
+    }
+
+    /// Trims a saved frame's black bars in place, writes a card-sized copy
+    /// beside it and reads its palette. nil when the file is missing or not
+    /// an image.
+    static func finishCapture(imageURL: URL, thumbnailURL: URL) -> Capture? {
+        guard var data = try? Data(contentsOf: imageURL, options: .mappedIfSafe),
+              let pixels = BoundedImageDecoder.sourcePixels(of: data), pixels > 0 else { return nil }
+        var barsTrimmed = false
+        // Untrimmed is still a good still: keep the original if the cut
+        // copy can't be written.
+        if let trimmed = StillAnalysis.trimmedPNG(data), (try? trimmed.write(to: imageURL, options: .atomic)) != nil {
+            data = trimmed
+            barsTrimmed = true
+        }
+        guard let rendition = BoundedImageDecoder.decode(data, maxDimension: thumbnailDimension) else { return nil }
         let size = originalSize(of: data) ?? (rendition.pixelWidth, rendition.pixelHeight)
         // The card can always fall back to the full image.
         if let thumbnail = BoundedImageDecoder.encode(rendition.image) {
             try? thumbnail.write(to: thumbnailURL, options: .atomic)
         }
-        return size
+        let palette = rendition.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            .map { StillAnalysis.palette(of: $0) } ?? []
+        return Capture(width: size.0, height: size.1, palette: palette, barsTrimmed: barsTrimmed)
     }
 
     private static func originalSize(of data: Data) -> (Int, Int)? {

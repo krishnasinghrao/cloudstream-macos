@@ -18,6 +18,39 @@ enum GalleryFixture {
         CGImageDestinationFinalize(destination)
         return data as Data
     }
+
+    /// A frame inside black bars: `top`/`bottom`/`side` pixels of black, and
+    /// the picture between them orange on the left, teal on the right.
+    static func letterboxed(width: Int, height: Int, top: Int, bottom: Int, side: Int = 0) -> Data {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        // Core Graphics counts rows from the bottom.
+        let picture = CGRect(x: side, y: bottom, width: width - 2 * side, height: height - top - bottom)
+        let (left, right) = picture.divided(atDistance: picture.width / 2, from: .minXEdge)
+        context.setFillColor(CGColor(red: 1, green: 0.5, blue: 0, alpha: 1))
+        context.fill(left)
+        context.setFillColor(CGColor(red: 0, green: 0.6, blue: 0.8, alpha: 1))
+        context.fill(right)
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
+    }
+
+    /// A luma buffer: black, with `picture` filled at `level`.
+    static func luma(width: Int, height: Int, picture: StillAnalysis.Crop?, level: UInt8 = 120) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: width * height)
+        if let picture {
+            for y in picture.y..<(picture.y + picture.height) {
+                for x in picture.x..<(picture.x + picture.width) { pixels[y * width + x] = level }
+            }
+        }
+        return pixels
+    }
 }
 
 /// ADR-0024: stills saved from the player, filed on boards inside boards.
@@ -151,6 +184,103 @@ final class GalleryTests: XCTestCase {
         XCTAssertTrue(trailer.matches("2016"))
         XCTAssertFalse(trailer.matches("Arrival"))
         XCTAssertTrue(trailer.matches("  "))
+    }
+
+    // MARK: Part 2: bars, ratios, palettes and tags
+
+    func testBlackBarsAreFoundInPairs() {
+        typealias Crop = StillAnalysis.Crop
+        func crop(_ picture: Crop?, width: Int = 200, height: Int = 100) -> Crop? {
+            StillAnalysis.letterboxCrop(luma: GalleryFixture.luma(width: width, height: height, picture: picture),
+                                        width: width, height: height)
+        }
+        XCTAssertEqual(crop(Crop(x: 0, y: 20, width: 200, height: 60)), Crop(x: 0, y: 20, width: 200, height: 60), "letterbox")
+        XCTAssertEqual(crop(Crop(x: 30, y: 0, width: 140, height: 100)), Crop(x: 30, y: 0, width: 140, height: 100), "pillarbox")
+        XCTAssertEqual(crop(Crop(x: 0, y: 20, width: 200, height: 59)), Crop(x: 0, y: 20, width: 200, height: 59),
+                       "a pixel's difference between the bars still cuts both whole")
+        XCTAssertEqual(crop(Crop(x: 0, y: 30, width: 200, height: 60)), Crop(x: 0, y: 10, width: 200, height: 80),
+                       "dark picture above one bar: both bars lose only the thinner one's depth")
+        XCTAssertNil(crop(Crop(x: 0, y: 0, width: 200, height: 100)), "no bars")
+        XCTAssertNil(crop(nil), "a black frame is never trimmed")
+        XCTAssertNil(crop(Crop(x: 0, y: 1, width: 200, height: 98)), "bars too thin to matter")
+        XCTAssertNil(crop(Crop(x: 0, y: 40, width: 200, height: 20)), "a small bright patch in a dark frame is not a picture in bars")
+        XCTAssertNil(crop(Crop(x: 0, y: 0, width: 200, height: 80)), "a bar on one side only is left alone")
+
+        var noisy = GalleryFixture.luma(width: 200, height: 100, picture: Crop(x: 0, y: 20, width: 200, height: 60))
+        for y in [3, 10, 90] { noisy[y * 200 + y] = 255 }
+        XCTAssertEqual(StillAnalysis.letterboxCrop(luma: noisy, width: 200, height: 100), Crop(x: 0, y: 20, width: 200, height: 60),
+                       "a stray bright pixel doesn't end a bar")
+        XCTAssertNil(StillAnalysis.letterboxCrop(luma: [], width: 200, height: 100))
+    }
+
+    func testRatiosTakeTheirFilmNames() {
+        XCTAssertEqual(StillAnalysis.ratio(width: 3840, height: 1608)?.label, "2.39:1")
+        XCTAssertEqual(StillAnalysis.ratio(width: 3840, height: 1608)?.name, "Scope")
+        XCTAssertEqual(StillAnalysis.ratio(width: 1920, height: 1080)?.label, "1.78:1")
+        XCTAssertEqual(StillAnalysis.ratio(width: 1998, height: 1080)?.name, "Flat")
+        XCTAssertEqual(StillAnalysis.ratio(width: 1440, height: 1080)?.label, "1.33:1")
+        XCTAssertEqual(StillAnalysis.ratio(width: 1000, height: 800)?.label, "1.25:1")
+        XCTAssertNil(StillAnalysis.ratio(width: 1000, height: 800)?.name)
+        XCTAssertNil(StillAnalysis.ratio(width: 0, height: 800))
+    }
+
+    func testPaletteListsTheMostCommonColourFirst() {
+        var rgb: [UInt8] = []
+        for index in 0..<100 { rgb += index < 75 ? [255, 0, 0] : [0, 0, 255] }
+        let palette = StillAnalysis.palette(rgb: rgb)
+        XCTAssertEqual(palette.map(StillAnalysis.hex), ["#FF0000", "#0000FF"])
+        XCTAssertEqual(StillAnalysis.palette(rgb: rgb), palette, "the same frame gives the same palette")
+        XCTAssertTrue(StillAnalysis.palette(rgb: []).isEmpty)
+        XCTAssertEqual(GalleryPolicy.palette(from: GalleryPolicy.paletteData(palette)), ["#FF0000", "#0000FF"])
+        XCTAssertEqual(GalleryPolicy.palette(from: "#FF0000,red,#12345G,#ABCDEF"), ["#FF0000", "#ABCDEF"])
+    }
+
+    func testTagsAreCleanedAndKeptOnce() {
+        XCTAssertEqual(GalleryPolicy.normalizedTag("##  Neon\nNights "), "Neon Nights")
+        XCTAssertNil(GalleryPolicy.normalizedTag(" # "))
+        XCTAssertEqual(GalleryPolicy.normalizedTag(String(repeating: "a", count: 60))?.count, GalleryPolicy.maxTagLength)
+        XCTAssertEqual(GalleryPolicy.cleanTags(["Noir", "noir", " ", "Night  shoot"]), ["Noir", "Night shoot"])
+        XCTAssertEqual(GalleryPolicy.cleanTags((1...40).map { "t\($0)" }).count, GalleryPolicy.maxTagsPerStill)
+        XCTAssertEqual(GalleryPolicy.tags(from: GalleryPolicy.tagList(["Noir", "Rain"])), ["Noir", "Rain"])
+    }
+
+    func testASavedFrameLosesItsBarsAndCanBeTaggedAndFound() async throws {
+        let store = LibraryStore(inMemory: true)
+        let id = UUID().uuidString
+        try store.galleryFiles.prepareFolder(storeName: store.galleryStoreName)
+        try GalleryFixture.letterboxed(width: 240, height: 136, top: 18, bottom: 18)
+            .write(to: store.stillImageURL(id: id))
+        var still = try await store.addGalleryStill(id: id, capture: GalleryCapture(details: film(), episode: nil, positionSeconds: 60),
+                                                    owner: store.captureProfileOperation(), storeName: store.galleryStoreName)
+        XCTAssertTrue(still.barsTrimmed)
+        XCTAssertEqual(still.pixelWidth, 240)
+        XCTAssertEqual(still.pixelHeight, 100)
+        XCTAssertEqual(still.ratioLabel, "2.39:1")
+        XCTAssertEqual(still.ratioName, "Scope")
+        let saved = try Data(contentsOf: store.stillImageURL(id: id))
+        XCTAssertEqual(BoundedImageDecoder.sourcePixels(of: saved), 240 * 100, "the file on disk is the trimmed picture")
+
+        let colours = still.palette.compactMap { UInt32($0.dropFirst(), radix: 16) }
+            .map { (red: Int($0 >> 16 & 0xFF), green: Int($0 >> 8 & 0xFF), blue: Int($0 & 0xFF)) }
+        XCTAssertTrue((1...5).contains(colours.count))
+        XCTAssertTrue(colours.contains { $0.red > 180 && $0.blue < 80 }, "the orange half: \(still.palette)")
+        XCTAssertTrue(colours.contains { $0.blue > 150 && $0.red < 80 }, "the teal half: \(still.palette)")
+
+        let plain = try await addStill(store)
+        XCTAssertFalse(plain.barsTrimmed, "a frame without bars keeps its size")
+        XCTAssertEqual(plain.pixelHeight, 100)
+
+        try store.setGalleryTags([" #noir ", "Noir", "night  shoot", ""], stillID: id)
+        still = try XCTUnwrap(store.galleryStill(id: id))
+        XCTAssertEqual(still.tags, ["noir", "night shoot"])
+        XCTAssertEqual(try store.galleryTags(), ["night shoot", "noir"])
+        XCTAssertTrue(still.matches("#NOIR"))
+        XCTAssertTrue(still.matches("night"))
+        XCTAssertTrue(still.matches("scope"))
+        XCTAssertTrue(still.matches("2.39"))
+        XCTAssertFalse(still.matches("#arrival"), "# looks at tags only")
+        XCTAssertFalse(plain.matches("#"), "a still without tags")
+        XCTAssertThrowsError(try store.setGalleryTags(["x"], stillID: UUID().uuidString))
     }
 
     func testFilmFramesKeepTheirWideShapeInTheRows() {

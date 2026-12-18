@@ -16,6 +16,11 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   many boards as you like. Stills sit in rows that keep each frame's shape,
   open large with their film, episode and moment, and Play from Here goes
   back to that moment. Backups don't include the gallery yet.
+- **Gallery stills, part 2:** saved frames lose their black bars and show
+  their aspect ratio by name, such as "2.39:1 (Scope)". Each still gets its
+  five main colours as swatches you can click to copy, and you can add your
+  own tags. The filter field finds stills by film, tag or ratio, and each
+  gallery screen has Ratio and Tag pickers.
 
 ## 1.3.1
 
