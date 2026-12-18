@@ -547,7 +547,7 @@ final class GalleryTests: XCTestCase {
         let byTag = GalleryArrangement.groups(sorted, by: .tag)
         XCTAssertEqual(byTag.map(\.title).last, "No Tags", "untagged stills come last")
         XCTAssertEqual(byTag.first?.stills.map(\.id), [arrivalLate.id, bladeRunner.id], "noir, in either case")
-        XCTAssertEqual(byTag.map(\.title).dropLast(), ["noir", "wide"], "tags are kept in lower case")
+        XCTAssertEqual(byTag.map(\.title).dropLast(), ["Noir", "wide"], "a tag group takes the first spelling shown")
         let sequence = GalleryArrangement.sequence(byTag)
         XCTAssertEqual(sequence.count, 4, "a still under two tags is stepped through once")
         XCTAssertEqual(GalleryArrangement.groups(sorted, by: .flat).map(\.stills.count), [4])
