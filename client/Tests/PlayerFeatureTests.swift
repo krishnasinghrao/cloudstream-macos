@@ -1224,7 +1224,14 @@ final class PlayerFeatureTests: XCTestCase {
         defer { vm.close() }
         vm.handleProgress(elapsed: 754, duration: 1440)
         vm.saveStill()
-        let target = try XCTUnwrap(fake.stills.last, "the still goes to the engine, not the screenshot folder")
+        let failed = try XCTUnwrap(fake.stills.last, "the still goes to the engine, not the screenshot folder")
+        vm.handleCommandReply(MpvCommandReply(kind: .still, error: "write failed", url: failed))
+        XCTAssertEqual(vm.notice, "Couldn’t save the still.")
+        XCTAssertNil(vm.savedStillID)
+
+        vm.saveStill()
+        XCTAssertEqual(fake.stills.count, 2)
+        let target = try XCTUnwrap(fake.stills.last)
         XCTAssertTrue(fake.screenshots.isEmpty)
         XCTAssertEqual(target.pathExtension, "png")
         try GalleryFixture.png(width: 240, height: 100).write(to: target)
@@ -1243,11 +1250,6 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(still.canPlayFromHere)
         XCTAssertTrue(try store.galleryStills(in: .unsorted).contains { $0.id == id })
         XCTAssertTrue(FileManager.default.fileExists(atPath: store.stillThumbnailURL(id: id).path))
-
-        vm.saveStill()
-        let failed = try XCTUnwrap(fake.stills.last)
-        vm.handleCommandReply(MpvCommandReply(kind: .still, error: "write failed", url: failed))
-        XCTAssertEqual(vm.notice, "Couldn’t save the still.")
         XCTAssertEqual(MpvCommandReply.Kind(rawValue: MpvCommandReply.tag(.still, sequence: 3) & 0xff), .still)
     }
 
