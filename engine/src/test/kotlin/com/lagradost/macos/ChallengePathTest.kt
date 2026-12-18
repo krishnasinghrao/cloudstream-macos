@@ -184,9 +184,11 @@ class ChallengePathTest {
         val solves = AtomicInteger()
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         SolveBridge.remoteSolver = { _, _ -> solves.incrementAndGet(); release.await(); error("solver gone") }
+        val joinsBefore = SolveBridge.joins.get()
         val requests = (1..3).map { async(kotlinx.coroutines.Dispatchers.IO) { fetch() } }
-        withTimeout(10_000) { while (challenged.get() < 3) delay(20) }
-        delay(100)
+        // Fail the solve only once the other two are waiting on it: a request
+        // challenged after the failure would rightly start a solve of its own.
+        withTimeout(10_000) { while (solves.get() < 1 || SolveBridge.joins.get() - joinsBefore < 2) delay(20) }
         release.complete(Unit)
         withTimeout(10_000) { requests.forEach { assertEquals(503, it.await().first) } }
         assertEquals(1, solves.get(), "the failure is shared, not retried per request")

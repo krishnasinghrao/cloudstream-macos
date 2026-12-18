@@ -92,6 +92,8 @@
 		762A95535DDCD3D0F71937B1 /* ProviderConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 893F6B276052E5A656F1532E /* ProviderConfiguration.swift */; };
 		76C40842BF95F12C807F0D0A /* BackupDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5784F303EF3F241BBED55C0 /* BackupDocument.swift */; };
 		7716BB72BF2C12645EC18C22 /* LibraryMetadataHydrator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B329B29DB7594266D9C9A3D9 /* LibraryMetadataHydrator.swift */; };
+		079ED86F8AC57D0DEB5C381B /* TMDbMetadataClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649FF38E4897D8E3EED57C5A /* TMDbMetadataClient.swift */; };
+		CBCB975D4E6BA5C306E26CC7 /* TitleMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8144381A9597E3B939A5C8B1 /* TitleMetadata.swift */; };
 		78DC66D82E8CDEFF2D1409AF /* SearchSuggestionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47A773BE1287CBADC676F05 /* SearchSuggestionService.swift */; };
 		78F7EAE1A1AB7E410872B1EC /* ProfileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21C2EF94B1DA7D3332339F32 /* ProfileStore.swift */; };
 		7930EC37A55A82ECD87443FE /* MpvPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2753CE36D0E6695DA0DEDDF4 /* MpvPlayerView.swift */; };
@@ -163,6 +165,7 @@
 		BF96FF80188E0EA37D7C2E3C /* MediaResolverService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DCFAFAC961F130832EFF359 /* MediaResolverService.swift */; };
 		C3C62BE833ED292F242E6D45 /* AppCaches.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7F2705080B8AF8CED4E3CC5 /* AppCaches.swift */; };
 		C5D7DBF942250FC6B34CAF4F /* LibraryDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C63F3AF708F1723EB0669A8D /* LibraryDiscoveryTests.swift */; };
+		B76C1880459FC2CA40A6EDF6 /* LibraryMetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2826A58252A5B0E92789940 /* LibraryMetadataTests.swift */; };
 		C6F918CEA239B6C3AF4CA569 /* DownloadSourcePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EB33107521263CE575B4A42 /* DownloadSourcePicker.swift */; };
 		C9488F26046A6C07C43EAAE9 /* Uninstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27B711AEF42D3D654C9CD4F5 /* Uninstaller.swift */; };
 		C9C19F6D1DA64B73FC4317E8 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC349AC06921416157EA3D0F /* DesignSystem.swift */; };
@@ -364,6 +367,8 @@
 		B2829B59172A933A9C18A072 /* DaemonClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonClientTests.swift; sourceTree = "<group>"; };
 		B2C854F6A590A88FB0232A87 /* SoftwareUpdateViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoftwareUpdateViews.swift; sourceTree = "<group>"; };
 		B329B29DB7594266D9C9A3D9 /* LibraryMetadataHydrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMetadataHydrator.swift; sourceTree = "<group>"; };
+		649FF38E4897D8E3EED57C5A /* TMDbMetadataClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TMDbMetadataClient.swift; sourceTree = "<group>"; };
+		8144381A9597E3B939A5C8B1 /* TitleMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitleMetadata.swift; sourceTree = "<group>"; };
 		B41B730091195A1B9C9B10A6 /* DownloadService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadService.swift; sourceTree = "<group>"; };
 		B4C8B28338601116AD5D94B8 /* UserPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserPreferences.swift; sourceTree = "<group>"; };
 		B5784F303EF3F241BBED55C0 /* BackupDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupDocument.swift; sourceTree = "<group>"; };
@@ -375,6 +380,7 @@
 		BA1EB922A803F9E55AFF688A /* LibraryMigrationRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMigrationRecord.swift; sourceTree = "<group>"; };
 		C2CCE6ACFBEDA14E6233BFBE /* CloudStreamMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CloudStreamMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C63F3AF708F1723EB0669A8D /* LibraryDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDiscoveryTests.swift; sourceTree = "<group>"; };
+		A2826A58252A5B0E92789940 /* LibraryMetadataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMetadataTests.swift; sourceTree = "<group>"; };
 		C77CD7B5DE93B61E39FBF8DA /* mpv_bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mpv_bridge.h; sourceTree = "<group>"; };
 		C79582F87947117FC4D90C3D /* DownloadQueueItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadQueueItem.swift; sourceTree = "<group>"; };
 		C7CC3B0A4C522AD1449A586D /* SourceLearning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceLearning.swift; sourceTree = "<group>"; };
@@ -523,6 +529,7 @@
 				03F0AD04C9BE3D4503808426 /* LibraryAndUrlTests.swift */,
 				6681EF1CED75479B76477A41 /* LibraryArtworkLayoutTests.swift */,
 				C63F3AF708F1723EB0669A8D /* LibraryDiscoveryTests.swift */,
+				A2826A58252A5B0E92789940 /* LibraryMetadataTests.swift */,
 				AFCC2FAA53F96254B3FA9A0C /* LibraryPagesTests.swift */,
 				EF7907838664144EE8BB9BDE /* LiveEngine.swift */,
 				72C3FE4EE7DBB7AE629FCE8E /* MediaResolverServiceTests.swift */,
@@ -727,6 +734,8 @@
 				15612277EA0886D96147522B /* HexDigest.swift */,
 				682F444D8F6C8FE1BA92BF41 /* HTMLStringSanitizer.swift */,
 				B329B29DB7594266D9C9A3D9 /* LibraryMetadataHydrator.swift */,
+				649FF38E4897D8E3EED57C5A /* TMDbMetadataClient.swift */,
+				8144381A9597E3B939A5C8B1 /* TitleMetadata.swift */,
 				560CDE84812BE52BB0099BD5 /* LibraryStore.swift */,
 				4DCFAFAC961F130832EFF359 /* MediaResolverService.swift */,
 				A5F66BEC4DE78D56E2D4D829 /* NowPlayingService.swift */,
@@ -1122,6 +1131,8 @@
 				85169D928181692836BC511D /* LibraryIdentity.swift in Sources */,
 				5542EDD1540619CA7469663E /* LibraryIdentityMigration.swift in Sources */,
 				7716BB72BF2C12645EC18C22 /* LibraryMetadataHydrator.swift in Sources */,
+				079ED86F8AC57D0DEB5C381B /* TMDbMetadataClient.swift in Sources */,
+				CBCB975D4E6BA5C306E26CC7 /* TitleMetadata.swift in Sources */,
 				4392891016C0A28B153673A4 /* LibraryMigrationRecord.swift in Sources */,
 				8DE70F5A136A6101F4AA4E0B /* LibraryPage.swift in Sources */,
 				D8C076CE2B556181BF70905A /* LibraryPagePolicy.swift in Sources */,
@@ -1225,6 +1236,7 @@
 				066EBB71948D9FFA42950C46 /* LibraryAndUrlTests.swift in Sources */,
 				F0BCAA678BB125449416F897 /* LibraryArtworkLayoutTests.swift in Sources */,
 				C5D7DBF942250FC6B34CAF4F /* LibraryDiscoveryTests.swift in Sources */,
+				B76C1880459FC2CA40A6EDF6 /* LibraryMetadataTests.swift in Sources */,
 				195FD1AFEEE73F592AB8E7C2 /* LibraryPagesTests.swift in Sources */,
 				7EB9B1D797A876E2C3FA49B9 /* LiveEngine.swift in Sources */,
 				E66ED9EC872E57EA4255F8D5 /* MediaResolverServiceTests.swift in Sources */,
@@ -1322,7 +1334,7 @@
 				);
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "GPL-3.0";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "GPL-3.0. Release dates and runtimes come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -1384,7 +1396,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -1404,7 +1416,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.3.0;
+				MARKETING_VERSION = 1.3.1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1435,7 +1447,7 @@
 				);
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "GPL-3.0";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "GPL-3.0. Release dates and runtimes come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -1499,7 +1511,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1513,7 +1525,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.3.0;
+				MARKETING_VERSION = 1.3.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = CloudStream;

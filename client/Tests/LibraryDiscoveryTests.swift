@@ -834,69 +834,160 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(LibraryView.filterAndSort(items, query: "mystery", order: .alphabetical).map(\.providerURL), ["u/alpha"])
     }
 
-    func testHydratorFillsMissingYearsWithoutVisitsAndAsksEachTitleOnce() async throws {
+    private func movie(_ url: String, year: Int?, provider: String = "P") -> DetailsDto {
+        DetailsDto(provider: provider, url: url, name: url, type: "Movie", posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil,
+                   plot: nil, year: year, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
+                   comingSoon: false, episodes: [], movieData: nil)
+    }
+
+    private func makeHydrator(_ store: LibraryStore, backoff: ProviderBackoff = ProviderBackoff(),
+                          tmdb: TMDbMetadataClient = TMDbMetadataClient(apiKey: ""),
+                          now: @escaping () -> Date = Date.init, locked: Bool = false,
+                          loadDetails: @escaping @MainActor (String, String) async throws -> DetailsDto) -> LibraryMetadataHydrator {
+        LibraryMetadataHydrator(library: store, backoff: backoff, tmdb: tmdb, spacing: .zero, tmdbSpacing: .zero, now: now,
+                                authorization: { locked ? nil : 0 }, loadDetails: loadDetails)
+    }
+
+    func testHydratorFillsEveryTitleOnceAndRetriesFailuresLater() async throws {
         let store = LibraryStore(inMemory: true)
-        func movie(_ url: String, year: Int?) -> DetailsDto {
-            DetailsDto(provider: "P", url: url, name: url, type: "Movie", posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil,
-                       plot: nil, year: year, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
-                       comingSoon: false, episodes: [], movieData: nil)
-        }
+        var clock = Date(timeIntervalSince1970: 2_000_000_000)
+        store.mutationClock = { clock }
         try store.upsertLibraryEntry(details: movie("u/dated", year: 2001), watchType: .watching)
         try store.upsertLibraryEntry(details: movie("u/undated", year: nil), watchType: .watching)
-        try store.upsertLibraryEntry(details: movie("u/gone", year: nil), watchType: .completed)
-        XCTAssertEqual(Set(try store.titlesMissingReleaseYear(excluding: [], limit: 10).map(\.providerURL)), ["u/undated", "u/gone"])
+        try store.upsertLibraryEntry(details: movie("u/flaky", year: nil), watchType: .completed)
+        XCTAssertEqual(Set(try store.titlesNeedingMetadata(includeTMDb: false).map(\.url)), ["u/dated", "u/undated", "u/flaky"],
+                       "every title gets the provider's full facts once, not only those missing a year")
 
         var requested: [String] = []
-        let hydrator = LibraryMetadataHydrator(library: store, spacing: .zero, authorization: { 0 }, loadDetails: { _, url in
-            requested.append(url)
-            if url == "u/gone" { throw URLError(.cannotFindHost) }
-            // A payload naming another title must not redirect the write.
-            return movie("u/someone-else", year: 2019)
-        })
-        await hydrator.runOnce(canRun: { true }, engineGeneration: { 1 })
-        XCTAssertEqual(Set(requested), ["u/undated", "u/gone"], "titles that already have a year are never fetched")
+        var failFlaky = true
+        let make = {
+            self.makeHydrator(store, now: { clock }) { _, url in
+                requested.append(url)
+                if url == "u/flaky", failFlaky { throw URLError(.timedOut) }
+                // A payload naming another title must not redirect the write.
+                return self.movie("u/someone-else", year: url == "u/dated" ? 2001 : 2019)
+            }
+        }
+        let first = make()
+        let worked = await first.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(worked, 3)
+        XCTAssertEqual(Set(requested), ["u/dated", "u/undated", "u/flaky"])
         let items = try store.items(withWatchType: .watching)
         XCTAssertEqual(items.first { $0.providerURL == "u/undated" }?.releaseYear, 2019)
-        XCTAssertNil(try store.items(withWatchType: .watching).first { $0.providerURL == "u/someone-else" })
+        XCTAssertNil(items.first { $0.providerURL == "u/someone-else" })
         XCTAssertEqual(LibraryView.filterAndSort(items, query: "", order: .releaseYear).map(\.providerURL), ["u/undated", "u/dated"])
 
         requested.removeAll()
-        await hydrator.runOnce(canRun: { true }, engineGeneration: { 1 })
-        XCTAssertTrue(requested.isEmpty, "a failed title is not retried in the same session")
-        XCTAssertFalse(hydrator.isRunning)
+        await first.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertTrue(requested.isEmpty, "done titles are never asked again; a failed one waits")
+
+        // After the wait, and after a relaunch, only the failed title is asked again.
+        clock = clock.addingTimeInterval(11 * 60)
+        failFlaky = false
+        await make().runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(requested, ["u/flaky"])
+        XCTAssertEqual(try store.items(withWatchType: .completed).first?.releaseYear, 2019)
+        XCTAssertTrue(try store.titlesNeedingMetadata(includeTMDb: false).isEmpty)
+        XCTAssertFalse(first.isRunning)
     }
 
-    func testMissingYearQueryIsBoundedButStillReachesUnattemptedTitles() throws {
+    func testFailedTitlesWaitLongerEachTime() throws {
         let store = LibraryStore(inMemory: true)
-        func movie(_ url: String) -> DetailsDto {
-            DetailsDto(provider: "P", url: url, name: url, type: "Movie", posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil,
-                       plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
-                       comingSoon: false, episodes: [], movieData: nil)
+        var clock = Date(timeIntervalSince1970: 2_000_000_000)
+        store.mutationClock = { clock }
+        try store.upsertLibraryEntry(details: movie("u/x", year: nil), watchType: .watching)
+        let id = try XCTUnwrap(store.titlesNeedingMetadata(includeTMDb: false).first?.id)
+        for (failure, minutes) in [(1, 10), (2, 60), (3, 360), (4, 1440), (5, 4320), (6, 4320)] {
+            try store.recordMetadataFailure(itemID: id)
+            clock = clock.addingTimeInterval(Double(minutes) * 60 - 30)
+            XCTAssertTrue(try store.titlesNeedingMetadata(includeTMDb: false, now: clock).isEmpty, "failure \(failure)")
+            clock = clock.addingTimeInterval(60)
+            XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: false, now: clock).first?.failures, failure)
         }
-        // Oldest first, so the attempted (newest) rows sort ahead of the rest.
-        for index in 0..<30 { try store.upsertLibraryEntry(details: movie("u/\(index)"), watchType: .watching) }
-        let newestFirst = try store.titlesMissingReleaseYear(excluding: [], limit: 100)
-        XCTAssertEqual(newestFirst.count, 30)
-        let attempted = Set(newestFirst.prefix(25).map(\.id))
-        let next = try store.titlesMissingReleaseYear(excluding: attempted, limit: 3)
-        XCTAssertEqual(next.count, 3, "attempted titles never crowd out the ones still to ask")
-        XCTAssertTrue(next.allSatisfy { !attempted.contains($0.id) })
-        XCTAssertEqual(try store.titlesMissingReleaseYear(excluding: attempted, limit: 20).count, 5)
+    }
+
+    func testAnUnavailableProviderIsAskedOncePerSession() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: movie("u/a", year: nil, provider: "Gone"), watchType: .watching)
+        try store.upsertLibraryEntry(details: movie("u/b", year: nil, provider: "Gone"), watchType: .watching)
+        try store.upsertLibraryEntry(details: movie("u/c", year: nil), watchType: .watching)
+        var requested: [String] = []
+        let hydrator = makeHydrator(store) { provider, url in
+            requested.append(url)
+            if provider == "Gone" { throw DaemonClient.DaemonError.http(statusCode: 422, detail: "provider unavailable") }
+            return self.movie(url, year: 2020)
+        }
+        await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(requested.filter { $0 != "u/c" }.count, 1, "the second title of a missing provider is not asked")
+        XCTAssertTrue(requested.contains("u/c"))
+        XCTAssertEqual(hydrator.unavailableProviders, ["Gone"])
+        requested.removeAll()
+        await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertTrue(requested.isEmpty)
+        XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: false).count, 2,
+                       "no failure is recorded: the titles are tried again once the provider is back")
+        hydrator.resetAttempts()
+        await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(requested.count, 1)
     }
 
     func testHydratorDoesNothingWhileLockedOrUnusable() async throws {
         let store = LibraryStore(inMemory: true)
         try store.upsertLibraryEntry(details: series([], url: "u/x"), watchType: .watching)
         var requests = 0
-        let locked = LibraryMetadataHydrator(library: store, spacing: .zero, authorization: { nil }, loadDetails: { _, _ in
+        let load: @MainActor (String, String) async throws -> DetailsDto = { _, _ in
             requests += 1; return self.series([], url: "u/x")
-        })
-        await locked.runOnce(canRun: { true }, engineGeneration: { 1 })
-        let offline = LibraryMetadataHydrator(library: store, spacing: .zero, authorization: { 0 }, loadDetails: { _, _ in
-            requests += 1; return self.series([], url: "u/x")
-        })
-        await offline.runOnce(canRun: { false }, engineGeneration: { 1 })
+        }
+        await makeHydrator(store, locked: true, loadDetails: load).runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        await makeHydrator(store, loadDetails: load).runOnce(online: { false }, canUseProviders: { true }, engineGeneration: { 1 })
+        await makeHydrator(store, loadDetails: load).runOnce(canUseProviders: { false }, engineGeneration: { 1 })
         XCTAssertEqual(requests, 0)
+    }
+
+    func testTMDbFillsDatesDuringPlaybackOnceProviderFactsAreIn() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: movie("u/opened", year: 1995), watchType: .watching)
+        try store.upsertLibraryEntry(details: movie("u/pending", year: 1999), watchType: .watching)
+        try store.acknowledgeEpisodes(details: movie("u/opened", year: 1995))
+        let stub = TMDbStub([
+            "/3/search/movie": #"{"results":[{"id":949,"title":"u/opened","release_date":"1995-12-15"}]}"#,
+            "/3/movie/949": #"{"release_date":"1995-12-15","runtime":170,"imdb_id":"tt0113277"}"#,
+        ])
+        var providerRequests = 0
+        let hydrator = makeHydrator(store, tmdb: TMDbMetadataClient(apiKey: "k", fetch: stub.fetch)) { _, url in
+            providerRequests += 1; return self.movie(url, year: nil)
+        }
+        // Playing: no provider requests, but TMDB is asked for the title whose
+        // provider facts are in; the other waits for its provider.
+        await hydrator.runOnce(canUseProviders: { false }, engineGeneration: { 1 })
+        XCTAssertEqual(providerRequests, 0)
+        XCTAssertEqual(stub.paths, ["/3/search/movie", "/3/movie/949"])
+        let opened = try XCTUnwrap(try store.items(withWatchType: .watching).first { $0.providerURL == "u/opened" })
+        XCTAssertEqual(opened.releaseDate, TitleMetadata.date(year: 1995, month: 12, day: 15))
+        XCTAssertEqual(opened.runtimeMinutes, 170)
+        XCTAssertEqual(opened.tmdbID, 949)
+        XCTAssertEqual(opened.imdbID, "tt0113277")
+        XCTAssertEqual(opened.releaseYear, 1995, "TMDB never changes the provider's year")
+        XCTAssertNotNil(opened.tmdbCheckedAt)
+        XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: true).map(\.url), ["u/pending"])
+    }
+
+    func testARefusedTMDbKeyStopsTMDbForTheSession() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: movie("u/a", year: 2000), watchType: .watching)
+        try store.upsertLibraryEntry(details: movie("u/b", year: 2001), watchType: .watching)
+        try store.acknowledgeEpisodes(details: movie("u/a", year: 2000))
+        try store.acknowledgeEpisodes(details: movie("u/b", year: 2001))
+        let stub = TMDbStub([:], status: 401)
+        let hydrator = makeHydrator(store, tmdb: TMDbMetadataClient(apiKey: "bad", fetch: stub.fetch)) { _, _ in
+            XCTFail("provider facts are already in"); return self.movie("u/a", year: nil)
+        }
+        await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(stub.paths.count, 1)
+        XCTAssertTrue(hydrator.tmdbDisabled)
+        await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(stub.paths.count, 1)
+        XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: true).count, 2, "nothing is marked as checked")
     }
 
     // MARK: ENG-05: background back-off after DNS failures
@@ -957,15 +1048,15 @@ final class LibraryDiscoveryTests: XCTestCase {
         try store.upsertLibraryEntry(details: series([], url: "u/y"), watchType: .watching)
         let backoff = ProviderBackoff()
         var requests = 0
-        let hydrator = LibraryMetadataHydrator(library: store, backoff: backoff, spacing: .zero, authorization: { 0 },
-            loadDetails: { _, _ in
-                requests += 1
-                throw self.dnsFailure()
-            })
-        await hydrator.runOnce(canRun: { true }, engineGeneration: { 1 })
+        let hydrator = makeHydrator(store, backoff: backoff) { _, _ in
+            requests += 1
+            throw self.dnsFailure()
+        }
+        await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
         XCTAssertEqual(requests, 1)
         XCTAssertTrue(backoff.isPaused("P"))
-        XCTAssertEqual(hydrator.attempted.count, 2, "the skipped title is not picked again in this session")
+        await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(requests, 1, "the paused provider's titles wait")
     }
 
     func testLibrarySortsByReleaseYearAndDirection() throws {

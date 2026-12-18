@@ -113,7 +113,9 @@ fun main(args: Array<String>) {
         val runtime = com.lagradost.macos.worker.WorkerExtensionRuntime()
         RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
         com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, reason -> RepositoryService.installations.quarantine(id, reason) }
-        Runtime.getRuntime().addShutdownHook(Thread({ com.lagradost.macos.worker.WorkerPool.beginShutdown() }, "worker-pool-shutdown"))
+        Runtime.getRuntime().addShutdownHook(Thread({
+            com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
+        }, "worker-pool-shutdown"))
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
         com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
         // Extractors of one extension serve every extension's providers (RT-12).
@@ -133,6 +135,11 @@ fun main(args: Array<String>) {
     // Serve /health immediately; committed extensions restore in the background
     // with per-extension deadlines, crash quarantine and safe-mode support.
     val server = embeddedServer(Netty, host = "127.0.0.1", port = port) { module() }
+    // The app is the only client and is leaving when the engine is told to
+    // stop, so open requests get a short grace; the server's own shutdown
+    // hook (added by start) then ends well inside ShutdownWatchdog's limit.
+    server.engineConfig.shutdownGracePeriod = 250
+    server.engineConfig.shutdownTimeout = 1_500
     server.start(wait = false)
     val boundPort = kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().single().port }
     DaemonLog.info("daemon.listening", mapOf("port" to boundPort))

@@ -2,7 +2,7 @@
 
 ## 1. Compliance with Project AI Policy
 All code contributions and automated tools must strictly adhere to the repository's [AI-POLICY.md](../AI-POLICY.md):
-1. **Declare AI Usage:** Always disclose AI-assisted code generation in commit messages and pull requests.
+1. **Declare AI Usage:** Always disclose AI-assisted code generation in pull requests. Commit messages carry no AI attribution.
 2. **Empirical Verification:** Never commit AI-generated code without verified compilation, local test execution, and end-to-end testing.
 3. **Architectural Understanding:** You must be able to explain, debug, and justify every architectural pattern, function, and configuration file submitted.
 4. **Human Review Priority:** Maintainer instructions and community feedback supersede automated suggestions at all times.
