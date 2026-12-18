@@ -387,8 +387,10 @@ final class MpvCore: @unchecked Sendable {
                 // Plain values only cross to the main queue, in FIFO order.
                 let userdata = event.pointee.reply_userdata
                 if event.pointee.event_id == MPV_EVENT_COMMAND_REPLY, userdata != 0 || failure != nil {
-                    // A screenshot was asked for by the user, not by a file.
-                    let outlivesLoad = userdata & 0xff == MpvCommandReply.Kind.screenshot.rawValue
+                    // A screenshot or still was asked for by the user, not by a file.
+                    let kind = userdata & 0xff
+                    let outlivesLoad = kind == MpvCommandReply.Kind.screenshot.rawValue
+                        || kind == MpvCommandReply.Kind.still.rawValue
                     deliver(scopedToLoad: !outlivesLoad) { $0.onCommandReply?(userdata, failure) }
                 }
             case MPV_EVENT_PLAYBACK_RESTART:
@@ -543,11 +545,12 @@ final class MpvEventSink {
 
 /// The outcome of one asynchronous player command.
 struct MpvCommandReply: Equatable, Sendable {
-    enum Kind: UInt64, Sendable { case other = 0, seek = 1, screenshot = 2, load = 3 }
+    /// `still`: a clean frame for the gallery (ADR-0024).
+    enum Kind: UInt64, Sendable { case other = 0, seek = 1, screenshot = 2, load = 3, still = 4 }
     let kind: Kind
     /// nil on success.
     let error: String?
-    /// The file a screenshot command was asked to write.
+    /// The file a screenshot or still command was asked to write.
     var url: URL? = nil
 
     /// Reply tag: the kind in the low byte, a sequence above it.

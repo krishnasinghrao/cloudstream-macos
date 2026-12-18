@@ -75,6 +75,7 @@ struct RootView: View {
         .background(ToolbarInsetReader(inset: $toolbarInset).frame(width: 0, height: 0))
         .sheet(isPresented: $windowSession.showShortcuts) { KeyboardShortcutsView() }
         .pageEditing(windowSession)
+        .boardEditing(windowSession)
         .overlay {
             if AppLock.shared.isLocked {
                 LockView()
@@ -196,6 +197,12 @@ struct RootView: View {
                 .navigationTitle("Extensions")
         case .page(let id):
             LibraryPageView(pageID: id)
+        case .gallery:
+            GalleryView(scope: .all)
+        case .unsortedStills:
+            GalleryView(scope: .unsorted)
+        case .board(let id):
+            GalleryView(scope: .board(id))
         }
     }
 
@@ -370,6 +377,12 @@ struct SidebarView: View {
                 PageSidebarRows()
             } header: {
                 PagesSectionHeader()
+            }
+
+            Section {
+                GallerySidebarRows()
+            } header: {
+                GallerySectionHeader()
             }
 
             Section {

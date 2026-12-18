@@ -335,6 +335,9 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
         case 3: // F
             guard !event.isARepeat else { return true }
             toggleFullScreen()
+        case 5: // G: save the frame to the gallery (ADR-0024)
+            guard !event.isARepeat else { return true }
+            player.saveStill()
         case 46: // M
             guard !event.isARepeat else { return true }
             player.toggleMute()

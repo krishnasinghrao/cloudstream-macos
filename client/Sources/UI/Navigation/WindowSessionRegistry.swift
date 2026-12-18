@@ -86,8 +86,9 @@ final class WindowSessionRegistry {
             session.detailPath.removeAll()
             session.clearSearch()
             session.libraryFilter = ""
-            if case .page = session.selection {
-                session.selection = .home
+            switch session.selection {
+            case .page, .board: session.selection = .home
+            default: break
             }
         }
     }
