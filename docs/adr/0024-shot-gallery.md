@@ -63,11 +63,11 @@ to go back to and don't offer it.
 
 ### Backups
 
-Part 1 leaves the gallery out of backups: an export doesn't carry it, and a
+The gallery stays out of backups: an export doesn't carry it, and a
 Replace restore leaves it as it is. Rows without their images would show
 nothing on another Mac, and the images don't fit the single JSON document
-(ADR-0012). Moving a gallery between Macs comes with board export and
-import in part 3.
+(ADR-0012). A gallery moves between Macs by exporting it as a folder and
+importing that folder (Part 3).
 
 ### Part 2: bars, ratios, tags, palettes and search
 
@@ -98,15 +98,42 @@ import in part 3.
   migration step; stills saved before Part 2 keep their bars and show no
   palette.
 
-## Later parts
+### Part 3: export, import and credits
 
-- Part 3: exporting a board as a folder, importing old screenshots and other
-  images, and the director and cinematographer from TMDB in builds with a
-  TMDB key.
+- **Export.** A board (with the boards inside it), Unsorted or the whole
+  gallery is written as a new folder of full-size PNGs in the folder the
+  person picks. Boards become folders by name, each still is named after
+  its film and moment ("Arrival (2016) 1.02.15.png"), and a still on
+  several boards is copied into each. Beside them, "CloudStream
+  Gallery.json" (format `cloudstream-gallery`, version 1) lists the boards
+  and, for each still, its first file, film, episode, moment, tags,
+  palette, credits and boards. The folder is useful in Finder as it is.
+- **Import.** Images, folders of images (looked through, at most 2,000
+  files) or an export folder. A plain image is copied in as a PNG, upright,
+  loses its bars like a saved frame, and goes to Unsorted or the board it
+  was imported to; the name of an old CloudStream screenshot ("Dark S1, E4
+  12.34") gives its title, episode and moment, and any other name is the
+  title. Such stills have nothing to play. An export folder brings back its
+  boards, joining a board of the same name in the same place, and its
+  stills with their tags, palettes and credits; a still already in the
+  gallery (by ID) is not copied again but is put on the export's boards.
+  The gallery file's paths are read only inside the export folder.
+- **Moving between Macs.** Export the whole gallery and import it on the
+  other Mac. Stills keep their provider and moment, so Play from Here
+  works where the provider is installed; downloads stay on the Mac that
+  made them.
+- **Credits.** In builds with a TMDB key, a still from a film or a series
+  episode asks TMDB once for the director and the director of photography
+  (the library's TMDB or IMDb ID when it has the title, else the same
+  careful name match as the library's TMDB lookup). The still view shows
+  "Directed by … · Shot by …" and the filter field finds stills by either
+  name. A failed request is asked again the next time the still is
+  opened; an answer, even an empty one, is kept.
 
 ## Consequences
 
 - A still's copy of the title does not follow later changes on the
   provider.
 - Stills are per profile, like the rest of the library.
-- The gallery's images take disk space that backups don't cover yet.
+- The gallery's images take disk space that backups don't cover; an
+  export is the way to keep a copy.

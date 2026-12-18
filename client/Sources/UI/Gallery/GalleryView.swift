@@ -139,10 +139,33 @@ struct GalleryView: View {
             .padding(.bottom, 48)
         }
         .navigationTitle(title)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) { transferMenu }
+        }
         .onChange(of: scope) {
             ratioFilter = nil
             tagFilter = nil
         }
+    }
+
+    // MARK: - Export and import
+
+    /// Import into this screen (Unsorted, or this board) and export it as a
+    /// folder.
+    private var transferMenu: some View {
+        let transfer = GalleryTransferService.shared
+        return Menu {
+            Button(boardID == nil ? "Import Stills…" : "Import Stills to This Board…") {
+                transfer.importInteractively(onto: boardID, appState: appState)
+            }
+            Button(GalleryTransferService.exportTitle(scope)) {
+                transfer.exportInteractively(scope, appState: appState)
+            }
+        } label: {
+            Label("Import and Export", systemImage: "square.and.arrow.up.on.square")
+        }
+        .disabled(transfer.isBusy || AppLock.shared.isLocked || (boardID != nil && cache.board == nil))
+        .help("Import images or an exported gallery, or export these stills as a folder")
     }
 
     // MARK: - Header
@@ -420,6 +443,10 @@ struct StillDetailSheet: View {
                         Text(still.caption).font(.headline)
                         Text(details(still)).font(.callout).foregroundStyle(.secondary)
                             .textSelection(.enabled)
+                        if let credits = still.creditsLine {
+                            Text(credits).font(.callout).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                     }
                     Spacer()
                     AddToBoardMenu(stillID: still.id)
@@ -454,6 +481,8 @@ struct StillDetailSheet: View {
             }
             .onChange(of: ProfileStore.shared.activeID) { dismiss() }
             .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { dismiss() } }
+            // Asked once per still, in builds with a TMDB key.
+            .task(id: still.id) { await store.lookUpGalleryCredits(stillID: still.id) }
         } else {
             ContentUnavailableView("Still Not Found", systemImage: "photo", description: Text("This still was deleted."))
                 .padding(20)
