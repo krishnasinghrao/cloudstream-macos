@@ -625,4 +625,135 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(tolerant.tag, "noir")
         XCTAssertEqual(tolerant.layout, .grid)
     }
+
+    // MARK: - Fixes: collage tiles, posters, chosen stills
+
+    func testCollageTilesNeverOverlapWhateverTheStillsShape() throws {
+        let size = CGSize(width: 301, height: 200)
+        XCTAssertEqual(GalleryCollageLayout.tiles(count: 0, in: size), [])
+        XCTAssertEqual(GalleryCollageLayout.tiles(count: 1, in: size), [CGRect(x: 0, y: 0, width: 301, height: 200)])
+        XCTAssertEqual(GalleryCollageLayout.tiles(count: 3, in: .zero), [])
+        for count in 2...5 {
+            let tiles = GalleryCollageLayout.tiles(count: count, in: size)
+            XCTAssertEqual(tiles.count, min(count, 3))
+            for tile in tiles {
+                XCTAssertTrue(CGRect(origin: .zero, size: size).contains(tile), "\(tile) stays inside the card")
+            }
+            for (index, tile) in tiles.enumerated() {
+                for other in tiles[(index + 1)...] {
+                    XCTAssertFalse(tile.intersects(other), "\(tile) and \(other) overlap")
+                }
+            }
+            XCTAssertGreaterThan(tiles[0].width, tiles[1].width, "the first still is the large one")
+        }
+        let three = GalleryCollageLayout.tiles(count: 3, in: size)
+        XCTAssertEqual(three[1].maxY + GalleryCollageLayout.gap, three[2].minY, accuracy: 0.001)
+        XCTAssertEqual(three[2].maxY, 200, accuracy: 0.001, "the small tiles fill the height")
+        XCTAssertEqual(three[1].maxX, 301, accuracy: 0.001, "and the width")
+    }
+
+    func testPostersAreFetchedAtTheLargestSizeTheHostOffers() async throws {
+        XCTAssertEqual(GalleryPolicy.posterCandidates("https://image.tmdb.org/t/p/w500/abc.jpg"),
+                       ["https://image.tmdb.org/t/p/original/abc.jpg", "https://image.tmdb.org/t/p/w500/abc.jpg"])
+        XCTAssertEqual(GalleryPolicy.posterCandidates("https://image.tmdb.org/t/p/original/abc.jpg"),
+                       ["https://image.tmdb.org/t/p/original/abc.jpg"])
+        XCTAssertEqual(GalleryPolicy.posterCandidates("https://m.media-amazon.com/images/M/MV5Bx._V1_QL75_UX190_CR0,0,190,281_.jpg"),
+                       ["https://m.media-amazon.com/images/M/MV5Bx._V1_.jpg",
+                        "https://m.media-amazon.com/images/M/MV5Bx._V1_QL75_UX190_CR0,0,190,281_.jpg"])
+        XCTAssertEqual(GalleryPolicy.posterCandidates("https://p.invalid/poster.jpg"), ["https://p.invalid/poster.jpg"])
+        XCTAssertEqual(GalleryPolicy.posterCandidates("not a url"), ["not a url"])
+
+        do {
+            _ = try await GalleryTransferService.fetchPoster(["http://127.0.0.1/poster.jpg", "http://192.168.1.2/poster.jpg"],
+                                                             headers: nil)
+            XCTFail("this Mac and the local network are never asked for artwork")
+        } catch {}
+    }
+
+    func testASavedPosterKeepsItsBordersAndHasNoMoment() async throws {
+        let store = LibraryStore(inMemory: true)
+        let details = film("Dune")
+        let poster = try await store.addGalleryPoster(GalleryFixture.letterboxed(width: 200, height: 300, top: 20, bottom: 20),
+                                                      capture: GalleryCapture(poster: details, imageURL: "https://p.invalid/dune.jpg"),
+                                                      owner: store.captureProfileOperation())
+        XCTAssertTrue(poster.isPoster)
+        XCTAssertFalse(poster.barsTrimmed, "a poster's borders are part of it")
+        XCTAssertEqual(poster.pixelWidth, 200)
+        XCTAssertEqual(poster.pixelHeight, 300)
+        XCTAssertEqual(poster.momentLabel, "Poster")
+        XCTAssertFalse(poster.canPlayFromHere)
+        XCTAssertEqual(poster.caption, "Dune (2016)")
+        XCTAssertEqual(GalleryKind.of(poster), .poster)
+        XCTAssertEqual(GalleryTransfer.fileBaseName(for: poster), "Dune (2016) Poster")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.stillThumbnailURL(id: poster.id).path))
+
+        let frame = try await addStill(store)
+        let groups = GalleryArrangement.groups(try store.galleryStills(in: .all), by: .film)
+        XCTAssertEqual(groups.count, 2, "a poster sits with its film's frames: Dune and Arrival")
+        XCTAssertEqual(GalleryKind.of(frame), .film)
+
+        do {
+            _ = try await store.addGalleryPoster(Data("not an image".utf8), capture: GalleryCapture(poster: details, imageURL: "x"),
+                                                 owner: store.captureProfileOperation())
+            XCTFail("an unreadable answer isn't filed")
+        } catch {}
+        XCTAssertEqual(try store.galleryStills(in: .all).count, 2)
+    }
+
+    func testChosenStillsExportAsOneFolderAndCoversFollowTheirStills() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let first = try await addStill(store)
+        let second = try await addStill(store, capture: GalleryCapture(details: film("Dune"), episode: nil, positionSeconds: 61))
+        let one = try store.galleryExportPlan(stillIDs: [first.id])
+        XCTAssertEqual(one.name, "Arrival (2016) 1.02.15", "one still names the folder")
+        let plan = try store.galleryExportPlan(stillIDs: [second.id, first.id, second.id, UUID().uuidString])
+        XCTAssertEqual(plan.name, "CloudStream Stills")
+        XCTAssertEqual(plan.folders.map { $0.stills.map(\.id) }, [[second.id, first.id]], "in the order chosen, once each")
+        XCTAssertTrue(plan.boards.isEmpty)
+        XCTAssertThrowsError(try store.galleryExportPlan(stillIDs: [UUID().uuidString]))
+
+        let destination = try temporaryFolder()
+        let result = try await store.exportGalleryStills([first.id, second.id], to: destination)
+        XCTAssertEqual(result.stills, 2)
+        XCTAssertEqual(result.missing, 0)
+        XCTAssertEqual(result.folder.lastPathComponent, "CloudStream Stills")
+
+        let board = try store.createGalleryBoard(named: "Wides", parentID: nil)
+        try store.setGalleryMembership(stillID: first.id, boardID: board, isMember: true)
+        try store.setGalleryMembership(stillID: second.id, boardID: board, isMember: true)
+        try store.setGalleryBoardCover(boardID: board, stillID: first.id)
+        try store.setGalleryMembership(stillID: first.id, boardID: board, isMember: false)
+        try store.setGalleryMembership(stillID: first.id, boardID: board, isMember: true)
+        XCTAssertNil(try store.galleryBoard(id: board)?.pinnedCoverID, "taken off and put back, it is no longer the cover")
+        try store.setGalleryBoardCover(boardID: board, stillID: second.id)
+        try store.deleteGalleryStill(id: second.id)
+        XCTAssertNil(try store.galleryBoard(id: board)?.pinnedCoverID)
+        XCTAssertEqual(try store.galleryBoard(id: board)?.collageStillIDs, [first.id])
+    }
+
+    func testPickingStillsWithCommandAndShiftClicks() {
+        let session = WindowSession()
+        let sequence = ["a", "b", "c", "d", "e"]
+        session.toggleStillSelection("b")
+        XCTAssertEqual(session.selectedStills, ["b"])
+        session.extendStillSelection(to: "d", in: sequence)
+        XCTAssertEqual(session.selectedStills, ["b", "c", "d"])
+        session.toggleStillSelection("c")
+        XCTAssertEqual(session.selectedStills, ["b", "d"])
+        session.extendStillSelection(to: "a", in: sequence)
+        XCTAssertEqual(session.selectedStills, ["a", "b", "c", "d"], "from the last still clicked")
+        session.navigateTo(.home)
+        XCTAssertTrue(session.selectedStills.isEmpty, "another screen starts with nothing picked")
+        session.extendStillSelection(to: "e", in: sequence)
+        XCTAssertEqual(session.selectedStills, ["e"], "with no start, ⇧-click picks one")
+    }
+
+    func testViewsOfDeletedBoardsAreForgotten() {
+        let suite = AppEnvironment.scratchDefaults(UUID().uuidString)!
+        let preferences = UserPreferences(defaults: suite)
+        preferences.galleryViewOptions = ["all": GalleryViewOptions(), "board:A": GalleryViewOptions(), "board:B": GalleryViewOptions()]
+        preferences.pruneGalleryViewOptions(keepingBoards: ["A"])
+        XCTAssertEqual(Set(preferences.galleryViewOptions.keys), ["all", "board:A"])
+        XCTAssertEqual(Set(UserPreferences(defaults: suite).galleryViewOptions.keys), ["all", "board:A"])
+    }
 }

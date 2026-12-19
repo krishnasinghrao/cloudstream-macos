@@ -17,6 +17,8 @@ final class WindowSession {
     /// details so the new screen starts clean.
     func navigateTo(_ destination: AppDestination) {
         detailPath.removeAll()
+        selectedStills.removeAll()
+        stillSelectionAnchor = nil
         if destination != selection {
             libraryFilter = ""
         }
@@ -64,6 +66,34 @@ final class WindowSession {
     var stillBoardID: String?
     /// The still view put the window in full screen, so closing it leaves.
     var stillViewerOwnsFullScreen = false
+
+    /// Stills chosen in the gallery with ⌘-click or ⇧-click, for Export and
+    /// Add to Board. Cleared when the window goes to another screen.
+    var selectedStills: Set<String> = []
+    /// Where a ⇧-click range starts.
+    var stillSelectionAnchor: String?
+
+    /// ⌘-click: adds or removes one still.
+    func toggleStillSelection(_ id: String) {
+        if selectedStills.remove(id) == nil { selectedStills.insert(id) }
+        stillSelectionAnchor = id
+    }
+
+    /// ⇧-click: selects every still between the last one clicked and `id`,
+    /// in the order the screen shows them.
+    func extendStillSelection(to id: String, in sequence: [String]) {
+        guard let anchor = stillSelectionAnchor, let from = sequence.firstIndex(of: anchor),
+              let to = sequence.firstIndex(of: id) else {
+            toggleStillSelection(id)
+            return
+        }
+        selectedStills.formUnion(sequence[min(from, to)...max(from, to)])
+    }
+
+    func clearStillSelection() {
+        selectedStills.removeAll()
+        stillSelectionAnchor = nil
+    }
 
     /// Opens a still large over the window.
     func open(_ still: GalleryStillSummary, in sequence: [String], boardID: String?) {

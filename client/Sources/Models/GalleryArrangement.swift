@@ -237,7 +237,34 @@ enum GalleryArrangement {
 extension GalleryKind {
     static func of(_ still: GalleryStillSummary) -> GalleryKind {
         if still.mediaType == GalleryPolicy.importedMediaType { return .image }
+        if still.isPoster { return .poster }
         if still.episode != nil || still.episodeData != nil { return .series }
         return .film
+    }
+}
+
+/// Where a board card's collage puts its stills: one large tile on the
+/// left, up to two small ones stacked on the right (ADR-0024).
+enum GalleryCollageLayout {
+    /// Points between tiles.
+    static let gap = 2.0
+
+    /// Tiles for the first `count` stills (at most three) in `size`, the
+    /// large one first. Rounded to whole points so tiles never overlap.
+    static func tiles(count: Int, in size: CGSize) -> [CGRect] {
+        let width = size.width.isFinite ? max(0, size.width) : 0
+        let height = size.height.isFinite ? max(0, size.height) : 0
+        guard count > 0, width > 0, height > 0 else { return [] }
+        if count == 1 { return [CGRect(x: 0, y: 0, width: width, height: height)] }
+        let side = ((width - gap) / 3).rounded(.down)
+        let large = width - gap - side
+        let first = CGRect(x: 0, y: 0, width: large, height: height)
+        if count == 2 {
+            return [first, CGRect(x: large + gap, y: 0, width: side, height: height)]
+        }
+        let top = ((height - gap) / 2).rounded(.down)
+        return [first,
+                CGRect(x: large + gap, y: 0, width: side, height: top),
+                CGRect(x: large + gap, y: top + gap, width: side, height: height - gap - top)]
     }
 }

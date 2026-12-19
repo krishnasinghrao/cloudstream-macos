@@ -475,6 +475,8 @@ struct MediaDetailView: View {
             .padding(.bottom, 16)
         }
         .frame(height: heroHeight)
+        // Right-click the artwork; the buttons keep their own menus.
+        .contextMenu { SavePosterToGalleryButton(details: details) }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
             await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0)
         }

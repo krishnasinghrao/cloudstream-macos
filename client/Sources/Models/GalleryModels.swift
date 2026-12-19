@@ -151,6 +151,16 @@ struct GalleryCapture: Equatable, Sendable {
         self.positionSeconds = positionSeconds.isFinite ? max(0, positionSeconds) : 0
     }
 
+    /// A title's poster: its name, year and provider, nothing to play.
+    init(poster details: DetailsDto, imageURL: String) {
+        self.init(importedTitle: details.name)
+        year = details.year
+        mediaType = GalleryPolicy.posterMediaType
+        posterURL = imageURL
+        providerName = details.provider
+        providerID = details.providerId
+    }
+
     /// `resumable` false (a trailer) keeps the title for the caption but
     /// nothing to play from.
     init(details: DetailsDto, episode: EpisodeDto?, positionSeconds: Double, resumable: Bool = true) {
@@ -257,6 +267,12 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
     /// "1:02:15" or "4:05".
     var timestamp: String { GalleryPolicy.timestamp(positionSeconds) }
 
+    /// A title's poster rather than a frame: it has no moment.
+    var isPoster: Bool { mediaType == GalleryPolicy.posterMediaType }
+
+    /// "1:02:15" for a frame, "Poster" for a poster.
+    var momentLabel: String { isPoster ? "Poster" : timestamp }
+
     /// "Arrival (2016)", "Dark · S1 · E4".
     var caption: String {
         var parts = [year.map { "\(title) (\($0))" } ?? title]
@@ -345,6 +361,38 @@ enum GalleryPolicy {
 
     /// The media type of an image imported from outside the gallery.
     static let importedMediaType = "Image"
+    /// The media type of a title's poster saved to the gallery.
+    static let posterMediaType = "Poster"
+
+    /// Where to fetch a poster from, best first: the largest copy the host
+    /// is known to serve, then the address as given. TMDB's sized paths
+    /// ("/t/p/w500/") have an "original"; IMDb-style Amazon images drop
+    /// their size suffix ("._V1_SX300.jpg" to "._V1_.jpg").
+    static func posterCandidates(_ address: String) -> [String] {
+        guard var components = URLComponents(string: address), let host = components.host?.lowercased() else { return [address] }
+        var best: String?
+        if host == "image.tmdb.org" {
+            let parts = components.path.split(separator: "/", omittingEmptySubsequences: false)
+            // ["", "t", "p", "w500", "file.jpg"]
+            if parts.count >= 5, parts[1] == "t", parts[2] == "p", parts[3] != "original" {
+                var upgraded = parts
+                upgraded[3] = "original"
+                components.path = upgraded.joined(separator: "/")
+                best = components.string
+            }
+        } else if host.hasSuffix("media-amazon.com") || host.hasSuffix("images-amazon.com") {
+            let path = components.path
+            if let range = path.range(of: #"\._V1_[^/]*\.(jpg|jpeg|png)$"#, options: [.regularExpression, .caseInsensitive]) {
+                let ext = path[range].split(separator: ".").last.map(String.init) ?? "jpg"
+                let upgraded = path.replacingCharacters(in: range, with: "._V1_.\(ext)")
+                if upgraded != path {
+                    components.path = upgraded
+                    best = components.string
+                }
+            }
+        }
+        return [best, address].compactMap { $0 }.reduce(into: []) { list, item in if !list.contains(item) { list.append(item) } }
+    }
 
     /// Longest a tag may be.
     static let maxTagLength = 40

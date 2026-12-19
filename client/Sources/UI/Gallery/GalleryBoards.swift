@@ -154,7 +154,7 @@ struct BoardEditorSheet: View {
 }
 
 extension View {
-    /// The board sheet, the still view and the delete confirmations for one window.
+    /// The board sheet and the delete confirmations for one window.
     func boardEditing(_ windowSession: WindowSession) -> some View {
         modifier(BoardEditing(windowSession: windowSession))
     }
@@ -179,6 +179,9 @@ private struct BoardEditing: ViewModifier {
                 Button("Delete Board", role: .destructive) {
                     let store = LibraryStore.shared
                     guard store.perform({ try store.deleteGalleryBoard(id: board.id) }) else { return }
+                    // Views remembered for boards that are gone.
+                    let remaining = Set(store.readForDisplay(or: [], { try store.galleryBoardTree() }).map(\.id))
+                    UserPreferences.shared.pruneGalleryViewOptions(keepingBoards: remaining)
                     // The board on screen may have been inside the one deleted.
                     if case .board(let shown) = windowSession.selection,
                        store.readForDisplay(or: nil, { try store.galleryBoard(id: shown) }) == nil {
@@ -332,5 +335,48 @@ struct GallerySidebarRow: View {
         Label("Gallery", systemImage: "photo.on.rectangle.angled")
             .badge(counts.all)
             .tag(AppDestination.gallery)
+    }
+}
+
+// MARK: - Save Poster
+
+/// "Save Poster to Gallery" for a title: the poster at its largest size,
+/// ready to put on boards like a still.
+struct SavePosterToGalleryButton: View {
+    let details: DetailsDto
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        if let poster = details.posterUrl, !poster.isEmpty {
+            let transfer = GalleryTransferService.shared
+            Button("Save Poster to Gallery") {
+                transfer.savePoster(of: details, appState: appState)
+            }
+            .disabled(AppLock.shared.isLocked || transfer.savingPosters.contains(poster))
+        }
+    }
+}
+
+/// "Add to Board" for several picked stills: puts every one on the board.
+struct AddStillsToBoardMenu: View {
+    let stillIDs: [String]
+
+    var body: some View {
+        Menu("Add to Board") {
+            let store = LibraryStore.shared
+            let boards = store.readForDisplay(or: [], { try store.galleryBoardTree() })
+            if boards.isEmpty {
+                Text("No boards yet")
+            }
+            ForEach(boards) { board in
+                Button(String(repeating: "    ", count: board.depth) + board.name) {
+                    store.perform {
+                        for id in stillIDs { try store.setGalleryMembership(stillID: id, boardID: board.id, isMember: true) }
+                    }
+                }
+            }
+        }
+        .fixedSize()
+        .disabled(stillIDs.isEmpty || AppLock.shared.isLocked)
     }
 }

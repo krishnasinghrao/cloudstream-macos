@@ -183,6 +183,7 @@ struct HomeView: View {
             LibraryStore.shared.toggleFavorite(item)
         }
         AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
+        SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
         Divider()
         Button("Remove from Library", role: .destructive) { LibraryStore.shared.removeFromLibrary(item) }
     }
@@ -402,6 +403,7 @@ struct DiscoverItemMenu: View {
             }
         }
         AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
+        SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
         Button("Search All Providers") {
             windowSession.searchQuery = item.name
             windowSession.navigateTo(.search)

@@ -367,6 +367,14 @@ final class UserPreferences {
         didSet { defaults.set(try? JSONEncoder().encode(galleryViewOptions), forKey: "galleryViewOptions") }
     }
 
+    /// Drops the views of boards not in `boardIDs`; the Gallery page's stays.
+    func pruneGalleryViewOptions(keepingBoards boardIDs: Set<String>) {
+        let kept = galleryViewOptions.filter { key, _ in
+            key == GalleryViewOptions.key(boardID: nil) || boardIDs.contains { GalleryViewOptions.key(boardID: $0) == key }
+        }
+        if kept.count != galleryViewOptions.count { galleryViewOptions = kept }
+    }
+
     var recentlySearched: [SearchResultDto] {
         didSet {
             defaults.set(try? JSONEncoder().encode(Array(recentlySearched.prefix(8))), forKey: "recentlySearched")

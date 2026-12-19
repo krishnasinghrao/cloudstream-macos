@@ -262,6 +262,7 @@ struct PageEntryCard: View {
                 Button("Open", action: openTitle)
             }
             AddToPageMenu(details: details, episode: entry.episodeDto)
+            SavePosterToGalleryButton(details: details)
             Divider()
             Button("Remove from Page", role: .destructive) {
                 LibraryStore.shared.perform { try LibraryStore.shared.removePageEntry(id: entry.id) }

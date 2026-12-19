@@ -322,6 +322,7 @@ struct LibraryView: View {
                       systemImage: item.isFavorite ? "heart.slash" : "heart")
             }
             AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
+            SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
             if item.mediaType != "Download", appState.isProviderMissing(item.providerID) {
                 Button("Choose Provider…") {
                     providerAssignment = ProviderAssignment(id: item.id, title: item.title,

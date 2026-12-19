@@ -105,6 +105,8 @@ enum GallerySort: String, CaseIterable, Identifiable, Codable, Sendable {
 enum GalleryKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case film
     case series
+    /// A title's poster.
+    case poster
     case image
 
     var id: String { rawValue }
@@ -112,6 +114,7 @@ enum GalleryKind: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .film: "Films"
         case .series: "Series"
+        case .poster: "Posters"
         case .image: "Imported Images"
         }
     }
