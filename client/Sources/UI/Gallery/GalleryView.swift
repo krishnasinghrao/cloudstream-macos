@@ -383,7 +383,7 @@ struct GalleryView: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Label(options.grouping == .flat ? "Group" : "By \(options.grouping.title)", systemImage: "rectangle.3.group")
+            Label(options.grouping == .flat ? "Group" : "By \(options.grouping.title)", systemImage: "rectangle.grid.1x2")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()

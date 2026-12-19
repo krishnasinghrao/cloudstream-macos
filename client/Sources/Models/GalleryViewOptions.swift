@@ -38,7 +38,7 @@ enum GalleryLayout: String, CaseIterable, Identifiable, Codable, Sendable {
     }
     var symbol: String {
         switch self {
-        case .rows: "rectangle.grid.1x2"
+        case .rows: "rectangle.3.group"
         case .columns: "rectangle.split.3x1"
         case .grid: "square.grid.2x2"
         }
