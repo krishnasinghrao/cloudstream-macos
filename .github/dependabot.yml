@@ -31,7 +31,8 @@ updates:
       - dependency-name: "com.google.code.gson:gson"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the shared steps they call in .github/actions.
+    directories: ["/", "/.github/actions/*"]
     target-branch: Development
     schedule:
       interval: weekly
