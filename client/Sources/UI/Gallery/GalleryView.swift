@@ -899,13 +899,15 @@ struct StillImage: View {
 }
 
 /// Decoded still images, shared by every gallery view. Bounded by memory,
-/// not only by count: a full frame decoded for the still view costs about
-/// 40 MB, a thumbnail about 3 MB.
+/// not only by count: a 4K frame decoded for the still view costs about
+/// 33 MB, a thumbnail about 3 MB.
 @MainActor
 final class StillImageCache {
     static let shared = StillImageCache()
-    /// Longest side of a full frame as the still view shows it.
-    static let fullDimension = 3200
+    /// Longest side of a full frame as the still view decodes it: the
+    /// still's own size for anything a film or a poster gives, so zooming
+    /// shows every pixel.
+    static let fullDimension = 8192
     /// Decoded bytes the cache aims to stay under.
     static let byteLimit = 384 * 1024 * 1024
     private let cache = NSCache<NSURL, NSImage>()

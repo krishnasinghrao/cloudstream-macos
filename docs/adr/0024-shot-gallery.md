@@ -203,6 +203,25 @@ replaced by:
   still's menu exports it, or all the picked stills when it is one of
   them, as one folder with their tags and credits and no boards.
 
+### The viewer's full screen and zoom
+
+- **Full screen is the viewer's own window.** Putting the main window in
+  full screen kept its hidden title bar across the top, which took the
+  clicks meant for the viewer's bar. F (or the bar's button) now opens a
+  borderless window over the window's screen with the menu bar and Dock
+  hidden (`StillPresentationController`); F or Esc goes back to the
+  window, Back closes the still. A main window already in full screen
+  shows the window on its space.
+- **The bar stays clear of the title bar.** In a window the viewer reads
+  the title bar's height from the safe area and puts its 56-point bar
+  below it, with the details panel's first heading level with it.
+- **Zoom.** An NSScrollView magnifies the still, as Preview's does:
+  pinch, ⌘+ ⌘- ⌘0, the bar's zoom buttons, double-click (actual pixels,
+  or fit again), drag or scroll to look around. Zoom runs from the fit to
+  800% of actual pixels (`StillZoomMath`); a new still starts fitted, and
+  the viewer decodes the full frame at its own size so every pixel shows.
+- Going to another screen (⌘1, the Go menu) closes a still left open.
+
 ## Consequences
 
 - A still's copy of the title does not follow later changes on the

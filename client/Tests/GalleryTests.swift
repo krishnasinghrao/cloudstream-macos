@@ -756,4 +756,46 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(Set(preferences.galleryViewOptions.keys), ["all", "board:A"])
         XCTAssertEqual(Set(UserPreferences(defaults: suite).galleryViewOptions.keys), ["all", "board:A"])
     }
+
+    // MARK: - Viewer zoom
+
+    func testZoomRunsFromTheFitToEightHundredPercent() {
+        // A 4K frame in a 1600 × 900 view on a Retina screen.
+        let wide = StillZoomMath.limits(image: CGSize(width: 3840, height: 1600), view: CGSize(width: 1600, height: 900),
+                                        backingScale: 2)
+        XCTAssertEqual(wide.fit, 1600.0 / 3840, accuracy: 0.0001, "the width decides a wide frame's fit")
+        XCTAssertEqual(wide.actual, 0.5, "one still pixel per screen pixel")
+        XCTAssertEqual(wide.minimum, wide.fit, accuracy: 0.0001, "zooming out stops at the fit")
+        XCTAssertEqual(wide.maximum, 4, "800% on a 2× screen")
+        XCTAssertEqual(StillZoomMath.detail(wide), 0.5, "a double-click shows actual pixels")
+        XCTAssertEqual(StillZoomMath.percent(magnification: wide.actual, backingScale: 2), 100)
+        XCTAssertEqual(StillZoomMath.percent(magnification: wide.maximum, backingScale: 2), 800)
+        XCTAssertEqual(StillZoomMath.clamp(100, wide), wide.maximum)
+        XCTAssertEqual(StillZoomMath.clamp(0, wide), wide.minimum)
+
+        // A small poster shown larger than its pixels.
+        let small = StillZoomMath.limits(image: CGSize(width: 300, height: 450), view: CGSize(width: 1200, height: 900),
+                                         backingScale: 2)
+        XCTAssertEqual(small.fit, 2, accuracy: 0.0001)
+        XCTAssertEqual(small.minimum, 0.5, "it can go down to actual size")
+        XCTAssertEqual(small.maximum, 4)
+        XCTAssertEqual(StillZoomMath.detail(small), 4, "already past actual size, a double-click doubles the fit")
+
+        let empty = StillZoomMath.limits(image: .zero, view: CGSize(width: 100, height: 100), backingScale: 0)
+        XCTAssertEqual(empty.fit, 1)
+        XCTAssertGreaterThanOrEqual(empty.maximum, empty.minimum)
+        XCTAssertTrue(StillZoomMath.isClose(0.41666, 1600.0 / 3840))
+        XCTAssertFalse(StillZoomMath.isClose(0.5, 0.41666))
+    }
+
+    func testGoingToAnotherScreenClosesAnOpenStill() async throws {
+        let store = LibraryStore(inMemory: true)
+        let still = try await addStill(store)
+        let session = WindowSession()
+        session.navigateTo(.gallery)
+        session.open(still, in: [still.id], boardID: nil)
+        XCTAssertEqual(session.openStill?.id, still.id)
+        session.navigateTo(.home)
+        XCTAssertNil(session.openStill, "⌘1 doesn't leave the still over Home")
+    }
 }

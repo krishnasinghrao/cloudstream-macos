@@ -1,56 +1,73 @@
 import AppKit
 import SwiftUI
 
-/// A still shown large over its window (ADR-0024): dark, filling the window
-/// or the screen, with the arrow keys stepping through the stills in the
-/// order the gallery showed them. The details sit in a panel beside it.
+/// A still shown large (ADR-0024): over its window, or on the whole screen
+/// in its own window with no title bar (`presented`). The arrow keys step
+/// through the stills in the order the gallery showed them, ⌘+ ⌘- ⌘0, a
+/// pinch or a double-click zoom, and the details sit in a panel beside it.
 struct StillViewer: View {
+    /// True in the full-screen presentation window.
+    var presented = false
     @Environment(WindowSession.self) private var windowSession
     @Environment(AppState.self) private var appState
     @AppStorage("galleryViewerShowsInfo") private var showsInfo = true
-    /// In full screen the panel stays hidden unless asked for with I.
-    @State private var showsInfoInFullScreen = false
+    /// On the full screen the panel stays hidden unless asked for with I.
+    @State private var showsInfoPresented = false
     @State private var chromeVisible = true
-    @State private var hoverTick = 0
+    @State private var activity = 0
     @State private var pointerOnChrome = false
     @State private var confirmDelete: GalleryStillSummary?
+    @State private var zoom = StillZoom()
+    @State private var loaded: LoadedStill?
     @FocusState private var stageFocused: Bool
+
+    private struct LoadedStill {
+        let id: String
+        let image: NSImage
+    }
+
+    /// The bar's own height, under any title bar the window shows.
+    static let barHeight: CGFloat = 56
 
     var body: some View {
         let _ = LibraryStore.shared.version
         let store = LibraryStore.shared
         let openID = windowSession.openStill?.id
         let still = openID.flatMap { id in store.readForDisplay(or: nil, { try store.galleryStill(id: id) }) }
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let still {
-                HStack(spacing: 0) {
-                    stage(still)
-                    if panelVisible {
-                        StillInfoPanel(still: still, boardID: windowSession.stillBoardID, onPlay: { play(still) },
-                                       onDelete: { confirmDelete = still }, onClose: close)
-                            .frame(width: 320)
-                            .transition(.move(edge: .trailing))
+        GeometryReader { proxy in
+            // In a window, whatever the title bar takes stays clear: AppKit
+            // keeps clicks there for itself.
+            let topInset = presented ? 0 : proxy.safeAreaInsets.top
+            ZStack {
+                Color.black
+                if let still {
+                    HStack(spacing: 0) {
+                        stage(still, topInset: topInset)
+                        if panelVisible {
+                            StillInfoPanel(still: still, boardID: windowSession.stillBoardID, topInset: topInset,
+                                           canMakeBoards: !presented,
+                                           onPlay: { play(still) }, onDelete: { confirmDelete = still }, onClose: close)
+                                .frame(width: 320)
+                                .transition(.move(edge: .trailing))
+                        }
                     }
+                    .animation(.easeInOut(duration: 0.2), value: panelVisible)
+                    .task(id: still.id) { await prepare(still) }
                 }
-                .animation(.easeInOut(duration: 0.2), value: panelVisible)
-                .task(id: still.id) { await prepare(around: still.id) }
             }
         }
-        // The viewer draws its own bar where the hidden toolbar was; kept
-        // inside the safe area it left an empty band across the top in
-        // full screen.
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
-        .onExitCommand(perform: close)
+        .onExitCommand(perform: escape)
         .onAppear { stageFocused = true }
+        .onChange(of: openID == nil) { _, closed in
+            // Closed from elsewhere (another screen, a lock): the full
+            // screen goes too.
+            if closed, presented { StillPresentationController.shared.dismiss() }
+        }
         .onChange(of: openID != nil && still == nil) { _, gone in if gone { close() } }
         .onChange(of: ProfileStore.shared.activeID) { close() }
         .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { close() } }
-        .onChange(of: windowSession.isFullScreen) {
-            chromeVisible = true
-            hoverTick &+= 1
-        }
         .confirmationDialog(confirmDelete.map { "Delete this still from \($0.title)?" } ?? "",
                             isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete Still", role: .destructive) {
@@ -62,50 +79,44 @@ struct StillViewer: View {
     }
 
     private var panelVisible: Bool {
-        windowSession.isFullScreen ? showsInfoInFullScreen : showsInfo
+        presented ? showsInfoPresented : showsInfo
     }
 
-    /// Height of the top bar: in a window, about the title bar's, so its
-    /// controls line up with the traffic lights.
-    private var barHeight: CGFloat { windowSession.isFullScreen ? 56 : 40 }
-    /// In a window the traffic lights sit at the bar's left end.
-    private var barLeading: CGFloat { windowSession.isFullScreen ? 16 : 84 }
-    /// The bar fades only in full screen, where the still has the screen.
-    private var chromeShown: Bool { !windowSession.isFullScreen || chromeVisible }
+    /// The bar fades only on the full screen, where the still has the screen.
+    private var chromeShown: Bool { !presented || chromeVisible }
 
     // MARK: - Stage
 
-    private func stage(_ still: GalleryStillSummary) -> some View {
+    private func stage(_ still: GalleryStillSummary, topInset: CGFloat) -> some View {
         let position = windowSession.stillSequence.firstIndex(of: still.id)
         let count = windowSession.stillSequence.count
-        return ZStack {
-            StillImage(stillID: still.id, thumbnail: false)
-                .aspectRatio(CGFloat(still.aspectRatio ?? 16 / 9), contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // In a window the still sits below the bar; in full screen it
-                // takes the whole screen and the bar fades over it.
-                .padding(windowSession.isFullScreen
-                         ? EdgeInsets()
-                         : EdgeInsets(top: barHeight + 12, leading: 24, bottom: 40, trailing: 24))
+        let image = loaded?.id == still.id ? loaded?.image : nil
+        return ZStack(alignment: .top) {
+            ZoomableStillView(stillID: still.id, image: image ?? cachedImage(still), pixelSize: pixelSize(still, image),
+                              zoom: zoom, onClick: { stageFocused = true }, onActivity: noteActivity)
                 .accessibilityLabel(still.caption)
-                .onTapGesture(count: 2, perform: toggleFullScreen)
-                .onTapGesture { stageFocused = true }
+                // In a window the still sits below the bar; on the full
+                // screen it takes everything and the bar fades over it.
+                .padding(presented
+                         ? EdgeInsets()
+                         : EdgeInsets(top: topInset + Self.barHeight, leading: 20, bottom: 36, trailing: 20))
 
-            VStack(spacing: 0) {
-                topBar(still)
-                Spacer(minLength: 0)
-                if let position, count > 1 {
-                    Text("\(position + 1) of \(count)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.bottom, 14)
-                }
+            topBar(still, topInset: topInset)
+                .opacity(chromeShown ? 1 : 0)
+                .allowsHitTesting(chromeShown)
+
+            if let position, count > 1 {
+                Text("\(position + 1) of \(count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.bottom, 10)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .opacity(chromeShown ? 1 : 0)
+                    .allowsHitTesting(false)
             }
-            .opacity(chromeShown ? 1 : 0)
-            .allowsHitTesting(chromeShown)
 
             HStack {
                 stepButton("chevron.left", label: "Previous Still", enabled: neighbour(of: still.id, by: -1) != nil) {
@@ -117,6 +128,7 @@ struct StillViewer: View {
                 }
             }
             .padding(.horizontal, 14)
+            .frame(maxHeight: .infinity)
             .opacity(chromeShown ? 1 : 0)
             .allowsHitTesting(chromeShown)
         }
@@ -127,62 +139,95 @@ struct StillViewer: View {
         .defaultFocus($stageFocused, true)
         .onKeyPress(.leftArrow) { step(by: -1); return .handled }
         .onKeyPress(.rightArrow) { step(by: 1); return .handled }
-        .onKeyPress(.escape) { close(); return .handled }
+        .onKeyPress(.escape) { escape(); return .handled }
         .onKeyPress(characters: CharacterSet(charactersIn: "fFiI")) { press in
             guard press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
             if press.characters.lowercased() == "f" { toggleFullScreen() } else { toggleInfo() }
             return .handled
         }
         .onContinuousHover { phase in
-            if case .active = phase {
-                if !chromeVisible { withAnimation(.easeOut(duration: 0.15)) { chromeVisible = true } }
-                hoverTick &+= 1
-            }
+            if case .active = phase { noteActivity() }
         }
-        .task(id: hoverTick) {
-            guard windowSession.isFullScreen else { return }
+        .task(id: activity) {
+            guard presented else { return }
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled, !pointerOnChrome else { return }
             withAnimation(.easeInOut(duration: 0.4)) { chromeVisible = false }
         }
     }
 
-    private func topBar(_ still: GalleryStillSummary) -> some View {
-        HStack(alignment: .center, spacing: 10) {
+    private func noteActivity() {
+        if !chromeVisible { withAnimation(.easeOut(duration: 0.15)) { chromeVisible = true } }
+        activity &+= 1
+    }
+
+    private func topBar(_ still: GalleryStillSummary, topInset: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: 12) {
             Button("Back", systemImage: "chevron.backward", action: close)
-                .help("Back to the Gallery (Esc)")
-            VStack(alignment: .leading, spacing: 1) {
+                .help("Back to the Gallery")
+            VStack(alignment: .leading, spacing: 2) {
                 Text(still.caption).font(.headline).lineLimit(1)
-                Text(momentLine(still)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(momentLine(still)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             .layoutPriority(-1)
-            Spacer(minLength: 12)
+            Spacer(minLength: 16)
+            zoomControls
             if still.canPlayFromHere {
                 Button("Play from Here", systemImage: "play.fill") { play(still) }
             }
             Button("Details", systemImage: "info.circle", action: toggleInfo)
                 .labelStyle(.iconOnly)
                 .help(panelVisible ? "Hide Details (I)" : "Show Details (I)")
-            Button(windowSession.isFullScreen ? "Exit Full Screen" : "Full Screen",
-                   systemImage: windowSession.isFullScreen ? "arrow.down.right.and.arrow.up.left"
-                       : "arrow.up.left.and.arrow.down.right",
+            Button(presented ? "Exit Full Screen" : "Full Screen",
+                   systemImage: presented ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                    action: toggleFullScreen)
                 .labelStyle(.iconOnly)
-                .help(windowSession.isFullScreen ? "Exit Full Screen (F)" : "Full Screen (F)")
+                .help(presented ? "Exit Full Screen (F or Esc)" : "Full Screen (F)")
         }
         .buttonStyle(.bordered)
-        .controlSize(.regular)
-        .padding(.leading, barLeading)
-        .padding(.trailing, 16)
-        .frame(height: barHeight)
+        .controlSize(.large)
+        .padding(.horizontal, 20)
+        .frame(height: Self.barHeight)
+        .padding(.top, topInset)
         .frame(maxWidth: .infinity)
         .background {
-            if windowSession.isFullScreen {
-                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
-                    .padding(.bottom, -24)
+            if presented {
+                LinearGradient(colors: [.black.opacity(0.8), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .padding(.bottom, -32)
             }
         }
         .onHover { pointerOnChrome = $0 }
+    }
+
+    /// Zoom out, the zoom (Fit, or the share of actual pixels) and zoom in.
+    private var zoomControls: some View {
+        HStack(spacing: 0) {
+            Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom.zoomOut() }
+                .labelStyle(.iconOnly)
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(!zoom.canZoomOut)
+                .help("Zoom Out (⌘-)")
+            Button { zoom.toggleFit() } label: {
+                Text(zoom.label).monospacedDigit().frame(minWidth: 44)
+            }
+            .keyboardShortcut("0", modifiers: .command)
+            .help(zoom.isFitted ? "Actual Size (⌘0)" : "Fit to Screen (⌘0)")
+            .accessibilityLabel(zoom.isFitted ? "Zoom to Actual Size" : "Zoom to Fit")
+            Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom.zoomIn() }
+                .labelStyle(.iconOnly)
+                .keyboardShortcut("=", modifiers: .command)
+                .disabled(!zoom.canZoomIn)
+                .help("Zoom In (⌘+)")
+        }
+        .background {
+            // ⌘+ is ⌘⇧= on most keyboards; this takes it too.
+            Button("Zoom In") { zoom.zoomIn() }
+                .keyboardShortcut("+", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
+        .fixedSize()
     }
 
     private func stepButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -205,6 +250,39 @@ struct StillViewer: View {
         if let name = still.episodeName, !name.isEmpty { parts.append(name) }
         parts.append(still.momentLabel)
         return parts.joined(separator: " · ")
+    }
+
+    // MARK: - Images
+
+    /// Whatever is already decoded, so stepping shows a picture at once.
+    private func cachedImage(_ still: GalleryStillSummary) -> NSImage? {
+        let store = LibraryStore.shared
+        return StillImageCache.shared.cached(at: store.stillImageURL(id: still.id))
+            ?? StillImageCache.shared.cached(at: store.stillThumbnailURL(id: still.id))
+    }
+
+    /// The still's size in pixels; the image's when the size is unknown.
+    private func pixelSize(_ still: GalleryStillSummary, _ image: NSImage?) -> CGSize {
+        if still.pixelWidth > 0, still.pixelHeight > 0 { return CGSize(width: still.pixelWidth, height: still.pixelHeight) }
+        let fallback = image ?? cachedImage(still)
+        return fallback.map { CGSize(width: max(1, $0.size.width), height: max(1, $0.size.height)) } ?? CGSize(width: 16, height: 9)
+    }
+
+    /// The full frame at its own size for zooming, then the frames either
+    /// side so stepping is instant, then the credits.
+    private func prepare(_ still: GalleryStillSummary) async {
+        let store = LibraryStore.shared
+        let full = max(still.pixelWidth, still.pixelHeight, StillImageCache.fullDimension)
+        if let image = await StillImageCache.shared.image(at: store.stillImageURL(id: still.id), fallback: nil, maxDimension: full) {
+            loaded = LoadedStill(id: still.id, image: image)
+        }
+        for neighbour in [neighbour(of: still.id, by: 1), neighbour(of: still.id, by: -1)].compactMap({ $0 }) {
+            if Task.isCancelled { return }
+            _ = await StillImageCache.shared.image(at: store.stillImageURL(id: neighbour), fallback: nil,
+                                                   maxDimension: StillImageCache.fullDimension)
+        }
+        if Task.isCancelled { return }
+        await store.lookUpGalleryCredits(stillID: still.id)
     }
 
     // MARK: - Actions
@@ -232,21 +310,26 @@ struct StillViewer: View {
 
     private func toggleInfo() {
         withAnimation(.easeInOut(duration: 0.2)) {
-            if windowSession.isFullScreen { showsInfoInFullScreen.toggle() } else { showsInfo.toggle() }
+            if presented { showsInfoPresented.toggle() } else { showsInfo.toggle() }
         }
     }
 
+    /// F: the still alone on the whole screen, or back into the window.
     private func toggleFullScreen() {
-        guard let window = WindowSessionRegistry.shared.window(for: windowSession) ?? NSApp.keyWindow else { return }
-        // Leaving full screen by hand gives it back to the window.
-        windowSession.stillViewerOwnsFullScreen = !window.styleMask.contains(.fullScreen)
-        window.toggleFullScreen(nil)
+        if presented {
+            StillPresentationController.shared.dismiss()
+        } else {
+            StillPresentationController.shared.present(session: windowSession, appState: appState)
+        }
+    }
+
+    /// Esc leaves the full screen first, then the viewer.
+    private func escape() {
+        if presented { StillPresentationController.shared.dismiss() } else { close() }
     }
 
     private func play(_ still: GalleryStillSummary) {
-        if windowSession.isFullScreen { PlayerWindowController.shared.requestFullScreenOnPresent() }
-        // The window stays as it is underneath the player.
-        windowSession.stillViewerOwnsFullScreen = false
+        if presented { PlayerWindowController.shared.requestFullScreenOnPresent() }
         close()
         LibraryStore.shared.playGalleryStill(still, appState: appState)
     }
@@ -264,24 +347,8 @@ struct StillViewer: View {
     }
 
     private func close() {
-        if windowSession.stillViewerOwnsFullScreen, windowSession.isFullScreen,
-           let window = WindowSessionRegistry.shared.window(for: windowSession) {
-            window.toggleFullScreen(nil)
-        }
-        windowSession.stillViewerOwnsFullScreen = false
+        StillPresentationController.shared.dismiss()
         windowSession.openStill = nil
-    }
-
-    /// Credits for the still on screen, and the frames either side decoded
-    /// ahead so stepping is instant.
-    private func prepare(around id: String) async {
-        let store = LibraryStore.shared
-        for neighbour in [neighbour(of: id, by: 1), neighbour(of: id, by: -1)].compactMap({ $0 }) {
-            _ = await StillImageCache.shared.image(at: store.stillImageURL(id: neighbour), fallback: nil,
-                                                   maxDimension: StillImageCache.fullDimension)
-            if Task.isCancelled { return }
-        }
-        await store.lookUpGalleryCredits(stillID: id)
     }
 }
 
@@ -292,6 +359,11 @@ struct StillInfoPanel: View {
     let still: GalleryStillSummary
     /// The board the still was opened from, for Use as Board Cover.
     let boardID: String?
+    /// What the window's title bar takes at the top.
+    var topInset: CGFloat = 0
+    /// New Board… opens a sheet on the main window, which the full screen
+    /// covers.
+    var canMakeBoards = true
     let onPlay: () -> Void
     let onDelete: () -> Void
     let onClose: () -> Void
@@ -371,18 +443,16 @@ struct StillInfoPanel: View {
                                 }
                             }
                         }
-                        AddToBoardMenu(stillID: still.id) {
-                            windowSession.boardEditor = BoardEditorRequest(mode: .create(parentID: nil, adding: still.id))
-                        }
-                        .fixedSize()
+                        AddToBoardMenu(stillID: still.id, onNewBoard: newBoardAction)
+                            .fixedSize()
                     }
                 }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // Lines up with the viewer's bar; in a window, clear of the title bar.
-        .safeAreaPadding(.top, windowSession.isFullScreen ? 8 : 20)
+        // Its first heading lines up with the viewer's bar.
+        .safeAreaPadding(.top, topInset + 4)
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Text("Saved \(still.capturedAt.formatted(date: .abbreviated, time: .shortened))")
@@ -412,6 +482,14 @@ struct StillInfoPanel: View {
             .background(.bar)
         }
         .background(.regularMaterial)
+    }
+
+    /// New Board… with this still on it, where the sheet can show.
+    private var newBoardAction: (() -> Void)? {
+        guard canMakeBoards else { return nil }
+        let session = windowSession
+        let stillID = still.id
+        return { session.boardEditor = BoardEditorRequest(mode: .create(parentID: nil, adding: stillID)) }
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
