@@ -174,18 +174,20 @@ struct StillViewer: View {
             zoomControls
             if still.canPlayFromHere {
                 Button("Play from Here", systemImage: "play.fill") { play(still) }
+                    .buttonStyle(ViewerButtonStyle(kind: .prominent))
             }
             Button("Details", systemImage: "info.circle", action: toggleInfo)
                 .labelStyle(.iconOnly)
+                .buttonStyle(ViewerButtonStyle(kind: .icon, selected: panelVisible))
                 .help(panelVisible ? "Hide Details (I)" : "Show Details (I)")
             Button(presented ? "Exit Full Screen" : "Full Screen",
                    systemImage: presented ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                    action: toggleFullScreen)
                 .labelStyle(.iconOnly)
+                .buttonStyle(ViewerButtonStyle(kind: .icon))
                 .help(presented ? "Exit Full Screen (F or Esc)" : "Full Screen (F)")
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(ViewerButtonStyle())
         .padding(.horizontal, 20)
         .frame(height: Self.barHeight)
         .padding(.top, topInset)
@@ -201,24 +203,30 @@ struct StillViewer: View {
 
     /// Zoom out, the zoom (Fit, or the share of actual pixels) and zoom in.
     private var zoomControls: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom.zoomOut() }
                 .labelStyle(.iconOnly)
+                .buttonStyle(ViewerButtonStyle(kind: .segment))
                 .keyboardShortcut("-", modifiers: .command)
                 .disabled(!zoom.canZoomOut)
                 .help("Zoom Out (⌘-)")
             Button { zoom.toggleFit() } label: {
-                Text(zoom.label).monospacedDigit().frame(minWidth: 44)
+                Text(zoom.label).monospacedDigit().frame(minWidth: 40)
             }
+            .buttonStyle(ViewerButtonStyle(kind: .segment))
             .keyboardShortcut("0", modifiers: .command)
             .help(zoom.isFitted ? "Actual Size (⌘0)" : "Fit to Screen (⌘0)")
             .accessibilityLabel(zoom.isFitted ? "Zoom to Actual Size" : "Zoom to Fit")
             Button("Zoom In", systemImage: "plus.magnifyingglass") { zoom.zoomIn() }
                 .labelStyle(.iconOnly)
+                .buttonStyle(ViewerButtonStyle(kind: .segment))
                 .keyboardShortcut("=", modifiers: .command)
                 .disabled(!zoom.canZoomIn)
                 .help("Zoom In (⌘+)")
         }
+        .padding(2)
+        .background(ViewerButtonStyle.fill, in: ViewerButtonStyle.shape)
+        .overlay(ViewerButtonStyle.shape.strokeBorder(ViewerButtonStyle.stroke, lineWidth: 1))
         .background {
             // ⌘+ is ⌘⇧= on most keyboards; this takes it too.
             Button("Zoom In") { zoom.zoomIn() }
@@ -233,11 +241,10 @@ struct StillViewer: View {
     private func stepButton(_ symbol: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.title2.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .background(.ultraThinMaterial, in: Circle())
+                .font(.title3.weight(.semibold))
+                .frame(width: 40, height: 40)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ViewerButtonStyle(kind: .step))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0)
         .accessibilityLabel(label)
@@ -403,7 +410,7 @@ struct StillInfoPanel: View {
                             Spacer()
                             if still.canPlayFromHere {
                                 Button("Play from Here", systemImage: "play.fill", action: onPlay)
-                                    .controlSize(.small)
+                                    .buttonStyle(ViewerButtonStyle(kind: .compact))
                             }
                         }
                     }
@@ -444,6 +451,8 @@ struct StillInfoPanel: View {
                             }
                         }
                         AddToBoardMenu(stillID: still.id, onNewBoard: newBoardAction)
+                            .menuStyle(.button)
+                            .buttonStyle(ViewerButtonStyle(kind: .compact))
                             .fixedSize()
                     }
                 }
@@ -546,5 +555,89 @@ struct StillInfoPanel: View {
 
     private func setCover(_ stillID: String?, on boardID: String) {
         LibraryStore.shared.perform { try LibraryStore.shared.setGalleryBoardCover(boardID: boardID, stillID: stillID) }
+    }
+}
+
+// MARK: - Buttons
+
+/// The still view's buttons: small rounded rectangles on the dark stage,
+/// as the player's controls and the app's lists use, with the same hover
+/// and press feedback as the title page's buttons. Play from Here is the
+/// white one, as Play is on a title's page.
+struct ViewerButtonStyle: ButtonStyle {
+    enum Kind {
+        /// Text, or text with an icon.
+        case standard
+        /// The one main action.
+        case prominent
+        /// An icon alone, square.
+        case icon
+        /// Inside a group that draws the background (zoom).
+        case segment
+        /// Smaller, in the details panel.
+        case compact
+        /// The large arrows either side of the still.
+        case step
+    }
+
+    var kind: Kind = .standard
+    /// Shown as on, like the details button while the panel shows.
+    var selected = false
+
+    static let cornerRadius: CGFloat = 7
+    static let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    static let fill = Color.white.opacity(0.1)
+    static let stroke = Color.white.opacity(0.16)
+
+    func makeBody(configuration: Configuration) -> some View {
+        ViewerButton(configuration: configuration, kind: kind, selected: selected)
+    }
+
+    private struct ViewerButton: View {
+        let configuration: ButtonStyleConfiguration
+        let kind: Kind
+        let selected: Bool
+        @State private var hovering = false
+        @Environment(\.isEnabled) private var isEnabled
+
+        private var height: CGFloat {
+            switch kind {
+            case .standard, .prominent, .icon: 30
+            case .segment: 26
+            case .compact: 26
+            case .step: 40
+            }
+        }
+
+        private var fillColor: Color {
+            switch kind {
+            case .prominent: .white.opacity(hovering ? 0.86 : 1)
+            case .segment: .white.opacity(hovering || selected ? 0.14 : 0)
+            case .step: .black.opacity(hovering ? 0.6 : 0.45)
+            default: .white.opacity(hovering || selected ? 0.2 : 0.1)
+            }
+        }
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: kind == .step ? 10 : (kind == .segment ? 5 : ViewerButtonStyle.cornerRadius),
+                                         style: .continuous)
+            configuration.label
+                .font(kind == .compact ? .callout.weight(.medium) : .body.weight(kind == .prominent ? .semibold : .medium))
+                .foregroundStyle(kind == .prominent ? Color.black : Color.white)
+                .padding(.horizontal, kind == .icon || kind == .step ? 0 : (kind == .segment ? 6 : 12))
+                .frame(minWidth: kind == .icon || kind == .segment ? height : nil)
+                .frame(width: kind == .step ? height : nil, height: height)
+                .background(fillColor, in: shape)
+                .overlay {
+                    if kind != .prominent, kind != .segment {
+                        shape.strokeBorder(ViewerButtonStyle.stroke, lineWidth: 1)
+                    }
+                }
+                .contentShape(shape)
+                .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+                .onHover { hovering = $0 }
+        }
     }
 }
