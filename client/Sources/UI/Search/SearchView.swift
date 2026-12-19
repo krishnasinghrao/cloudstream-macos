@@ -227,7 +227,7 @@ struct SearchView: View {
                                     PosterCard(
                                         title: result.name,
                                         subtitle: result.year.map(String.init) ?? MediaTypeDisplay.name(for: result.type),
-                                        posterURL: result.posterUrl,
+                                        posterURL: LibraryStore.shared.displayPosterURL(for: result),
                                         posterHeaders: result.posterHeaders,
                                         layout: .shelf(posterWidth: 168),
                                     )

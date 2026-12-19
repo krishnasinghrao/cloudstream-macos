@@ -41,6 +41,14 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Export chosen stills:** ⌘-click or ⇧-click stills to pick them, then
   export them as one folder or add them all to a board. Export Still… on a
   still's menu exports just that one.
+- **Choose your own poster** ([ADR-0025](docs/adr/0025-custom-posters.md)):
+  right-click a title's poster anywhere, or the artwork on its page, and
+  choose Change Poster… to pick from every poster TMDB has for it (by
+  language, or with no text), the artwork of its other sources, your
+  Gallery stills, an image file, a pasted image or a link. An image that
+  isn't poster-shaped is cropped first, where you choose. The poster shows
+  everywhere the title does, stays through refreshes and comes back with a
+  backup, and Use Default Poster puts the old one back.
 
 ### Fixed
 
@@ -49,6 +57,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   still beside two small ones.
 - Gallery: a still opened in full screen no longer leaves an empty band
   across the top, and its title and buttons line up.
+- **Library:** a title saved before its provider showed a poster now gets
+  one when its details are next loaded, or from TMDB in builds with a TMDB
+  key. Titles still without one are checked again once a week.
 
 ## 1.3.1
 

@@ -150,7 +150,7 @@ struct HistoryView: View {
                 id: entry.id,
                 itemID: item.id,
                 title: item.title,
-                posterURL: item.posterURL ?? item.bannerURL,
+                posterURL: item.displayPosterURL ?? item.bannerURL,
                 provider: item.providerName, providerID: item.providerID,
                 providerURL: item.providerURL,
                 label: label,

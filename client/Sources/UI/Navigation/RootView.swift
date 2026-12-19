@@ -76,6 +76,7 @@ struct RootView: View {
         .sheet(isPresented: $windowSession.showShortcuts) { KeyboardShortcutsView() }
         .pageEditing(windowSession)
         .boardEditing(windowSession)
+        .posterEditing(windowSession)
         // A still opened from the gallery fills the window, sidebar too.
         .overlay {
             if windowSession.openStill != nil {
