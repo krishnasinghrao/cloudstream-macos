@@ -42,6 +42,12 @@ struct RootView: View {
         }
     }
 
+    /// A still open over this window; not while it fills the screen in
+    /// its own window.
+    private var windowShowsStill: Bool {
+        windowSession.openStill != nil && !windowSession.stillPresented
+    }
+
     var body: some View {
         @Bindable var windowSession = windowSession
 
@@ -79,14 +85,14 @@ struct RootView: View {
         .posterEditing(windowSession)
         // A still opened from the gallery fills the window, sidebar too.
         .overlay {
-            if windowSession.openStill != nil {
+            if windowShowsStill {
                 StillViewer()
                     .environment(windowSession)
                     .transition(.opacity)
             }
         }
-        .toolbar(windowSession.openStill == nil ? .automatic : .hidden, for: .windowToolbar)
-        .animation(.easeInOut(duration: 0.18), value: windowSession.openStill == nil)
+        .toolbar(windowShowsStill ? .hidden : .automatic, for: .windowToolbar)
+        .animation(.easeInOut(duration: 0.18), value: windowShowsStill)
         .overlay {
             if AppLock.shared.isLocked {
                 LockView()

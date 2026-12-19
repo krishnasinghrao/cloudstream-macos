@@ -17,6 +17,8 @@ final class WindowSession {
     /// details so the new screen starts clean.
     func navigateTo(_ destination: AppDestination) {
         detailPath.removeAll()
+        // Going elsewhere (⌘1, the Go menu) closes a still left open.
+        openStill = nil
         selectedStills.removeAll()
         stillSelectionAnchor = nil
         if destination != selection {
@@ -66,8 +68,9 @@ final class WindowSession {
     var stillSequence: [String] = []
     /// The board the still was opened from, for Use as Cover.
     var stillBoardID: String?
-    /// The still view put the window in full screen, so closing it leaves.
-    var stillViewerOwnsFullScreen = false
+    /// The open still fills the screen in its own window
+    /// (`StillPresentationController`), so the window shows the gallery.
+    var stillPresented = false
 
     /// Stills chosen in the gallery with ⌘-click or ⇧-click, for Export and
     /// Add to Board. Cleared when the window goes to another screen.
