@@ -37,12 +37,20 @@ struct StillViewer: View {
                 .task(id: still.id) { await prepare(around: still.id) }
             }
         }
+        // The viewer draws its own bar where the hidden toolbar was; kept
+        // inside the safe area it left an empty band across the top in
+        // full screen.
+        .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
         .onExitCommand(perform: close)
         .onAppear { stageFocused = true }
         .onChange(of: openID != nil && still == nil) { _, gone in if gone { close() } }
         .onChange(of: ProfileStore.shared.activeID) { close() }
         .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { close() } }
+        .onChange(of: windowSession.isFullScreen) {
+            chromeVisible = true
+            hoverTick &+= 1
+        }
         .confirmationDialog(confirmDelete.map { "Delete this still from \($0.title)?" } ?? "",
                             isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete Still", role: .destructive) {
@@ -57,6 +65,14 @@ struct StillViewer: View {
         windowSession.isFullScreen ? showsInfoInFullScreen : showsInfo
     }
 
+    /// Height of the top bar: in a window, about the title bar's, so its
+    /// controls line up with the traffic lights.
+    private var barHeight: CGFloat { windowSession.isFullScreen ? 56 : 40 }
+    /// In a window the traffic lights sit at the bar's left end.
+    private var barLeading: CGFloat { windowSession.isFullScreen ? 16 : 84 }
+    /// The bar fades only in full screen, where the still has the screen.
+    private var chromeShown: Bool { !windowSession.isFullScreen || chromeVisible }
+
     // MARK: - Stage
 
     private func stage(_ still: GalleryStillSummary) -> some View {
@@ -66,7 +82,11 @@ struct StillViewer: View {
             StillImage(stillID: still.id, thumbnail: false)
                 .aspectRatio(CGFloat(still.aspectRatio ?? 16 / 9), contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(windowSession.isFullScreen ? 0 : 24)
+                // In a window the still sits below the bar; in full screen it
+                // takes the whole screen and the bar fades over it.
+                .padding(windowSession.isFullScreen
+                         ? EdgeInsets()
+                         : EdgeInsets(top: barHeight + 12, leading: 24, bottom: 40, trailing: 24))
                 .accessibilityLabel(still.caption)
                 .onTapGesture(count: 2, perform: toggleFullScreen)
                 .onTapGesture { stageFocused = true }
@@ -84,7 +104,8 @@ struct StillViewer: View {
                         .padding(.bottom, 14)
                 }
             }
-            .opacity(chromeVisible ? 1 : 0)
+            .opacity(chromeShown ? 1 : 0)
+            .allowsHitTesting(chromeShown)
 
             HStack {
                 stepButton("chevron.left", label: "Previous Still", enabled: neighbour(of: still.id, by: -1) != nil) {
@@ -96,12 +117,14 @@ struct StillViewer: View {
                 }
             }
             .padding(.horizontal, 14)
-            .opacity(chromeVisible ? 1 : 0)
+            .opacity(chromeShown ? 1 : 0)
+            .allowsHitTesting(chromeShown)
         }
         .contentShape(Rectangle())
         .focusable()
         .focusEffectDisabled()
         .focused($stageFocused)
+        .defaultFocus($stageFocused, true)
         .onKeyPress(.leftArrow) { step(by: -1); return .handled }
         .onKeyPress(.rightArrow) { step(by: 1); return .handled }
         .onKeyPress(.escape) { close(); return .handled }
@@ -117,6 +140,7 @@ struct StillViewer: View {
             }
         }
         .task(id: hoverTick) {
+            guard windowSession.isFullScreen else { return }
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled, !pointerOnChrome else { return }
             withAnimation(.easeInOut(duration: 0.4)) { chromeVisible = false }
@@ -124,13 +148,14 @@ struct StillViewer: View {
     }
 
     private func topBar(_ still: GalleryStillSummary) -> some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             Button("Back", systemImage: "chevron.backward", action: close)
                 .help("Back to the Gallery (Esc)")
             VStack(alignment: .leading, spacing: 1) {
                 Text(still.caption).font(.headline).lineLimit(1)
                 Text(momentLine(still)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
+            .layoutPriority(-1)
             Spacer(minLength: 12)
             if still.canPlayFromHere {
                 Button("Play from Here", systemImage: "play.fill") { play(still) }
@@ -147,9 +172,16 @@ struct StillViewer: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.regular)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom))
+        .padding(.leading, barLeading)
+        .padding(.trailing, 16)
+        .frame(height: barHeight)
+        .frame(maxWidth: .infinity)
+        .background {
+            if windowSession.isFullScreen {
+                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
+                    .padding(.bottom, -24)
+            }
+        }
         .onHover { pointerOnChrome = $0 }
     }
 
@@ -167,11 +199,11 @@ struct StillViewer: View {
         .onHover { pointerOnChrome = $0 }
     }
 
-    /// "S1 · E4 · The Lighthouse · 1:02:15".
+    /// "The Lighthouse · 1:02:15": the episode's name, then the moment.
     private func momentLine(_ still: GalleryStillSummary) -> String {
         var parts: [String] = []
         if let name = still.episodeName, !name.isEmpty { parts.append(name) }
-        parts.append(still.timestamp)
+        parts.append(still.momentLabel)
         return parts.joined(separator: " · ")
     }
 
@@ -292,13 +324,15 @@ struct StillInfoPanel: View {
                         }
                     }
                 }
-                section("Moment") {
-                    HStack {
-                        Text(still.timestamp).font(.body.monospacedDigit())
-                        Spacer()
-                        if still.canPlayFromHere {
-                            Button("Play from Here", systemImage: "play.fill", action: onPlay)
-                                .controlSize(.small)
+                if !still.isPoster {
+                    section("Moment") {
+                        HStack {
+                            Text(still.timestamp).font(.body.monospacedDigit())
+                            Spacer()
+                            if still.canPlayFromHere {
+                                Button("Play from Here", systemImage: "play.fill", action: onPlay)
+                                    .controlSize(.small)
+                            }
                         }
                     }
                 }
@@ -347,6 +381,8 @@ struct StillInfoPanel: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // Lines up with the viewer's bar; in a window, clear of the title bar.
+        .safeAreaPadding(.top, windowSession.isFullScreen ? 8 : 20)
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Text("Saved \(still.capturedAt.formatted(date: .abbreviated, time: .shortened))")

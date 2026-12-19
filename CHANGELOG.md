@@ -35,6 +35,20 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   they're on a board, and resized. Each board remembers its own view. A
   still opens large on a dark background, goes full screen with F, steps
   with the arrow keys and shows its details in clear sections beside it.
+- **Save posters to the Gallery:** right-click a title anywhere, or the
+  artwork on its page, and choose Save Poster to Gallery. The poster is
+  saved at the largest size available and can go on boards like a still.
+- **Export chosen stills:** ⌘-click or ⇧-click stills to pick them, then
+  export them as one folder or add them all to a board. Export Still… on a
+  still's menu exports just that one.
+
+### Fixed
+
+- Gallery: wide stills no longer spill over their neighbours in Grid view
+  or across a board's collage card, and the collage always shows one large
+  still beside two small ones.
+- Gallery: a still opened in full screen no longer leaves an empty band
+  across the top, and its title and buttons line up.
 
 ## 1.3.1
 

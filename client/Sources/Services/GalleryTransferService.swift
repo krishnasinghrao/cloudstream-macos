@@ -20,12 +20,32 @@ final class GalleryTransferService {
         }
     }
 
+    /// "Export Still…" or "Export 3 Stills…".
+    static func exportTitle(stillCount: Int) -> String {
+        stillCount == 1 ? "Export Still…" : "Export \(stillCount) Stills…"
+    }
+
     /// Asks where to put the folder, then writes `scope` there as PNGs with
     /// a gallery file another Mac can import.
     func exportInteractively(_ scope: GalleryScope, appState: AppState) {
+        export(title: Self.exportTitle(scope), appState: appState) { destination in
+            try await LibraryStore.shared.exportGallery(scope, to: destination)
+        }
+    }
+
+    /// Writes the chosen stills as one folder, in the order given.
+    func exportInteractively(stillIDs: [String], appState: AppState) {
+        guard !stillIDs.isEmpty else { return }
+        export(title: Self.exportTitle(stillCount: stillIDs.count), appState: appState) { destination in
+            try await LibraryStore.shared.exportGalleryStills(stillIDs, to: destination)
+        }
+    }
+
+    private func export(title: String, appState: AppState,
+                        write: @escaping @MainActor (URL) async throws -> GalleryTransfer.ExportResult) {
         guard !isBusy, !AppLock.shared.isLocked else { return }
         let panel = NSOpenPanel()
-        panel.title = Self.exportTitle(scope).replacing("…", with: "")
+        panel.title = title.replacing("…", with: "")
         panel.message = "Choose where to put the folder of stills. Import it on another Mac to bring back its boards and tags."
         panel.prompt = "Export Here"
         panel.canChooseFiles = false
@@ -43,7 +63,7 @@ final class GalleryTransferService {
         Task {
             defer { isBusy = false }
             do {
-                let result = try await LibraryStore.shared.exportGallery(scope, to: destination)
+                let result = try await write(destination)
                 var message = result.stills == 1 ? "Exported 1 still" : "Exported \(result.stills) stills"
                 message += " to “\(result.folder.lastPathComponent)”."
                 if result.missing > 0 {
@@ -55,6 +75,63 @@ final class GalleryTransferService {
                 appState.presentError("Couldn’t export: \(error.localizedDescription)")
             }
         }
+    }
+
+    // MARK: - Posters
+
+    /// Posters being saved, by address, so a second click waits for the first.
+    private(set) var savingPosters: Set<String> = []
+
+    /// Saves a title's poster to the gallery at the largest size its host
+    /// offers.
+    func savePoster(of details: DetailsDto, appState: AppState) {
+        guard !AppLock.shared.isLocked, let address = details.posterUrl, !address.isEmpty,
+              !savingPosters.contains(address) else { return }
+        guard let owner = try? LibraryStore.shared.captureProfileOperation() else {
+            appState.presentError("Couldn’t save the poster: the library isn’t available.")
+            return
+        }
+        savingPosters.insert(address)
+        let headers = details.posterHeaders
+        Task {
+            defer { savingPosters.remove(address) }
+            do {
+                let data = try await Self.fetchPoster(GalleryPolicy.posterCandidates(address), headers: headers)
+                _ = try await LibraryStore.shared.addGalleryPoster(data, capture: GalleryCapture(poster: details, imageURL: address),
+                                                                   owner: owner)
+                appState.presentNotice("Poster of \(details.name) saved to the Gallery")
+            } catch is CancellationError {
+                return
+            } catch {
+                appState.presentError("Couldn’t save the poster of \(details.name). Check your connection and try again.")
+            }
+        }
+    }
+
+    /// The first candidate that answers with a readable image. Addresses are
+    /// checked like any artwork: never this Mac or the local network.
+    nonisolated static func fetchPoster(_ candidates: [String], headers: [String: String]?,
+                                        session: URLSession = BoundedHTTPResource.session) async throws -> Data {
+        var lastError: Error = LibraryStore.GalleryError.imageUnreadable
+        for candidate in candidates {
+            guard let url = URL(string: candidate) else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            for (field, value) in ImageCache.sanitizedHeaders(headers) {
+                request.setValue(value, forHTTPHeaderField: field)
+            }
+            do {
+                let data = try await BoundedHTTPResource.load(request, maxBytes: BoundedHTTPResource.imageBytes,
+                                                              acceptsContentType: { ImageCache.acceptsImageType($0) },
+                                                              session: session)
+                if let pixels = BoundedImageDecoder.sourcePixels(of: data), pixels > 0 { return data }
+                lastError = LibraryStore.GalleryError.imageUnreadable
+            } catch {
+                try Task.checkCancellation()
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     /// Asks for images, folders of images or a gallery export, and files

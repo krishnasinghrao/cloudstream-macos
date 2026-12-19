@@ -3808,7 +3808,12 @@ extension LibraryStore {
             let existing = try context.fetch(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.id == key })).first
             switch (isMember, existing) {
             case (true, nil): context.insert(GalleryBoardEntry(boardID: boardID, stillID: stillID))
-            case (false, let entry?): context.delete(entry)
+            case (false, let entry?):
+                context.delete(entry)
+                // A cover taken off its board stops being the cover.
+                if let board = try boardRow(id: boardID, in: context), board.coverStillID == stillID {
+                    board.coverStillID = nil
+                }
             default: return
             }
             try save(context: context)
@@ -3819,13 +3824,13 @@ extension LibraryStore {
     /// that was active when it was taken. The frame is dropped when that
     /// profile is no longer the active one.
     func addGalleryStill(id: String, capture: GalleryCapture, owner: ProfileOperationContext,
-                         storeName: String, capturedAt: Date = Date()) async throws -> GalleryStillSummary {
+                         storeName: String, capturedAt: Date = Date(), trimBars: Bool = true) async throws -> GalleryStillSummary {
         guard GalleryFiles.isValidStillID(id) else { throw GalleryError.imageUnreadable }
         let files = galleryFiles
         let image = files.imageURL(stillID: id, storeName: storeName)
         let thumbnail = files.thumbnailURL(stillID: id, storeName: storeName)
         let finished = await Task.detached(priority: .utility) {
-            GalleryFiles.finishCapture(imageURL: image, thumbnailURL: thumbnail)
+            GalleryFiles.finishCapture(imageURL: image, thumbnailURL: thumbnail, trimBars: trimBars)
         }.value
         guard let finished else {
             files.removeFiles(stillID: id, storeName: storeName)
@@ -3852,6 +3857,23 @@ extension LibraryStore {
             files.removeFiles(stillID: id, storeName: storeName)
             throw error
         }
+    }
+
+    /// Files a title's poster, given as the image bytes the host sent, at
+    /// its full size. Posters keep their borders: only frames lose bars.
+    func addGalleryPoster(_ data: Data, capture: GalleryCapture,
+                          owner: ProfileOperationContext) async throws -> GalleryStillSummary {
+        let storeName = activeProfileStoreName
+        let files = galleryFiles
+        try files.prepareFolder(storeName: storeName)
+        let id = UUID().uuidString
+        let target = files.imageURL(stillID: id, storeName: storeName)
+        let written = await Task.detached(priority: .userInitiated) { GalleryTransfer.writePNG(data, to: target) }.value
+        guard written else {
+            files.removeFiles(stillID: id, storeName: storeName)
+            throw GalleryError.imageUnreadable
+        }
+        return try await addGalleryStill(id: id, capture: capture, owner: owner, storeName: storeName, trimBars: false)
     }
 
     /// Replaces a still's tags with `tags`, cleaned (`GalleryPolicy`).
@@ -3889,6 +3911,9 @@ extension LibraryStore {
                 context.delete(entry)
             }
             if let still = try stillRow(id: id, in: context) { context.delete(still) }
+            for board in try context.fetch(FetchDescriptor<GalleryBoard>()) where board.coverStillID == id {
+                board.coverStillID = nil
+            }
             guard context.hasChanges else { return }
             try save(context: context)
         }
@@ -4069,6 +4094,26 @@ extension LibraryStore {
             if !unsorted.isEmpty { plan.folders.append(.init(path: ["Unsorted"], stills: unsorted)) }
         }
         return plan
+    }
+
+    /// What exporting chosen stills writes: one folder of them, named after
+    /// the still when there is one, with their tags and credits but no boards.
+    func galleryExportPlan(stillIDs: [String]) throws -> GalleryTransfer.Plan {
+        var seen = Set<String>()
+        let stills = try stillIDs.filter { seen.insert($0).inserted }.compactMap { try galleryStill(id: $0) }
+        guard !stills.isEmpty else { throw GalleryError.stillNotFound }
+        let name = stills.count == 1 ? GalleryTransfer.fileBaseName(for: stills[0]) : "CloudStream Stills"
+        return GalleryTransfer.Plan(name: name, folders: [.init(path: [], stills: stills)], boards: [], memberships: [:])
+    }
+
+    /// Writes chosen stills as a folder inside `destination`.
+    func exportGalleryStills(_ stillIDs: [String], to destination: URL) async throws -> GalleryTransfer.ExportResult {
+        let plan = try galleryExportPlan(stillIDs: stillIDs)
+        let files = galleryFiles
+        let storeName = activeProfileStoreName
+        return try await Task.detached(priority: .userInitiated) {
+            try GalleryTransfer.write(plan, to: destination) { files.imageURL(stillID: $0, storeName: storeName) }
+        }.value
     }
 
     /// Writes `scope` as a folder inside `destination`. Copies run off the

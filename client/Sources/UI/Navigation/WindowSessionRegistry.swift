@@ -95,6 +95,7 @@ final class WindowSessionRegistry {
             session.clearSearch()
             session.libraryFilter = ""
             session.openStill = nil
+            session.clearStillSelection()
             switch session.selection {
             case .page, .board: session.selection = .home
             default: break

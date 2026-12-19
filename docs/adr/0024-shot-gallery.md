@@ -174,6 +174,35 @@ replaced by:
   Delete at the bottom. It stays hidden in full screen unless I is
   pressed.
 
+### Fixes after the redesign, posters and exporting chosen stills
+
+- **Images keep to their frames.** A filled image reports a size larger
+  than the frame it fills, so a wide still pushed past grid cells and
+  collage tiles. `StillImage` now draws the image in an overlay of its
+  frame, and a board's collage places its tiles at fixed rectangles
+  (`GalleryCollageLayout`: one large tile, two stacked beside it).
+- **The viewer draws its own top bar** where the hidden toolbar was,
+  ignoring the safe area, so full screen has no empty band. In a window the
+  bar sits level with the traffic lights and stays shown; in full screen it
+  fades. Decoded images are bounded by memory as well as by count.
+- **Covers follow their stills.** Taking a still off a board, or deleting
+  it, clears it as that board's cover. Views remembered for deleted boards
+  are dropped.
+- **Save Poster to Gallery.** Right-clicking a title (Home, Library, pages,
+  search and discover results, or the title page's artwork) saves its
+  poster as a gallery item of kind Poster (`GalleryPolicy.posterMediaType`).
+  The poster is fetched at the largest size its host is known to serve
+  (TMDB's "original", IMDb-style images without their size suffix), then
+  the address as given, through the same bounded loader as artwork, never
+  from this Mac or the local network. Posters keep their borders, have no
+  moment and nothing to play, sit with their film when grouped by film, and
+  go on boards like stills.
+- **Exporting chosen stills.** ⌘-click picks a still and ⇧-click a run of
+  them; while any are picked a click adds or removes one. A bar shows the
+  count with Select All, Add to Board, Export and Done. Export Still… on a
+  still's menu exports it, or all the picked stills when it is one of
+  them, as one folder with their tags and credits and no boards.
+
 ## Consequences
 
 - A still's copy of the title does not follow later changes on the

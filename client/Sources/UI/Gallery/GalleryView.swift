@@ -204,6 +204,13 @@ struct GalleryView: View {
             .padding(.top, 16)
             .padding(.bottom, 48)
         }
+        .onExitCommand { windowSession.clearStillSelection() }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            let selected = selectedIDs
+            if showsStills, !selected.isEmpty {
+                selectionBar(selected)
+            }
+        }
         .navigationTitle(title)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -211,6 +218,38 @@ struct GalleryView: View {
                 transferMenu(options)
             }
         }
+    }
+
+    // MARK: - Selection
+
+    /// The picked stills this screen shows, in its order.
+    private var selectedIDs: [String] {
+        let picked = windowSession.selectedStills
+        guard !picked.isEmpty else { return [] }
+        return cache.sequence.filter { picked.contains($0) }
+    }
+
+    private func selectionBar(_ ids: [String]) -> some View {
+        let transfer = GalleryTransferService.shared
+        return HStack(spacing: 12) {
+            Text(ids.count == 1 ? "1 still selected" : "\(ids.count) stills selected")
+                .font(.callout.weight(.medium))
+            Button("Select All") { windowSession.selectedStills.formUnion(cache.sequence) }
+                .disabled(ids.count == cache.sequence.count)
+            Spacer(minLength: 12)
+            AddStillsToBoardMenu(stillIDs: ids)
+            Button(GalleryTransferService.exportTitle(stillCount: ids.count)) {
+                transfer.exportInteractively(stillIDs: ids, appState: appState)
+            }
+            .disabled(transfer.isBusy || AppLock.shared.isLocked)
+            Button("Done") { windowSession.clearStillSelection() }
+                .buttonStyle(.borderedProminent)
+        }
+        .controlSize(.regular)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 10)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 
     // MARK: - Toolbar
@@ -240,6 +279,12 @@ struct GalleryView: View {
             }
             Button(GalleryTransferService.exportTitle(exportScope)) {
                 transfer.exportInteractively(exportScope, appState: appState)
+            }
+            let selected = selectedIDs
+            if !selected.isEmpty {
+                Button(selected.count == 1 ? "Export Selected Still…" : "Export \(selected.count) Selected Stills…") {
+                    transfer.exportInteractively(stillIDs: selected, appState: appState)
+                }
             }
         } label: {
             Label("Import and Export", systemImage: "square.and.arrow.up.on.square")
@@ -612,11 +657,33 @@ struct StillCard: View {
     @State private var isHovered = false
 
     private var detail: String {
-        [still.timestamp, still.ratioLabel].compactMap { $0 }.joined(separator: " · ")
+        [still.momentLabel, still.ratioLabel].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func openStill() {
         windowSession.open(still, in: sequence, boardID: boardID)
+    }
+
+    private var isSelected: Bool { windowSession.selectedStills.contains(still.id) }
+
+    /// A click opens the still; ⌘-click picks it, ⇧-click picks a run of
+    /// stills, and while any are picked a click adds or removes one.
+    private func click() {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift) {
+            windowSession.extendStillSelection(to: still.id, in: sequence)
+        } else if flags.contains(.command) || !windowSession.selectedStills.isEmpty {
+            windowSession.toggleStillSelection(still.id)
+        } else {
+            openStill()
+        }
+    }
+
+    /// What Export from this card writes: the picked stills when this card
+    /// is one of them, else this still alone. In screen order.
+    private var exportIDs: [String] {
+        guard isSelected, windowSession.selectedStills.count > 1 else { return [still.id] }
+        return sequence.filter { windowSession.selectedStills.contains($0) }
     }
 
     var body: some View {
@@ -638,16 +705,31 @@ struct StillCard: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary),
+                                  lineWidth: isSelected ? 3 : 1)
+            }
+            .overlay(alignment: .topTrailing) {
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Color.white, Color.accentColor)
+                        .padding(6)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .onHover { hovering in
                 withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
             }
-            .onTapGesture(perform: openStill)
+            .onTapGesture(perform: click)
             .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
+            .accessibilityAddTraits(isSelected ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
             .accessibilityLabel("\(still.caption), \(detail)")
             .accessibilityAction(.default, openStill)
+            .accessibilityAction(named: isSelected ? "Deselect" : "Select") { windowSession.toggleStillSelection(still.id) }
             .draggable(GalleryDrag.payload(still.id)) {
                 StillImage(stillID: still.id, thumbnail: true)
                     .frame(width: 160, height: 160 / CGFloat(max(0.5, still.aspectRatio ?? 16 / 9)))
@@ -663,6 +745,12 @@ struct StillCard: View {
                     windowSession.boardEditor = BoardEditorRequest(mode: .create(parentID: nil, adding: still.id))
                 }
                 StillTagsMenu(still: still, onNewTag: openStill)
+                Divider()
+                Button(isSelected ? "Deselect" : "Select") { windowSession.toggleStillSelection(still.id) }
+                Button(exportIDs.count == 1 ? "Export Still…" : "Export \(exportIDs.count) Selected Stills…") {
+                    GalleryTransferService.shared.exportInteractively(stillIDs: exportIDs, appState: appState)
+                }
+                .disabled(GalleryTransferService.shared.isBusy || AppLock.shared.isLocked)
                 if let boardID {
                     Divider()
                     if pinnedCoverID == still.id {
@@ -745,28 +833,25 @@ struct BoardCollage: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let gap: CGFloat = 2
-            let side = max(0, (proxy.size.width - gap) / 3)
-            ZStack {
+            let tiles = GalleryCollageLayout.tiles(count: stillIDs.count, in: proxy.size)
+            ZStack(alignment: .topLeading) {
                 Rectangle().fill(.quaternary)
-                if let first = stillIDs.first {
-                    HStack(spacing: gap) {
-                        StillImage(stillID: first, thumbnail: true)
-                        if stillIDs.count > 1 {
-                            VStack(spacing: gap) {
-                                StillImage(stillID: stillIDs[1], thumbnail: true)
-                                if stillIDs.count > 2 {
-                                    StillImage(stillID: stillIDs[2], thumbnail: true)
-                                }
-                            }
-                            .frame(width: side)
-                        }
-                    }
-                } else {
-                    Image(systemName: placeholder).font(.largeTitle).foregroundStyle(.secondary)
+                if tiles.isEmpty {
+                    Image(systemName: placeholder)
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+                // Each tile gets a fixed frame at a fixed place, whatever the
+                // shape of the still in it.
+                ForEach(tiles.indices, id: \.self) { index in
+                    StillImage(stillID: stillIDs[index], thumbnail: true)
+                        .frame(width: tiles[index].width, height: tiles[index].height)
+                        .offset(x: tiles[index].minX, y: tiles[index].minY)
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .clipped()
         }
         .accessibilityHidden(true)
     }
@@ -792,33 +877,49 @@ struct StillImage: View {
         // A cached image shows at once, so stepping through stills never
         // flashes the previous frame or an empty one.
         let image = StillImageCache.shared.cached(at: url) ?? (loaded?.url == url ? loaded?.image : nil)
-        ZStack {
-            Rectangle().fill(.quaternary)
-            if let image {
-                Image(nsImage: image).resizable().scaledToFill()
+        // The image sits in an overlay so the frame alone decides the size:
+        // a filled image reports more than its frame (a 2.39:1 frame in a
+        // square cell is far wider), and as the view itself it pushed past
+        // grid cells and collage tiles and covered its neighbours.
+        Rectangle()
+            .fill(.quaternary)
+            .overlay {
+                if let image {
+                    Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
+                }
             }
-        }
-        .clipped()
-        .task(id: url) {
-            let image = await StillImageCache.shared.image(at: url, fallback: thumbnail ? store.stillImageURL(id: stillID) : nil,
-                                                           maxDimension: thumbnail ? GalleryFiles.thumbnailDimension
-                                                               : StillImageCache.fullDimension)
-            if let image { loaded = LoadedImage(url: url, image: image) }
-        }
+            .clipped()
+            .task(id: url) {
+                let image = await StillImageCache.shared.image(at: url, fallback: thumbnail ? store.stillImageURL(id: stillID) : nil,
+                                                               maxDimension: thumbnail ? GalleryFiles.thumbnailDimension
+                                                                   : StillImageCache.fullDimension)
+                if let image { loaded = LoadedImage(url: url, image: image) }
+            }
     }
 }
 
-/// Decoded still images, shared by every gallery view. Small: thumbnails
-/// are cheap to decode again.
+/// Decoded still images, shared by every gallery view. Bounded by memory,
+/// not only by count: a full frame decoded for the still view costs about
+/// 40 MB, a thumbnail about 3 MB.
 @MainActor
 final class StillImageCache {
     static let shared = StillImageCache()
     /// Longest side of a full frame as the still view shows it.
     static let fullDimension = 3200
+    /// Decoded bytes the cache aims to stay under.
+    static let byteLimit = 384 * 1024 * 1024
     private let cache = NSCache<NSURL, NSImage>()
 
     private init() {
         cache.countLimit = 400
+        cache.totalCostLimit = Self.byteLimit
+    }
+
+    /// Bytes of the decoded pixels.
+    static func cost(of image: NSImage) -> Int {
+        let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
+        let points = Int(image.size.width * image.size.height)
+        return max(1, pixels, points) * 4
     }
 
     func cached(at url: URL) -> NSImage? {
@@ -831,7 +932,7 @@ final class StillImageCache {
         if let cached = cache.object(forKey: url as NSURL) { return cached }
         var image = await GalleryFiles.load(url, maxDimension: maxDimension)
         if image == nil, let fallback { image = await GalleryFiles.load(fallback, maxDimension: maxDimension) }
-        if let image { cache.setObject(image, forKey: url as NSURL) }
+        if let image { cache.setObject(image, forKey: url as NSURL, cost: Self.cost(of: image)) }
         return image
     }
 }

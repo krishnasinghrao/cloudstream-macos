@@ -159,9 +159,9 @@ enum GalleryTransfer {
 
     // MARK: - Names
 
-    /// "Arrival (2016) 1.02.15", safe as a file name.
+    /// "Arrival (2016) 1.02.15" ("Arrival (2016) Poster"), safe as a file name.
     static func fileBaseName(for still: GalleryStillSummary) -> String {
-        let stamp = still.timestamp.replacing(":", with: ".")
+        let stamp = still.momentLabel.replacing(":", with: ".")
         return DownloadPolicy.sanitizedFileName("\(still.caption.replacing(" · ", with: " ")) \(stamp)")
     }
 
@@ -291,8 +291,20 @@ enum GalleryTransfer {
     /// large.
     static func copyAsPNG(from source: URL, to destination: URL) -> Bool {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, options),
-              let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, options) as? [CFString: Any],
+        guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, options) else { return false }
+        return writePNG(from: imageSource, to: destination)
+    }
+
+    /// Image bytes from the network (a poster) written as a PNG, upright.
+    static func writePNG(_ data: Data, to destination: URL) -> Bool {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let imageSource = CGImageSourceCreateWithData(data as CFData, options) else { return false }
+        return writePNG(from: imageSource, to: destination)
+    }
+
+    private static func writePNG(from imageSource: CGImageSource, to destination: URL) -> Bool {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, options) as? [CFString: Any],
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
               width > 0, height > 0, width <= BoundedImageDecoder.maxSourcePixels / height else { return false }
