@@ -37,12 +37,7 @@ record rather than editing an accepted one.
 ## Open work
 
 [Remaining-Work](Remaining-Work.md) is the single list of what is left to do,
-in order. Active working plans in progress remain at the root until finished:
-- [Master-Audit-2026-12](Master-Audit-2026-12.md): the December audit register,
-  with each item's fix and the Mac checks
-- [Release-Readiness-2026-12-11](Release-Readiness-2026-12-11.md): the Mac
-  session's results and what is left before a tagged release
-- [Next-Work-2026-12-11](Next-Work-2026-12-11.md): what was decided or left open after that session
+in order. Active working plans stay at the root until finished:
 - [Compatibility-Fix-Plan](Compatibility-Fix-Plan.md): compatibility, playback
   and UI fixes
 
