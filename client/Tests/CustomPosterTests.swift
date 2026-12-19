@@ -195,6 +195,54 @@ final class CustomPosterTests: XCTestCase {
         XCTAssertEqual(try store.item(id: other.id)?.posterURL, "https://image.tmdb.org/t/p/w780/s.jpg")
     }
 
+    func testSavePosterToGalleryUsesTheChosenPoster() async throws {
+        let (store, _) = try diskStore()
+        let details = film(poster: "https://p.invalid/default.jpg")
+        try store.upsertLibraryEntry(details: details, watchType: .watching)
+        let noFetch: @Sendable ([String]) async throws -> Data = { _ in throw URLError(.notConnectedToInternet) }
+        let none = try await store.chosenPosterForGallery(details, fetch: noFetch)
+        XCTAssertNil(none, "no chosen poster: the provider's is saved as before")
+
+        // From a file: the kept copy is saved, and the still records the default address.
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil, sourceURL: nil, for: details,
+                                        owner: store.captureProfileOperation())
+        let kept = try Data(contentsOf: try XCTUnwrap(store.customPosterFileURL(for: try XCTUnwrap(store.customPoster(for: details)))))
+        let fromFile = try await store.chosenPosterForGallery(details, fetch: noFetch)
+        XCTAssertEqual(fromFile?.data, kept)
+        XCTAssertEqual(fromFile?.imageURL, "https://p.invalid/default.jpg")
+        let still = try await store.addGalleryPoster(try XCTUnwrap(fromFile?.data),
+                                                     capture: GalleryCapture(poster: details, imageURL: try XCTUnwrap(fromFile?.imageURL)),
+                                                     owner: store.captureProfileOperation())
+        XCTAssertEqual(still.pixelWidth, 200, "the chosen poster, not the provider's")
+
+        // Taken whole from TMDB: fetched there at its largest size.
+        let original = GalleryFixture.png(width: 400, height: 600)
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil,
+                                        sourceURL: "https://image.tmdb.org/t/p/w500/a.jpg", for: details,
+                                        owner: store.captureProfileOperation())
+        let asked = PosterRequests()
+        let fromTMDb = try await store.chosenPosterForGallery(details) { candidates in
+            asked.record(candidates)
+            return original
+        }
+        XCTAssertEqual(fromTMDb?.data, original)
+        XCTAssertEqual(asked.first?.first, "https://image.tmdb.org/t/p/original/a.jpg")
+        XCTAssertEqual(fromTMDb?.imageURL, "https://image.tmdb.org/t/p/w500/a.jpg")
+        // Offline, the kept copy is used.
+        let offline = try await store.chosenPosterForGallery(details, fetch: noFetch)
+        XCTAssertEqual(CustomPosterFiles.pixelSize(of: try XCTUnwrap(offline?.data))?.height, 300)
+    }
+
+    func testACroppedPosterKeepsNoAddressToFetchAgain() async throws {
+        let (store, _) = try diskStore()
+        let details = film()
+        try store.upsertLibraryEntry(details: details, watchType: .watching)
+        try await store.setCustomPoster(GalleryFixture.png(width: 300, height: 100), crop: CGRect(x: 0.3, y: 0, width: 0.22, height: 1),
+                                        sourceURL: "https://example.com/wide.jpg", for: details, owner: store.captureProfileOperation())
+        XCTAssertNil(store.customPosterSource(for: details), "the address shows the uncropped image")
+        XCTAssertNil(try store.item(id: details.id)?.customPosterSourceURL)
+    }
+
     // MARK: Backups
 
     func testBackupsCarryCopiesOrAddressesAndRestoreThem() async throws {
@@ -253,6 +301,15 @@ final class CustomPosterTests: XCTestCase {
             $0.customPosterImage = Data(count: BackupDocument.maxCustomPosterImageBytes + 1)
         }.validate())
     }
+}
+
+/// Addresses a test fetch was asked for.
+private final class PosterRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [[String]] = []
+
+    func record(_ candidates: [String]) { lock.withLock { requests.append(candidates) } }
+    var first: [String]? { lock.withLock { requests.first } }
 }
 
 /// Answers TMDB requests by path.

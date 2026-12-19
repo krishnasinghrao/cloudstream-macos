@@ -67,6 +67,14 @@ Files no title points to are removed when a profile store opens and after a
 restore, except files written in the last ten minutes (a poster is written
 before its title is saved). A deleted profile's poster folder goes with it.
 
+### Save Poster to Gallery
+
+Save Poster to Gallery (ADR-0024) saves the chosen poster when there is
+one. A poster taken whole from a public address is fetched there at its
+largest size (`GalleryPolicy.posterCandidates`); any other, or when that
+fails, is saved from the kept copy. A cropped image keeps no source address,
+since the address shows the uncropped image: backups carry its copy.
+
 ### Missing default posters
 
 `absorbMetadata` now fills an empty `posterURL` (and `bannerURL`) from the

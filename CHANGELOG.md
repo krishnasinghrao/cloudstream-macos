@@ -67,6 +67,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   the rest of the app, with Play from Here in white.
 - Library and pages: in the Layout menu, Gallery and By Artwork now each
   show their own icon; they were the wrong way round.
+- **Gallery:** Save Poster to Gallery now saves the poster you chose with
+  Change Poster, not the provider's.
 - **Library:** a title saved before its provider showed a poster now gets
   one when its details are next loaded, or from TMDB in builds with a TMDB
   key. Titles still without one are checked again once a week.
