@@ -347,7 +347,7 @@ struct SavePosterToGalleryButton: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
-        if let poster = details.posterUrl, !poster.isEmpty {
+        if let poster = GalleryTransferService.posterKey(of: details) {
             let transfer = GalleryTransferService.shared
             Button("Save Poster to Gallery") {
                 transfer.savePoster(of: details, appState: appState)

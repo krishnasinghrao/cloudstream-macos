@@ -63,6 +63,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - Gallery: the still view's buttons work in full screen, which now fills
   the screen without a title bar, and its top bar sits clear of the
   window's title bar.
+- **Gallery:** Save Poster to Gallery now saves the poster you chose with
+  Change Poster, not the provider's.
 - **Library:** a title saved before its provider showed a poster now gets
   one when its details are next loaded, or from TMDB in builds with a TMDB
   key. Titles still without one are checked again once a week.

@@ -4483,7 +4483,9 @@ extension LibraryStore {
         let files = customPosterFiles
         try files.prepareFolder(storeName: storeName)
         let id = UUID().uuidString
-        let source = CustomPosterPolicy.portableSource(sourceURL)
+        // A cropped image is no longer what its address shows: a backup
+        // carries the copy instead, and nothing fetches the address again.
+        let source = crop == nil ? CustomPosterPolicy.portableSource(sourceURL) : nil
         let written = await Task.detached(priority: .userInitiated) {
             files.write(data, crop: crop, id: id, storeName: storeName, backupCopy: source == nil)
         }.value
@@ -4543,6 +4545,35 @@ extension LibraryStore {
         let item = newItem(id: id, from: details)
         context.insert(item)
         return item
+    }
+
+    /// The public address the chosen poster was taken from whole, if any.
+    func customPosterSource(for details: DetailsDto) -> String? {
+        guard let context, let row = try? mutationItem(id: Self.itemID(for: details), in: context) else { return nil }
+        if row.customPosterRef != nil { return row.customPosterSourceURL }
+        guard let primaryID = row.mergedIntoID, let primary = try? mutationItem(id: primaryID, in: context) else { return nil }
+        return primary.customPosterSourceURL
+    }
+
+    /// The poster Save Poster to Gallery keeps for a title: the one the user
+    /// chose, when there is one, else the provider's (nil). A chosen poster
+    /// taken whole from a public address is fetched there at its largest
+    /// size; otherwise, or when that fails, the kept copy is used.
+    /// - Returns: the image and the address the still records as its poster.
+    func chosenPosterForGallery(_ details: DetailsDto,
+                                fetch: @escaping @Sendable ([String]) async throws -> Data = {
+                                    try await GalleryTransferService.fetchPoster($0, headers: nil)
+                                }) async throws -> (data: Data, imageURL: String)? {
+        guard let reference = customPoster(for: details), let file = customPosterFileURL(for: reference) else { return nil }
+        let source = customPosterSource(for: details)
+        let recorded = source ?? details.posterUrl ?? ""
+        if let source {
+            do { return (try await fetch(GalleryPolicy.posterCandidates(source)), recorded) }
+            catch is CancellationError { throw CancellationError() }
+            catch {}
+        }
+        let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: file) }.value
+        return (data, recorded)
     }
 
     /// The facts the TMDB poster list needs for a title.

@@ -82,10 +82,18 @@ final class GalleryTransferService {
     /// Posters being saved, by address, so a second click waits for the first.
     private(set) var savingPosters: Set<String> = []
 
+    /// The poster Save Poster to Gallery saves: the one the user chose
+    /// (ADR-0025), else the provider's. nil when the title has neither.
+    static func posterKey(of details: DetailsDto) -> String? {
+        if let chosen = LibraryStore.shared.customPoster(for: details) { return chosen }
+        guard let address = details.posterUrl, !address.isEmpty else { return nil }
+        return address
+    }
+
     /// Saves a title's poster to the gallery at the largest size its host
-    /// offers.
+    /// offers: the poster the user chose, when there is one.
     func savePoster(of details: DetailsDto, appState: AppState) {
-        guard !AppLock.shared.isLocked, let address = details.posterUrl, !address.isEmpty,
+        guard !AppLock.shared.isLocked, let address = Self.posterKey(of: details),
               !savingPosters.contains(address) else { return }
         guard let owner = try? LibraryStore.shared.captureProfileOperation() else {
             appState.presentError("Couldn’t save the poster: the library isn’t available.")
@@ -96,8 +104,16 @@ final class GalleryTransferService {
         Task {
             defer { savingPosters.remove(address) }
             do {
-                let data = try await Self.fetchPoster(GalleryPolicy.posterCandidates(address), headers: headers)
-                _ = try await LibraryStore.shared.addGalleryPoster(data, capture: GalleryCapture(poster: details, imageURL: address),
+                let data: Data
+                let imageURL: String
+                if let chosen = try await LibraryStore.shared.chosenPosterForGallery(details) {
+                    data = chosen.data
+                    imageURL = chosen.imageURL
+                } else {
+                    data = try await Self.fetchPoster(GalleryPolicy.posterCandidates(address), headers: headers)
+                    imageURL = address
+                }
+                _ = try await LibraryStore.shared.addGalleryPoster(data, capture: GalleryCapture(poster: details, imageURL: imageURL),
                                                                    owner: owner)
                 appState.presentNotice("Poster of \(details.name) saved to the Gallery")
             } catch is CancellationError {
