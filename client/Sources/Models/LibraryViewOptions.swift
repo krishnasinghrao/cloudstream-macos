@@ -146,8 +146,9 @@ enum LibraryDisplayMode: String, CaseIterable, Identifiable, Codable, Sendable {
     var symbol: String {
         switch self {
         case .grid: "square.grid.2x2"
-        case .categorized: "rectangle.3.group"
-        case .gallery: "rectangle.grid.1x2"
+        // Rows of artwork under headings; justified rows of mixed widths.
+        case .categorized: "rectangle.grid.1x2"
+        case .gallery: "rectangle.3.group"
         }
     }
 }
