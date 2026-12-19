@@ -353,9 +353,11 @@ struct MediaDetailView: View {
 
         /// - Parameter posterShape: the poster's decoded shape, when known.
         ///   Consulted only when there is no backdrop; unknown means portrait.
-        init(details: DetailsDto, posterShape: ArtworkGeometry? = nil) {
+        /// - Parameter poster: the poster the user chose (ADR-0025), shown in
+        ///   place of the provider's.
+        init(details: DetailsDto, posterShape: ArtworkGeometry? = nil, poster chosen: String? = nil) {
             if let banner = details.backgroundPosterUrl?.nonEmpty { self = .backdrop(banner) }
-            else if let poster = details.posterUrl?.nonEmpty {
+            else if let poster = chosen ?? details.posterUrl?.nonEmpty {
                 self = posterShape?.isLandscape == true ? .thumbnail(poster) : .poster(poster)
             }
             else { self = .none }
@@ -363,8 +365,8 @@ struct MediaDetailView: View {
 
         /// The poster whose shape decides between `.thumbnail` and `.poster`:
         /// nil whenever a backdrop exists, so those titles do no extra work.
-        static func posterToMeasure(in details: DetailsDto) -> String? {
-            details.backgroundPosterUrl?.nonEmpty == nil ? details.posterUrl?.nonEmpty : nil
+        static func posterToMeasure(in details: DetailsDto, poster chosen: String? = nil) -> String? {
+            details.backgroundPosterUrl?.nonEmpty == nil ? (chosen ?? details.posterUrl?.nonEmpty) : nil
         }
 
         var height: CGFloat {
@@ -421,7 +423,8 @@ struct MediaDetailView: View {
     /// The lone poster's shape, read through the same shared cache request
     /// the hero's PosterImage makes, so it never adds a download.
     private var posterShapeRequest: ArtworkRequest? {
-        ArtworkRequest(url: HeroArtwork.posterToMeasure(in: details), headers: details.posterHeaders, rendition: .full)
+        ArtworkRequest(url: HeroArtwork.posterToMeasure(in: details, poster: LibraryStore.shared.customPoster(for: details)),
+                       headers: details.posterHeaders, rendition: .full)
     }
 
     private struct ShapeLoad: Hashable {
@@ -434,7 +437,7 @@ struct MediaDetailView: View {
         let posterShape = shapeRequest.flatMap {
             posterShapeLoader.phase(for: $0).asset?.geometry ?? ImageCache.shared.geometry(for: $0)
         }
-        let artwork = HeroArtwork(details: details, posterShape: posterShape)
+        let artwork = HeroArtwork(details: details, posterShape: posterShape, poster: LibraryStore.shared.customPoster(for: details))
         let heroHeight = artwork.height
 
         return ZStack(alignment: .bottomLeading) {
@@ -476,7 +479,10 @@ struct MediaDetailView: View {
         }
         .frame(height: heroHeight)
         // Right-click the artwork; the buttons keep their own menus.
-        .contextMenu { SavePosterToGalleryButton(details: details) }
+        .contextMenu {
+            SavePosterToGalleryButton(details: details)
+            ChangePosterMenuItems(details: details)
+        }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
             await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0)
         }
@@ -921,7 +927,7 @@ struct MediaDetailView: View {
                             PosterCard(
                                 title: item.name,
                                 subtitle: [item.year.map(String.init), MediaTypeDisplay.name(for: item.type)].compactMap { $0 }.first,
-                                posterURL: item.posterUrl,
+                                posterURL: LibraryStore.shared.displayPosterURL(for: item),
                                 posterHeaders: item.posterHeaders,
                                 layout: .shelf(posterWidth: 150),
                             )

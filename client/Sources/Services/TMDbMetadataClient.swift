@@ -6,6 +6,9 @@ struct TMDbFacts: Equatable, Sendable {
     let releaseDate: Date?
     let runtimeMinutes: Int?
     let imdbID: String?
+    /// TMDB's main poster, as a file path; fills a title the provider gave
+    /// no poster (ADR-0025).
+    var posterPath: String? = nil
 }
 
 /// One saved title as the TMDB lookup sees it.
@@ -114,7 +117,8 @@ struct TMDbMetadataClient: Sendable {
         // An ID that points at a title from another era is a provider mistake;
         // keep its IDs out and its date off the library.
         if let expectedYear, let date, abs(TitleMetadata.year(of: date) - expectedYear) > 1 { return nil }
-        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb)
+        let poster = (json["poster_path"] as? String).flatMap { TMDbPosterOption.isPlainPath($0) ? $0 : nil }
+        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb, posterPath: poster)
     }
 
     private func find(imdb: String, kind: TMDbTitleQuery.Kind) async throws -> Int? {
@@ -221,5 +225,24 @@ extension TMDbMetadataClient {
         }
         return TMDbCrew(directors: names(for: ["Director"]),
                         cinematographers: names(for: ["Director of Photography", "Cinematography"]))
+    }
+}
+
+extension TMDbMetadataClient {
+    /// Every poster TMDB has for the title, in any language, most liked
+    /// first (ADR-0025). Empty when TMDB has no certain match.
+    func posters(_ query: TMDbTitleQuery) async throws -> [TMDbPosterOption] {
+        guard isEnabled else { return [] }
+        let id: Int
+        if let known = query.tmdbID, known > 0 {
+            id = known
+        } else if let facts = try await lookup(query) {
+            id = facts.tmdbID
+        } else {
+            return []
+        }
+        let path = query.kind == .movie ? "movie/\(id)/images" : "tv/\(id)/images"
+        guard let json = try await get(path, []) else { return [] }
+        return TMDbPosterOption.options(fromImages: json)
     }
 }

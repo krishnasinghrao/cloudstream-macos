@@ -3808,7 +3808,9 @@ final class PlayerViewModel {
             elapsed: elapsed,
             rate: isPlaying ? speed : 0.0,
             isPlaying: isPlaying,
-            artworkURL: session.details.backgroundPosterUrl ?? session.details.posterUrl,
+            // A poster the user chose wins (ADR-0025).
+            artworkURL: LibraryStore.shared.customPoster(for: session.details)
+                ?? session.details.backgroundPosterUrl ?? session.details.posterUrl,
             isLive: isLive,
             canSeek: allowsSeeking,
         )

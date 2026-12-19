@@ -225,7 +225,7 @@ struct ContinueWatchingCard: View {
             PosterCard(
                 title: item.title,
                 subtitle: subtitleText,
-                posterURL: item.posterURL ?? item.bannerURL,
+                posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
                 progressFraction: item.displayProgress,
                 layout: .shelf(posterWidth: 168),
             )
@@ -243,6 +243,7 @@ struct ContinueWatchingCard: View {
             } label: {
                 Label("Mark as Watched", systemImage: "checkmark.circle")
             }
+            ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
             Divider()
             Button(role: .destructive) {
                 onRemove()
@@ -280,7 +281,7 @@ struct RecentlySearchedCard: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                PosterImage(url: result.posterUrl, headers: result.posterHeaders, contentMode: .fit)
+                PosterImage(url: LibraryStore.shared.displayPosterURL(for: result), headers: result.posterHeaders, contentMode: .fit)
                     .frame(width: 76, height: 46)
                     .clipShape(.rect(cornerRadius: 6, style: .continuous))
 

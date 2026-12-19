@@ -66,7 +66,7 @@ struct LibraryView: View {
             }
             all = cachedAll
             self.arranged = arranged(all)
-            artwork = self.arranged.map { LibraryArtworkItem(id: $0.id, url: $0.posterURL ?? $0.bannerURL) }
+            artwork = self.arranged.map { LibraryArtworkItem(id: $0.id, url: LibraryStore.shared.displayPosterURL(for: $0) ?? $0.bannerURL) }
             artworkByID = Dictionary(artwork.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             itemsByID = Dictionary(self.arranged.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             if key.options.sort == .releaseYear {
@@ -283,7 +283,7 @@ struct LibraryView: View {
             PosterCard(
                 title: item.title,
                 subtitle: item.cardSubtitle,
-                posterURL: item.posterURL ?? item.bannerURL,
+                posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
                 progressFraction: item.displayProgress,
                 highlightBadge: item.newEpisodeCount > 0 ? "\(item.newEpisodeCount) NEW" : nil,
                 isSelected: selection.map { $0.contains(item.id) },
@@ -302,7 +302,7 @@ struct LibraryView: View {
             PosterCard(
                 title: item.title,
                 subtitle: item.cardSubtitle,
-                posterURL: item.posterURL ?? item.bannerURL,
+                posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
             )
             .frame(width: 170)
         }
@@ -323,6 +323,7 @@ struct LibraryView: View {
             }
             AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
             SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
+            ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
             if item.mediaType != "Download", appState.isProviderMissing(item.providerID) {
                 Button("Choose Provider…") {
                     providerAssignment = ProviderAssignment(id: item.id, title: item.title,

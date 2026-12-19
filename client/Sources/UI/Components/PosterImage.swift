@@ -326,6 +326,21 @@ final class ImageCache {
         if let existingTask = inFlight[key] {
             return await existingTask.value
         }
+        // A poster the user chose is read from the profile's poster folder,
+        // never fetched or put in the pruned disk cache (ADR-0025).
+        if CustomPosterReference.isReference(urlString) {
+            guard let file = LibraryStore.shared.customPosterFileURL(for: urlString) else { return nil }
+            let maxDimension = rendition.maxDimension
+            let task = Task<NSImage?, Never> { await CustomPosterFiles.load(file, maxDimension: maxDimension) }
+            inFlight[key] = task
+            let image = await task.value
+            if inFlight[key] == task { inFlight.removeValue(forKey: key) }
+            if let image {
+                memory.set(image, forKey: key)
+                rememberGeometry(image, url: urlString, headers: headers)
+            }
+            return image
+        }
 
         let diskURL = diskURL(for: Self.cacheKey(for: urlString, headers: headers))
         // Cards read their own small file; the original is for `.full`.

@@ -24,6 +24,13 @@ final class LibraryStore {
     @ObservationIgnored private let storeDirectory: URL?
     /// The shot gallery's image folders, one per profile store (ADR-0024).
     @ObservationIgnored let galleryFiles: GalleryFiles
+    /// The posters users chose for titles, one folder per profile store (ADR-0025).
+    @ObservationIgnored let customPosterFiles: CustomPosterFiles
+    /// Chosen posters by title ID (merged sources included), for the
+    /// library version and profile store they were read in.
+    @ObservationIgnored private var customPosterCache: (version: UInt64, store: String, map: [String: String])?
+    /// Chosen posters being downloaded again after a restore.
+    @ObservationIgnored private var customPosterRepairs = Set<String>()
     /// Stills whose credits are being asked of TMDB now.
     @ObservationIgnored var galleryCreditsInFlight = Set<String>()
     @ObservationIgnored private var libraryContext: ModelContext?
@@ -146,6 +153,7 @@ final class LibraryStore {
         self.storeDirectory = storeDirectory
         Self.defaultStoreDirectory = storeDirectory
         galleryFiles = GalleryFiles(root: GalleryFiles.defaultRoot(storeDirectory: storeDirectory))
+        customPosterFiles = CustomPosterFiles(root: CustomPosterFiles.defaultRoot(storeDirectory: storeDirectory))
         self.containerFactory = containerFactory
         if let progressJournalURL {
             self.progressJournalURL = progressJournalURL
@@ -286,6 +294,7 @@ final class LibraryStore {
             mergeStrongMatchesLogged()
             removeDownloadOrphansLogged()
             clearLegacyLearnedSourcesLogged()
+            tidyCustomPosters()
         } catch {
             // Retain the previous store/context until a replacement opens.
             profileContainer = previousContainer
@@ -377,6 +386,8 @@ final class LibraryStore {
         }
         // The profile's saved stills go with its store (ADR-0024).
         GalleryFiles(root: GalleryFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
+        // And its chosen posters (ADR-0025).
+        CustomPosterFiles(root: CustomPosterFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
     }
 
     /// Runs `body` in a context owned by `storeName`'s profile library without
@@ -679,6 +690,17 @@ final class LibraryStore {
     private func absorbMetadata(_ item: StoredMediaItem, from details: DetailsDto) -> Bool {
         var changed = false
         var identityChanged = false
+        // A title saved before its provider showed a poster gets one now
+        // (ADR-0025). A poster already kept is never replaced here.
+        if (item.posterURL ?? "").isEmpty, let poster = details.posterUrl, !poster.trimmingCharacters(in: .whitespaces).isEmpty {
+            item.posterURL = poster
+            changed = true
+        }
+        if (item.bannerURL ?? "").isEmpty, let banner = details.backgroundPosterUrl ?? details.posterUrl,
+           !banner.trimmingCharacters(in: .whitespaces).isEmpty {
+            item.bannerURL = banner
+            changed = true
+        }
         if let year = details.year, year > 0, TitleMetadata.plausible(year: year), item.releaseYear != year {
             item.releaseYear = year
             changed = true
@@ -2411,6 +2433,21 @@ final class LibraryStore {
             predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.providerMetadataAt == nil },
             sortBy: sort,
         ))
+        // Titles still without a poster ask their provider again once a week
+        // (ADR-0025).
+        let posterRecheck = now.addingTimeInterval(-Self.missingPosterRecheckInterval)
+        let blank = try context.fetch(FetchDescriptor<StoredMediaItem>(
+            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.posterURL == nil },
+            sortBy: sort,
+        )).filter { row in
+            guard let checked = row.providerMetadataAt else { return false }
+            return checked < posterRecheck
+        }
+        if !blank.isEmpty {
+            let known = Set(fetched.map(\.id))
+            fetched += blank.filter { !known.contains($0.id) }
+            fetched.sort { $0.lastUpdated > $1.lastUpdated }
+        }
         if includeTMDb {
             let known = Set(fetched.map(\.id))
             let unchecked = try context.fetch(FetchDescriptor<StoredMediaItem>(
@@ -2435,7 +2472,9 @@ final class LibraryStore {
             .map { _, row in
                 MetadataCandidate(
                     id: row.id, title: row.title, mediaType: row.mediaType, provider: row.providerKey,
-                    url: row.providerURL, needsProvider: row.providerMetadataAt == nil,
+                    url: row.providerURL,
+                    needsProvider: row.providerMetadataAt == nil
+                        || (row.posterURL == nil && (row.providerMetadataAt ?? .distantPast) < posterRecheck),
                     needsTMDb: includeTMDb && row.tmdbCheckedAt == nil, failures: row.metadataFailures
                 )
             }
@@ -2485,6 +2524,11 @@ final class LibraryStore {
                 if item.imdbID == nil, let imdb = facts.imdbID { item.imdbID = imdb; changed = true }
                 if let date = facts.releaseDate, item.releaseDate != date { item.releaseDate = date; changed = true }
                 if let minutes = facts.runtimeMinutes, item.runtimeMinutes != minutes { item.runtimeMinutes = minutes; changed = true }
+                // TMDB's poster for a title the provider gave none (ADR-0025).
+                if (item.posterURL ?? "").isEmpty, let path = facts.posterPath, TMDbPosterOption.isPlainPath(path) {
+                    item.posterURL = "https://image.tmdb.org/t/p/w780" + path
+                    changed = true
+                }
             }
             try save(context: context, notify: changed)
             return changed
@@ -2615,7 +2659,7 @@ final class LibraryStore {
         // An earlier failed save must not be exported as committed state.
         guard !context.hasChanges, pendingProgress.isEmpty else { throw ImportError.pendingChanges }
         try persistenceFault?(.snapshotRead)
-        return try Self.snapshot(in: context)
+        return attachingCustomPosterImages(to: try Self.snapshot(in: context), storeName: activeProfileStoreName)
     }
 
     /// Snapshot of a profile that is not necessarily selected, read through
@@ -2623,7 +2667,8 @@ final class LibraryStore {
     func exportSnapshot(profileStoreName storeName: String) throws -> LibrarySnapshot {
         if storeName == activeProfileStoreName { return try exportSnapshot() }
         try persistenceFault?(.snapshotRead)
-        return try withOwnedProfileContext(storeName: storeName) { try Self.snapshot(in: $0) }
+        let snapshot = try withOwnedProfileContext(storeName: storeName) { try Self.snapshot(in: $0) }
+        return attachingCustomPosterImages(to: snapshot, storeName: storeName)
     }
 
     private static func snapshot(in context: ModelContext) throws -> LibrarySnapshot {
@@ -2651,6 +2696,9 @@ final class LibraryStore {
                     runtimeMinutes: item.runtimeMinutes, imdbID: item.imdbID, tmdbID: item.tmdbID,
                     sortPosition: item.sortPosition, favoriteSortPosition: item.favoriteSortPosition,
                     mergedIntoID: item.mergedIntoID,
+                    customPoster: CustomPosterReference.id(from: item.customPosterRef).map(CustomPosterReference.make),
+                    customPosterSourceURL: item.customPosterSourceURL,
+                    customPosterUpdatedAt: item.customPosterRef == nil ? nil : item.customPosterUpdatedAt,
                 )
             }
         let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !isLocal($0.itemID) }.map { row in
@@ -2744,6 +2792,7 @@ final class LibraryStore {
     @discardableResult
     func importSnapshot(_ snapshot: LibrarySnapshot, mode: ImportMode) throws -> ImportReport {
         let container = try prepareImport(snapshot)
+        let snapshot = materializingCustomPosters(snapshot)
         let report = try Self.applySnapshot(snapshot, mode: mode, container: container, fault: persistenceFault)
         finishImport(container)
         return report
@@ -2757,6 +2806,7 @@ final class LibraryStore {
     @discardableResult
     func importSnapshotInBackground(_ snapshot: LibrarySnapshot, mode: ImportMode) async throws -> ImportReport {
         let container = try prepareImport(snapshot)
+        let snapshot = materializingCustomPosters(snapshot)
         isImporting = true
         defer { isImporting = false }
         // The fault seam is nil outside tests, which set it before an import
@@ -2803,6 +2853,7 @@ final class LibraryStore {
         version += 1
         // A restored backup or an Android import follows the same rule as the library (ADR-0020).
         mergeStrongMatchesLogged()
+        tidyCustomPosters()
     }
 
     /// Runs on whichever thread calls it, with a context of its own: every
@@ -2933,6 +2984,14 @@ final class LibraryStore {
                 item.tmdbID = item.tmdbID ?? entry.tmdbID.flatMap { $0 > 0 ? $0 : nil }
                 if item.watchTypeRaw == entry.watchTypeRaw { item.sortPosition = item.sortPosition ?? entry.sortPosition }
                 item.favoriteSortPosition = item.favoriteSortPosition ?? entry.favoriteSortPosition
+                // The newer chosen poster wins; a backup never clears one.
+                if let poster = entry.customPoster, CustomPosterReference.id(from: poster) != nil,
+                   item.customPosterRef == nil
+                    || (entry.customPosterUpdatedAt ?? .distantPast) > (item.customPosterUpdatedAt ?? .distantFuture) {
+                    item.customPosterRef = poster
+                    item.customPosterSourceURL = CustomPosterPolicy.portableSource(entry.customPosterSourceURL)
+                    item.customPosterUpdatedAt = entry.customPosterUpdatedAt
+                }
             } else {
                 let item = StoredMediaItem(
                     id: targetID, title: entry.title, posterURL: entry.posterURL, bannerURL: entry.bannerURL,
@@ -2962,6 +3021,11 @@ final class LibraryStore {
                 // Resolved below, once every imported title has its local ID.
                 item.mergedIntoID = entry.mergedIntoID
                 item.knownEpisodeCount = max(0, entry.knownEpisodeCount ?? 0)
+                if let poster = entry.customPoster, CustomPosterReference.id(from: poster) != nil {
+                    item.customPosterRef = poster
+                    item.customPosterSourceURL = CustomPosterPolicy.portableSource(entry.customPosterSourceURL)
+                    item.customPosterUpdatedAt = entry.customPosterUpdatedAt
+                }
                 item.userNote = entry.userNote
                 item.userRating = min(5, max(0, entry.userRating ?? 0))
                 if snapshot.formatVersion >= 2 {
@@ -3232,6 +3296,15 @@ extension LibraryStore {
         absorbFacts(of: source, into: primary)
         primary.posterURL = primary.posterURL ?? source.posterURL
         primary.bannerURL = primary.bannerURL ?? source.bannerURL
+        // A poster the user chose for either source becomes the title's.
+        if primary.customPosterRef == nil, source.customPosterRef != nil {
+            primary.customPosterRef = source.customPosterRef
+            primary.customPosterSourceURL = source.customPosterSourceURL
+            primary.customPosterUpdatedAt = source.customPosterUpdatedAt
+            source.customPosterRef = nil
+            source.customPosterSourceURL = nil
+            source.customPosterUpdatedAt = nil
+        }
         clearTitleState(source)
     }
 
@@ -4321,5 +4394,292 @@ extension LibraryStore {
             row.creditsCheckedAt = Date()
             try save(context: context)
         }
+    }
+}
+
+// MARK: - Chosen posters (ADR-0025)
+
+extension LibraryStore {
+    /// Titles still without a poster ask their provider again this often.
+    nonisolated static let missingPosterRecheckInterval: TimeInterval = 7 * 24 * 60 * 60
+
+    enum CustomPosterError: LocalizedError {
+        case imageUnreadable
+
+        var errorDescription: String? {
+            switch self {
+            case .imageUnreadable: "That image couldn’t be read."
+            }
+        }
+    }
+
+    /// The poster the user chose for a title, as a `cloudstream-poster:`
+    /// reference; a merged source answers with its title's. Reads `version`,
+    /// so a view asking it redraws when a poster changes.
+    func customPoster(forItemID id: String) -> String? {
+        _ = version
+        return customPosterMap()[id]
+    }
+
+    func customPoster(for details: DetailsDto) -> String? {
+        customPoster(forItemID: Self.itemID(for: details))
+    }
+
+    /// What cards show for a saved title: the chosen poster, else the
+    /// provider's.
+    func displayPosterURL(for item: StoredMediaItem) -> String? {
+        customPoster(forItemID: item.id) ?? item.posterURL
+    }
+
+    func displayPosterURL(for details: DetailsDto) -> String? {
+        customPoster(for: details) ?? details.posterUrl
+    }
+
+    func displayPosterURL(for result: SearchResultDto) -> String? {
+        customPoster(forItemID: result.id) ?? result.posterUrl
+    }
+
+    func displayPosterURL(for entry: LibraryPageEntry) -> String? {
+        customPoster(forItemID: entry.itemID) ?? entry.posterURL
+    }
+
+    private func customPosterMap() -> [String: String] {
+        if let cache = customPosterCache, cache.version == version, cache.store == activeProfileStoreName { return cache.map }
+        var map: [String: String] = [:]
+        if let context {
+            let chosen = (try? context.fetch(FetchDescriptor<StoredMediaItem>(
+                predicate: #Predicate<StoredMediaItem> { $0.customPosterRef != nil }))) ?? []
+            for item in chosen {
+                if let reference = item.customPosterRef, CustomPosterReference.id(from: reference) != nil { map[item.id] = reference }
+            }
+            if !map.isEmpty {
+                let sources = (try? context.fetch(FetchDescriptor<StoredMediaItem>(
+                    predicate: #Predicate<StoredMediaItem> { $0.mergedIntoID != nil }))) ?? []
+                for source in sources where map[source.id] == nil {
+                    if let primary = source.mergedIntoID, let reference = map[primary] { map[source.id] = reference }
+                }
+            }
+        }
+        customPosterCache = (version, activeProfileStoreName, map)
+        return map
+    }
+
+    /// The file a reference names in the active profile's poster folder;
+    /// nil for anything else.
+    func customPosterFileURL(for reference: String) -> URL? {
+        guard let id = CustomPosterReference.id(from: reference) else { return nil }
+        return customPosterFiles.imageURL(id: id, storeName: activeProfileStoreName)
+    }
+
+    /// Keeps `data`, cropped to `crop` (fractions of the image; nil keeps it
+    /// whole), as the poster of the title `details` names. A merged source's
+    /// poster goes on its title. A title that has no saved row gets one,
+    /// outside the library, so the poster shows wherever the title does.
+    /// - Parameter sourceURL: where the image came from, kept when it is a
+    ///   public https address so a restore elsewhere can fetch it again.
+    func setCustomPoster(_ data: Data, crop: CGRect?, sourceURL: String?, for details: DetailsDto,
+                         owner: ProfileOperationContext) async throws {
+        let storeName = activeProfileStoreName
+        let files = customPosterFiles
+        try files.prepareFolder(storeName: storeName)
+        let id = UUID().uuidString
+        let source = CustomPosterPolicy.portableSource(sourceURL)
+        let written = await Task.detached(priority: .userInitiated) {
+            files.write(data, crop: crop, id: id, storeName: storeName, backupCopy: source == nil)
+        }.value
+        guard written else {
+            files.remove(id: id, storeName: storeName)
+            throw CustomPosterError.imageUnreadable
+        }
+        guard owns(owner), storeName == activeProfileStoreName else {
+            files.remove(id: id, storeName: storeName)
+            throw CancellationError()
+        }
+        var replaced: String?
+        do {
+            try withMutation(shared: false) { context in
+                let item = try customPosterOwner(for: details, in: context)
+                replaced = CustomPosterReference.id(from: item.customPosterRef)
+                item.customPosterRef = CustomPosterReference.make(id)
+                item.customPosterSourceURL = source
+                item.customPosterUpdatedAt = mutationClock()
+                try save(context: context)
+            }
+        } catch {
+            files.remove(id: id, storeName: storeName)
+            throw error
+        }
+        if let replaced, replaced != id { files.remove(id: replaced, storeName: storeName) }
+    }
+
+    /// Puts the provider's poster back on the title `details` names.
+    func resetCustomPoster(for details: DetailsDto) throws {
+        let storeName = activeProfileStoreName
+        var removed: [String] = []
+        try withMutation(shared: false) { context in
+            guard let row = try mutationItem(id: try resolvedItemID(for: details, in: context), in: context) else { return }
+            var rows = [row]
+            if let primaryID = row.mergedIntoID, let primary = try mutationItem(id: primaryID, in: context) { rows.append(primary) }
+            for item in rows where item.customPosterRef != nil {
+                if let id = CustomPosterReference.id(from: item.customPosterRef) { removed.append(id) }
+                item.customPosterRef = nil
+                item.customPosterSourceURL = nil
+                item.customPosterUpdatedAt = mutationClock()
+            }
+            guard !removed.isEmpty else { return }
+            try save(context: context)
+        }
+        for id in removed { customPosterFiles.remove(id: id, storeName: storeName) }
+    }
+
+    /// The row that holds a title's chosen poster: its merged title's when it
+    /// is a source, a new row outside the library when it has none.
+    private func customPosterOwner(for details: DetailsDto, in context: ModelContext) throws -> StoredMediaItem {
+        let id = try resolvedItemID(for: details, in: context)
+        if let row = try mutationItem(id: id, in: context) {
+            if let primaryID = row.mergedIntoID, let primary = try mutationItem(id: primaryID, in: context) { return primary }
+            return row
+        }
+        let item = newItem(id: id, from: details)
+        context.insert(item)
+        return item
+    }
+
+    /// The facts the TMDB poster list needs for a title.
+    func posterQuery(for details: DetailsDto) -> TMDbTitleQuery? {
+        let ids = TitleMetadata.externalIDs(from: details.syncIds)
+        var year = details.year
+        var tmdbID = ids.tmdb
+        var imdbID = ids.imdb
+        if let context, let row = try? mutationItem(id: Self.itemID(for: details), in: context) {
+            var item = row
+            if let primaryID = row.mergedIntoID, let primary = try? mutationItem(id: primaryID, in: context) { item = primary }
+            year = year ?? item.releaseYear
+            tmdbID = tmdbID ?? item.tmdbID
+            imdbID = imdbID ?? item.imdbID
+        }
+        return TMDbTitleQuery(title: details.name, mediaType: details.type, year: year, tmdbID: tmdbID, imdbID: imdbID)
+    }
+
+    /// The default posters of a title's other sources (ADR-0020), for the
+    /// poster picker: each source's poster and backdrop, once each.
+    func sourceArtwork(for details: DetailsDto) -> [String] {
+        guard let context, let row = try? mutationItem(id: Self.itemID(for: details), in: context) else {
+            return [details.posterUrl, details.backgroundPosterUrl].compactMap { $0 }.filter { !$0.isEmpty }
+        }
+        let primaryID = row.mergedIntoID ?? row.id
+        let target: String? = primaryID
+        let sources = (try? context.fetch(FetchDescriptor<StoredMediaItem>(
+            predicate: #Predicate<StoredMediaItem> { $0.mergedIntoID == target }))) ?? []
+        let primary = row.mergedIntoID == nil ? row : ((try? mutationItem(id: primaryID, in: context)) ?? row)
+        var seen = Set<String>()
+        return ([details.posterUrl, details.backgroundPosterUrl] + ([primary] + sources).flatMap { [$0.posterURL, $0.bannerURL] })
+            .compactMap { $0 }
+            .filter { !$0.isEmpty && !CustomPosterReference.isReference($0) && seen.insert($0).inserted }
+    }
+
+    // MARK: Backups
+
+    /// Adds the small copy of each chosen poster that has no public address,
+    /// within the backup's poster budget. Posters past it go without a copy,
+    /// and a restore leaves them out.
+    func attachingCustomPosterImages(to snapshot: LibrarySnapshot, storeName: String) -> LibrarySnapshot {
+        var snapshot = snapshot
+        var budget = CustomPosterPolicy.backupBudgetBytes
+        for index in snapshot.items.indices {
+            let item = snapshot.items[index]
+            guard item.customPosterSourceURL == nil, let id = CustomPosterReference.id(from: item.customPoster) else { continue }
+            guard let data = customPosterFiles.backupData(id: id, storeName: storeName), data.count <= budget else {
+                snapshot.items[index].customPoster = nil
+                snapshot.items[index].customPosterUpdatedAt = nil
+                continue
+            }
+            budget -= data.count
+            snapshot.items[index].customPosterImage = data
+        }
+        return snapshot
+    }
+
+    /// Writes the poster copies a backup carries into the active profile's
+    /// folder under new IDs, and leaves out posters that can be neither
+    /// written nor downloaded again. The rows are written afterwards.
+    private func materializingCustomPosters(_ snapshot: LibrarySnapshot) -> LibrarySnapshot {
+        var snapshot = snapshot
+        let storeName = activeProfileStoreName
+        let files = customPosterFiles
+        var prepared = false
+        for index in snapshot.items.indices {
+            let item = snapshot.items[index]
+            guard item.customPoster != nil else { continue }
+            if let data = item.customPosterImage {
+                if !prepared { prepared = (try? files.prepareFolder(storeName: storeName)) != nil }
+                let id = UUID().uuidString
+                if prepared, files.writeRestored(data, id: id, storeName: storeName) {
+                    snapshot.items[index].customPoster = CustomPosterReference.make(id)
+                    snapshot.items[index].customPosterSourceURL = nil
+                } else if CustomPosterPolicy.portableSource(item.customPosterSourceURL) == nil {
+                    snapshot.items[index].customPoster = nil
+                }
+            } else if CustomPosterPolicy.portableSource(item.customPosterSourceURL) == nil {
+                snapshot.items[index].customPoster = nil
+            }
+            snapshot.items[index].customPosterImage = nil
+            if snapshot.items[index].customPoster == nil { snapshot.items[index].customPosterUpdatedAt = nil }
+        }
+        return snapshot
+    }
+
+    // MARK: Housekeeping
+
+    /// Removes poster files no title points to and downloads again the
+    /// posters a restore named but this Mac lacks.
+    private func tidyCustomPosters() {
+        guard let context, !context.hasChanges else { return }
+        let storeName = activeProfileStoreName
+        let rows = (try? context.fetch(FetchDescriptor<StoredMediaItem>(
+            predicate: #Predicate<StoredMediaItem> { $0.customPosterRef != nil }))) ?? []
+        let files = customPosterFiles
+        var keep = Set<String>()
+        var missing: [(itemID: String, reference: String, source: String)] = []
+        for row in rows {
+            guard let reference = row.customPosterRef, let id = CustomPosterReference.id(from: reference) else { continue }
+            keep.insert(id)
+            if let source = row.customPosterSourceURL, !files.exists(id: id, storeName: storeName) {
+                missing.append((row.id, reference, source))
+            }
+        }
+        Task.detached(priority: .utility) { files.prune(storeName: storeName, keeping: keep) }
+        for poster in missing where !customPosterRepairs.contains(poster.reference) {
+            customPosterRepairs.insert(poster.reference)
+            Task { [weak self] in
+                await self?.repairCustomPoster(itemID: poster.itemID, reference: poster.reference, source: poster.source, storeName: storeName)
+            }
+        }
+    }
+
+    /// Downloads a restored poster again and points its title at the new
+    /// copy, so every view loads it afresh.
+    private func repairCustomPoster(itemID: String, reference: String, source: String, storeName: String) async {
+        defer { customPosterRepairs.remove(reference) }
+        guard !AppEnvironment.isIsolated(), let owner = try? captureProfileOperation(),
+              let data = try? await GalleryTransferService.fetchPoster([source], headers: nil) else { return }
+        let files = customPosterFiles
+        let id = UUID().uuidString
+        let written = await Task.detached(priority: .utility) {
+            (try? files.prepareFolder(storeName: storeName)) != nil
+                && files.write(data, crop: nil, id: id, storeName: storeName, backupCopy: false)
+        }.value
+        guard written else { return }
+        guard owns(owner), storeName == activeProfileStoreName else {
+            files.remove(id: id, storeName: storeName)
+            return
+        }
+        let saved = (try? withMutation(shared: false) { context -> Bool in
+            guard let item = try mutationItem(id: itemID, in: context), item.customPosterRef == reference else { return false }
+            item.customPosterRef = CustomPosterReference.make(id)
+            try save(context: context)
+            return true
+        }) ?? false
+        if !saved { files.remove(id: id, storeName: storeName) }
     }
 }

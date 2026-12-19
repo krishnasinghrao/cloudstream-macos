@@ -51,6 +51,8 @@ final class WindowSession {
     var pageEditor: PageEditorRequest?
     /// The page waiting for delete confirmation.
     var pageToDelete: LibraryPageSummary?
+    /// The Change Poster sheet over this window (ADR-0025).
+    var posterEditor: PosterEditorRequest?
     /// The New Board / Rename Board sheet over this window (ADR-0024).
     var boardEditor: BoardEditorRequest?
     /// The board waiting for delete confirmation.

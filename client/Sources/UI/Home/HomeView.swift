@@ -142,7 +142,8 @@ struct HomeView: View {
                             windowSession.openLibraryItem(id: item.id, provider: item.providerName,
                                                           providerID: item.providerID, url: item.providerURL)
                         } label: {
-                            PosterCard(title: item.title, subtitle: item.cardSubtitle, posterURL: item.posterURL ?? item.bannerURL,
+                            PosterCard(title: item.title, subtitle: item.cardSubtitle,
+                                       posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
                                        layout: .shelf(posterWidth: 168))
                         }
                         .buttonStyle(.plain)
@@ -184,6 +185,7 @@ struct HomeView: View {
         }
         AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
         SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
+        ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
         Divider()
         Button("Remove from Library", role: .destructive) { LibraryStore.shared.removeFromLibrary(item) }
     }
@@ -371,7 +373,7 @@ struct DiscoverSection: View {
                             PosterCard(
                                 title: item.name,
                                 subtitle: [item.year.map(String.init), item.quality, MediaTypeDisplay.name(for: item.type)].compactMap { $0 }.first,
-                                posterURL: item.posterUrl,
+                                posterURL: LibraryStore.shared.displayPosterURL(for: item),
                                 posterHeaders: item.posterHeaders,
                                 layout: .shelf(posterWidth: 150, landscapeHint: row.isHorizontal),
                             )
@@ -404,6 +406,7 @@ struct DiscoverItemMenu: View {
         }
         AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
         SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
+        ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
         Button("Search All Providers") {
             windowSession.searchQuery = item.name
             windowSession.navigateTo(.search)
