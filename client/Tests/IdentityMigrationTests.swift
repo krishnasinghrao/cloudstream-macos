@@ -448,7 +448,10 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.playbackPrefs(itemID: newID)?.speed, 1.5)
     }
 
-    func testExplicitAssignmentRejectsUnavailableSelectionAndCollisionWithoutMutation() throws {
+    /// An unavailable selection changes nothing. Choosing the provider that
+    /// already holds the title's identity merges the two (#66), where it
+    /// used to fail as a collision.
+    func testExplicitAssignmentRejectsUnavailableSelectionAndMergesACollision() throws {
         let store = LibraryStore(inMemory: true)
         let unknown = legacy(nil)
         var identified = legacy("chosen", id: LibraryIdentity.remote(providerID: "chosen", url: unknown.providerURL))
@@ -457,11 +460,14 @@ final class IdentityMigrationTests: XCTestCase {
         try store.importSnapshot(.init(items: [unknown, identified], episodes: [], playback: []), mode: .replace)
         let before = store.version
         XCTAssertThrowsError(try store.reassignProvider(itemID: unknown.id, providerID: "missing", providers: []))
-        XCTAssertThrowsError(try store.reassignProvider(itemID: unknown.id, providerID: "chosen",
-                                                       providers: [.init(id: "chosen", name: "Renamed")]))
         XCTAssertEqual(store.version, before)
         XCTAssertNil(try store.item(id: unknown.id)?.providerID)
         XCTAssertEqual(try store.allEntries().count, 2)
+        let report = try store.reassignProvider(itemID: unknown.id, providerID: "chosen",
+                                                providers: [.init(id: "chosen", name: "Renamed")])
+        XCTAssertEqual(report.merges.map(\.intoID), [identified.id])
+        XCTAssertEqual(try store.item(id: unknown.id)?.id, identified.id)
+        XCTAssertEqual(try store.allEntries().map(\.id), [identified.id])
     }
 
     func testExplicitAssignmentCommitFailureRollsBackAndRetryPreservesAliasOnDisk() throws {
