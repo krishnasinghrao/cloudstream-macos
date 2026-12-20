@@ -262,6 +262,9 @@ echo "closure=$NATIVE_CLOSURE"
                        "Contents/Resources/Binaries/libmpv.dylib", "Contents/Resources/runtime/bin/java",
                        "Contents/MacOS/cloudstream-mcp"):
             self.assertEqual(sh("codesign", "--verify", "--strict", app / nested).returncode, 0, nested)
+        inventory = json.loads((app.parent / "native-inventory.json").read_text())
+        self.assertEqual(len(inventory["binaries"]), 6)
+        self.assertIn("Contents/MacOS/cloudstream-mcp", {entry["path"] for entry in inventory["binaries"]})
 
     def test_missing_mcp_executable_fails(self):
         app = self.full_bundle()
@@ -269,8 +272,6 @@ echo "closure=$NATIVE_CLOSURE"
         result = self.helper(app, "distribution")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cloudstream-mcp is missing", result.stderr)
-        inventory = json.loads((app.parent / "native-inventory.json").read_text())
-        self.assertEqual(len(inventory["binaries"]), 5)
 
     def test_outside_dependency_is_development_only(self):
         app = self.full_bundle(outside_dependency=True)

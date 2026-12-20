@@ -314,8 +314,14 @@ struct MCPToolDispatcher: Sendable {
             var titles: [String: StoredMediaItem?] = [:]
             let formatter = ISO8601DateFormatter()
             let entries: [MCPJSONValue] = try rows.map { row in
-                if titles[row.itemID] == nil { titles[row.itemID] = .some(try store.item(id: row.itemID)) }
-                let item = titles[row.itemID] ?? nil
+                let item: StoredMediaItem?
+                if let cached = titles[row.itemID] {
+                    item = cached
+                } else {
+                    let found = try store.item(id: row.itemID)
+                    titles[row.itemID] = .some(found)
+                    item = found
+                }
                 return .object([
                     "itemId": .string(row.itemID),
                     "title": .optionalString(item?.title),
