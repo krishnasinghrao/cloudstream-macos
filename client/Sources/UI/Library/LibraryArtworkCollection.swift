@@ -272,8 +272,15 @@ struct LibraryArtworkCollection<Card: View>: View {
     @State private var catalog = LibraryArtworkCatalog()
     @State private var gallery = LibraryGalleryArrangement()
     /// nil until measured: grouping gallery rows at a guessed width would
-    /// regroup every row a frame later.
+    /// regroup every row a frame later. Only the gallery's rows depend on
+    /// it, so other layouts don't re-render on every step of a window resize.
     @State private var width: CGFloat?
+    /// The latest measured width, kept without re-rendering, for a switch to the gallery.
+    @State private var measured = MeasuredWidth()
+
+    private final class MeasuredWidth {
+        var value: CGFloat?
+    }
 
     var body: some View {
         Group {
@@ -291,7 +298,13 @@ struct LibraryArtworkCollection<Card: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            measured.value = newWidth
+            if mode == .gallery { width = newWidth }
+        }
+        .onChange(of: mode) { _, newMode in
+            if newMode == .gallery, let value = measured.value, width != value { width = value }
+        }
         .task(id: entries) { await catalog.prepare(entries, cache: imageCache) }
     }
 

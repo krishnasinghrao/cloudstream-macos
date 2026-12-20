@@ -2596,23 +2596,32 @@ final class LibraryStore {
     /// Fills provider facts into the captured row from a background details
     /// load and takes it off the provider step. Returns whether any fact
     /// changed.
+    /// - Parameter notify: false when the caller shows its changes later,
+    ///   together, with `publishBackgroundChanges()` (the background fill).
     @discardableResult
-    func absorbMetadata(details: DetailsDto, itemID: String) throws -> Bool {
+    func absorbMetadata(details: DetailsDto, itemID: String, notify: Bool = true) throws -> Bool {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: itemID, in: context) else { return false }
             let learned = absorbMetadata(item, from: details)
             markProviderMetadata(item)
-            try save(context: context, notify: learned)
+            try save(context: context, notify: notify && learned)
             return learned
         }
+    }
+
+    /// Shows changes saved without notifying (`notify: false`) to every view
+    /// at once.
+    func publishBackgroundChanges() {
+        version += 1
     }
 
     /// Records a TMDB answer for the captured row: its release date, runtime
     /// and IDs when matched, and either way that TMDB was asked, so the title
     /// leaves the queue. The provider's year is never changed: auto-merge
     /// (ADR-0020) keys on it. Returns whether any fact changed.
+    /// - Parameter notify: as for `absorbMetadata(details:itemID:notify:)`.
     @discardableResult
-    func absorbTMDb(_ facts: TMDbFacts?, itemID: String) throws -> Bool {
+    func absorbTMDb(_ facts: TMDbFacts?, itemID: String, notify: Bool = true) throws -> Bool {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: itemID, in: context) else { return false }
             item.tmdbCheckedAt = mutationClock()
@@ -2631,7 +2640,7 @@ final class LibraryStore {
                     changed = true
                 }
             }
-            try save(context: context, notify: changed)
+            try save(context: context, notify: notify && changed)
             return changed
         }
     }

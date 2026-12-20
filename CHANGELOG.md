@@ -117,6 +117,18 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   doesn't answer is tried at its next address after 3 seconds instead of 15,
   and opening a title that is already loading in the background waits for
   that load instead of starting a second one.
+- **Posters load ahead:** the cards just past the edge of Home's Discover
+  shelves and of search results load while the first ones show, so
+  scrolling a shelf shows artwork instead of placeholders. Nothing is loaded
+  ahead on a low-data or metered network.
+- **Snappier screens:** while the library fills in missing years and posters
+  in the background, screens update together every few seconds instead of
+  after every title. History, the Library's sort and filter menu, resizing
+  the window and long episode lists also do less work each time they redraw.
+- **Search:** pressing Return, or picking a suggestion, no longer restarts a
+  search already running for the same words, and the last results of a burst
+  show at once instead of waiting for the next extension to answer. Retry
+  still searches again from the start.
 
 ### Security
 

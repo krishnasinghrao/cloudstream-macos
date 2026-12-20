@@ -32,6 +32,22 @@ struct EpisodeRow: View {
     @State private var showSourcePicker = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Synopses cleaned once: the row re-renders as the pointer enters and
+    /// leaves it, and cleaning runs several regular expressions.
+    @MainActor private static let descriptions: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 2_000
+        return cache
+    }()
+
+    @MainActor static func description(of episode: EpisodeDto) -> String {
+        guard let raw = episode.description, !raw.isEmpty else { return "" }
+        if let cached = descriptions.object(forKey: raw as NSString) { return cached as String }
+        let clean = HTMLStringSanitizer.sanitize(raw)
+        descriptions.setObject(clean as NSString, forKey: raw as NSString)
+        return clean
+    }
+
     private var queueItem: DownloadService.QueueItem? {
         DownloadService.shared.queueItem(forProvider: provider, episodeData: episode.data)
     }
@@ -137,7 +153,7 @@ struct EpisodeRow: View {
                     }
                 }
 
-                let cleanDesc = HTMLStringSanitizer.sanitize(episode.description)
+                let cleanDesc = Self.description(of: episode)
                 if !cleanDesc.isEmpty {
                     Text(cleanDesc)
                         .font(.callout)

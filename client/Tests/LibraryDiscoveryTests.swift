@@ -822,6 +822,18 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertTrue(try store.allEntries().isEmpty)
     }
 
+    func testRememberedFiltersApplyOnlyWhileATitleMatchesThem() {
+        var options = LibraryViewOptions()
+        options.category = MediaCategory.anime.rawValue
+        options.provider = "Gone"
+        let filters = LibraryView.activeFilters(options: options, categories: [.anime, .movies], providers: ["Here"])
+        XCTAssertEqual(filters.category, .anime)
+        XCTAssertNil(filters.provider, "no title of the collection comes from that source any more")
+        options.provider = "Here"
+        XCTAssertEqual(LibraryView.activeFilters(options: options, categories: [.movies], providers: ["Here"]).provider, "Here")
+        XCTAssertNil(LibraryView.activeFilters(options: options, categories: [.movies], providers: ["Here"]).category)
+    }
+
     func testLibrarySortAndNoteSearch() throws {
         let store = LibraryStore(inMemory: true)
         let a = series([], url: "u/alpha"), b = series([], url: "u/beta")
@@ -889,6 +901,23 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(try store.items(withWatchType: .completed).first?.releaseYear, 2019)
         XCTAssertTrue(try store.titlesNeedingMetadata(includeTMDb: false).isEmpty)
         XCTAssertFalse(first.isRunning)
+    }
+
+    func testHydratorShowsWhatOneRunLearnedTogether() async throws {
+        let store = LibraryStore(inMemory: true)
+        for index in 0..<5 {
+            try store.upsertLibraryEntry(details: movie("u/title-\(index)", year: nil), watchType: .watching)
+        }
+        let before = store.version
+        let hydrator = makeHydrator(store) { _, url in self.movie(url, year: 2020) }
+        let worked = await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(worked, 5)
+        XCTAssertEqual(store.version, before + 1, "five titles learned a year: one library change, not five")
+        XCTAssertTrue(try store.items(withWatchType: .watching).allSatisfy { $0.releaseYear == 2020 })
+
+        let quiet = store.version
+        await makeHydrator(store) { _, url in self.movie(url, year: 2020) }.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(store.version, quiet, "a run that learned nothing changes nothing on screen")
     }
 
     func testFailedTitlesWaitLongerEachTime() throws {

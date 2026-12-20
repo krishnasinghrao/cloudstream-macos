@@ -7,6 +7,31 @@ struct HistoryView: View {
     @Environment(AppState.self) private var appState
     @State private var providerAssignment: ProviderAssignment?
     @State private var confirmClear = false
+    @State private var history = History()
+
+    /// The rows and day groups as last read, reused until the library
+    /// changes: the clear dialog, the provider sheet and hovering re-render
+    /// the body, and each read is up to 500 entries plus a fetch per title.
+    @MainActor
+    final class History {
+        private var key: (version: UInt64, profile: UInt64)?
+        private(set) var rows: [Row] = []
+        private(set) var groups: [DayGroup] = []
+
+        func update(version: UInt64, profile: UInt64, read: () throws -> [Row]) {
+            if let key, key.version == version, key.profile == profile { return }
+            // A failed read is reported and tried again on the next render, never kept.
+            guard let fresh = LibraryStore.shared.readForDisplay(or: Optional<[Row]>.none, { try read() }) else {
+                rows = []
+                groups = []
+                key = nil
+                return
+            }
+            rows = fresh
+            groups = HistoryView.groupedByDay(fresh)
+            key = (version, profile)
+        }
+    }
 
     struct Row: Identifiable {
         let id: String
@@ -24,8 +49,8 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        let _ = LibraryStore.shared.version
-        let rows = LibraryStore.shared.readForDisplay(or: [], { try Self.rows() })
+        let _ = history.update(version: LibraryStore.shared.version, profile: LibraryStore.shared.profileGeneration) { try Self.rows() }
+        let rows = history.rows
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 20) {
@@ -44,7 +69,7 @@ struct HistoryView: View {
                     .frame(maxWidth: .infinity, minHeight: 260)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 18, pinnedViews: [.sectionHeaders]) {
-                        ForEach(Self.groupedByDay(rows), id: \.day) { group in
+                        ForEach(history.groups, id: \.day) { group in
                             Section {
                                 ForEach(group.rows) { row in
                                     historyRow(row)

@@ -56,12 +56,20 @@ struct LibraryView: View {
         /// have no year either and are listed last.
         private(set) var undatedIDs: [String] = []
         private(set) var unknownCount = 0
+        /// What the Type and Source filters offer, read once per library
+        /// change rather than from every title on every render.
+        private(set) var categories: Set<MediaCategory> = []
+        private(set) var providerNames: Set<String> = []
+        private(set) var providers: [String] = []
 
         func update(_ key: Key, unfiltered: () -> [StoredMediaItem], arranged: ([StoredMediaItem]) -> [StoredMediaItem]) {
             guard key != self.key else { return }
             let currentStoreKey = StoreKey(version: key.version, collection: key.collection)
             if currentStoreKey != self.storeKey {
                 cachedAll = unfiltered()
+                categories = Set(cachedAll.map { MediaCategory.of($0.mediaType) })
+                providerNames = Set(cachedAll.map(\.providerName))
+                providers = providerNames.sorted()
                 self.storeKey = currentStoreKey
             }
             all = cachedAll
@@ -99,12 +107,15 @@ struct LibraryView: View {
 
     /// A remembered filter only applies while the collection still has
     /// titles it can match; otherwise it would hide everything unseen.
-    private func activeFilters(in items: [StoredMediaItem]) -> (category: MediaCategory?, provider: String?) {
-        let options = options
-        let category = options.category.flatMap(MediaCategory.init(rawValue:))
-            .flatMap { wanted in items.contains { MediaCategory.of($0.mediaType) == wanted } ? wanted : nil }
-        let provider = options.provider
-            .flatMap { wanted in items.contains { $0.providerName == wanted } ? wanted : nil }
+    private func activeFilters() -> (category: MediaCategory?, provider: String?) {
+        Self.activeFilters(options: options, categories: arrangement.categories, providers: arrangement.providerNames)
+    }
+
+    /// Pure: the remembered filters that still match a title of the collection.
+    static func activeFilters(options: LibraryViewOptions, categories: Set<MediaCategory>,
+                              providers: Set<String>) -> (category: MediaCategory?, provider: String?) {
+        let category = options.category.flatMap(MediaCategory.init(rawValue:)).flatMap { categories.contains($0) ? $0 : nil }
+        let provider = options.provider.flatMap { providers.contains($0) ? $0 : nil }
         return (category, provider)
     }
 
@@ -152,8 +163,7 @@ struct LibraryView: View {
             unfiltered: { unfilteredItems() },
             arranged: { filteredAndSortedItems($0) }
         )
-        let all = arrangement.all
-        let rearrangeable = canRearrange(in: all)
+        let rearrangeable = canRearrange
         let items = Self.applying(dragOrder, to: arrangement.arranged)
         let searchQuery = windowSession.libraryFilter
         let needsSource = unresolvedCount()
@@ -164,7 +174,7 @@ struct LibraryView: View {
                     Spacer()
 
                     LibraryLayoutPicker(selection: option(\.displayMode))
-                    viewOptionsMenu(all)
+                    viewOptionsMenu()
 
                     Button(selection == nil ? "Select" : "Done") {
                         selection = selection == nil ? [] : nil
@@ -355,10 +365,10 @@ struct LibraryView: View {
     // MARK: - Filters & bulk actions
 
     /// Single compact menu combining sort order and type/provider filters.
-    private func viewOptionsMenu(_ all: [StoredMediaItem]) -> some View {
-        let categories = Set(all.map { MediaCategory.of($0.mediaType) })
-        let providers = Set(all.map(\.providerName)).sorted()
-        let filters = activeFilters(in: all)
+    private func viewOptionsMenu() -> some View {
+        let categories = arrangement.categories
+        let providers = arrangement.providers
+        let filters = activeFilters()
         let active = filters.category != nil || filters.provider != nil
         let directions = options.sort.directionTitles
         let categoryFilter = Binding<MediaCategory?>(
@@ -479,7 +489,7 @@ struct LibraryView: View {
 
     private func filteredAndSortedItems(_ all: [StoredMediaItem]) -> [StoredMediaItem] {
         var raw = all
-        let filters = activeFilters(in: raw)
+        let filters = activeFilters()
         if let category = filters.category {
             raw = raw.filter { MediaCategory.of($0.mediaType) == category }
         }
@@ -501,10 +511,8 @@ struct LibraryView: View {
 
     /// Cards can be rearranged while every title of the collection is shown;
     /// a filtered or searched subset has no complete order to save.
-    private var canRearrange: Bool { canRearrange(in: arrangement.all) }
-
-    private func canRearrange(in all: [StoredMediaItem]) -> Bool {
-        let filters = activeFilters(in: all)
+    private var canRearrange: Bool {
+        let filters = activeFilters()
         return selection == nil && filters.category == nil && filters.provider == nil
             && windowSession.libraryFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
