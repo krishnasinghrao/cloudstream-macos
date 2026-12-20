@@ -40,6 +40,8 @@ final class LibraryMetadataHydrator {
     static let idleInterval: Duration = .seconds(10 * 60)
     /// Back-off after TMDB says too many requests.
     static let tmdbRateLimitPause: TimeInterval = 60
+    /// How often facts learned during a run are shown, at most.
+    static let publishInterval: Duration = .seconds(10)
 
     private let library: LibraryStore
     private let backoff: ProviderBackoff
@@ -170,6 +172,19 @@ final class LibraryMetadataHydrator {
             var worked = 0, providerFacts = 0, tmdbMatched = 0, failed = 0
             var tmdbOn = useTMDb
             var requested = false
+            // Facts are saved quietly and shown together: one library change
+            // per title made every screen read and sort the library again
+            // every few seconds while a large library filled in.
+            var unpublished = false
+            var lastPublished = ContinuousClock.now
+            @MainActor func learned(_ changed: Bool) {
+                guard changed else { return }
+                unpublished = true
+                guard ContinuousClock.now - lastPublished >= Self.publishInterval else { return }
+                self.library.publishBackgroundChanges()
+                unpublished = false
+                lastPublished = ContinuousClock.now
+            }
             /// Spaces requests out; false when the run should end.
             func spaced(_ duration: Duration) async -> Bool {
                 defer { requested = true }
@@ -198,7 +213,9 @@ final class LibraryMetadataHydrator {
                         self.backoff.recordSuccess(item.provider)
                         // Only the captured row is written; a provider payload
                         // cannot redirect the update to another title.
-                        if (try? self.library.absorbMetadata(details: details, itemID: item.id)) == true { providerFacts += 1 }
+                        let changed = (try? self.library.absorbMetadata(details: details, itemID: item.id, notify: false)) == true
+                        if changed { providerFacts += 1 }
+                        learned(changed)
                     } catch {
                         guard current() else { break }
                         if Self.isProviderUnavailable(error) {
@@ -217,14 +234,16 @@ final class LibraryMetadataHydrator {
                 guard doTMDb, tmdbOn, !providerFailed || item.failures >= 2 else { continue }
                 guard let query = try? self.library.tmdbQuery(itemID: item.id) else {
                     // A kind of media TMDB does not list: nothing to ask.
-                    try? self.library.absorbTMDb(nil, itemID: item.id)
+                    try? self.library.absorbTMDb(nil, itemID: item.id, notify: false)
                     continue
                 }
                 guard await spaced(self.tmdbSpacingDuration) else { break }
                 do {
                     let facts = try await self.tmdb.lookup(query)
                     guard current() else { break }
-                    if (try? self.library.absorbTMDb(facts, itemID: item.id)) != nil, facts != nil { tmdbMatched += 1 }
+                    let changed = try? self.library.absorbTMDb(facts, itemID: item.id, notify: false)
+                    if changed != nil, facts != nil { tmdbMatched += 1 }
+                    learned(changed == true)
                 } catch TMDbLookupError.unauthorized {
                     self.tmdbDisabled = true
                     tmdbOn = false
@@ -238,6 +257,7 @@ final class LibraryMetadataHydrator {
                     try? self.library.recordMetadataFailure(itemID: item.id)
                 }
             }
+            if unpublished { self.library.publishBackgroundChanges() }
             if worked > 0 {
                 DaemonLog.client("library.metadata_run", fields: [
                     "titles": String(worked), "provider_facts": String(providerFacts),

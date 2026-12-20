@@ -982,6 +982,9 @@ struct MediaDetailView: View {
             }
 
             // Lazy: providers can return hundreds of episodes per season.
+            // Worked out once for the list, not once per row: each answer
+            // sorts every episode of the show.
+            let upNext = nextPick?.episode
             LazyVStack(spacing: 10) {
                 ForEach(Array(episodesForSelectedSeason().enumerated()), id: \.element.id) { index, episode in
                     EpisodeRow(
@@ -990,7 +993,7 @@ struct MediaDetailView: View {
                         title: details,
                         indexLabel: "Episode \(episode.episode ?? index + 1)",
                         progress: cachedProgress[episode.data],
-                        isUpNext: nextPick?.episode == episode,
+                        isUpNext: upNext == episode,
                         onPlay: {
                             playEpisodeFromRow(episode)
                         },

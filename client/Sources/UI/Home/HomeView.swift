@@ -387,6 +387,15 @@ struct DiscoverSection: View {
             }
             .scrollIndicators(.hidden)
         }
+        // The shelf's next cards are loaded while the first ones show.
+        .task(id: row.items.map(\.id)) { await ImageCache.shared.prefetch(Self.prefetchRequests(row.items)) }
+    }
+
+    /// The same artwork requests the shelf's cards make.
+    static func prefetchRequests(_ items: [SearchResultDto]) -> [ArtworkRequest] {
+        items.prefix(ImageCache.shelfPrefetchCount).compactMap {
+            ArtworkRequest(url: LibraryStore.shared.displayPosterURL(for: $0), headers: $0.posterHeaders)
+        }
     }
 }
 

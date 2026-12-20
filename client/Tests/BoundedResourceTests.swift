@@ -275,6 +275,25 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(try names(), ["artwork-layout.json", "c.img"])
     }
 
+    /// A shelf's next cards are loaded ahead into memory, the way the cards ask for them.
+    @MainActor
+    func testPrefetchLoadsAShelfAheadAndNeverTwice() async throws {
+        let cache = ImageCache(directory: directory)
+        let names = ["a", "b", "c"]
+        for name in names {
+            server.set("/ahead-\(name).png", .init(body: try png(width: 40, height: 60), contentType: "image/png"))
+        }
+        let requests = names.compactMap { ArtworkRequest(url: server.url("/ahead-\($0).png")) }
+        await cache.prefetch(requests)
+        for request in requests {
+            XCTAssertNotNil(cache.synchronousMemoryImage(for: request.url, headers: request.headers, rendition: request.rendition),
+                            "a card shows it in its first frame")
+        }
+        let loaded = server.requests.count
+        await cache.prefetch(requests)
+        XCTAssertEqual(server.requests.count, loaded, "artwork already in memory is not loaded again")
+    }
+
     /// PERF-05, D2: Settings ▸ Storage changes the artwork limit at once and remembers it.
     @MainActor
     func testANewArtworkLimitPrunesAtOnceAndIsRemembered() async throws {

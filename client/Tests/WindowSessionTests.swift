@@ -94,6 +94,47 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertEqual(second.searchResults.map(\.name), ["second"])
     }
 
+    func testReturnKeepsTheSameSearchInProgressAndRetryStartsOver() async throws {
+        var started: [String] = []
+        var streams: [AsyncThrowingStream<SearchStreamEventDto, Error>.Continuation] = []
+        let session = WindowSession(searchStream: { query in
+            started.append(query)
+            return AsyncThrowingStream { streams.append($0) }
+        })
+        defer { session.cancelSearch(); streams.forEach { $0.finish() } }
+        session.searchQuery = "dune"
+        session.commitSearch()
+        try await until { started.count == 1 }
+        // Return again, or the debounced search a picked suggestion sets off.
+        session.commitSearch()
+        session.performSearch(immediate: false)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(started, ["dune"], "the search in progress was kept")
+        XCTAssertTrue(session.isSearching)
+        session.retrySearch()
+        try await until { started.count == 2 }
+        session.searchQuery = "dune part two"
+        session.commitSearch()
+        try await until { started.count == 3 }
+        XCTAssertEqual(started.last, "dune part two")
+    }
+
+    func testTheLastResultsOfABurstAppearWithoutWaitingForAnotherProvider() async throws {
+        var stream: AsyncThrowingStream<SearchStreamEventDto, Error>.Continuation?
+        let session = WindowSession(searchStream: { _ in AsyncThrowingStream { stream = $0 } })
+        defer { session.cancelSearch(); stream?.finish() }
+        session.searchQuery = "alien"
+        session.commitSearch()
+        try await until { stream != nil }
+        stream?.yield(event("first"))
+        try await until { session.searchResults.count == 1 }
+        stream?.yield(event("second"))
+        // No further event and no "done": the trailing flush shows it.
+        try await until { session.searchResults.count == 2 }
+        XCTAssertEqual(session.searchResults.map(\.name), ["first", "second"])
+        XCTAssertTrue(session.isSearching)
+    }
+
     private func until(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition() {

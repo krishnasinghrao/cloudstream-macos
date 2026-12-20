@@ -168,6 +168,13 @@ final class ImageCache {
     /// so this is what bounds decode memory when many large images arrive:
     /// about 96 MB, i.e. a dozen 1080p backdrops or two 12-megapixel ones.
     /// A larger image (up to the source limit) is decoded alone.
+    /// Artwork loaded ahead of being shown (`prefetch`) takes at most this
+    /// many of the network turns, so cards already on screen keep the rest.
+    nonisolated static let maxConcurrentPrefetches = 2
+    nonisolated private static let prefetches = AsyncLimiter(limit: maxConcurrentPrefetches)
+    /// How many cards of a shelf are loaded ahead: more than a wide window
+    /// shows, so the next ones are ready as it scrolls.
+    nonisolated static let shelfPrefetchCount = 12
     nonisolated static let maxConcurrentDecodePixels = 24_000_000
     nonisolated private static let decodes = AsyncLimiter(limit: maxConcurrentDecodePixels)
     /// nil: through the engine's proxy (`ArtworkEgress`).
@@ -411,6 +418,29 @@ final class ImageCache {
             inFlight.removeValue(forKey: key)
         }
         return result
+    }
+
+    /// Loads artwork the user is likely to see next (the cards of a shelf
+    /// just past the window's edge) into the memory and disk caches, so it
+    /// shows at once instead of as a placeholder. Returns when every request
+    /// has been tried; cancelling stops the ones still waiting. Nothing is
+    /// loaded ahead offline or on a network marked as low data or metered.
+    func prefetch(_ requests: [ArtworkRequest]) async {
+        let network = ConnectivityMonitor.shared
+        guard network.isOnline, !network.isConstrained, !network.isExpensive else { return }
+        let wanted = requests.filter { memory.object(forKey: $0.id) == nil && inFlight[$0.id] == nil }
+        guard !wanted.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for request in wanted {
+                group.addTask { [weak self] in
+                    guard let cache = self else { return }
+                    _ = try? await ImageCache.prefetches.run { () async -> Bool in
+                        guard !Task.isCancelled else { return false }
+                        return await cache.image(for: request.url, headers: request.headers, rendition: request.rendition) != nil
+                    }
+                }
+            }
+        }
     }
 
     /// Servers that mislabel artwork as generic binary are tolerated; text or

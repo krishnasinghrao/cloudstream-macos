@@ -105,6 +105,31 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Sidebar:** in a short window the sidebar's rows no longer draw over
   the account button at the bottom. The list stops above it and scrolls.
 
+### Changed
+
+- **Smoother streaming through the relay:** sources the app relays (those
+  that need their own headers or cookies) now reuse their connection to the
+  video server instead of opening a new one for every segment, range and
+  seek, and a paused stream is no longer dropped after 10 seconds, so
+  resuming doesn't have to reconnect.
+- **Faster extension traffic:** extensions' connections pass each piece on
+  at once instead of holding small writes back, a site whose first address
+  doesn't answer is tried at its next address after 3 seconds instead of 15,
+  and opening a title that is already loading in the background waits for
+  that load instead of starting a second one.
+- **Posters load ahead:** the cards just past the edge of Home's Discover
+  shelves and of search results load while the first ones show, so
+  scrolling a shelf shows artwork instead of placeholders. Nothing is loaded
+  ahead on a low-data or metered network.
+- **Snappier screens:** while the library fills in missing years and posters
+  in the background, screens update together every few seconds instead of
+  after every title. History, the Library's sort and filter menu, resizing
+  the window and long episode lists also do less work each time they redraw.
+- **Search:** pressing Return, or picking a suggestion, no longer restarts a
+  search already running for the same words, and the last results of a burst
+  show at once instead of waiting for the next extension to answer. Retry
+  still searches again from the start.
+
 ### Security
 
 - **Engine:** OkHttp 5.5.1, which stops trusting eight compromised eMudhra

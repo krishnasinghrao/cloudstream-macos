@@ -114,10 +114,20 @@ final class WindowSession {
 
     // MARK: - Search
 
-    func performSearch(immediate: Bool = false) {
-        searchTask?.cancel()
-        searchGeneration &+= 1
+    /// - Parameters:
+    ///   - immediate: skip the typing debounce (Return, a picked suggestion).
+    ///   - restart: run again even when this query is already being searched
+    ///     (Retry). Otherwise Return, or a suggestion whose text was just set,
+    ///     no longer throws away a search of the same words in progress and
+    ///     starts every provider over.
+    func performSearch(immediate: Bool = false, restart: Bool = false) {
         let query = searchQuery.trimmingCharacters(in: .whitespaces)
+        if !restart, !query.isEmpty, isSearching, query == runningSearchQuery { return }
+        searchTask?.cancel()
+        searchFlush?.cancel()
+        searchFlush = nil
+        searchGeneration &+= 1
+        runningSearchQuery = nil
         guard !query.isEmpty else {
             searchResults = []
             isSearching = false
@@ -128,20 +138,29 @@ final class WindowSession {
         isSearching = true
         searchError = nil
         let generation = searchGeneration
+        if immediate { runningSearchQuery = query }
         searchTask = Task { [weak self] in
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(250)) // debounce typing
                 guard !Task.isCancelled else { return }
             }
             guard let self, generation == searchGeneration else { return }
+            runningSearchQuery = query
 
             // Progressive NDJSON stream: results appear per provider as each
             // finishes its barrier (Rules.md §4.3). Parallel search across all active providers.
             searchResults = []
             searchProviderErrors = [:]
-            var buffer: [SearchResultDto] = []
+            searchBuffer = []
             var seenIDs = Set<String>()
-            var lastFlushTime = DispatchTime.now()
+            lastSearchFlush = ContinuousClock.now
+            defer {
+                if generation == searchGeneration {
+                    runningSearchQuery = nil
+                    searchFlush?.cancel()
+                    searchFlush = nil
+                }
+            }
 
             do {
                 for try await event in searchStream(query) {
@@ -152,22 +171,17 @@ final class WindowSession {
                         for result in event.results {
                             if !seenIDs.contains(result.id) {
                                 seenIDs.insert(result.id)
-                                buffer.append(result)
+                                searchBuffer.append(result)
                                 hasNew = true
                             }
                         }
-                        let now = DispatchTime.now()
-                        let elapsedMs = Double(now.uptimeNanoseconds - lastFlushTime.uptimeNanoseconds) / 1_000_000
-                        if hasNew && (elapsedMs > 50 || searchResults.isEmpty) {
-                            searchResults = buffer
-                            lastFlushTime = now
-                        }
+                        if hasNew { flushSearchResults(generation: generation) }
                     case "provider_error":
                         if let provider = event.provider {
                             searchProviderErrors[provider] = event.error ?? "failed"
                         }
                     case "done":
-                        searchResults = buffer
+                        searchResults = searchBuffer
                         isSearching = false
                         return
                     default:
@@ -175,15 +189,40 @@ final class WindowSession {
                     }
                 }
                 guard !Task.isCancelled, generation == searchGeneration else { return }
-                searchResults = buffer
+                searchResults = searchBuffer
                 isSearching = false
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 // Results that arrived before the failure stay visible next to it (audit M1).
-                searchResults = buffer
+                searchResults = searchBuffer
                 searchError = error.localizedDescription
                 isSearching = false
             }
+        }
+    }
+
+    /// Results arriving in a burst are shown together, at most every 50 ms.
+    /// The last ones of a burst are shown once that time is up, not held back
+    /// until the next provider answers, which could be a slow one much later.
+    static let searchFlushInterval: Duration = .milliseconds(50)
+
+    private func flushSearchResults(generation: UInt64) {
+        let elapsed = ContinuousClock.now - lastSearchFlush
+        if searchResults.isEmpty || elapsed >= Self.searchFlushInterval {
+            searchFlush?.cancel()
+            searchFlush = nil
+            searchResults = searchBuffer
+            lastSearchFlush = ContinuousClock.now
+            return
+        }
+        guard searchFlush == nil else { return }
+        let wait = Self.searchFlushInterval - elapsed
+        searchFlush = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard let self, !Task.isCancelled, generation == searchGeneration else { return }
+            searchFlush = nil
+            searchResults = searchBuffer
+            lastSearchFlush = ContinuousClock.now
         }
     }
 
@@ -191,8 +230,16 @@ final class WindowSession {
         performSearch(immediate: true)
     }
 
+    /// Searches again from the start, even while the same words are being searched.
+    func retrySearch() {
+        performSearch(immediate: true, restart: true)
+    }
+
     func clearSearch() {
         searchTask?.cancel()
+        searchFlush?.cancel()
+        searchFlush = nil
+        runningSearchQuery = nil
         searchGeneration &+= 1
         if !searchQuery.isEmpty {
             searchQuery = ""
@@ -203,6 +250,13 @@ final class WindowSession {
         searchProviderErrors = [:]
     }
 
+    /// The words of the search started or about to start at once; nil while
+    /// only a debounced search waits.
+    @ObservationIgnored private var runningSearchQuery: String?
+    /// Every result of the running search so far, in arrival order.
+    @ObservationIgnored private var searchBuffer: [SearchResultDto] = []
+    @ObservationIgnored private var lastSearchFlush = ContinuousClock.now
+    @ObservationIgnored private var searchFlush: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
 
@@ -220,6 +274,9 @@ final class WindowSession {
     func cancelSearch() {
         searchTask?.cancel()
         searchTask = nil
+        searchFlush?.cancel()
+        searchFlush = nil
+        runningSearchQuery = nil
         searchGeneration &+= 1
         isSearching = false
     }
