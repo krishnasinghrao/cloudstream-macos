@@ -2,12 +2,14 @@ package com.lagradost.macos
 
 import com.lagradost.macos.network.DohProvider
 import com.lagradost.macos.network.FallbackDns
+import com.lagradost.macos.network.unresolvedKind
 import com.sun.net.httpserver.HttpServer
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -20,6 +22,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 
 /**
  * ENG-04: the system resolver answers only when the DNS-over-HTTPS resolver
@@ -113,22 +116,25 @@ class DohFallbackTest {
     @Test
     fun `a name the resolver says does not exist is not looked up again`() {
         mode = Mode.NXDOMAIN
-        assertFailsWith<UnknownHostException> { dns().lookup("example.com") }
+        val failure = assertFailsWith<UnknownHostException> { dns().lookup("example.com") }
         assertEquals(0, fallbackCalls.get(), "NXDOMAIN must not fall back to the system resolver")
+        assertEquals("nxdomain", unresolvedKind(failure))
     }
 
     @Test
     fun `a failed lookup at the resolver is not looked up again`() {
         mode = Mode.SERVFAIL
-        assertFailsWith<UnknownHostException> { dns().lookup("example.com") }
+        val failure = assertFailsWith<UnknownHostException> { dns().lookup("example.com") }
         assertEquals(0, fallbackCalls.get(), "SERVFAIL must not fall back to the system resolver")
+        assertEquals("servfail", unresolvedKind(failure))
     }
 
     @Test
     fun `an answer without addresses is not looked up again`() {
         mode = Mode.EMPTY
-        assertFailsWith<UnknownHostException> { dns().lookup("example.com") }
+        val failure = assertFailsWith<UnknownHostException> { dns().lookup("example.com") }
         assertEquals(0, fallbackCalls.get(), "an empty answer must not fall back to the system resolver")
+        assertEquals("no_address", unresolvedKind(failure))
     }
 
     @Test
@@ -179,6 +185,41 @@ class DohFallbackTest {
         }, fallback)
         assertFailsWith<UnknownHostException> { mixed.lookup("example.com") }
         assertEquals(1, fallbackCalls.get())
+    }
+
+    @Test
+    fun `the shapes newer OkHttp reports fall back only for transport failures`() {
+        // OkHttp 5.5+: a transport failure is the bare IOException, which must not leave
+        // FallbackDns (OkHttp's caller of lookup catches only UnknownHostException).
+        val refused = FallbackDns(Dns { throw ConnectException("Connection refused") }, fallback)
+        assertEquals(fallbackAnswer, refused.lookup("example.com"))
+        val httpError = FallbackDns(Dns { throw IOException("response: 503 Service Unavailable") }, fallback)
+        assertEquals(fallbackAnswer, httpError.lookup("example.com"))
+        val declined = FallbackDns(Dns { throw UnknownHostException("private hosts not resolved") }, fallback)
+        assertEquals(fallbackAnswer, declined.lookup("intranet"))
+        assertEquals(3, fallbackCalls.get())
+
+        // The resolver's verdicts keep the names the rest of the engine reads.
+        val kinds = listOf(
+            UnknownHostException() to "example.com: NXDOMAIN",
+            UnknownHostException("DNS server failure") to "example.com: SERVFAIL",
+            UnknownHostException("DNS returned no addresses for example.com") to "example.com",
+        )
+        for ((thrown, expected) in kinds) {
+            val failure = assertFailsWith<UnknownHostException> { FallbackDns(Dns { throw thrown }, fallback).lookup("example.com") }
+            assertEquals(expected, failure.message)
+            assertEquals(null, failure.cause, "a resolver's answer has no cause, so it is cached briefly")
+        }
+        assertEquals(3, fallbackCalls.get())
+
+        // The A query couldn't connect, the AAAA query said NXDOMAIN: the resolver did answer,
+        // and the failure in transit keeps it out of the negative cache.
+        val mixed = FallbackDns(Dns {
+            throw ConnectException("Connection refused").apply { addSuppressed(UnknownHostException()) }
+        }, fallback)
+        val failure = assertFailsWith<UnknownHostException> { mixed.lookup("example.com") }
+        assertIs<ConnectException>(failure.cause)
+        assertEquals(3, fallbackCalls.get())
     }
 
     @Test

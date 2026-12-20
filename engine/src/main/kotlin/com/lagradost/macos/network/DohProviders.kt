@@ -4,6 +4,7 @@ import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
+import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
 
@@ -146,17 +147,20 @@ fun unresolvedKind(failure: Throwable?): String {
  * answer (only 0.0.0.0 or ::) all fail as unresolved. Only a transport failure
  * (connect, timeout, TLS, an HTTP error or an unreadable reply), or a name the
  * DoH resolver declines to look up (a private name), falls back.
+ *
+ * A resolver's answer is always thrown in one shape, whatever OkHttp version
+ * produced it: "<name>: NXDOMAIN", "<name>: SERVFAIL" or "<name>" (no
+ * addresses), with no cause, so [CachingDns] and [unresolvedKind] read it the
+ * same way. Only an [UnknownHostException] ever leaves [lookup]: OkHttp's own
+ * caller of [Dns.lookup] catches nothing else.
  */
 class FallbackDns(private val primary: Dns, private val fallback: Dns) : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         val addresses = try {
             primary.lookup(hostname)
-        } catch (e: UnknownHostException) {
-            if (isResolverAnswer(hostname, e)) throw e
-            com.lagradost.macos.DaemonLog.warn(
-                "network.doh_fallback",
-                mapOf("error" to (e.cause?.javaClass?.simpleName ?: "declined")),
-            )
+        } catch (e: IOException) {
+            resolverAnswer(hostname, e)?.let { throw it }
+            com.lagradost.macos.DaemonLog.warn("network.doh_fallback", mapOf("error" to fallbackReason(e)))
             return fallback.lookup(hostname)
         }
         if (addresses.isNotEmpty() && addresses.all { it.isAnyLocalAddress }) {
@@ -168,18 +172,56 @@ class FallbackDns(private val primary: Dns, private val fallback: Dns) : Dns {
 
     private companion object {
         /**
-         * OkHttp's DnsOverHttps reports the resolver's own verdicts as an
-         * UnknownHostException without a cause: "<name>: NXDOMAIN",
-         * "<name>: SERVFAIL", or just "<name>" when no addresses came back.
-         * Transport failures carry the IOException as the cause. When the A
-         * and AAAA queries fail differently, the others are suppressed.
+         * How OkHttp's DnsOverHttps reports the resolver's own verdicts, as an
+         * UnknownHostException without a cause.
+         *
+         * OkHttp 5.5 and later: NXDOMAIN has no message, SERVFAIL is "DNS server
+         * failure", and no addresses is "DNS returned no addresses for <name>".
+         * A transport failure is the bare IOException (ConnectException, "response:
+         * 503 …"), and a name it declines is "private hosts not resolved".
+         *
+         * OkHttp 5.3 and earlier: "<name>: NXDOMAIN", "<name>: SERVFAIL", or just
+         * "<name>" when no addresses came back; a transport failure is an
+         * UnknownHostException with the IOException as its cause.
+         *
+         * When the A and AAAA queries fail differently, the others are suppressed
+         * on the first, so a verdict on either query counts as an answer.
          */
-        fun isResolverAnswer(hostname: String, e: UnknownHostException): Boolean {
-            val verdict = (listOf<Throwable>(e) + e.suppressed).any {
-                it is UnknownHostException && it.cause == null &&
-                    (it.message == "$hostname: NXDOMAIN" || it.message == "$hostname: SERVFAIL")
+        fun verdict(hostname: String, failure: Throwable): String? {
+            if (failure !is UnknownHostException || failure.cause != null) return null
+            return when (failure.message) {
+                null, "$hostname: NXDOMAIN" -> "NXDOMAIN"
+                "DNS server failure", "$hostname: SERVFAIL" -> "SERVFAIL"
+                else -> null
             }
-            return verdict || (e.cause == null && e.message == hostname)
+        }
+
+        fun isNoAddresses(hostname: String, failure: Throwable) =
+            failure is UnknownHostException && failure.cause == null &&
+                (failure.message == hostname || failure.message == "DNS returned no addresses for $hostname")
+
+        /** The resolver's answer to throw, or null when the resolver couldn't be asked. */
+        fun resolverAnswer(hostname: String, e: IOException): UnknownHostException? {
+            verdict(hostname, e)?.let { kind ->
+                return if (e.message == "$hostname: $kind") e as UnknownHostException
+                else UnknownHostException("$hostname: $kind").apply { addSuppressed(e) }
+            }
+            if (isNoAddresses(hostname, e)) {
+                return if (e.message == hostname) e as UnknownHostException
+                else UnknownHostException(hostname).apply { addSuppressed(e) }
+            }
+            // One query failed in transit, the other got the resolver's verdict: the
+            // resolver did answer. Thrown with the failure as its cause, so it isn't cached.
+            if (e.suppressed.any { verdict(hostname, it) != null }) {
+                return e as? UnknownHostException ?: UnknownHostException(hostname).apply { initCause(e) }
+            }
+            return null
+        }
+
+        /** A short reason for the log, never a name. */
+        fun fallbackReason(e: IOException): String = when {
+            e is UnknownHostException && e.message.orEmpty().endsWith("hosts not resolved") -> "declined"
+            else -> (e.cause ?: e).javaClass.simpleName
         }
     }
 }

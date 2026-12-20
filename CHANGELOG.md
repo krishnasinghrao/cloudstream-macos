@@ -73,6 +73,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   one when its details are next loaded, or from TMDB in builds with a TMDB
   key. Titles still without one are checked again once a week.
 
+### Security
+
+- **Engine:** OkHttp 5.5.1, which stops trusting eight compromised eMudhra
+  intermediate certificates. DNS-over-HTTPS still falls back to the Mac's
+  resolver only when the chosen resolver can't be reached.
+
 ## 1.3.1
 
 ### Fixed
