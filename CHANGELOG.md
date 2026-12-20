@@ -7,6 +7,22 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Added
+
+- **AI assistants through MCP** ([ADR-0026](docs/adr/0026-local-mcp-server.md),
+  [setup and tools](docs/mcp-api.md)): turn on **Settings → Advanced → AI /
+  MCP** (off by default) and copy the configuration into Claude Desktop,
+  Claude Code, Cursor or another MCP client. The assistant can then look
+  through your library, history, pages, gallery, extensions and
+  repositories, search your providers, check a `.cs3` file's compatibility
+  without running it, and control the player. Changes to your library or
+  extensions show a preview first and apply only once you allow them, unless
+  you turn on auto-approve; adding or removing repositories, installing or
+  removing extensions and deleting library data always wait for you to
+  click Confirm in CloudStream. It works only on this Mac, only while
+  CloudStream is open and unlocked, and only with the token you can rotate
+  or revoke in Settings.
+
 ### Fixed
 
 - **Library:** choosing a provider for a title it already has saved, for
@@ -27,16 +43,6 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Added
 
-- **Opt-in local MCP server (`cloudstream-mcp`)**
-  ([ADR-0026](docs/adr/0026-local-mcp-server.md),
-  [API reference](docs/mcp-api.md)): enable it in **Settings → Advanced →
-  AI / MCP** (off by default) to let MCP-compatible AI assistants inspect and
-  manage your library, pages, gallery metadata, extensions, repositories, and
-  playback through the app's own APIs over loopback (`127.0.0.1`) with a
-  scoped Keychain token, per-tier rate limits, a redacted audit log, dry-run
-  previews for reversible changes, and mandatory in-app confirmation for
-  high-trust actions. Also adds static `.cs3` preflight inspection (no
-  extension code executed) and RAM-based worker-pool limit reporting.
 - **Gallery** ([ADR-0024](docs/adr/0024-shot-gallery.md)): press G while
   something plays to save the frame, without subtitles, at the film's own
   size. Stills land in Unsorted and can go on boards you make in the
