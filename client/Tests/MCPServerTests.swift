@@ -491,7 +491,7 @@ final class MCPBridgeToolTests: XCTestCase {
         XCTAssertEqual(off.status, 503)
 
         let harness = try makeHarness()
-        func request(_ method: String = "GET", _ path: String = "/mcp/tools", _ headers: [String: String]) async -> Int {
+        func request(_ headers: [String: String], method: String = "GET", path: String = "/mcp/tools") async -> Int {
             await harness.bridge.handleHTTPRequest(.init(method: method, path: path, headers: headers, body: Data())).status
         }
         let auth = "Bearer \(harness.token)"
@@ -504,9 +504,9 @@ final class MCPBridgeToolTests: XCTestCase {
         let badToken = await request(["host": "127.0.0.1:1234", "authorization": "Bearer wrong"])
         XCTAssertEqual(badToken, 401)
         XCTAssertEqual(harness.bridge.auditLog.entries.first?.outcome, "unauthorized")
-        let wrongMethod = await request("POST", "/mcp/tools", ["host": "127.0.0.1:1234", "authorization": auth])
+        let wrongMethod = await request(["host": "127.0.0.1:1234", "authorization": auth], method: "POST")
         XCTAssertEqual(wrongMethod, 405)
-        let unknownPath = await request("GET", "/nope", ["host": "127.0.0.1:1234", "authorization": auth])
+        let unknownPath = await request(["host": "127.0.0.1:1234", "authorization": auth], path: "/nope")
         XCTAssertEqual(unknownPath, 404)
 
         harness.state.locked = true
