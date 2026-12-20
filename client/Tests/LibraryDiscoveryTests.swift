@@ -933,6 +933,32 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(try store.libraryTitlesByProvider(), ["Alpha": 2, "Beta": 1])
     }
 
+    func testLibraryCountsAreMarkedSentOnlyOnceTheEngineTakesThem() async throws {
+        let store = LibraryStore(inMemory: true)
+        let details = movie("u/a", year: 2001, provider: "Alpha")
+        try store.upsertLibraryEntry(details: details, watchType: .watching)
+        WorkerWarmthReport.engineStarted()
+        var sent: [[String: Int]] = []
+        var accepts = false
+        let send: ([String: Int]) async -> Bool = { counts in sent.append(counts); return accepts }
+
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        XCTAssertEqual(sent, [["Alpha": 1], ["Alpha": 1]], "a send the engine didn't take is tried again")
+
+        accepts = true
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        XCTAssertEqual(sent.count, 3, "unchanged counts the engine has are not sent again")
+
+        try store.removeFromLibrary(details: details)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        XCTAssertEqual(sent.last, [:], "an emptied library is sent, so the engine forgets the old counts")
+        XCTAssertEqual(sent.count, 4)
+        WorkerWarmthReport.engineStarted()
+    }
+
     func testHydratorShowsWhatOneRunLearnedTogether() async throws {
         let store = LibraryStore(inMemory: true)
         for index in 0..<5 {

@@ -114,6 +114,8 @@ fun main(args: Array<String>) {
         RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
         com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, reason -> RepositoryService.installations.quarantine(id, reason) }
         Runtime.getRuntime().addShutdownHook(Thread({
+            // A small file, written before waiting on the workers.
+            com.lagradost.macos.worker.WorkerWarmth.save()
             com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
         }, "worker-pool-shutdown"))
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }

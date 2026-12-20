@@ -166,6 +166,28 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertNil(RecentSearchResults.shared.results(for: "severance"), "another profile never sees them")
     }
 
+    func testARememberedResultTheNewSearchDoesNotReturnLeavesWhenItEnds() async throws {
+        var streams: [AsyncThrowingStream<SearchStreamEventDto, Error>.Continuation] = []
+        let session = WindowSession(searchStream: { _ in AsyncThrowingStream { streams.append($0) } })
+        defer { session.cancelSearch(); streams.forEach { $0.finish() } }
+        session.searchQuery = "dune"
+        session.commitSearch()
+        try await until { streams.count == 1 }
+        streams[0].yield(event("dune"))
+        streams[0].yield(event("dune (gone extension)"))
+        streams[0].yield(.init(type: "done", provider: nil, results: [], error: nil))
+        try await until { !session.isSearching }
+
+        session.retrySearch()
+        try await until { streams.count == 2 }
+        XCTAssertEqual(session.searchResults.map(\.name), ["dune", "dune (gone extension)"], "shown at once while the search runs")
+        streams[1].yield(event("dune"))
+        streams[1].yield(.init(type: "done", provider: nil, results: [], error: nil))
+        try await until { !session.isSearching }
+        XCTAssertEqual(session.searchResults.map(\.name), ["dune"], "a result this search didn't return isn't kept")
+        XCTAssertEqual(RecentSearchResults.shared.results(for: "dune")?.map(\.name), ["dune"])
+    }
+
     private func until(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition() {

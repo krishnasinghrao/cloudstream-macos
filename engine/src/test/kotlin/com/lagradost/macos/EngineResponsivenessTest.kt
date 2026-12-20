@@ -58,4 +58,28 @@ class EngineResponsivenessTest {
         assertEquals(5, WorkerWarmth.keepWarmCount(32 * gib, maxRunning = 8))
         assertEquals(1, WorkerWarmth.keepWarmCount(32 * gib, maxRunning = 2))
     }
+
+    @Test fun `saved use adds to use recorded before it was read, and a removed extension is forgotten`() {
+        val file = java.io.File(CloudDirs.stateDir, "worker-usage.json")
+        try {
+            CloudDirs.stateDir.mkdirs()
+            val clock = 1_000_000_000_000L
+            WorkerWarmth.now = { clock }
+            WorkerWarmth.recordUse("kept", Op.LINKS)
+            WorkerWarmth.recordUse("gone", Op.LINKS)
+            WorkerWarmth.save()
+            // A new engine: the app asks for a page before the saved use is read.
+            WorkerWarmth.resetForTest()
+            WorkerWarmth.now = { clock }
+            WorkerWarmth.recordUse("kept", Op.DETAILS)
+            WorkerWarmth.load()
+            val later = clock + 2 * WorkerWarmth.RECENT_MS
+            assertEquals(4.0 * Math.pow(0.5, (later - clock).toDouble() / WorkerWarmth.HALF_LIFE_MS),
+                WorkerWarmth.score("kept", emptyList(), later), 1e-9, "the play before and the page since both count")
+            WorkerWarmth.forget("gone")
+            assertEquals(0.0, WorkerWarmth.score("gone", emptyList(), later), "an uninstalled extension keeps no score")
+        } finally {
+            file.delete()
+        }
+    }
 }

@@ -344,6 +344,8 @@ internal class InstallationManager(
         val record = removed ?: return@withOperation false
         errors.remove(id)
         if (removeData) ExtensionStorage.delete(id)
+        // A removed extension is no longer ranked for starting ahead.
+        com.lagradost.macos.worker.WorkerWarmth.forget(id)
         AuditLog.record("extension.uninstall", mapOf("installation" to id, "repository" to record.repositoryUrl,
             "extension" to record.internalName, "sha256" to record.artifactHash), actor)
         collectGarbage()

@@ -56,6 +56,18 @@ internal object WorkerWarmth {
     @Volatile private var dirty = false
     @Volatile internal var now: () -> Long = System::currentTimeMillis
 
+    /**
+     * Records the user asking [provider] for [op]. Called where a request
+     * from the app arrives, not for every call to a worker: the library's
+     * background fill, episode checks, a resting pointer and the extension
+     * test load pages too, and counting those ranked an extension by the
+     * size of its old library instead of by use. Built-in providers have no
+     * worker to keep running.
+     */
+    fun recordUse(provider: com.lagradost.cloudstream3.MainAPI, op: String) {
+        (provider as? RemoteProvider)?.let { recordUse(it.handle.installationId, op) }
+    }
+
     fun recordUse(installationId: String, op: String) {
         val points = weight(op)
         if (points <= 0.0) return
@@ -117,17 +129,29 @@ internal object WorkerWarmth {
     private val json = Json { ignoreUnknownKeys = true }
     private val file: File get() = File(CloudDirs.stateDir, "worker-usage.json")
 
+    /**
+     * Reads the saved usage. Uses recorded since the engine started (it loads
+     * once the extensions are restored, after the app's first requests) are
+     * added to the saved ones, not replaced by them.
+     */
     fun load() {
         runCatching {
             val stored = file.takeIf { it.isFile && it.length() < 1_000_000 } ?: return
-            usage.putAll(json.decodeFromString(Saved.serializer(), stored.readText()).usage.entries.take(MAX_TRACKED).associate { it.key to it.value })
+            val saved = json.decodeFromString(Saved.serializer(), stored.readText()).usage.entries.take(MAX_TRACKED)
+            val at = now()
+            for ((id, value) in saved) {
+                if (value.score.isNaN() || value.score < 0) continue
+                usage.merge(id, value) { current, old -> Usage(decayed(current, at) + decayed(old, at), maxOf(current.lastUsed, old.lastUsed)) }
+            }
         }
     }
 
+    /** Writes usage when it changed; also called as the engine stops, so the last minutes of use are kept. */
     fun save() {
         if (!dirty) return
         dirty = false
         runCatching { AtomicFiles.write(file.toPath(), json.encodeToString(Saved.serializer(), Saved(usage.toMap())).toByteArray()) }
+            .onFailure { dirty = true }
     }
 
     /**

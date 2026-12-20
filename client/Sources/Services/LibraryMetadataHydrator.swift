@@ -72,7 +72,7 @@ final class LibraryMetadataHydrator {
              AppLock.shared.isLocked ? nil : AppLock.shared.generation
          },
          loadDetails: @escaping @MainActor (String, String) async throws -> DetailsDto = {
-             try await DaemonClient.shared.details(provider: $0, url: $1)
+             try await DaemonClient.shared.details(provider: $0, url: $1, background: true)
          }) {
         self.library = library
         self.backoff = backoff
@@ -296,9 +296,15 @@ enum WorkerWarmthReport {
         lastSent = nil
     }
 
-    static func sendIfChanged(library: LibraryStore = .shared) async {
-        guard let counts = try? library.libraryTitlesByProvider(), !counts.isEmpty, counts != lastSent else { return }
-        lastSent = counts
-        await DaemonClient.shared.reportLibraryTitles(counts)
+    /// Sends the counts when they differ from what the engine last took. An
+    /// emptied library is sent too, once, so the engine stops ranking by the
+    /// titles that are gone; a send that fails is tried again next time.
+    /// - Parameter send: tests' stand-in for the engine; nil posts to it.
+    static func sendIfChanged(library: LibraryStore = .shared,
+                              send: (([String: Int]) async -> Bool)? = nil) async {
+        guard let counts = try? library.libraryTitlesByProvider(), counts != (lastSent ?? [:]) else { return }
+        let taken: Bool
+        if let send { taken = await send(counts) } else { taken = await DaemonClient.shared.reportLibraryTitles(counts) }
+        if taken { lastSent = counts }
     }
 }

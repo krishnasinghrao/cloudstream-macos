@@ -203,7 +203,6 @@ internal class WorkerHandle(
     suspend fun <T> call(type: String, request: JsonElement, serializer: KSerializer<T>, timeoutMs: Long,
         waitForCapacity: Boolean = true, onEvent: ((JsonElement) -> Unit)? = null): T {
         callers.incrementAndGet()
-        WorkerWarmth.recordUse(record.id, type)
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -756,7 +755,10 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs) { element ->
             val shelf = runCatching { FrameCodec.json.decodeFromJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(), element) }.getOrNull()
             if (onShelf != null && shelf != null && shelf.index in 0 until MAX_SHELVES) {
-                onShelf(shelf.copy(lists = shelf.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) }))
+                val trimmed = shelf.copy(lists = shelf.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) })
+                // A failure past this point is the listener's, never the
+                // extension's: the reader stops a worker whose events throw.
+                runCatching { onShelf(trimmed) }
             }
         }
         return home.copy(provider = name, providerId = providerId, page = page,
