@@ -17,7 +17,7 @@ self-test pass), 384 engine/library tests (plus the library ABI check) and 535 S
 | --- | --- |
 | E1–E3, L1–L5, A1–A3, A6, X2, X3, N1, N2, N4, W1, W2, U1–U3 | Done, with tests |
 | C0 | Tool ready: `python3 scripts/catalog_compat_run.py --wiki` (runs community extensions in the app's sandboxed workers; you run it) |
-| C1, W3, N3 | Need the C0 numbers first |
+| C1, W3, N3 | C0 ran on 11 December (numbers in [Remaining-Work](Remaining-Work.md) section 10); next is deciding W3 on the missing Android UI classes |
 | U4 | Needs an Instruments trace taken while you use the app |
 | A5, X1 | Deferred, see each item |
 

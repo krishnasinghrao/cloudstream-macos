@@ -28,13 +28,6 @@ defaults:
   run:
     shell: bash
 
-env:
-  # The macos-15 image defaults to Xcode 16.4, whose SDK predates the macOS 26
-  # APIs the app uses and whose compiler crashes on this code base. The image
-  # also carries Xcode 26.x, so the jobs select it and still run on macOS 15,
-  # the app's minimum OS.
-  XCODE_VERSION: "26.3"
-
 jobs:
   changes:
     name: Changes — docs only or code
@@ -149,46 +142,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Select Xcode
-        run: |
-          set -euo pipefail
-          developer_dir="/Applications/Xcode_${XCODE_VERSION}.app"
-          [[ -d "$developer_dir" ]] || { echo "::error::Xcode ${XCODE_VERSION} is not installed on this runner image"; ls /Applications | grep -i '^Xcode' || true; exit 1; }
-          sudo xcode-select -s "$developer_dir"
-          xcodebuild -version
-          swift --version
-      - name: Runner can build and run the macOS 15 arm64 target
-        run: |
-          set -euo pipefail
-          sw_vers
-          xcodebuild -version
-          [[ "$(uname -m)" == "arm64" ]] || { echo "::error::This job needs an arm64 runner"; exit 1; }
-          major="$(sw_vers -productVersion | cut -d. -f1)"
-          (( major >= 15 )) || { echo "::error::This job needs macOS 15 or newer to execute the tests"; exit 1; }
-          xcrun --sdk macosx --show-sdk-version
-      # A vendor JDK: its jlink image is self-contained, which Homebrew's is not.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
-      - name: Install xcodegen
-        run: brew install xcodegen
-      # libmpv/ffmpeg for the app's minimum macOS. The key covers everything
-      # that decides the result; a restored cache is still verified below.
-      - name: Cache media stack
-        id: media-cache
-        uses: actions/cache@v4
-        with:
-          path: client/build/media-stack
-          key: media-stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh', 'client/project.yml') }}
-      - name: Build media stack
-        if: steps.media-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/media-venv"
-          "$RUNNER_TEMP/media-venv/bin/pip" install -r scripts/media-build-requirements.txt
-          PATH="$RUNNER_TEMP/media-venv/bin:$PATH" scripts/build_media_stack.sh
+      - uses: ./.github/actions/mac-toolchain
       # Nothing below relies on resources that happen to be lying around: the
       # engine jar, the runtime and the media closure are produced here, from
       # this checkout, and each step fails if its output does not verify.

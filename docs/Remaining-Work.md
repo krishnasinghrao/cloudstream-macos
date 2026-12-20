@@ -119,11 +119,22 @@ with CloudStream for Android across the wiki's extension list). Work through
 [Compatibility-Fix-Plan.md](Compatibility-Fix-Plan.md), phase by phase,
 starting with the catalog-wide baseline run (C0).
 
-- [ ] M0 Baseline — **needs you:** `python3 scripts/catalog_compat_run.py --wiki` after `make build`
-- [x] M1 Links play · [x] M2 Runtime parity · [x] M3 Network (N3 waits for M0)
-- [ ] M4 Deeper parity — A3, L4, W2, X2, X3 done; A5 deferred (receipt format); W3 waits for M0
+- [x] M0 Baseline. Done 11 December: 32 repositories, 765 extensions; 537 install, 219 searches answer, 113 link requests return links. The commonest missing host classes are Android UI ones, which W3 decides on.
+- [x] M1 Links play · [x] M2 Runtime parity · [x] M3 Network (N3 can now use the M0 numbers)
+- [ ] M4 Deeper parity — A3, L4, W2, X2, X3 done; A5 deferred (receipt format); W3 can now use the M0 numbers
 - [ ] M5 Cross-extension — X1 deferred (see the plan)
 - [ ] M6 UI — U1, U2, U3 done; U4 needs an Instruments trace
+
+## Left from the 1.2.0 release
+
+Carried over from the December audit ([archive](archive/audit/Master-Audit-2026-12.md))
+when it was closed. Each needs the maintainer.
+
+- [ ] **First frame on cold starts (PLAY-08).** The 2–4 s target was not met before 1.2.0 (median 15.3 s). Take the after numbers from `player.start` in `client.log` after a few days' use.
+- [ ] **Why challenges fail (ENG-16).** 120 of 122 challenge attempts timed out on 8–10 December, against 119 of 123 cleared in October. Read the `solve.finished` outcomes on a current build.
+- [ ] **TLS handshake failures on some hosts (ENG-13, step 2).** Step 1 is done; the cause needs a look on the maintainer's network.
+- [ ] **Mac-only checks:** the stall policy under Network Link Conditioner (PLAY-01, installs system software), the keychain lock check (DATA-03, needs the login password), and the 11 UI tests once with the Mac idle.
+- [ ] **App entitlements.** The app process has `allow-jit` and `allow-unsigned-executable-memory`, which nothing in it appears to need. Try removing them on a notarized build.
 
 ## Optional checks
 

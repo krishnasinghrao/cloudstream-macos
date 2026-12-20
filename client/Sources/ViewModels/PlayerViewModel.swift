@@ -3054,19 +3054,6 @@ final class PlayerViewModel {
         close()
     }
 
-    func dismissError() {
-        error = nil
-        errorDetail = nil
-        transitionTargetEpisode = nil
-        claimedEpisodeData = nil
-        pendingTitle = nil
-        if session == nil {
-            close()
-        } else if phase == .failed {
-            phase = .ready
-        }
-    }
-
     func selectAudioTrack(_ id: Int64) {
         // A manual pick ends automatic selection for this load.
         trackPrefsAppliedForLoad = loadRequest?.id

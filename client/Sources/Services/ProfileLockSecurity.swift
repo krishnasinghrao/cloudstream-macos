@@ -35,11 +35,4 @@ enum ProfileLockSecurity {
             return .unlocked([])
         }
     }
-
-    static func readLocked() -> Set<UUID> {
-        if case .unlocked(let set) = readLockedStatus() {
-            return set
-        }
-        return []
-    }
 }

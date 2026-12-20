@@ -27,6 +27,7 @@ on:
     branches: [Development, main]
     paths:
       - .github/workflows/package.yml
+      - .github/actions/mac-toolchain/**
       - scripts/package_app.sh
       - scripts/publish_artifact.sh
       - scripts/lib_artifact.sh
@@ -43,11 +44,6 @@ permissions:
 defaults:
   run:
     shell: bash
-
-env:
-  # The macos-15 image defaults to Xcode 16.4, whose SDK predates the macOS 26
-  # APIs the app uses. The image also carries Xcode 26.x; see ci.yml.
-  XCODE_VERSION: "26.3"
 
 jobs:
   package:
@@ -69,40 +65,7 @@ jobs:
           version="$(python3 scripts/release_version.py current)"
           [[ "$version" == "$EXPECTED" ]] || { echo "::error::MARKETING_VERSION is '$version', expected '$EXPECTED'"; exit 1; }
           echo "Packaging $version"
-      - name: Select Xcode
-        run: |
-          set -euo pipefail
-          developer_dir="/Applications/Xcode_${XCODE_VERSION}.app"
-          [[ -d "$developer_dir" ]] || { echo "::error::Xcode ${XCODE_VERSION} is not installed on this runner image"; ls /Applications | grep -i '^Xcode' || true; exit 1; }
-          sudo xcode-select -s "$developer_dir"
-          xcodebuild -version
-          swift --version
-      - name: Runner can build and run the macOS 15 arm64 target
-        run: |
-          set -euo pipefail
-          sw_vers
-          [[ "$(uname -m)" == "arm64" ]] || { echo "::error::This job needs an arm64 runner"; exit 1; }
-          (( "$(sw_vers -productVersion | cut -d. -f1)" >= 15 )) || { echo "::error::This job needs macOS 15 or newer"; exit 1; }
-      - name: Install tooling
-        run: brew install xcodegen
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
-      - name: Cache media stack
-        id: media-cache
-        uses: actions/cache@v4
-        with:
-          path: client/build/media-stack
-          key: media-stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh', 'client/project.yml') }}
-      - name: Build media stack
-        if: steps.media-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/media-venv"
-          "$RUNNER_TEMP/media-venv/bin/pip" install -r scripts/media-build-requirements.txt
-          PATH="$RUNNER_TEMP/media-venv/bin:$PATH" scripts/build_media_stack.sh
+      - uses: ./.github/actions/mac-toolchain
       - name: Generate Xcode project
         working-directory: client
         run: xcodegen generate
