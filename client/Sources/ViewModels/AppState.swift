@@ -137,7 +137,10 @@ final class AppState {
 
     /// A provider's address, credentials or enable state changed: details
     /// loaded before the change are no longer authoritative.
-    func providerSettingsChanged() { providerSettingsGeneration &+= 1 }
+    func providerSettingsChanged() {
+        providerSettingsGeneration &+= 1
+        RecentSearchResults.shared.removeAll()
+    }
 
     /// True when the details shown for `coordinate` come from an earlier
     /// engine/provider configuration or are older than the freshness window.
@@ -670,7 +673,8 @@ final class AppState {
     /// view owns rendering the failure — no shared "error of the top of the
     /// path" that smears one screen's error onto the next.
     /// - Parameter refresh: bypass both this cache and the daemon's (⌘R).
-    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false) async -> Result<DetailsDto, Error> {
+    /// - Parameter background: not the user opening the page (see `DaemonClient.details`).
+    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false, background: Bool = false) async -> Result<DetailsDto, Error> {
         if !refresh, let cached = detailsCache.current(coordinate, generation: detailsGeneration) { return .success(cached) }
 
         guard isEngineReady else {
@@ -685,6 +689,7 @@ final class AppState {
                 provider: coordinate.requestProvider,
                 url: coordinate.url,
                 refresh: refresh,
+                background: background,
             )
             // Stored under the generation that requested it: a change during
             // the request leaves this entry stale rather than authoritative.
@@ -713,7 +718,7 @@ final class AppState {
               hoverPrefetches.count < Self.maxHoverPrefetches else { return }
         hoverPrefetches.insert(coordinate)
         defer { hoverPrefetches.remove(coordinate) }
-        guard case .success(let details) = await loadDetails(for: coordinate),
+        guard case .success(let details) = await loadDetails(for: coordinate, background: true),
               let logo = ArtworkRequest(url: details.logoUrl, headers: details.posterHeaders) else { return }
         await ImageCache.shared.prefetch([logo])
     }

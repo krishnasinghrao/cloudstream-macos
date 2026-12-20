@@ -157,6 +157,10 @@ final class WindowSession {
             searchProviderErrors = [:]
             searchBuffer = remembered
             var seenIDs = Set(remembered.map(\.id))
+            // What this search itself returned. Remembered results it didn't
+            // return again (an extension that failed this time, or whose
+            // answer changed) leave once it ends.
+            var answered = Set<String>()
             lastSearchFlush = ContinuousClock.now
             defer {
                 if generation == searchGeneration {
@@ -173,6 +177,7 @@ final class WindowSession {
                     case "provider_result":
                         var hasNew = false
                         for result in event.results {
+                            answered.insert(result.id)
                             if !seenIDs.contains(result.id) {
                                 seenIDs.insert(result.id)
                                 searchBuffer.append(result)
@@ -185,6 +190,7 @@ final class WindowSession {
                             searchProviderErrors[provider] = event.error ?? "failed"
                         }
                     case "done":
+                        if !remembered.isEmpty { searchBuffer = Self.answeredOnly(searchBuffer, answered: answered) }
                         searchResults = searchBuffer
                         isSearching = false
                         RecentSearchResults.shared.remember(searchBuffer, for: query)
@@ -194,6 +200,7 @@ final class WindowSession {
                     }
                 }
                 guard !Task.isCancelled, generation == searchGeneration else { return }
+                if !remembered.isEmpty { searchBuffer = Self.answeredOnly(searchBuffer, answered: answered) }
                 searchResults = searchBuffer
                 isSearching = false
                 RecentSearchResults.shared.remember(searchBuffer, for: query)
@@ -205,6 +212,11 @@ final class WindowSession {
                 isSearching = false
             }
         }
+    }
+
+    /// The results a finished search returned itself, in the order shown.
+    nonisolated static func answeredOnly(_ results: [SearchResultDto], answered: Set<String>) -> [SearchResultDto] {
+        results.filter { answered.contains($0.id) }
     }
 
     /// Results arriving in a burst are shown together, at most every 50 ms.

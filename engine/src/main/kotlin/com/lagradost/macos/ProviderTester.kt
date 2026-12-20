@@ -14,8 +14,9 @@ import kotlinx.coroutines.sync.withPermit
  * End-to-end provider health check (Android `settings/testing/TestFragment`
  * parity, Offline-Features-Plan Phase 8): homepage → search → details →
  * links, each with its timing. Steps reuse [ProviderExecutor] so they get the
- * same timeouts, caches and error barriers real use gets. Links are resolved
- * but never played or downloaded.
+ * same timeouts and error barriers real use gets, but each asks the site
+ * itself: a remembered search, page or set of links would pass a broken
+ * extension. Links are resolved but never played or downloaded.
  */
 object ProviderTester {
     private const val PARALLELISM = 3
@@ -46,7 +47,7 @@ object ProviderTester {
             }
         }
 
-        val (search, searchMs) = timed { ProviderExecutor.searchOne(provider, query) }
+        val (search, searchMs) = timed { ProviderExecutor.searchOne(provider, query, fresh = true) }
         steps += ProviderTestStepDto("search", ok = search.error == null && search.results.isNotEmpty(), latencyMs = searchMs,
             detail = search.error ?: "${search.results.size} results for “$query”")
         sampleUrl = sampleUrl ?: search.results.firstOrNull()?.url
@@ -66,7 +67,7 @@ object ProviderTester {
             steps += ProviderTestStepDto("links", ok = false, detail = "skipped — no playable data")
             return result(provider, steps)
         }
-        val (links, linksMs) = attempt(steps, "links") { ProviderExecutor.loadLinks(provider, data) }
+        val (links, linksMs) = attempt(steps, "links") { ProviderExecutor.loadLinks(provider, data, refresh = true) }
             ?: return result(provider, steps)
         steps += ProviderTestStepDto("links", ok = links.links.isNotEmpty(), latencyMs = linksMs,
             detail = "${links.links.size} streams, ${links.subtitles.size} subtitles")

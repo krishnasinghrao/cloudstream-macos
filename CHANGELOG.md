@@ -107,6 +107,19 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Title logos:** a title's logo no longer often shows as plain text the
   first time its page opens. The logo now loads ahead of the cast photos and
   episode pictures, and a logo that arrives late still replaces the text.
+- **Home:** leaving Home, or closing its window, while its shelves were still
+  arriving could stop the extension behind them, so its next search or play
+  had to start it again. A slow window also no longer holds up that
+  extension's other work.
+- **Search:** after an extension is updated, turned off or removed, a search
+  no longer shows results remembered from before. A remembered result the
+  new search doesn't return again goes away once the search ends.
+- **Extensions:** Test now checks each site again instead of passing on
+  search results and links remembered from the last few minutes.
+- **Most-used extensions:** the library filling in missing details, episode
+  checks and pages loaded for a resting pointer no longer count as using an
+  extension, so the ones kept running are the ones you actually use. The
+  last minutes of use before quitting are kept too.
 
 ### Changed
 
@@ -134,9 +147,10 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   still searches again from the start.
 - **Searches are remembered:** searching the same words again within 10
   minutes shows the earlier results at once, whatever the case or spacing,
-  while the extensions are asked again. Failed or empty answers aren't kept,
-  and an extension that hasn't answered after 20 seconds is given up on, so
-  one stuck site no longer holds a search open.
+  instead of asking every extension again. Failed or empty answers aren't
+  kept, so those extensions are asked again, and an extension that hasn't
+  answered after 20 seconds is given up on, so one stuck site no longer
+  holds a search open.
 - **Most-used extensions stay ready:** the app keeps the extensions you use
   most, and those with the most titles in your library, running in the
   background, so opening their titles doesn't wait for them to start. How

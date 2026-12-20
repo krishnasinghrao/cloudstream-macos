@@ -396,8 +396,13 @@ final class ImageCache {
                 request.setValue(value, forHTTPHeaderField: field)
             }
             do {
+                // The engine's proxy is found before a network turn is taken:
+                // while the engine starts, waiting for it inside a turn held
+                // every card's load (and the page's own artwork) behind it.
+                let resolved: URLSession
+                if let session { resolved = session } else { resolved = try await ArtworkEgress.shared.session() }
                 return try await lane.run { [request] () -> NSImage? in
-                    let loaded = try await BoundedHTTPResource.load(request, maxBytes: maxBytes, acceptsContentType: Self.acceptsImageType, session: session)
+                    let loaded = try await BoundedHTTPResource.load(request, maxBytes: maxBytes, acceptsContentType: Self.acceptsImageType, session: resolved)
                     guard !Task.isCancelled else { return nil }
                     guard let decoded = await Self.decode(loaded, maxDimension: maxDimension) else {
                         DaemonLog.client("image.rejected", fields: ["reason": "undecodable_or_pixel_budget"])

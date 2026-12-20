@@ -303,4 +303,57 @@ class ProviderExecutorTest {
         assertEquals(60_000L, OperationBudget.forSearch(60_000L), "an extension that asks for longer gets it")
         assertEquals(120_000L, OperationBudget.forHint(null), "title pages and links keep their budget")
     }
+
+    @Test
+    fun `the extension test asks the site even when the search is remembered`() = runBlocking {
+        val api = CountingApi("Tested")
+        ProviderExecutor.searchOne(api, "the")
+        val fresh = ProviderExecutor.searchOne(api, "the", fresh = true)
+        assertEquals(2, api.calls.get(), "a fresh search never answers from memory")
+        assertTrue(fresh.error == null && fresh.results.isNotEmpty())
+        ProviderExecutor.searchOne(api, "the")
+        assertEquals(2, api.calls.get(), "its answer is remembered as usual")
+    }
+
+    /** Waits inside search until released, so a test can change the extensions meanwhile. */
+    private class GatedApi(override var name: String) : MainAPI() {
+        override var mainUrl = "https://gated.example"
+        override val supportedTypes = setOf(TvType.Movie)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        override suspend fun search(query: String, page: Int): SearchResponseList? {
+            calls.incrementAndGet()
+            entered.complete(Unit)
+            release.await()
+            @Suppress("DEPRECATION_ERROR")
+            val item = MovieSearchResponse(name = "$name-$query", url = "https://gated.example/1", apiName = name, type = TvType.Movie)
+            return newSearchResponseList(listOf(item), hasNext = false)
+        }
+    }
+
+    @Test
+    fun `a search that was running when the extensions changed is not remembered`() = runBlocking {
+        val api = GatedApi("Replaced")
+        val running = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.searchOne(api, "q") }
+        kotlinx.coroutines.withTimeout(2_000) { api.entered.await() }
+        ProviderExecutor.invalidateCaches()
+        api.release.complete(Unit)
+        assertTrue(running.await().error == null, "the caller still gets its answer")
+        ProviderExecutor.searchOne(api, "q")
+        assertEquals(2, api.calls.get(), "the old version's answer was not kept for the new one")
+    }
+
+    @Test
+    fun `a request after the extensions changed does not join a load of the old version`() = runBlocking {
+        val api = GatedApi("Rejoined")
+        val first = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.searchOne(api, "q") }
+        kotlinx.coroutines.withTimeout(2_000) { api.entered.await() }
+        ProviderExecutor.invalidateProvider(PluginBridge.providerId(api))
+        val second = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.searchOne(api, "q") }
+        kotlinx.coroutines.withTimeout(2_000) { while (api.calls.get() < 2) delay(5) }
+        api.release.complete(Unit)
+        first.await(); second.await()
+        assertEquals(2, api.calls.get(), "the second request started its own search")
+    }
 }
