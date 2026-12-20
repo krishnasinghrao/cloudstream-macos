@@ -11,6 +11,46 @@ final class GalleryTransferService {
 
     private(set) var isBusy = false
 
+    /// The transfer under way, for the Gallery's progress bar (review
+    /// 2026-12, L-5).
+    struct Progress: Equatable {
+        /// "Exporting" or "Importing".
+        var verb: String
+        var done: Int
+        var total: Int
+        var cancelling = false
+
+        /// "Exporting 12 of 340 stills…"
+        var label: String {
+            guard !cancelling else { return "Stopping…" }
+            guard total > 0 else { return "\(verb)…" }
+            return "\(verb) \(min(done, total)) of \(total) \(total == 1 ? "still" : "stills")…"
+        }
+
+        var fraction: Double { total > 0 ? Double(min(done, total)) / Double(total) : 0 }
+    }
+
+    private(set) var progress: Progress?
+    @ObservationIgnored private var transfer: Task<Void, Never>?
+
+    /// Stops the transfer under way: an export leaves nothing behind, an
+    /// import keeps what it already added.
+    func cancel() {
+        guard transfer != nil, progress?.cancelling == false else { return }
+        progress?.cancelling = true
+        transfer?.cancel()
+    }
+
+    /// Progress reported from any thread; a late report never moves it back.
+    nonisolated private func report(_ done: Int, _ total: Int) {
+        Task { @MainActor in
+            guard var current = self.progress else { return }
+            current.done = max(current.done, done)
+            current.total = total
+            self.progress = current
+        }
+    }
+
     /// "Export Board…", "Export Stills Not on a Board…" or "Export Gallery…".
     static func exportTitle(_ scope: GalleryScope) -> String {
         switch scope {
@@ -28,21 +68,22 @@ final class GalleryTransferService {
     /// Asks where to put the folder, then writes `scope` there as PNGs with
     /// a gallery file another Mac can import.
     func exportInteractively(_ scope: GalleryScope, appState: AppState) {
-        export(title: Self.exportTitle(scope), appState: appState) { destination in
-            try await LibraryStore.shared.exportGallery(scope, to: destination)
+        export(title: Self.exportTitle(scope), appState: appState) { destination, progress in
+            try await LibraryStore.shared.exportGallery(scope, to: destination, progress: progress)
         }
     }
 
     /// Writes the chosen stills as one folder, in the order given.
     func exportInteractively(stillIDs: [String], appState: AppState) {
         guard !stillIDs.isEmpty else { return }
-        export(title: Self.exportTitle(stillCount: stillIDs.count), appState: appState) { destination in
-            try await LibraryStore.shared.exportGalleryStills(stillIDs, to: destination)
+        export(title: Self.exportTitle(stillCount: stillIDs.count), appState: appState) { destination, progress in
+            try await LibraryStore.shared.exportGalleryStills(stillIDs, to: destination, progress: progress)
         }
     }
 
     private func export(title: String, appState: AppState,
-                        write: @escaping @MainActor (URL) async throws -> GalleryTransfer.ExportResult) {
+                        write: @escaping @MainActor (URL, @escaping @Sendable (Int, Int) -> Void) async throws
+                            -> GalleryTransfer.ExportResult) {
         guard !isBusy, !AppLock.shared.isLocked else { return }
         let panel = NSOpenPanel()
         panel.title = title.replacing("…", with: "")
@@ -60,10 +101,11 @@ final class GalleryTransferService {
             return
         }
         isBusy = true
-        Task {
-            defer { isBusy = false }
+        progress = Progress(verb: "Exporting", done: 0, total: 0)
+        transfer = Task {
+            defer { finishTransfer() }
             do {
-                let result = try await write(destination)
+                let result = try await write(destination) { [weak self] done, total in self?.report(done, total) }
                 var message = result.stills == 1 ? "Exported 1 still" : "Exported \(result.stills) stills"
                 message += " to “\(result.folder.lastPathComponent)”."
                 if result.missing > 0 {
@@ -71,10 +113,18 @@ final class GalleryTransferService {
                 }
                 appState.presentNotice(message)
                 NSWorkspace.shared.activateFileViewerSelecting([result.folder])
+            } catch is CancellationError {
+                appState.presentNotice("Export stopped. Nothing was saved.")
             } catch {
                 appState.presentError("Couldn’t export: \(error.localizedDescription)")
             }
         }
+    }
+
+    private func finishTransfer() {
+        isBusy = false
+        progress = nil
+        transfer = nil
     }
 
     // MARK: - Posters
@@ -124,10 +174,11 @@ final class GalleryTransferService {
         }
     }
 
-    /// The first candidate that answers with a readable image. Addresses are
-    /// checked like any artwork: never this Mac or the local network.
+    /// The first candidate that answers with a readable image. Fetched like
+    /// any artwork: through the engine's proxy, never this Mac or the local
+    /// network (`ArtworkEgress`).
     nonisolated static func fetchPoster(_ candidates: [String], headers: [String: String]?,
-                                        session: URLSession = BoundedHTTPResource.session) async throws -> Data {
+                                        session: URLSession? = nil) async throws -> Data {
         var lastError: Error = LibraryStore.GalleryError.imageUnreadable
         for candidate in candidates {
             guard let url = URL(string: candidate) else { continue }
@@ -173,23 +224,31 @@ final class GalleryTransferService {
             return
         }
         isBusy = true
-        Task {
-            defer { isBusy = false }
+        progress = Progress(verb: "Importing", done: 0, total: 0)
+        transfer = Task {
+            defer { finishTransfer() }
             let store = LibraryStore.shared
+            let update: (Int, Int) -> Void = { [weak self] done, total in self?.report(done, total) }
             do {
                 let report: GalleryTransfer.ImportReport
-                if urls.count == 1, let manifest = try GalleryTransfer.readManifest(in: urls[0]) {
-                    report = try await store.importGallery(manifest, from: urls[0], into: boardID, owner: owner)
+                // Read off the main thread, and refused when too large (review 2026-12, L-6).
+                let folder = urls.count == 1 ? urls[0] : nil
+                let manifest = try await Task.detached(priority: .userInitiated) { () throws -> GalleryTransfer.Manifest? in
+                    guard let folder else { return nil }
+                    return try GalleryTransfer.readManifest(in: folder)
+                }.value
+                if let folder, let manifest {
+                    report = try await store.importGallery(manifest, from: folder, into: boardID, owner: owner, progress: update)
                 } else {
-                    report = try await store.importGalleryImages(urls, onto: boardID, owner: owner)
+                    report = try await store.importGalleryImages(urls, onto: boardID, owner: owner, progress: update)
                 }
-                if report.added == 0, report.alreadyHere == 0, report.unreadable == 0, report.boardsCreated == 0 {
+                if !report.stopped, report.added == 0, report.alreadyHere == 0, report.unreadable == 0, report.boardsCreated == 0 {
                     appState.presentNotice("No images were found there.")
                 } else {
                     appState.presentNotice(report.summary)
                 }
             } catch is CancellationError {
-                appState.presentError("The import stopped because the profile changed.")
+                appState.presentError(Task.isCancelled ? "The import stopped." : "The import stopped because the profile changed.")
             } catch is DecodingError {
                 appState.presentError(LibraryStore.GalleryError.notAnExport.localizedDescription)
             } catch {

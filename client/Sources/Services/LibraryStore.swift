@@ -114,6 +114,11 @@ final class LibraryStore {
     /// Bumped on every persisted mutation; the observation hook for views.
     private(set) var version: UInt64 = 0
 
+    /// Bumped only when the gallery's stills, boards or filings change, or
+    /// the store behind them does: the Gallery screen redraws on this, not
+    /// on every library change (review 2026-12, L-8).
+    private(set) var galleryVersion: UInt64 = 0
+
     /// Unlike `version`, this changes only when the selected store's ownership
     /// changes. Returning to the same profile must not revive suspended work.
     private(set) var profileGeneration: UInt64 = 0
@@ -290,11 +295,14 @@ final class LibraryStore {
             cancelProfileOperations()
             profileGeneration &+= 1
             version += 1
+            galleryVersion &+= 1
             adoptUnownedProgress()
             mergeStrongMatchesLogged()
             removeDownloadOrphansLogged()
             clearLegacyLearnedSourcesLogged()
+            repairPageArtworkLogged()
             tidyCustomPosters()
+            tidyGalleryFiles()
         } catch {
             // Retain the previous store/context until a replacement opens.
             profileContainer = previousContainer
@@ -317,6 +325,7 @@ final class LibraryStore {
         profileStoreHealth = .failed(error.localizedDescription)
         readFailure = error.localizedDescription
         version += 1
+        galleryVersion &+= 1
     }
 
     func retryOpeningStores(profileStoreName: String?) throws {
@@ -657,8 +666,20 @@ final class LibraryStore {
     ///   (Player-Remediation-Plan U2). The next notifying save publishes them.
     private func save(context: ModelContext, notify: Bool = true) throws {
         try persistenceFault?(.mutationCommit)
+        let touchesGallery = context === libraryContext && Self.touchesGallery(context)
         try context.save()
         if notify, context === libraryContext || context === downloadsContext { version += 1 }
+        if touchesGallery { galleryVersion &+= 1 }
+    }
+
+    /// Whether a context's unsaved changes include gallery rows.
+    private static func touchesGallery(_ context: ModelContext) -> Bool {
+        func isGallery(_ model: any PersistentModel) -> Bool {
+            model is GalleryStill || model is GalleryBoard || model is GalleryBoardEntry
+        }
+        return context.insertedModelsArray.contains(where: isGallery)
+            || context.changedModelsArray.contains(where: isGallery)
+            || context.deletedModelsArray.contains(where: isGallery)
     }
 
     /// Private cached contexts belong exclusively to this facade. Reusing
@@ -692,13 +713,18 @@ final class LibraryStore {
         var identityChanged = false
         // A title saved before its provider showed a poster gets one now
         // (ADR-0025). A poster already kept is never replaced here.
+        var artworkChanged = false
         if (item.posterURL ?? "").isEmpty, let poster = details.posterUrl, !poster.trimmingCharacters(in: .whitespaces).isEmpty {
             item.posterURL = poster
-            changed = true
+            artworkChanged = true
         }
         if (item.bannerURL ?? "").isEmpty, let banner = details.backgroundPosterUrl ?? details.posterUrl,
            !banner.trimmingCharacters(in: .whitespaces).isEmpty {
             item.bannerURL = banner
+            artworkChanged = true
+        }
+        if artworkChanged {
+            fillPageArtwork(of: item)
             changed = true
         }
         if let year = details.year, year > 0, TitleMetadata.plausible(year: year), item.releaseYear != year {
@@ -731,6 +757,72 @@ final class LibraryStore {
             item.tmdbCheckedAt = nil
         }
         return changed
+    }
+
+    /// Page cards keep their own copy of a title's artwork (ADR-0021). A
+    /// poster or banner found after the title was put on a page fills the
+    /// copies that have none, its merged sources' included (review 2026-12,
+    /// M-3). Runs in the item's own context, saved with it.
+    private func fillPageArtwork(of item: StoredMediaItem) {
+        guard let context = item.modelContext else { return }
+        let id: String? = item.id
+        var ids = [item.id]
+        if let sources = try? context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID == id })) {
+            ids += sources.map(\.id)
+        }
+        let allIDs = ids
+        guard let entries = try? context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { allIDs.contains($0.itemID) }))
+        else { return }
+        for entry in entries {
+            Self.fillMissingArtwork(of: entry, poster: item.posterURL, banner: item.bannerURL)
+        }
+    }
+
+    /// Fills a page entry's empty poster or banner; true when one changed.
+    @discardableResult
+    static func fillMissingArtwork(of entry: LibraryPageEntry, poster: String?, banner: String?) -> Bool {
+        var changed = false
+        if (entry.posterURL ?? "").isEmpty, let poster, !poster.isEmpty {
+            entry.posterURL = poster
+            changed = true
+        }
+        if (entry.bannerURL ?? "").isEmpty, let banner, !banner.isEmpty {
+            entry.bannerURL = banner
+            changed = true
+        }
+        return changed
+    }
+
+    /// Page entries left blank before their titles' posters were found
+    /// (review 2026-12, M-3) get them once, when the profile opens.
+    private func repairPageArtworkLogged() {
+        do {
+            try withMutation(shared: false) { context in
+                let blank = try context.fetch(FetchDescriptor<LibraryPageEntry>()).filter {
+                    ($0.posterURL ?? "").isEmpty || ($0.bannerURL ?? "").isEmpty
+                }
+                guard !blank.isEmpty else { return }
+                let ids = Array(Set(blank.map(\.itemID)))
+                let rows = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { ids.contains($0.id) }))
+                let primaryIDs = Array(Set(rows.compactMap(\.mergedIntoID)))
+                let primaries = try primaryIDs.isEmpty ? [] : context.fetch(FetchDescriptor<StoredMediaItem>(
+                    predicate: #Predicate { primaryIDs.contains($0.id) }))
+                let byID = Dictionary((rows + primaries).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                var filled = 0
+                for entry in blank {
+                    guard let row = byID[entry.itemID] else { continue }
+                    let primary = row.mergedIntoID.flatMap { byID[$0] }
+                    let poster = (row.posterURL ?? "").isEmpty ? primary?.posterURL : row.posterURL
+                    let banner = (row.bannerURL ?? "").isEmpty ? primary?.bannerURL : row.bannerURL
+                    if Self.fillMissingArtwork(of: entry, poster: poster, banner: banner) { filled += 1 }
+                }
+                guard filled > 0 else { return }
+                try save(context: context)
+                DaemonLog.client("store.page_artwork_filled", fields: ["count": String(filled)])
+            }
+        } catch {
+            DaemonLog.client("store.page_artwork_failed", fields: ["error": error.localizedDescription])
+        }
     }
 
     /// A full provider load reached this row: it has the provider's facts
@@ -2025,6 +2117,7 @@ final class LibraryStore {
         libraryContext = ModelContext(owner)
         libraryContext?.autosaveEnabled = false
         version += 1
+        galleryVersion &+= 1
         return report
     }
 
@@ -2436,10 +2529,17 @@ final class LibraryStore {
         // Titles still without a poster ask their provider again once a week
         // (ADR-0025).
         let posterRecheck = now.addingTimeInterval(-Self.missingPosterRecheckInterval)
-        let blank = try context.fetch(FetchDescriptor<StoredMediaItem>(
+        // An empty address counts as none, as `absorbMetadata` treats it
+        // (review 2026-12, L-10).
+        let empty: String? = ""
+        let unposted = try context.fetch(FetchDescriptor<StoredMediaItem>(
             predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.posterURL == nil },
             sortBy: sort,
-        )).filter { row in
+        )) + context.fetch(FetchDescriptor<StoredMediaItem>(
+            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.posterURL == empty },
+            sortBy: sort,
+        ))
+        let blank = unposted.filter { row in
             guard let checked = row.providerMetadataAt else { return false }
             return checked < posterRecheck
         }
@@ -2474,7 +2574,7 @@ final class LibraryStore {
                     id: row.id, title: row.title, mediaType: row.mediaType, provider: row.providerKey,
                     url: row.providerURL,
                     needsProvider: row.providerMetadataAt == nil
-                        || (row.posterURL == nil && (row.providerMetadataAt ?? .distantPast) < posterRecheck),
+                        || ((row.posterURL ?? "").isEmpty && (row.providerMetadataAt ?? .distantPast) < posterRecheck),
                     needsTMDb: includeTMDb && row.tmdbCheckedAt == nil, failures: row.metadataFailures
                 )
             }
@@ -2527,6 +2627,7 @@ final class LibraryStore {
                 // TMDB's poster for a title the provider gave none (ADR-0025).
                 if (item.posterURL ?? "").isEmpty, let path = facts.posterPath, TMDbPosterOption.isPlainPath(path) {
                     item.posterURL = "https://image.tmdb.org/t/p/w780" + path
+                    fillPageArtwork(of: item)
                     changed = true
                 }
             }
@@ -2851,6 +2952,7 @@ final class LibraryStore {
                 position: pending.position, duration: pending.duration, recordedAt: pending.recordedAt, order: pending.order, notify: true)
         }
         version += 1
+        galleryVersion &+= 1
         // A restored backup or an Android import follows the same rule as the library (ADR-0020).
         mergeStrongMatchesLogged()
         tidyCustomPosters()
@@ -3993,6 +4095,20 @@ extension LibraryStore {
         galleryFiles.removeFiles(stillID: id, storeName: storeName)
     }
 
+    /// Removes gallery images no still points to (review 2026-12, M-2): a
+    /// frame written as the player closed, or an import cut short by a quit.
+    private func tidyGalleryFiles() {
+        guard let context, !context.hasChanges else { return }
+        guard let rows = try? context.fetch(FetchDescriptor<GalleryStill>()) else { return }
+        let keep = Set(rows.map(\.id))
+        let files = galleryFiles
+        let storeName = activeProfileStoreName
+        Task.detached(priority: .utility) {
+            let removed = files.prune(storeName: storeName, keeping: keep)
+            if removed > 0 { DaemonLog.client("gallery.orphans_removed", fields: ["count": String(removed)]) }
+        }
+    }
+
     /// Opens the film or episode a still came from at the moment it was taken.
     func playGalleryStill(_ still: GalleryStillSummary, appState: AppState) {
         guard !AppLock.shared.isLocked, still.canPlayFromHere else { return }
@@ -4138,33 +4254,56 @@ extension LibraryStore {
 extension LibraryStore {
     /// What exporting `scope` writes: a board with the boards inside it as
     /// folders, Unsorted, or the whole gallery (each top-level board a
-    /// folder, unfiled stills in "Unsorted").
+    /// folder, unfiled stills in "Unsorted"). Reads every still, board and
+    /// filing once, so a large gallery costs one pass, not one per board
+    /// (review 2026-12, L-7).
     func galleryExportPlan(_ scope: GalleryScope) throws -> GalleryTransfer.Plan {
+        let context = context
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let stills = Dictionary(try context.fetch(FetchDescriptor<GalleryStill>()).map { ($0.id, GalleryStillSummary($0)) },
+                                uniquingKeysWith: { first, _ in first })
+        // Each board's stills, most recently added first (as `galleryStills(in: .board)`).
+        let entries = try context.fetch(FetchDescriptor<GalleryBoardEntry>(
+            sortBy: [SortDescriptor(\.addedAt, order: .reverse), SortDescriptor(\.id)]))
+        var filed: [String: [GalleryStillSummary]] = [:]
+        for entry in entries {
+            if let still = stills[entry.stillID] { filed[entry.boardID, default: []].append(still) }
+        }
+        let boards = try context.fetch(Self.boardOrder)
+        let children = Dictionary(grouping: boards, by: { $0.parentID ?? "" })
         var plan = GalleryTransfer.Plan(name: "CloudStream Gallery", folders: [], boards: [], memberships: [:])
-        func walk(_ board: GalleryBoardSummary, parentID: String?, path: [String]) throws {
+        var visited = Set<String>()
+        func walk(_ board: GalleryBoard, parentID: String?, path: [String]) {
+            guard visited.insert(board.id).inserted else { return }
             plan.boards.append(.init(id: board.id, name: board.name, parentID: parentID))
-            let stills = try galleryStills(in: .board(board.id))
-            plan.folders.append(.init(path: path, stills: stills))
-            for still in stills { plan.memberships[still.id, default: []].append(board.id) }
+            let onBoard = filed[board.id] ?? []
+            plan.folders.append(.init(path: path, stills: onBoard))
+            for still in onBoard { plan.memberships[still.id, default: []].append(board.id) }
             guard path.count < GalleryPolicy.maxDepth + 1 else { return }
-            for child in try galleryBoards(parentID: board.id) {
-                try walk(child, parentID: board.id, path: path + [child.name])
+            for child in children[board.id] ?? [] {
+                walk(child, parentID: board.id, path: path + [child.name])
             }
+        }
+        let unsorted: () -> [GalleryStillSummary] = {
+            let anyBoard = Set(entries.map(\.stillID))
+            return stills.values.filter { !anyBoard.contains($0.id) }
+                .sorted { $0.capturedAt != $1.capturedAt ? $0.capturedAt > $1.capturedAt : $0.id < $1.id }
         }
         switch scope {
         case .board(let id):
-            guard let board = try galleryBoard(id: id) else { throw GalleryError.boardNotFound }
+            guard let board = boards.first(where: { $0.id == id }) else { throw GalleryError.boardNotFound }
             plan.name = board.name
-            try walk(board, parentID: nil, path: [])
+            walk(board, parentID: nil, path: [])
         case .unsorted:
             plan.name = "Unsorted"
-            plan.folders.append(.init(path: [], stills: try galleryStills(in: .unsorted)))
+            plan.folders.append(.init(path: [], stills: unsorted()))
         case .all:
-            for board in try galleryBoards(parentID: nil) {
-                try walk(board, parentID: nil, path: [board.name])
+            for board in children[""] ?? [] {
+                walk(board, parentID: nil, path: [board.name])
             }
-            let unsorted = try galleryStills(in: .unsorted)
-            if !unsorted.isEmpty { plan.folders.append(.init(path: ["Unsorted"], stills: unsorted)) }
+            let loose = unsorted()
+            if !loose.isEmpty { plan.folders.append(.init(path: ["Unsorted"], stills: loose)) }
         }
         return plan
     }
@@ -4180,38 +4319,56 @@ extension LibraryStore {
     }
 
     /// Writes chosen stills as a folder inside `destination`.
-    func exportGalleryStills(_ stillIDs: [String], to destination: URL) async throws -> GalleryTransfer.ExportResult {
-        let plan = try galleryExportPlan(stillIDs: stillIDs)
-        let files = galleryFiles
-        let storeName = activeProfileStoreName
-        return try await Task.detached(priority: .userInitiated) {
-            try GalleryTransfer.write(plan, to: destination) { files.imageURL(stillID: $0, storeName: storeName) }
-        }.value
+    /// - Parameter progress: stills written so far and the total.
+    func exportGalleryStills(_ stillIDs: [String], to destination: URL,
+                             progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> GalleryTransfer.ExportResult {
+        try await writeExport(galleryExportPlan(stillIDs: stillIDs), to: destination, progress: progress)
     }
 
-    /// Writes `scope` as a folder inside `destination`. Copies run off the
-    /// main thread.
-    func exportGallery(_ scope: GalleryScope, to destination: URL) async throws -> GalleryTransfer.ExportResult {
-        let plan = try galleryExportPlan(scope)
+    /// Writes `scope` as a folder inside `destination`.
+    /// - Parameter progress: stills written so far and the total.
+    func exportGallery(_ scope: GalleryScope, to destination: URL,
+                       progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> GalleryTransfer.ExportResult {
+        try await writeExport(galleryExportPlan(scope), to: destination, progress: progress)
+    }
+
+    /// Copies run off the main thread. Cancelling the calling task stops the
+    /// copy before the next image and leaves nothing in `destination`.
+    private func writeExport(_ plan: GalleryTransfer.Plan, to destination: URL,
+                             progress: @escaping @Sendable (Int, Int) -> Void) async throws -> GalleryTransfer.ExportResult {
         let files = galleryFiles
         let storeName = activeProfileStoreName
-        return try await Task.detached(priority: .userInitiated) {
-            try GalleryTransfer.write(plan, to: destination) { files.imageURL(stillID: $0, storeName: storeName) }
-        }.value
+        let total = GalleryTransfer.stillCount(of: plan)
+        progress(0, total)
+        let cancellation = GalleryTransfer.Cancellation()
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                try GalleryTransfer.write(plan, to: destination, imageURL: { files.imageURL(stillID: $0, storeName: storeName) },
+                                          isCancelled: { cancellation.isCancelled }, progress: { progress($0, total) })
+            }.value
+        } onCancel: {
+            cancellation.cancel()
+        }
     }
 
     /// Files images from outside the gallery (old screenshots, photos) as
     /// stills, in Unsorted or on `boardID`. An old CloudStream screenshot's
-    /// name gives its title and moment.
-    func importGalleryImages(_ urls: [URL], onto boardID: String?,
-                             owner: ProfileOperationContext) async throws -> GalleryTransfer.ImportReport {
+    /// name gives its title and moment. Cancelling the calling task stops
+    /// after the image in hand; the report says what was added.
+    /// - Parameter progress: images handled so far and the total.
+    func importGalleryImages(_ urls: [URL], onto boardID: String?, owner: ProfileOperationContext,
+                             progress: (Int, Int) -> Void = { _, _ in }) async throws -> GalleryTransfer.ImportReport {
         let storeName = activeProfileStoreName
         let files = galleryFiles
         try files.prepareFolder(storeName: storeName)
         let images = await Task.detached(priority: .userInitiated) { GalleryTransfer.imageFiles(in: urls) }.value
         var report = GalleryTransfer.ImportReport()
-        for source in images {
+        var board = boardID
+        progress(0, images.count)
+        for (index, source) in images.enumerated() {
+            if Task.isCancelled { report.stopped = true; break }
             guard owns(owner), storeName == activeProfileStoreName else { throw CancellationError() }
+            defer { progress(index + 1, images.count) }
             let id = UUID().uuidString
             let target = files.imageURL(stillID: id, storeName: storeName)
             let copied = await Task.detached(priority: .userInitiated) { GalleryTransfer.copyAsPNG(from: source, to: target) }.value
@@ -4230,8 +4387,13 @@ extension LibraryStore {
                 report.unreadable += 1
                 continue
             }
-            if let boardID { try setGalleryMembership(stillID: id, boardID: boardID, isMember: true) }
             report.added += 1
+            if let target = board {
+                // A board deleted during the import: the rest go to Unsorted
+                // rather than failing the import (review 2026-12, L-2).
+                do { try setGalleryMembership(stillID: id, boardID: target, isMember: true) }
+                catch GalleryError.boardNotFound { board = nil; report.boardGone = true }
+            }
         }
         return report
     }
@@ -4241,8 +4403,12 @@ extension LibraryStore {
     /// putting them on the export's boards) with their tags, palettes and
     /// credits. The export's top boards go inside `parentID`, or at the top
     /// level.
+    /// Cancelling the calling task stops after the still in hand; the
+    /// report says what was added.
+    /// - Parameter progress: stills handled so far and the total.
     func importGallery(_ manifest: GalleryTransfer.Manifest, from folder: URL, into parentID: String?,
-                       owner: ProfileOperationContext) async throws -> GalleryTransfer.ImportReport {
+                       owner: ProfileOperationContext,
+                       progress: (Int, Int) -> Void = { _, _ in }) async throws -> GalleryTransfer.ImportReport {
         guard manifest.format == GalleryTransfer.format, manifest.version <= GalleryTransfer.version else {
             throw GalleryError.notAnExport
         }
@@ -4292,8 +4458,12 @@ extension LibraryStore {
         }
 
         var seen = Set<String>()
-        for still in manifest.stills.prefix(GalleryTransfer.maxImportFiles) where seen.insert(still.id).inserted {
+        let stills = manifest.stills.prefix(GalleryTransfer.maxImportFiles).filter { seen.insert($0.id).inserted }
+        progress(0, stills.count)
+        for (index, still) in stills.enumerated() {
+            if Task.isCancelled { report.stopped = true; break }
             guard owns(owner), storeName == activeProfileStoreName else { throw CancellationError() }
+            defer { progress(index + 1, stills.count) }
             guard GalleryFiles.isValidStillID(still.id) else { report.unreadable += 1; continue }
             if try galleryStill(id: still.id) != nil {
                 report.alreadyHere += 1
@@ -4305,7 +4475,10 @@ extension LibraryStore {
                 report.added += 1
             }
             for boardID in still.boardIDs.compactMap({ local[$0] }) {
-                try setGalleryMembership(stillID: still.id, boardID: boardID, isMember: true)
+                // A board deleted during the import loses its stills, not
+                // the import (review 2026-12, L-2).
+                do { try setGalleryMembership(stillID: still.id, boardID: boardID, isMember: true) }
+                catch GalleryError.boardNotFound { report.boardGone = true }
             }
         }
         return report

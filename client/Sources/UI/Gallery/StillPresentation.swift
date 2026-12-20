@@ -12,11 +12,18 @@ final class StillPresentationController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private weak var session: WindowSession?
     private var savedOptions: NSApplication.PresentationOptions?
+    private var screenObserver: NSObjectProtocol?
 
     func present(session: WindowSession, appState: AppState) {
         if let window {
-            window.makeKeyAndOrderFront(nil)
-            return
+            if self.session === session {
+                window.makeKeyAndOrderFront(nil)
+                return
+            }
+            // Another main window's still takes the screen over (review
+            // 2026-12, L-4): bringing the first one forward showed the
+            // wrong still.
+            dismiss()
         }
         let owner = WindowSessionRegistry.shared.window(for: session)
         guard let screen = owner?.screen ?? NSScreen.main else { return }
@@ -46,6 +53,13 @@ final class StillPresentationController: NSObject, NSWindowDelegate {
         self.session = session
         session.stillPresented = true
         hideSystemBars()
+        // A display unplugged, rearranged or resized while the still fills
+        // it (review 2026-12, L-4): follow the screen the window is on.
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fitToScreen() }
+        }
         window.alphaValue = 0
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(hosting)
@@ -55,9 +69,24 @@ final class StillPresentationController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Keeps the window over its whole screen after the displays change;
+    /// with no display left, the full screen ends.
+    private func fitToScreen() {
+        guard let window else { return }
+        guard let screen = window.screen ?? NSScreen.main, !NSScreen.screens.isEmpty else {
+            dismiss()
+            return
+        }
+        if window.frame != screen.frame { window.setFrame(screen.frame, display: true) }
+    }
+
     func dismiss() {
         guard let window else { return }
         self.window = nil
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
         session?.stillPresented = false
         let owner = session.flatMap { WindowSessionRegistry.shared.window(for: $0) }
         session = nil

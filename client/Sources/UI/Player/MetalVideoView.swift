@@ -1656,6 +1656,13 @@ final class MetalVideoView: NSView {
     }
 
     func shutdown() {
+        shutdown(whenDestroyed: {})
+    }
+
+    /// Tears down like `shutdown()`, then runs `whenDestroyed` once mpv's
+    /// core is gone, so any frame it was still writing is complete or will
+    /// never come (review 2026-12, M-2). Off the main thread.
+    func shutdown(whenDestroyed: @escaping @Sendable () -> Void) {
         stopDisplayLink()
         if let observedWindow {
             NotificationCenter.default.removeObserver(
@@ -1665,17 +1672,18 @@ final class MetalVideoView: NSView {
             )
             self.observedWindow = nil
         }
-        performShutdown()
+        performShutdown(whenDestroyed: whenDestroyed)
     }
 
     /// Idempotent teardown. Callbacks are detached synchronously (cheap); the
     /// expensive part — draining the event and render queues, freeing the
     /// render context, and `mpv_terminate_destroy` (which joins mpv's network
     /// threads) — runs as an ordered chain off the main thread (T1).
-    nonisolated func performShutdown() {
+    nonisolated func performShutdown(whenDestroyed: (@Sendable () -> Void)? = nil) {
         renderLock.lock()
         guard !isTornDownState else {
             renderLock.unlock()
+            whenDestroyed?()
             return
         }
         isTornDownState = true
@@ -1740,6 +1748,7 @@ final class MetalVideoView: NSView {
                 handles.freeRenderContext()
                 DispatchQueue.global(qos: .utility).async {
                     handles.destroyCore()
+                    whenDestroyed?()
                 }
             }
         }

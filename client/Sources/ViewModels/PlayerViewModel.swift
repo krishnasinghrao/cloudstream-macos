@@ -336,6 +336,8 @@ final class PlayerViewModel {
         let capture: GalleryCapture
         let owner: LibraryStore.ProfileOperationContext
         let storeName: String
+        /// The video view asked to write it; its replies end with it.
+        let viewID: ObjectIdentifier
     }
 
     @ObservationIgnored private var pendingStills: [URL: PendingStill] = [:]
@@ -3360,8 +3362,34 @@ final class PlayerViewModel {
         // A trailer keeps the title for its caption but has no moment to return to.
         let capture = GalleryCapture(details: session.details, episode: session.episode, positionSeconds: elapsed,
                                      resumable: session.persistsProgress)
-        pendingStills[url] = PendingStill(id: id, capture: capture, owner: owner, storeName: storeName)
+        pendingStills[url] = PendingStill(id: id, capture: capture, owner: owner, storeName: storeName,
+                                          viewID: ObjectIdentifier(videoView))
         videoView.takeStill(to: url)
+    }
+
+    /// The video view closed before mpv answered these stills, and mpv's core
+    /// is gone, so each frame is either written in full or never will be
+    /// (review 2026-12, M-2). A written frame is filed as usual; a missing
+    /// one is reported, because the player that would have said so is gone.
+    func settleUnansweredStills(fromView viewID: ObjectIdentifier) {
+        let unanswered = pendingStills.filter { $0.value.viewID == viewID }
+        guard !unanswered.isEmpty else { return }
+        for (url, pending) in unanswered {
+            pendingStills[url] = nil
+            Task {
+                do {
+                    _ = try await LibraryStore.shared.addGalleryStill(id: pending.id, capture: pending.capture,
+                                                                      owner: pending.owner, storeName: pending.storeName)
+                    DaemonLog.client("player.still_filed_after_close")
+                    AppState.shared.presentNotice("Still saved to the Gallery")
+                } catch is CancellationError {
+                    // The profile changed while the frame was written.
+                } catch {
+                    DaemonLog.client("player.still_lost", fields: ["reason": "player_closed"])
+                    AppState.shared.presentNotice("The still wasn’t saved because the player closed before the frame was written.")
+                }
+            }
+        }
     }
 
     private func stillSaved(_ id: String) {

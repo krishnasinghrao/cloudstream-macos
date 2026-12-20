@@ -121,12 +121,22 @@ struct CustomPosterFiles: Sendable {
         }.value
     }
 
-    /// The shape of an image file's bytes (orientation applied), from a
-    /// small decode: enough to tell whether it needs a crop.
+    /// An image file's size in pixels, orientation applied, read from its
+    /// header (review 2026-12, L-3: a small decode reported 1024 px for any
+    /// large picture). nil when it isn't an image the Mac can read within
+    /// the decoder's pixel budget.
     static func pixelSize(of data: Data) -> CGSize? {
-        guard let rendition = BoundedImageDecoder.decode(data, maxDimension: 1024),
-              rendition.pixelWidth > 0, rendition.pixelHeight > 0 else { return nil }
-        return CGSize(width: rendition.pixelWidth, height: rendition.pixelHeight)
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard BoundedImageDecoder.sourcePixels(of: data) != nil,
+              let source = CGImageSourceCreateWithData(data as CFData, options),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0 else { return nil }
+        // EXIF orientations 5 to 8 turn the picture a quarter: width and
+        // height swap once it is shown upright.
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
     /// The image cropped and scaled to fit `maxDimension`, as an opaque JPEG.

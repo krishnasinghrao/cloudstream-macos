@@ -14,35 +14,46 @@ enum BoundedHTTPResource {
         case unexpectedContentType
         case empty
         case transport(URLError.Code)
+        /// The engine's proxy, which every artwork load goes through, could
+        /// not be reached (`ArtworkEgress`).
+        case egressUnavailable
     }
 
     /// Named initial budgets; tune from measured valid artwork, not guesses.
     static let imageBytes = 32 * 1_048_576
     static let subtitleBytes = 5 * 1_048_576
 
-    /// One session for every bounded load: no response cache (the caller owns
-    /// caching) and a small per-host connection count.
-    static let session: URLSession = {
+    /// What every bounded-load session shares: no response cache (the caller
+    /// owns caching) and a small per-host connection count.
+    nonisolated static func baseConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.httpMaximumConnectionsPerHost = 4
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 60
-        return URLSession(configuration: configuration)
-    }()
+        return configuration
+    }
+
+    /// A direct session, for unit-test fixtures on loopback only. Loads that
+    /// name no session go through the engine's proxy (`ArtworkEgress`).
+    static let session: URLSession = URLSession(configuration: baseConfiguration())
 
     /// - Parameter acceptsContentType: receives the lowercased MIME type, or
     ///   nil when the server sent none.
+    /// - Parameter session: nil (production) goes through the engine's
+    ///   proxy, which connects only to public addresses (`ArtworkEgress`).
     static func load(
         _ request: URLRequest,
         maxBytes: Int,
         acceptsContentType: (@Sendable (String?) -> Bool)? = nil,
-        session: URLSession = BoundedHTTPResource.session,
+        session: URLSession? = nil,
     ) async throws -> Data {
         guard let url = request.url, isAllowed(url) else { throw Failure.invalidURL }
+        let resolved: URLSession
+        if let session { resolved = session } else { resolved = try await ArtworkEgress.shared.session() }
         let receiver = Receiver(maxBytes: maxBytes, acceptsContentType: acceptsContentType, original: request)
-        let task = session.dataTask(with: request)
+        let task = resolved.dataTask(with: request)
         task.delegate = receiver
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

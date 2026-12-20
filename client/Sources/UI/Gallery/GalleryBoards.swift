@@ -219,6 +219,9 @@ struct AddToBoardMenu: View {
     let stillID: String
     /// Nil where no board sheet can open (the player window).
     var onNewBoard: (() -> Void)? = nil
+    /// Runs once the still is on a board: the player hides its button then
+    /// (review 2026-12, L-11).
+    var onFiled: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -229,7 +232,8 @@ struct AddToBoardMenu: View {
                 Toggle(String(repeating: "    ", count: board.depth) + board.name, isOn: Binding(
                     get: { member.contains(board.id) },
                     set: { isMember in
-                        store.perform { try store.setGalleryMembership(stillID: stillID, boardID: board.id, isMember: isMember) }
+                        let saved = store.perform { try store.setGalleryMembership(stillID: stillID, boardID: board.id, isMember: isMember) }
+                        if saved, isMember { onFiled?() }
                     },
                 ))
             }
@@ -329,7 +333,7 @@ struct BoardActions: View {
 /// sidebar stays short however many boards there are.
 struct GallerySidebarRow: View {
     var body: some View {
-        let _ = LibraryStore.shared.version
+        let _ = LibraryStore.shared.galleryVersion
         let store = LibraryStore.shared
         let counts = store.readForDisplay(or: (all: 0, unsorted: 0), { try store.galleryCounts() })
         Label("Gallery", systemImage: "photo.on.rectangle.angled")

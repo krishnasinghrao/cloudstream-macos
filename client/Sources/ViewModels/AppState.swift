@@ -344,6 +344,8 @@ final class AppState {
         MediaResolverService.shared.reset()
         WebViewSessionService.shared.reset()
         WebContentNetworkPolicy.shared.reset()
+        // Artwork's proxy went with the old engine too.
+        ArtworkEgress.shared.reset()
         solvePollTask?.cancel()
         mediaPollTask?.cancel()
         webViewPollTask?.cancel()

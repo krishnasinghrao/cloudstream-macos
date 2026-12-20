@@ -87,7 +87,7 @@ struct PlayerScreenView: View {
 
             // Files the still just saved with G onto boards (ADR-0024).
             if let stillID = player.savedStillID, player.error == nil {
-                AddToBoardMenu(stillID: stillID)
+                AddToBoardMenu(stillID: stillID, onFiled: { player.dismissSavedStill() })
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .foregroundStyle(.white)
