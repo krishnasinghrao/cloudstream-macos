@@ -165,8 +165,10 @@ final class ReviewFixesTests: XCTestCase {
         typealias Name = GalleryTransfer.ScreenshotName
         XCTAssertEqual(GalleryTransfer.parseScreenshotName("Clip 99999999999999999.12.34"), Name(title: "Clip 99999999999999999.12.34"))
         XCTAssertEqual(GalleryTransfer.parseScreenshotName("Clip 9223372036854775807.12.34"), Name(title: "Clip 9223372036854775807.12.34"))
+        // A season too long to be one stays in the title, and the time
+        // after it still reads as a time.
         XCTAssertEqual(GalleryTransfer.parseScreenshotName("Show S99999999999999999999, E1 1.00"),
-                       Name(title: "Show S99999999999999999999, E1 1.00"))
+                       Name(title: "Show S99999999999999999999, E1", positionSeconds: 60))
         XCTAssertEqual(GalleryTransfer.parseScreenshotName("Long Night 123.04.05"), Name(title: "Long Night", positionSeconds: 443_045))
     }
 
