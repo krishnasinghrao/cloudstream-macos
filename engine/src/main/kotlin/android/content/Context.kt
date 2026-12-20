@@ -71,6 +71,8 @@ open class Context(
         CONNECTIVITY_SERVICE -> connectivityManager
         else -> null.also { unavailableService(name) }
     }
+    /** Knows only this host package; other apps are absent, as on a device without them. */
+    open fun getPackageManager(): android.content.pm.PackageManager = android.content.pm.HostPackageManager(this)
     open fun getResources(): Resources = resources
     open fun getAssets(): AssetManager = assets
     open fun getClassLoader(): ClassLoader = Context::class.java.classLoader

@@ -15,6 +15,8 @@ enum SQLiteRecoverySnapshot {
     }
     struct Failure: LocalizedError {
         let detail: String
+        /// SQLite's extended result code when SQLite reported the failure.
+        var code: Int32? = nil
         var errorDescription: String? { "Couldn't create a verified recovery copy: \(detail)" }
     }
 
@@ -22,21 +24,16 @@ enum SQLiteRecoverySnapshot {
     /// older compatible binary also preserves its original schema metadata.
     static func needsSchemaRecovery(_ source: URL) throws -> Bool {
         guard FileManager.default.fileExists(atPath: source.path) else { return false }
-        var database: OpaquePointer?
-        guard sqlite3_open_v2(source.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let database { sqlite3_close(database) }
-            throw Failure(detail: "The existing store cannot be inspected before migration.")
+        return try withReadOnlyDatabase(source, openFailure: "The existing store cannot be inspected before migration.") { (database: OpaquePointer) -> Bool in
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master WHERE type='table' AND upper(name)='ZLIBRARYMIGRATIONRECORD'", -1, &statement, nil) == SQLITE_OK else {
+                throw inspectionFailure("The existing schema could not be inspected", database)
+            }
+            defer { sqlite3_finalize(statement) }
+            let result = sqlite3_step(statement)
+            guard result == SQLITE_ROW || result == SQLITE_DONE else { throw inspectionFailure("The existing schema could not be read", database) }
+            return result == SQLITE_DONE
         }
-        defer { sqlite3_close(database) }
-        sqlite3_busy_timeout(database, 1000)
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master WHERE type='table' AND upper(name)='ZLIBRARYMIGRATIONRECORD'", -1, &statement, nil) == SQLITE_OK else {
-            throw Failure(detail: "The existing schema could not be inspected (SQLite \(sqlite3_errcode(database))). Retry after current database work finishes.")
-        }
-        defer { sqlite3_finalize(statement) }
-        let result = sqlite3_step(statement)
-        guard result == SQLITE_ROW || result == SQLITE_DONE else { throw Failure(detail: "The existing schema could not be read.") }
-        return result == SQLITE_DONE
     }
 
     /// Recover the pre-schema artifact after a process died before the marker
@@ -83,30 +80,25 @@ enum SQLiteRecoverySnapshot {
     }
 
     private static func storeIdentifier(_ source: URL) throws -> String? {
-        var database: OpaquePointer?
-        guard sqlite3_open_v2(source.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let database { sqlite3_close(database) }
-            throw Failure(detail: "The recovery store identity cannot be inspected.")
+        try withReadOnlyDatabase(source, openFailure: "The recovery store identity cannot be inspected.") { (database: OpaquePointer) -> String? in
+            var statement: OpaquePointer?
+            // Non-CoreData SQLite fixture stores need no schema lineage recovery.
+            guard sqlite3_prepare_v2(database, "SELECT Z_UUID FROM Z_METADATA", -1, &statement, nil) == SQLITE_OK else {
+                if sqlite3_errcode(database) == SQLITE_ERROR { return nil }
+                throw inspectionFailure("The store identity cannot be read", database)
+            }
+            defer { sqlite3_finalize(statement) }
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return nil }
+            guard result == SQLITE_ROW, let value = sqlite3_column_text(statement, 0) else {
+                throw inspectionFailure("The store identity could not be read", database)
+            }
+            let identifier = String(cString: value)
+            guard sqlite3_step(statement) == SQLITE_DONE, UUID(uuidString: identifier) != nil else {
+                throw Failure(detail: "The store identity is ambiguous or invalid.")
+            }
+            return identifier
         }
-        defer { sqlite3_close(database) }
-        sqlite3_busy_timeout(database, 1000)
-        var statement: OpaquePointer?
-        // Non-CoreData SQLite fixture stores need no schema lineage recovery.
-        guard sqlite3_prepare_v2(database, "SELECT Z_UUID FROM Z_METADATA", -1, &statement, nil) == SQLITE_OK else {
-            if sqlite3_errcode(database) == SQLITE_ERROR { return nil }
-            throw Failure(detail: "The store identity cannot be read (SQLite \(sqlite3_errcode(database))). Retry after current database work finishes.")
-        }
-        defer { sqlite3_finalize(statement) }
-        let result = sqlite3_step(statement)
-        if result == SQLITE_DONE { return nil }
-        guard result == SQLITE_ROW, let value = sqlite3_column_text(statement, 0) else {
-            throw Failure(detail: "The store identity could not be read.")
-        }
-        let identifier = String(cString: value)
-        guard sqlite3_step(statement) == SQLITE_DONE, UUID(uuidString: identifier) != nil else {
-            throw Failure(detail: "The store identity is ambiguous or invalid.")
-        }
-        return identifier
     }
 
     private static func readManifest(_ snapshot: URL) throws -> Manifest {
@@ -151,42 +143,131 @@ enum SQLiteRecoverySnapshot {
         guard manifest.version == 1, try SHA256.hexDigest(ofFileAt: snapshot) == manifest.snapshotSHA256 else {
             throw Failure(detail: "Recovery copy verification failed.")
         }
-        var database: OpaquePointer?
-        guard sqlite3_open_v2(snapshot.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let database { sqlite3_close(database) }
-            throw Failure(detail: "The recovery database cannot be opened.")
+        try withReadOnlyDatabase(snapshot, openFailure: "The recovery database cannot be opened.") { (database: OpaquePointer) -> Void in
+            try integrityCheck(database)
         }
-        defer { sqlite3_close(database) }
-        sqlite3_busy_timeout(database, 1000)
-        try integrityCheck(database)
     }
 
     private static func copyDatabase(source: URL, destination: URL) throws {
-        var input: OpaquePointer?, output: OpaquePointer?
-        defer { if let input { sqlite3_close(input) }; if let output { sqlite3_close(output) } }
-        guard sqlite3_open_v2(source.path, &input, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
-              sqlite3_open_v2(destination.path, &output, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            throw Failure(detail: "The database or recovery destination cannot be opened.")
-        }
-        sqlite3_busy_timeout(input, 1000)
-        sqlite3_busy_timeout(output, 1000)
-        guard let backup = sqlite3_backup_init(output, "main", input, "main") else {
-            throw Failure(detail: "SQLite could not initialize a consistent snapshot.")
-        }
-        var result: Int32 = SQLITE_ERROR
-        for _ in 0..<20 {
-            result = sqlite3_backup_step(backup, -1)
-            if result == SQLITE_BUSY || result == SQLITE_LOCKED {
-                sqlite3_sleep(50)
-                continue
+        try withReadOnlyDatabase(source, openFailure: "The database cannot be opened.") { (input: OpaquePointer) -> Void in
+            var output: OpaquePointer?
+            defer { if let output { sqlite3_close(output) } }
+            guard sqlite3_open_v2(destination.path, &output, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+                throw Failure(detail: "The recovery destination cannot be opened.")
             }
-            break
+            sqlite3_busy_timeout(output, 1000)
+            guard let backup = sqlite3_backup_init(output, "main", input, "main") else {
+                throw Failure(detail: "SQLite could not initialize a consistent snapshot.")
+            }
+            var result: Int32 = SQLITE_ERROR
+            for _ in 0..<20 {
+                result = sqlite3_backup_step(backup, -1)
+                if result == SQLITE_BUSY || result == SQLITE_LOCKED {
+                    sqlite3_sleep(50)
+                    continue
+                }
+                break
+            }
+            let finished = sqlite3_backup_finish(backup)
+            guard result == SQLITE_DONE, finished == SQLITE_OK else {
+                if isWALSetupFailure(result) {
+                    throw Failure(detail: walSetupDetail("The database could not be copied", code: result), code: result)
+                }
+                throw Failure(detail: "The database is busy or its snapshot could not be written. Retry when current work finishes.", code: result)
+            }
+            try integrityCheck(output)
         }
-        let finished = sqlite3_backup_finish(backup)
-        guard result == SQLITE_DONE, finished == SQLITE_OK else {
-            throw Failure(detail: "The database is busy or its snapshot could not be written. Retry when current work finishes.")
+    }
+
+    /// True for the result codes SQLite gives when a read-only connection
+    /// can't set up the -wal or -shm file of a WAL-mode store.
+    private static func isWALSetupFailure(_ code: Int32) -> Bool {
+        let primary = code & 0xff
+        return primary == SQLITE_CANTOPEN || primary == SQLITE_READONLY
+    }
+
+    private static func walSetupDetail(_ what: String, code: Int32) -> String {
+        "\(what) (SQLite \(code & 0xff)): its write-ahead log files can't be opened. Check that the folder holding the library can be written to."
+    }
+
+    private static func inspectionFailure(_ what: String, _ database: OpaquePointer) -> Failure {
+        let code = sqlite3_extended_errcode(database)
+        if isWALSetupFailure(code) { return Failure(detail: walSetupDetail(what, code: code), code: code) }
+        return Failure(detail: "\(what) (SQLite \(code & 0xff)). Retry after current database work finishes.", code: code)
+    }
+
+    /// Runs `body` on a read-only connection to the store at `url`.
+    ///
+    /// A WAL-mode store that was closed cleanly has no -wal or -shm file, and
+    /// a read-only connection that can't create them refuses the store with
+    /// SQLITE_CANTOPEN or SQLITE_READONLY (#68). With no WAL frames on disk
+    /// and no rollback journal, every committed page is in the main file, so
+    /// the store is then read as immutable. That read counts only if no WAL
+    /// frames appeared and the main file didn't change while it ran: in WAL
+    /// mode a writer changes the main file only by checkpointing frames.
+    private static func withReadOnlyDatabase<T>(_ url: URL, openFailure: String,
+                                                _ body: (OpaquePointer) throws -> T) throws -> T {
+        do {
+            return try withConnection(url.path, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
+                                      openFailure: openFailure, body)
+        } catch let failure as Failure {
+            guard let code = failure.code, isWALSetupFailure(code), canReadAsImmutable(url) else { throw failure }
+            let before = fileState(url)
+            let result = try withConnection(immutableURI(url),
+                                            flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_URI,
+                                            openFailure: openFailure, body)
+            guard canReadAsImmutable(url), before != nil, fileState(url) == before else {
+                throw Failure(detail: "The store changed while it was being inspected. Retry after current database work finishes.")
+            }
+            return result
         }
-        try integrityCheck(output)
+    }
+
+    private static func withConnection<T>(_ filename: String, flags: Int32, openFailure: String,
+                                          _ body: (OpaquePointer) throws -> T) throws -> T {
+        var handle: OpaquePointer?
+        let opened = sqlite3_open_v2(filename, &handle, flags, nil)
+        guard opened == SQLITE_OK, let database = handle else {
+            let code = handle.map { sqlite3_extended_errcode($0) } ?? opened
+            if let handle { sqlite3_close(handle) }
+            throw Failure(detail: openFailure, code: code)
+        }
+        defer { sqlite3_close(database) }
+        sqlite3_busy_timeout(database, 1000)
+        return try body(database)
+    }
+
+    /// A WAL-format main file with no WAL frames and no rollback journal on
+    /// disk holds every committed page by itself.
+    private static func canReadAsImmutable(_ url: URL) -> Bool {
+        let fileManager = FileManager.default
+        guard !fileManager.fileExists(atPath: url.path + "-journal") else { return false }
+        if fileManager.fileExists(atPath: url.path + "-wal") {
+            guard let size = (try? fileManager.attributesOfItem(atPath: url.path + "-wal"))?[.size] as? NSNumber,
+                  size.int64Value == 0 else { return false }
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 20), header.count == 20 else { return false }
+        // Header bytes 18 and 19 are the write and read format versions; 2 is WAL.
+        return header[header.startIndex + 18] == 2 && header[header.startIndex + 19] == 2
+    }
+
+    private struct FileState: Equatable {
+        let size: Int64
+        let modified: Date
+    }
+
+    private static func fileState(_ url: URL) -> FileState? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return FileState(size: size.int64Value, modified: modified)
+    }
+
+    private static func immutableURI(_ url: URL) -> String {
+        // A file URL percent-encodes spaces, "?" and "#", which SQLite decodes.
+        URL(fileURLWithPath: url.path).absoluteString + "?mode=ro&immutable=1"
     }
 
     private static func integrityCheck(_ database: OpaquePointer?) throws {

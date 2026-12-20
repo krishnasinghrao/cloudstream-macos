@@ -19,5 +19,6 @@ open class ContextWrapper(private val base: Context?) : Context() {
     override fun getResources(): Resources = base?.getResources() ?: super.getResources()
     override fun getAssets(): AssetManager = base?.getAssets() ?: super.getAssets()
     override fun getPackageName(): String = base?.getPackageName() ?: super.getPackageName()
+    override fun getPackageManager(): android.content.pm.PackageManager = base?.getPackageManager() ?: super.getPackageManager()
     override fun getApplicationContext(): Context = base?.getApplicationContext() ?: super.getApplicationContext()
 }
