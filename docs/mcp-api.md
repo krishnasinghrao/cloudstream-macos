@@ -49,7 +49,7 @@ Claude Desktop reads `~/Library/Application Support/Claude/claude_desktop_config
 claude mcp add cloudstream --env CLOUDSTREAM_MCP_TOKEN='<token from Settings>' -- '/Applications/CloudStream.app/Contents/MacOS/cloudstream-mcp'
 ```
 
-These configurations hold the token in plain text, so keep the files private. Rotating the token in Settings cuts off every copy of the old one.
+These configurations hold the token in plain text, so keep the files private. The copy buttons mark the clipboard item as concealed, so clipboard managers that honour the marker skip it, and keep it off Universal Clipboard. Rotating the token in Settings cuts off every copy of the old one.
 
 ---
 
@@ -109,6 +109,7 @@ Every request must carry a loopback `Host` (`127.0.0.1`, `localhost` or `[::1]`,
 | Rate: tier 1 / tier 2 / tier 3 | 60 burst, 20/s · 20 burst, 5/s · 6 burst, 1 per 5 s |
 | Rate: tools that reach the internet | 8 burst, 1 per 2 s (on top of the tier) |
 | Call timeout | 45 s reads, 90 s preflight, 210 s for calls that may ask the user |
+| Preflight | One at a time, in a separate sandboxed process with no network: 512 MiB, 40 s, ≤ 64 DEX files, `manifest.json` ≤ 64 KiB |
 | Confirmation prompt | Counts as Cancel after 120 s |
 | Audit log | 500 entries, metadata only, kept until CloudStream quits |
 
@@ -144,7 +145,7 @@ The library database, cookies and web-view sessions, provider credentials and Ke
 
 ### Tier 2: reversible changes
 
-Each returns a preview (`outcome: "dry_run"`, nothing changed) unless called with `dryRun: false`. Then it applies at once when **Auto-approve reversible changes** is on, and otherwise only after the user clicks **Allow Once** in CloudStream.
+Each returns a preview (`outcome: "dry_run"`, nothing changed) unless called with `dryRun: false`, whatever the settings. Then it applies at once when **Auto-approve reversible changes** is on, and otherwise only after the user clicks **Allow Once** in CloudStream. A title or page that changed or disappeared while the prompt was open is read again, and the call answers `not_found` instead of changing something else.
 
 | Tool | Arguments |
 |---|---|
@@ -159,7 +160,7 @@ Each returns a preview (`outcome: "dry_run"`, nothing changed) unless called wit
 
 ### Tier 3: high-trust actions
 
-These always wait for the user to click **Confirm** in CloudStream; no argument or setting skips the prompt. The prompt names the repository, extension or titles involved. Locking the app, changing the token or turning the server off while the prompt is open cancels the action.
+These always wait for the user to click **Confirm** in CloudStream; no argument or setting skips the prompt. The prompt names the repository, extension or titles involved, in quotes, on one line, without control or invisible formatting characters, so a name can't pass itself off as part of the prompt. Locking the app, changing the token or turning the server off closes an open prompt as Cancel, and a prompt still waiting its turn is never shown.
 
 | Tool | Arguments | Notes |
 |---|---|---|

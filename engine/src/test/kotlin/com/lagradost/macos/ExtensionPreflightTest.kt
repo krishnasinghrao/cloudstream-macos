@@ -201,3 +201,116 @@ class ExtensionPreflightTest {
         }
     }
 }
+
+class ExtensionPreflightLimitsTest {
+    private fun zip(entries: List<Pair<String, ByteArray>>): ByteArray = ByteArrayOutputStream().also { out ->
+        ZipOutputStream(out).use { zip ->
+            entries.forEach { (name, bytes) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+    }.toByteArray()
+
+    private val manifest = "manifest.json" to """{"pluginClassName":"ext.Entry"}""".toByteArray()
+
+    @Test fun `refuses more DEX files than the loader accepts`() {
+        val entries = listOf(manifest) + (1..65).map { (if (it == 1) "classes.dex" else "classes$it.dex") to byteArrayOf(1) }
+        val failure = assertFailsWith<IllegalArgumentException> { ExtensionPreflight.inspectBytes(zip(entries)) }
+        assertTrue(failure.message!!.contains("64 DEX"), failure.message)
+    }
+
+    @Test fun `refuses an oversized manifest and never quotes a malformed one`() {
+        val huge = "manifest.json" to ("{\"name\":\"" + "x".repeat(70 * 1024) + "\"}").toByteArray()
+        val tooBig = assertFailsWith<IllegalArgumentException> { ExtensionPreflight.inspectBytes(zip(listOf(huge, "classes.dex" to byteArrayOf(1)))) }
+        assertTrue(tooBig.message!!.contains("64 KiB"), tooBig.message)
+
+        val secret = "SECRET-TEXT-FROM-THE-ARCHIVE"
+        val broken = "manifest.json" to "{\"name\": $secret".toByteArray()
+        val failure = assertFailsWith<IllegalArgumentException> { ExtensionPreflight.inspectBytes(zip(listOf(broken, "classes.dex" to byteArrayOf(1)))) }
+        assertFalse(failure.message!!.contains(secret), failure.message)
+        assertFailsWith<IllegalArgumentException> { ExtensionPreflight.parseManifest("[1, 2]".toByteArray()) }
+    }
+
+    @Test fun `bounds the extension author's text`() {
+        val info = ExtensionPreflight.parseManifest(
+            """{"name":"${"n".repeat(1_000)}","internalName":"a\u0007b\nc","pluginClassName":"ext.Entry",
+               "version":"7","tvTypes":[${(1..100).joinToString(",") { "\"T$it\"" }}, 5]}""".toByteArray()
+        )
+        assertEquals(256, info.name!!.length)
+        assertEquals("abc", info.internalName)
+        assertEquals(32, info.tvTypes.size)
+        assertNull(info.version, "a quoted number is not taken as the version")
+    }
+
+    @Test fun `a truncated archive gets a plain refusal`() {
+        val whole = zip(listOf(manifest, "classes.dex" to ByteArray(200_000) { (it % 251).toByte() }))
+        val cut = whole.copyOf(whole.size / 2)
+        val failure = assertFailsWith<IllegalArgumentException> { ExtensionPreflight.inspectBytes(cut) }
+        assertTrue(failure.message == ExtensionPreflight.NOT_AN_ARCHIVE || failure.message!!.contains("Missing plugin class"), failure.message)
+    }
+
+    @Test fun `accepts the extension in any letter case`() {
+        val dir = Files.createTempDirectory("cs-preflight-case-")
+        try {
+            val upper = dir.resolve("EXT.CS3")
+            Files.write(upper, byteArrayOf(1, 2, 3))
+            assertContentEquals(byteArrayOf(1, 2, 3), ExtensionPreflight.readFile(upper.toString()))
+            assertFailsWith<IllegalArgumentException> { ExtensionPreflight.readFile(dir.resolve("a\u0000.cs3").toString()) }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+}
+
+class PreflightProcessTest {
+    @Test fun `the child answers one JSON line for a good archive and a refusal`() {
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/self-test/runtime.cs3")).readBytes()
+        val out = ByteArrayOutputStream()
+        val originalOut = System.out
+        try {
+            assertEquals(0, PreflightProcess.childMain(bytes.inputStream(), java.io.PrintStream(out, true)))
+        } finally {
+            System.setOut(originalOut)
+        }
+        assertEquals("compatible", PreflightProcess.decode(out.toByteArray(), 0).verdict)
+
+        val refused = ByteArrayOutputStream()
+        try {
+            PreflightProcess.childMain(byteArrayOf(1, 2, 3).inputStream(), java.io.PrintStream(refused, true))
+        } finally {
+            System.setOut(originalOut)
+        }
+        assertFailsWith<IllegalArgumentException> { PreflightProcess.decode(refused.toByteArray(), 0) }
+    }
+
+    @Test fun `out of memory, a crash and noise map to plain errors`() {
+        val oom = assertFailsWith<IllegalArgumentException> { PreflightProcess.decode(ByteArray(0), 3) }
+        assertTrue(oom.message!!.contains("too large"))
+        assertFailsWith<RuntimeException> { PreflightProcess.decode("warning: something\n".toByteArray(), 1) }
+    }
+
+    @Test fun `runs in a JVM of its own, with no network and a time limit`() {
+        val launcher = com.lagradost.macos.worker.WorkerLauncher(sandboxed = false, network = false)
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/self-test/runtime.cs3")).readBytes()
+        val report = PreflightProcess.run(bytes, launcher, timeoutMs = 120_000)
+        assertEquals("compatible", report.verdict)
+        assertEquals(ArtifactDigest.sha256(bytes), report.sha256)
+
+        val slow = assertFailsWith<IllegalArgumentException> { PreflightProcess.run(bytes, launcher, timeoutMs = 1) }
+        assertTrue(slow.message!!.contains("took longer"), slow.message)
+
+        val home = Files.createTempDirectory("cs-preflight-profile-").toFile()
+        try {
+            val sandboxed = com.lagradost.macos.worker.WorkerLauncher(sandboxed = true, network = false, egressPort = { error("no proxy for a preflight") })
+            val profile = sandboxed.profile(home.path, java.io.File(home, "input.cs3").path)
+            assertFalse(profile.contains("localhost:"), "a preflight may reach no host")
+            val command = sandboxed.command(home, java.io.File(home, "input.cs3"), PreflightProcess.HEAP_MB, entry = "--preflight", runsExtensionCode = false)
+            assertEquals("--preflight", command.last())
+            assertTrue(command.contains("-Xmx${PreflightProcess.HEAP_MB}m"))
+        } finally {
+            home.deleteRecursively()
+        }
+    }
+}

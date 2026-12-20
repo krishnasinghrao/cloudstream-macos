@@ -525,19 +525,22 @@ actor MCPJSONRPCServer {
     /// Reads newline-delimited frames from [input] on a dedicated thread, so a
     /// blocking read never holds a Swift concurrency thread, and answers them
     /// until end of input.
+    ///
+    /// The read is `read(2)` on the descriptor, which returns whatever has
+    /// arrived. `FileHandle.read(upToCount:)` waits on a pipe until the whole
+    /// count or end of input, so a client that keeps standard input open
+    /// (every MCP client) would never get an answer.
     static func runStdioLoop(input: FileHandle = .standardInput, server: MCPJSONRPCServer) async {
+        let descriptor = input.fileDescriptor
         let frames = AsyncStream<MCPLineFramer.Frame> { continuation in
             let reader = Thread {
                 var framer = MCPLineFramer(maxLineBytes: MCPLimits.maxStdioLineBytes)
+                var buffer = [UInt8](repeating: 0, count: 64 * 1024)
                 while true {
-                    let chunk: Data
-                    do {
-                        guard let read = try input.read(upToCount: 64 * 1024), !read.isEmpty else { break }
-                        chunk = read
-                    } catch {
-                        break
-                    }
-                    for frame in framer.append(chunk) { continuation.yield(frame) }
+                    let count = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+                    if count < 0 && errno == EINTR { continue }
+                    guard count > 0 else { break }
+                    for frame in framer.append(Data(buffer[0..<count])) { continuation.yield(frame) }
                 }
                 for frame in framer.finish() { continuation.yield(frame) }
                 continuation.finish()

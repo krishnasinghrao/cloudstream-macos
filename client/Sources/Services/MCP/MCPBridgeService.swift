@@ -59,7 +59,8 @@ final class MCPBridgeService {
     @ObservationIgnored private var cachedToken: String?
     @ObservationIgnored private let lockCheck: @MainActor () -> Bool
     @ObservationIgnored private let lockGeneration: @MainActor () -> UInt64
-    @ObservationIgnored private let confirmPrompt: @MainActor @Sendable (MCPConfirmationRequest) async -> Bool
+    /// Shows one confirmation; the closure says whether the call still has authority (checked before and while it shows).
+    @ObservationIgnored private let confirmPrompt: @MainActor @Sendable (MCPConfirmationRequest, @escaping @MainActor @Sendable () -> Bool) async -> Bool
     @ObservationIgnored private let toolHandler: MCPToolDispatcher
 
     struct HTTPRequest: Sendable, Equatable {
@@ -101,7 +102,7 @@ final class MCPBridgeService {
         tokenOverride: String? = nil,
         lockCheck: @escaping @MainActor () -> Bool = { AppLock.shared.isLocked },
         lockGeneration: @escaping @MainActor () -> UInt64 = { AppLock.shared.generation },
-        confirmPrompt: @escaping @MainActor @Sendable (MCPConfirmationRequest) async -> Bool = MCPNativeConfirmation.prompt
+        confirmPrompt: @escaping @MainActor @Sendable (MCPConfirmationRequest, @escaping @MainActor @Sendable () -> Bool) async -> Bool = MCPNativeConfirmation.prompt
     ) {
         self.defaults = defaults
         self.discoveryURL = discoveryURL
@@ -367,15 +368,17 @@ final class MCPBridgeService {
         }
 
         let generation = lockGeneration()
+        let stillAuthorized: @MainActor @Sendable () -> Bool = { [weak self] in
+            // A lock, a token change or turning MCP off while a prompt waited withdraws its authority.
+            guard let self, self.isEnabled, !self.lockCheck(), self.lockGeneration() == generation,
+                  let current = self.currentToken() else { return false }
+            return MCPTokenStore.constantTimeEqual(current, token)
+        }
+        let prompt = confirmPrompt
         let context = MCPToolExecutionContext(
             autoApproveTier2: autoApproveTier2,
-            confirm: confirmPrompt,
-            stillAuthorized: { [weak self] in
-                // A lock, a token change or turning MCP off while a prompt waited withdraws its authority.
-                guard let self, self.isEnabled, !self.lockCheck(), self.lockGeneration() == generation,
-                      let current = self.currentToken() else { return false }
-                return MCPTokenStore.constantTimeEqual(current, token)
-            }
+            confirm: { request in await prompt(request, stillAuthorized) },
+            stillAuthorized: stillAuthorized
         )
         let response = await toolHandler.dispatch(call: call, context: context)
         auditLog.record(
@@ -387,8 +390,13 @@ final class MCPBridgeService {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let encoded = (try? encoder.encode(response)) ?? Data()
-        guard !encoded.isEmpty, encoded.count <= MCPLimits.maxBridgeResponseBytes else {
+        guard let encoded = try? encoder.encode(response) else {
+            return .json(200, "OK", MCPToolCallResponse(
+                ok: false, tool: definition.name, tier: definition.tier, outcome: "error",
+                payload: .object([:]), error: "CloudStream couldn't encode this result."
+            ))
+        }
+        guard encoded.count <= MCPLimits.maxBridgeResponseBytes else {
             return .json(200, "OK", MCPToolCallResponse(
                 ok: false, tool: definition.name, tier: definition.tier, outcome: "response_too_large",
                 payload: .object(["maxBytes": .int(MCPLimits.maxBridgeResponseBytes)]),

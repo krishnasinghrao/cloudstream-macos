@@ -17,13 +17,13 @@ abstract class ViewGroup(context: Context?) : View(context) {
     open fun addView(child: View?, width: Int, height: Int) = addView(child, -1, LayoutParams(width, height))
     open fun addView(child: View?, params: LayoutParams?) = addView(child, -1, params)
 
-    /** As on Android: a null child, a child added twice or an index past the end is refused. */
+    /** As on Android: a null child, a child added twice or an index past the end is refused; any negative index appends. */
     open fun addView(child: View?, index: Int, params: LayoutParams?) {
         requireNotNull(child) { "Cannot add a null child view to a ViewGroup" }
         check(child !in children) { "The specified child already has a parent." }
-        if (index < -1 || index > children.size) throw IndexOutOfBoundsException("index=$index count=${children.size}")
+        if (index > children.size) throw IndexOutOfBoundsException("index=$index count=${children.size}")
         if (params != null) child.setLayoutParams(params)
-        if (index == -1) children.add(child) else children.add(index, child)
+        if (index < 0) children.add(child) else children.add(index, child)
     }
 
     open fun removeView(view: View?) { children.remove(view) }

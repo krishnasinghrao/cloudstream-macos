@@ -222,6 +222,11 @@ final class MCPAuditLog {
 
 /// Structured prompt shown natively in-app before Tier 2 (when auto-approve is off)
 /// and ALWAYS before Tier 3 actions.
+///
+/// Titles, extension and repository names come from providers and
+/// repositories, so text that reaches the prompt is cleaned here: no control
+/// or invisible formatting characters (which could reorder or hide words),
+/// a one-line title, and bounded lengths.
 struct MCPConfirmationRequest: Sendable, Equatable {
     let tool: String
     let tier: MCPToolTier
@@ -230,32 +235,66 @@ struct MCPConfirmationRequest: Sendable, Equatable {
     let warning: String?
 
     init(tool: String, tier: MCPToolTier, title: String, detail: String, warning: String? = nil) {
-        self.tool = tool
+        self.tool = Self.clean(tool, keepNewlines: false, limit: 64)
         self.tier = tier
-        self.title = title
-        self.detail = String(detail.prefix(2_000))
-        self.warning = warning.map { String($0.prefix(500)) }
+        self.title = Self.clean(title, keepNewlines: false, limit: 160)
+        self.detail = Self.clean(detail, keepNewlines: true, limit: 2_000)
+        self.warning = warning.map { Self.clean($0, keepNewlines: true, limit: 500) }
+    }
+
+    /// An untrusted name for a prompt: one line, at most [limit] characters, in quotes.
+    static func quoted(_ untrusted: String, limit: Int = 80) -> String {
+        "“\(clean(untrusted, keepNewlines: false, limit: limit))”"
+    }
+
+    /// Removes control and format characters (bidirectional overrides,
+    /// zero-width marks), folds runs of white space and caps the length.
+    static func clean(_ raw: String, keepNewlines: Bool, limit: Int) -> String {
+        var scalars = String.UnicodeScalarView()
+        var lastWasSpace = false
+        for scalar in raw.unicodeScalars {
+            if keepNewlines && scalar == "\n" {
+                scalars.append(scalar)
+                lastWasSpace = false
+                continue
+            }
+            let isSpace = scalar.properties.isWhitespace || CharacterSet.controlCharacters.contains(scalar)
+            if isSpace {
+                if !lastWasSpace { scalars.append(" ") }
+                lastWasSpace = true
+                continue
+            }
+            if scalar.properties.generalCategory == .format { continue }
+            scalars.append(scalar)
+            lastWasSpace = false
+        }
+        let text = String(scalars).trimmingCharacters(in: .whitespaces)
+        guard text.count > limit else { return text }
+        return String(text.prefix(max(1, limit - 1))) + "…"
     }
 }
 
 /// Native confirmation for MCP actions. Prompts run one at a time, bring
 /// CloudStream to the front, default to Cancel, and count as Cancel when
-/// nobody answers within `MCPLimits.confirmationTimeoutSeconds`.
+/// nobody answers within `MCPLimits.confirmationTimeoutSeconds`. A prompt
+/// whose authority ends (the app locks, the token changes or MCP is turned
+/// off) is never shown, or closes as Cancel while it is open.
 @MainActor
 enum MCPNativeConfirmation {
     private static var queueTail: Task<Void, Never>?
 
-    static func prompt(_ request: MCPConfirmationRequest) async -> Bool {
+    static func prompt(_ request: MCPConfirmationRequest, isStillValid: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
         let previous = queueTail
         let turn = Task { @MainActor () -> Bool in
             await previous?.value
-            return present(request)
+            guard isStillValid() else { return false }
+            return present(request, isStillValid: isStillValid)
         }
         queueTail = Task { @MainActor in _ = await turn.value }
         return await turn.value
     }
 
-    private static func present(_ request: MCPConfirmationRequest) -> Bool {
+    private static func present(_ request: MCPConfirmationRequest, isStillValid: @escaping @MainActor @Sendable () -> Bool) -> Bool {
         NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = request.tier == .highTrust ? .critical : .informational
@@ -269,11 +308,31 @@ enum MCPNativeConfirmation {
         // Cancel is the default button so an accidental Return never approves a change.
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: request.tier == .highTrust ? "Confirm" : "Allow Once")
-        let timeout = Timer(timeInterval: MCPLimits.confirmationTimeoutSeconds, repeats: false) { _ in
-            MainActor.assumeIsolated { NSApp.abortModal() }
+        let deadline = Date().addingTimeInterval(MCPLimits.confirmationTimeoutSeconds)
+        let watch = Timer(timeInterval: 0.5, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if Date() >= deadline || !isStillValid() { NSApp.abortModal() }
+            }
         }
-        RunLoop.main.add(timeout, forMode: .modalPanel)
-        defer { timeout.invalidate() }
+        RunLoop.main.add(watch, forMode: .modalPanel)
+        defer { watch.invalidate() }
         return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
+/// Copies text that holds the MCP token. Clipboard managers that follow the
+/// nspasteboard.org markers skip concealed, transient items, and the copy
+/// stays on this Mac instead of reaching other devices through Universal
+/// Clipboard.
+@MainActor
+enum MCPClipboard {
+    static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+
+    static func copySecret(_ text: String, to pasteboard: NSPasteboard = .general) {
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        pasteboard.setString(text, forType: .string)
+        pasteboard.setString("", forType: concealedType)
+        pasteboard.setString("", forType: transientType)
     }
 }

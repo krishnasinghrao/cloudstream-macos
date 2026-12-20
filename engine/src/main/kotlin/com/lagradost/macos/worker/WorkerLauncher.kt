@@ -20,9 +20,19 @@ internal class WorkerLauncher(
     private val egressPort: () -> Int = { WorkerEgressProxy.active.port },
     /** The engine's exported keychain roots (SystemTrust), the one file outside its home a worker reads besides code. */
     private val trustAnchors: () -> File? = { com.lagradost.macos.SystemTrust.anchorsFile },
+    /** False for a process that needs no network at all (the `.cs3` preflight): the profile then allows none. */
+    private val network: Boolean = true,
 ) {
     /** [heapMb] overrides the launcher's cap for one start (an extension that ran out of memory, W2). */
-    fun command(workerHome: File, artifact: File, heapMb: Int = this.heapMb): List<String> {
+    fun command(workerHome: File, artifact: File, heapMb: Int = this.heapMb): List<String> =
+        command(workerHome, artifact, heapMb, entry = "--worker", runsExtensionCode = true)
+
+    /**
+     * [entry] picks the process's mode. Only a process that [runsExtensionCode]
+     * is refused when managed policy requires the sandbox and it is missing;
+     * the preflight only parses bytes, as the engine itself would.
+     */
+    internal fun command(workerHome: File, artifact: File, heapMb: Int, entry: String, runsExtensionCode: Boolean): List<String> {
         val home = canonical(workerHome.path)
         val jvm = buildList {
             add(canonical(java))
@@ -73,10 +83,10 @@ internal class WorkerLauncher(
             // [workingDirectory]).
             add(classpathEntries().joinToString(File.pathSeparator) { if (File(it).isAbsolute) canonical(it) else it })
             add("com.lagradost.macos.MainKt")
-            add("--worker")
+            add(entry)
         }
         if (!sandboxed) {
-            if (com.lagradost.macos.DaemonRuntime.policy.requireSandbox) {
+            if (runsExtensionCode && com.lagradost.macos.DaemonRuntime.policy.requireSandbox) {
                 throw SecurityException("Sandbox is required by policy but macOS sandbox-exec is not available")
             }
             com.lagradost.macos.DaemonLog.warn("worker.unsandboxed", mapOf("home" to home, "artifact" to artifact.name))
@@ -164,7 +174,7 @@ internal class WorkerLauncher(
             // loopback port; no other TCP or UDP destination, LAN included.
             appendLine("(allow system-socket)")
             appendLine("(deny network-outbound (remote tcp \"*:*\") (remote udp \"*:*\"))")
-            appendLine("(allow network-outbound (remote tcp \"localhost:${egressPort()}\"))")
+            if (network) appendLine("(allow network-outbound (remote tcp \"localhost:${egressPort()}\"))")
             appendLine("(deny network-outbound (remote unix-socket))")
             appendLine("(allow network-outbound (remote unix-socket (path-literal \"$MDNS_RESPONDER\")))")
         }

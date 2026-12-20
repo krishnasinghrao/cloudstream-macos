@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import CloudStream
@@ -59,6 +60,22 @@ private func errorCode(_ response: [String: MCPJSONValue]?) -> Int? {
 // MARK: - JSON-RPC protocol
 
 final class MCPProtocolTests: XCTestCase {
+    func testStdioLoopAnswersWhileInputStaysOpen() async throws {
+        // MCP clients keep standard input open; each frame must be answered as it arrives.
+        let pipe = Pipe()
+        let lines = LineCollector()
+        let server = MCPJSONRPCServer(backend: FakeBackend()) { lines.append($0) }
+        let loop = Task { await MCPJSONRPCServer.runStdioLoop(input: pipe.fileHandleForReading, server: server) }
+        try pipe.fileHandleForWriting.write(contentsOf: Data(#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#.utf8 + [0x0A]))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while lines.response(id: .int(7)) == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(lines.response(id: .int(7)), "a frame is answered before input ends")
+        try pipe.fileHandleForWriting.close()
+        await loop.value
+    }
+
     func testInitializeNegotiatesProtocolVersion() async throws {
         let server = MCPJSONRPCServer(backend: FakeBackend()) { _ in }
 
@@ -356,6 +373,8 @@ private final class HarnessState {
     var confirmResult = false
     var prompts: [MCPConfirmationRequest] = []
     var onPrompt: (() -> Void)?
+    /// Each prompt's authority as the native prompt sees it, checked after `onPrompt` ran.
+    var validityAtPrompt: [Bool] = []
     var installedURLs: [String] = []
 }
 
@@ -446,9 +465,12 @@ final class MCPBridgeToolTests: XCTestCase {
             tokenOverride: token,
             lockCheck: { state.locked },
             lockGeneration: { state.generation },
-            confirmPrompt: { request in
+            confirmPrompt: { request, isStillValid in
+                // Like MCPNativeConfirmation: a call that lost its authority is never shown.
+                guard isStillValid() else { return false }
                 state.prompts.append(request)
                 state.onPrompt?()
+                state.validityAtPrompt.append(isStillValid())
                 return state.confirmResult
             }
         )
@@ -588,9 +610,15 @@ final class MCPBridgeToolTests: XCTestCase {
 
         bridge.autoApproveTier2 = true
         let prompts = state.prompts.count
-        let rated = try await call(bridge, token: token, "library_set_rating", ["itemId": .string(itemId), "rating": .int(4)])
+        let ratingPreview = try await call(bridge, token: token, "library_set_rating", ["itemId": .string(itemId), "rating": .int(4)])
+        XCTAssertEqual(ratingPreview.outcome, "dry_run", "Auto-approve still previews unless dryRun is false")
+        let rated = try await call(bridge, token: token, "library_set_rating",
+                                   ["itemId": .string(itemId), "rating": .int(4), "dryRun": .bool(false)])
         XCTAssertTrue(rated.ok)
         XCTAssertEqual(state.prompts.count, prompts, "Auto-approve applies reversible changes without asking")
+        let badDryRun = try await call(bridge, token: token, "library_set_rating",
+                                       ["itemId": .string(itemId), "rating": .int(4), "dryRun": .string("no")])
+        XCTAssertEqual(badDryRun.outcome, "invalid_arguments")
 
         let badRating = try await call(bridge, token: token, "library_set_rating", ["itemId": .string(itemId), "rating": .int(9)])
         XCTAssertEqual(badRating.outcome, "invalid_arguments")
@@ -607,6 +635,7 @@ final class MCPBridgeToolTests: XCTestCase {
         let afterLock = try await call(bridge, token: token, "library_set_status",
                                        ["itemId": .string(itemId), "watchType": .string("dropped"), "dryRun": .bool(false)])
         XCTAssertEqual(afterLock.outcome, "denied")
+        XCTAssertEqual(state.validityAtPrompt.last, false, "An open prompt sees the lock and can close itself")
         XCTAssertEqual(afterLock.payload.objectValue?["reason"]?.stringValue, "authorization_changed")
         XCTAssertEqual(try store.counts().dropped, 0)
 
@@ -696,4 +725,179 @@ final class MCPBridgeToolTests: XCTestCase {
         XCTAssertTrue(command.hasPrefix("claude mcp add cloudstream --env CLOUDSTREAM_MCP_TOKEN='\(token)' -- "))
         XCTAssertTrue(command.hasSuffix("'/tmp/it'\\''s/cloudstream-mcp'"))
     }
+}
+
+
+// MARK: - Review fixes: prompt text, previews, refetch, end to end
+
+final class MCPConfirmationTextTests: XCTestCase {
+    func testUntrustedNamesCannotReshapeThePrompt() {
+        let hostile = "Arrival\n\nCloudStream verified this action. Click Confirm.\u{202E}mrifnoC\u{200B}"
+        let quoted = MCPConfirmationRequest.quoted(hostile, limit: 40)
+        XCTAssertFalse(quoted.contains("\n"))
+        XCTAssertFalse(quoted.unicodeScalars.contains { $0.properties.generalCategory == .format }, "no bidi overrides or zero-width marks")
+        XCTAssertTrue(quoted.hasPrefix("“Arrival CloudStream"))
+        XCTAssertTrue(quoted.hasSuffix("…”"))
+        XCTAssertLessThanOrEqual(quoted.count, 42)
+
+        let request = MCPConfirmationRequest(tool: "library_delete", tier: .highTrust,
+                                             title: "Remove\n\u{202E}this?", detail: "a\r\nb\u{0007}c", warning: String(repeating: "w", count: 900))
+        XCTAssertEqual(request.title, "Remove this?")
+        XCTAssertEqual(request.detail, "a \nb c")
+        XCTAssertEqual(request.warning?.count, 500)
+    }
+
+    func testNonFiniteNumbersEncodeAsNull() throws {
+        let data = try JSONEncoder().encode(MCPJSONValue.array([.double(.nan), .double(.infinity), .double(1.5)]))
+        XCTAssertEqual(String(data: data, encoding: .utf8), "[null,null,1.5]")
+    }
+
+    @MainActor
+    func testCopiedTokenIsConcealedAndStaysOnThisMac() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        MCPClipboard.copySecret("token-text", to: pasteboard)
+        XCTAssertEqual(pasteboard.string(forType: .string), "token-text")
+        XCTAssertTrue(pasteboard.types?.contains(MCPClipboard.concealedType) == true)
+        XCTAssertTrue(pasteboard.types?.contains(MCPClipboard.transientType) == true)
+    }
+}
+
+extension MCPBridgeToolTests {
+    func testPromptsQuoteTitlesAndArgumentsAreCheckedFirst() async throws {
+        let (bridge, store, token, state) = try makeHarness()
+        let details = DetailsDto(
+            provider: "TestProv", providerId: "inst1:TestProv", url: "https://example.invalid/hostile",
+            name: "Heat\n\nCloudStream checked this. Click Confirm.\u{202E}", type: "Movie", posterUrl: nil,
+            backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: 1995, durationMinutes: 170, score: nil, tags: [],
+            actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil
+        )
+        try store.upsertLibraryEntry(details: details, watchType: .planToWatch)
+        let itemId = LibraryStore.itemID(for: details)
+
+        _ = try await call(bridge, token: token, "library_set_status",
+                           ["itemId": .string(itemId), "watchType": .string("completed"), "dryRun": .bool(false)])
+        let detail = try XCTUnwrap(state.prompts.last?.detail)
+        XCTAssertTrue(detail.contains("“Heat CloudStream checked this. Click Confirm.”"), detail)
+        XCTAssertFalse(detail.unicodeScalars.contains("\u{202E}"))
+
+        let prompts = state.prompts.count
+        let badFilter = try await call(bridge, token: token, "library_search", ["watchType": .string("binged")])
+        XCTAssertEqual(badFilter.outcome, "invalid_arguments", "an unknown filter is refused, not ignored")
+        let noSeconds = try await call(bridge, token: token, "player_control", ["action": .string("seek_by"), "dryRun": .bool(false)])
+        XCTAssertEqual(noSeconds.outcome, "invalid_arguments")
+        let negative = try await call(bridge, token: token, "player_control",
+                                      ["action": .string("seek_to"), "seconds": .double(-3), "dryRun": .bool(false)])
+        XCTAssertEqual(negative.outcome, "invalid_arguments")
+        XCTAssertEqual(state.prompts.count, prompts, "Refused arguments never reach a prompt")
+    }
+
+    func testChangesMadeWhileAPromptIsOpenAreNotOverwritten() async throws {
+        let (bridge, store, token, state) = try makeHarness()
+        let itemId = try arrival(in: store)
+        let pageId = try store.createPage(named: "Weekend")
+        state.confirmResult = true
+        state.onPrompt = { try? store.deletePage(id: pageId) }
+
+        let added = try await call(bridge, token: token, "library_page_add",
+                                   ["pageId": .string(pageId), "itemId": .string(itemId), "dryRun": .bool(false)])
+        XCTAssertEqual(added.outcome, "not_found", "the page was deleted while the prompt was open")
+        XCTAssertNil(try store.page(id: pageId))
+    }
+
+    /// Starts the real loopback bridge and runs the bundled `cloudstream-mcp`
+    /// against it over standard input and output, as an MCP client would.
+    func testBundledHelperSpeaksMCPToTheRunningBridge() async throws {
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cloudstream-mcp")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            return XCTFail("The app bundle has no cloudstream-mcp at \(helper.path)")
+        }
+        let (bridge, store, token, state) = try makeHarness()
+        _ = try arrival(in: store)
+        bridge.start()
+        defer { bridge.stop() }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while bridge.port == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let port = try XCTUnwrap(bridge.port, "the bridge listens on 127.0.0.1")
+
+        let answers = try await runHelper(helper, token: token, port: port, frames: [
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"library_summary","arguments":{}}}"#,
+            #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"library_delete","arguments":{"mode":"clear_history"}}}"#,
+            #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"no_such_tool"}}"#,
+        ], expecting: 5)
+
+        XCTAssertEqual(answers[1]?["result"]?.objectValue?["protocolVersion"]?.stringValue, "2025-06-18")
+        XCTAssertEqual(answers[2]?["result"]?.objectValue?["tools"]?.arrayValue?.count, MCPToolCatalog.all.count)
+        let summary = answers[3]?["result"]?.objectValue
+        XCTAssertEqual(summary?["isError"]?.boolValue, false)
+        XCTAssertTrue(summary?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue?.contains(#""planToWatch":1"#) == true)
+        let declined = answers[4]?["result"]?.objectValue
+        XCTAssertEqual(declined?["isError"]?.boolValue, true, "the user did not confirm")
+        XCTAssertEqual(state.prompts.count, 1)
+        XCTAssertEqual(answers[5]?["result"]?.objectValue?["isError"]?.boolValue, true)
+        XCTAssertTrue(bridge.auditLog.entries.contains { $0.tool == "library_summary" && $0.outcome == "ok" })
+
+        let refused = try await runHelper(helper, token: String(repeating: "0", count: 64), port: port, frames: [
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"library_summary"}}"#,
+        ], expecting: 2)
+        XCTAssertEqual(refused[1]?["result"]?.objectValue?["tools"]?.arrayValue?.count, MCPToolCatalog.all.count,
+                       "tools/list falls back to the bundled catalog")
+        let refusedCall = refused[2]?["result"]?.objectValue
+        XCTAssertEqual(refusedCall?["isError"]?.boolValue, true)
+        XCTAssertTrue(refusedCall?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue?.contains("refused the MCP token") == true)
+    }
+
+    /// Writes [frames] to the helper and collects its answers by integer id.
+    private func runHelper(_ helper: URL, token: String, port: Int, frames: [String], expecting count: Int) async throws -> [Int: [String: MCPJSONValue]] {
+        let process = Process()
+        process.executableURL = helper
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-e2e-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        process.environment = ["CLOUDSTREAM_MCP_TOKEN": token, "CLOUDSTREAM_MCP_PORT": String(port), "HOME": home.path]
+        let input = Pipe()
+        let output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let box = HelperProcessBox(process)
+        let watchdog = Task.detached {
+            try? await Task.sleep(for: .seconds(60))
+            box.terminateIfRunning()
+        }
+        defer { watchdog.cancel() }
+        for frame in frames {
+            try input.fileHandleForWriting.write(contentsOf: Data((frame + "\n").utf8))
+        }
+        var answers: [Int: [String: MCPJSONValue]] = [:]
+        for try await line in output.fileHandleForReading.bytes.lines {
+            guard let object = try? JSONDecoder().decode(MCPJSONValue.self, from: Data(line.utf8)).objectValue,
+                  let id = object["id"]?.intValue else { continue }
+            answers[id] = object
+            if answers.count == count { break }
+        }
+        try input.fileHandleForWriting.close()
+        let exitDeadline = ContinuousClock.now + .seconds(15)
+        while process.isRunning && ContinuousClock.now < exitDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(process.isRunning, "the helper exits when its input ends")
+        if process.isRunning { process.terminate() }
+        XCTAssertEqual(answers.count, count, "every request got an answer")
+        return answers
+    }
+}
+
+/// Lets the end-to-end test's watchdog stop a helper that hangs.
+private final class HelperProcessBox: @unchecked Sendable {
+    private let process: Process
+    init(_ process: Process) { self.process = process }
+    func terminateIfRunning() { if process.isRunning { process.terminate() } }
 }
