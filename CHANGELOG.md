@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.4.0
+
 ### Added
 
 - **Gallery** ([ADR-0024](docs/adr/0024-shot-gallery.md)): press G while
