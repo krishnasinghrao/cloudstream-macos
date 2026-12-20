@@ -159,10 +159,12 @@ targets:
           set -e
           MCP_SRC="${BUILT_PRODUCTS_DIR}/cloudstream-mcp"
           MCP_DST="${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/MacOS/cloudstream-mcp"
-          if [ -f "$MCP_SRC" ]; then
-            cp -f "$MCP_SRC" "$MCP_DST"
-            chmod 755 "$MCP_DST"
+          if [ ! -f "$MCP_SRC" ]; then
+            echo "error: cloudstream-mcp was not built" >&2
+            exit 1
           fi
+          cp -f "$MCP_SRC" "$MCP_DST"
+          chmod 755 "$MCP_DST"
         basedOnDependencyAnalysis: false
       # dist is written only by scripts/publish_artifact.sh, after the
       # bundle is signed and verified. Xcode builds never publish.
@@ -174,6 +176,7 @@ targets:
       - path: MCPServer
       - path: Sources/Services/MCP/MCPTypes.swift
       - path: Sources/Services/MCP/MCPStdioTransport.swift
+      - path: Sources/Services/MCP/MCPToolCatalog.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: false

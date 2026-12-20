@@ -131,9 +131,8 @@ verify_bundle() {
     minimum="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$contents/Info.plist")"
 
     codesign --verify --deep --strict "$app"
-    if [[ -f "$contents/MacOS/cloudstream-mcp" ]]; then
-        codesign --verify --strict "$contents/MacOS/cloudstream-mcp" || { echo "error: bad signature: $contents/MacOS/cloudstream-mcp" >&2; return 1; }
-    fi
+    [[ -x "$contents/MacOS/cloudstream-mcp" ]] || { echo "error: bundled cloudstream-mcp is missing" >&2; return 1; }
+    codesign --verify --strict "$contents/MacOS/cloudstream-mcp" || { echo "error: bad signature: $contents/MacOS/cloudstream-mcp" >&2; return 1; }
     local file
     while IFS= read -r -d '' file; do
         if file -b "$file" | grep -q "Mach-O"; then
@@ -165,9 +164,7 @@ verify_bundle() {
     done
     "$contents/Resources/Binaries/ffmpeg" -version > /dev/null 2>&1 || { echo "error: bundled ffmpeg does not start" >&2; return 1; }
     [[ -f "$contents/Resources/Binaries/libmpv.dylib" ]] || { echo "error: bundled libmpv is missing" >&2; return 1; }
-    if [[ -x "$contents/MacOS/cloudstream-mcp" ]]; then
-        "$contents/MacOS/cloudstream-mcp" --version > /dev/null 2>&1 || { echo "error: bundled cloudstream-mcp does not start" >&2; return 1; }
-    fi
+    "$contents/MacOS/cloudstream-mcp" --version > /dev/null 2>&1 || { echo "error: bundled cloudstream-mcp does not start" >&2; return 1; }
     echo "    verified: signatures, entry points, native closure ($NATIVE_CLOSURE), minimum macOS $minimum"
 }
 

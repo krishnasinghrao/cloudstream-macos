@@ -5,33 +5,37 @@ import Observation
 /// Opt-in loopback HTTP bridge hosted inside the running CloudStream macOS app.
 ///
 /// Security invariants:
-/// - Disabled by default (`mcp.enabled == false`).
-/// - Binds strictly to `127.0.0.1` on an ephemeral port via `NWListener`.
+/// - Disabled by default (`mcp.enabled == false`); no socket exists while it is off.
+/// - Binds strictly to `127.0.0.1` on an ephemeral port via `NWListener`, local connections only.
 /// - Writes only `{version, port, pid}` to `~/.cloudstream-macos/mcp/bridge.json` (mode `0600`).
 /// - Rejects non-loopback `Host` headers and any `Origin` header with `403`.
-/// - Requires scoped Keychain bearer token (constant-time comparison).
-/// - Rejects requests while `AppLock` is locked (`423`).
-/// - Enforces request/response size bounds, per-tier rate limits, and redacted audit logging.
+/// - Requires the scoped Keychain bearer token (constant-time comparison).
+/// - Rejects requests while `AppLock` is locked (`423`), and re-checks the
+///   lock, the token and the setting after every confirmation prompt.
+/// - Bounds headers, bodies, responses, concurrent connections and slow
+///   clients; applies per-tier rate limits and keeps a redacted audit log.
 @MainActor
 @Observable
 final class MCPBridgeService {
     static let shared = MCPBridgeService()
 
-    private static let enabledKey = "mcp.enabled"
-    private static let autoApproveTier2Key = "mcp.autoApproveTier2"
+    static let enabledKey = "mcp.enabled"
+    static let autoApproveTier2Key = "mcp.autoApproveTier2"
 
     private let defaults: UserDefaults
     private let discoveryURL: URL
-    private let rateLimiter = MCPRateLimiter()
+    private let rateLimiter: MCPRateLimiter
     let auditLog = MCPAuditLog()
 
     private(set) var isRunning = false
     private(set) var port: Int?
     private(set) var lastError: String?
+    private(set) var tokenError: String?
     private(set) var tokenFingerprint: String = "none"
 
     var isEnabled: Bool {
         didSet {
+            guard oldValue != isEnabled else { return }
             defaults.set(isEnabled, forKey: Self.enabledKey)
             if isEnabled {
                 ensureTokenExists()
@@ -50,19 +54,22 @@ final class MCPBridgeService {
 
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored nonisolated private let queue = DispatchQueue(label: "com.lagradost.cloudstreammac.mcp-bridge")
+    @ObservationIgnored nonisolated private let connectionGate = MCPConnectionGate(limit: MCPLimits.maxBridgeConnections)
     @ObservationIgnored private var activeTokenOverride: String?
-    @ObservationIgnored private var lockCheck: @MainActor () -> Bool = { AppLock.shared.isLocked }
-    @ObservationIgnored private var confirmPrompt: @MainActor @Sendable (MCPConfirmationRequest) async -> Bool = MCPNativeConfirmation.prompt
-    @ObservationIgnored private var toolHandler: MCPToolDispatcher
+    @ObservationIgnored private var cachedToken: String?
+    @ObservationIgnored private let lockCheck: @MainActor () -> Bool
+    @ObservationIgnored private let lockGeneration: @MainActor () -> UInt64
+    @ObservationIgnored private let confirmPrompt: @MainActor @Sendable (MCPConfirmationRequest) async -> Bool
+    @ObservationIgnored private let toolHandler: MCPToolDispatcher
 
-    struct HTTPRequest: Sendable {
+    struct HTTPRequest: Sendable, Equatable {
         let method: String
         let path: String
         let headers: [String: String]
         let body: Data
     }
 
-    struct HTTPResponse: Sendable {
+    struct HTTPResponse: Sendable, Equatable {
         let status: Int
         let reason: String
         let body: Data
@@ -79,23 +86,35 @@ final class MCPBridgeService {
         }
     }
 
+    /// The outcome of reading the bytes received so far on one connection.
+    enum ParseResult: Sendable, Equatable {
+        case incomplete
+        case complete(HTTPRequest)
+        case reject(HTTPResponse)
+    }
+
     init(
         defaults: UserDefaults = AppEnvironment.defaults,
         discoveryURL: URL = MCPBridgeDiscovery.defaultURL(),
         toolHandler: MCPToolDispatcher = MCPToolDispatcher.live(),
+        rateLimiter: MCPRateLimiter = MCPRateLimiter(),
         tokenOverride: String? = nil,
         lockCheck: @escaping @MainActor () -> Bool = { AppLock.shared.isLocked },
+        lockGeneration: @escaping @MainActor () -> UInt64 = { AppLock.shared.generation },
         confirmPrompt: @escaping @MainActor @Sendable (MCPConfirmationRequest) async -> Bool = MCPNativeConfirmation.prompt
     ) {
         self.defaults = defaults
         self.discoveryURL = discoveryURL
         self.toolHandler = toolHandler
+        self.rateLimiter = rateLimiter
         self.activeTokenOverride = tokenOverride
         self.lockCheck = lockCheck
+        self.lockGeneration = lockGeneration
         self.confirmPrompt = confirmPrompt
         self.isEnabled = defaults.bool(forKey: Self.enabledKey)
         self.autoApproveTier2 = defaults.bool(forKey: Self.autoApproveTier2Key)
-        if let token = currentToken() {
+        // The Keychain is read only once the feature is on.
+        if isEnabled, let token = currentToken() {
             self.tokenFingerprint = MCPTokenStore.clientFingerprint(token)
         }
     }
@@ -107,19 +126,28 @@ final class MCPBridgeService {
     }
 
     func currentToken() -> String? {
-        if let activeTokenOverride { return activeTokenOverride }
-        return MCPTokenStore.readToken()
+        if let activeTokenOverride { return activeTokenOverride.isEmpty ? nil : activeTokenOverride }
+        if let cachedToken { return cachedToken }
+        cachedToken = MCPTokenStore.readToken()
+        return cachedToken
     }
 
+    /// Replaces the client token; every configured client must be updated. Nil when the Keychain refused it.
     @discardableResult
-    func rotateToken() -> String {
+    func rotateToken() -> String? {
         let token: String
         if activeTokenOverride != nil {
             token = MCPTokenStore.generateToken()
             activeTokenOverride = token
         } else {
-            token = MCPTokenStore.rotateToken()
+            guard let saved = MCPTokenStore.rotateToken() else {
+                tokenError = "Couldn't save a new token in the Keychain. The previous token still works."
+                return nil
+            }
+            token = saved
+            cachedToken = saved
         }
+        tokenError = nil
         tokenFingerprint = MCPTokenStore.clientFingerprint(token)
         return token
     }
@@ -129,34 +157,44 @@ final class MCPBridgeService {
             activeTokenOverride = ""
         } else {
             MCPTokenStore.deleteToken()
+            cachedToken = nil
         }
+        tokenError = nil
         tokenFingerprint = "none"
     }
 
     private func ensureTokenExists() {
-        if let token = currentToken(), !token.isEmpty {
+        if let token = currentToken() {
             tokenFingerprint = MCPTokenStore.clientFingerprint(token)
             return
         }
-        _ = rotateToken()
+        rotateToken()
     }
 
+    /// JSON for `mcpServers` in Claude Desktop, Cursor and similar clients.
     func configSnippet(executablePath: String = MCPBridgeService.defaultExecutablePath()) -> String {
-        let token = currentToken() ?? "<generate-token-first>"
-        let escapedPath = executablePath.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let escapedToken = token.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        return """
-        {
-          "mcpServers": {
-            "cloudstream": {
-              "command": "\(escapedPath)",
-              "env": {
-                "CLOUDSTREAM_MCP_TOKEN": "\(escapedToken)"
-              }
-            }
-          }
-        }
-        """
+        let token = currentToken() ?? "<generate-a-token-first>"
+        let config: MCPJSONValue = .object([
+            "mcpServers": .object([
+                "cloudstream": .object([
+                    "command": .string(executablePath),
+                    "env": .object(["CLOUDSTREAM_MCP_TOKEN": .string(token)]),
+                ]),
+            ]),
+        ])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(config)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    /// A `claude mcp add` command line for Claude Code.
+    func claudeCodeCommand(executablePath: String = MCPBridgeService.defaultExecutablePath()) -> String {
+        let token = currentToken() ?? "<generate-a-token-first>"
+        return "claude mcp add cloudstream --env CLOUDSTREAM_MCP_TOKEN=\(Self.shellQuoted(token)) -- \(Self.shellQuoted(executablePath))"
+    }
+
+    nonisolated static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     nonisolated static func defaultExecutablePath() -> String {
@@ -172,53 +210,29 @@ final class MCPBridgeService {
         do {
             let parameters = NWParameters.tcp
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            parameters.acceptLocalOnly = true
             let nwListener = try NWListener(using: parameters)
-            nwListener.stateUpdateHandler = { [weak self] state in
-                let boundPort: Int?
-                if case .ready = state {
-                    boundPort = nwListener.port.map { Int($0.rawValue) }
-                } else {
-                    boundPort = nil
+            let identity = ObjectIdentifier(nwListener)
+            nwListener.stateUpdateHandler = { [weak self, weak nwListener] state in
+                var boundPort: Int?
+                if case .ready = state, let rawPort = nwListener?.port?.rawValue {
+                    boundPort = Int(rawPort)
                 }
+                let reportedPort = boundPort
                 Task { @MainActor in
-                    guard let self else { return }
-                    switch state {
-                    case .ready:
-                        if let boundPort {
-                            self.port = boundPort
-                            self.isRunning = true
-                            self.lastError = nil
-                            let discovery = MCPBridgeDiscovery(
-                                version: MCPBridgeDiscovery.currentVersion,
-                                port: boundPort,
-                                pid: ProcessInfo.processInfo.processIdentifier
-                            )
-                            do {
-                                try MCPBridgeDiscovery.write(discovery, to: self.discoveryURL)
-                            } catch {
-                                self.lastError = "Could not write MCP discovery file: \(error.localizedDescription)"
-                            }
-                            DaemonLog.client("mcp.started", fields: ["port": String(boundPort)])
-                        }
-                    case .failed(let error):
-                        self.lastError = error.localizedDescription
-                        self.isRunning = false
-                        self.port = nil
-                        MCPBridgeDiscovery.remove(at: self.discoveryURL)
-                        DaemonLog.client("mcp.failed", fields: ["error": error.localizedDescription])
-                    case .cancelled:
-                        self.isRunning = false
-                        self.port = nil
-                    default:
-                        break
-                    }
+                    self?.handleListenerState(state, of: identity, boundPort: reportedPort)
                 }
             }
             nwListener.newConnectionHandler = { [weak self] connection in
-                self?.accept(connection)
+                guard let self else {
+                    connection.cancel()
+                    return
+                }
+                self.accept(connection)
             }
+            listener = nwListener
+            lastError = nil
             nwListener.start(queue: queue)
-            self.listener = nwListener
         } catch {
             lastError = error.localizedDescription
             isRunning = false
@@ -226,20 +240,59 @@ final class MCPBridgeService {
         }
     }
 
+    private func handleListenerState(_ state: NWListener.State, of identity: ObjectIdentifier, boundPort: Int?) {
+        // A listener that was stopped or replaced reports nothing more.
+        guard let current = listener, ObjectIdentifier(current) == identity else { return }
+        switch state {
+        case .ready:
+            guard let boundPort else { return }
+            port = boundPort
+            isRunning = true
+            lastError = nil
+            let discovery = MCPBridgeDiscovery(
+                version: MCPBridgeDiscovery.currentVersion,
+                port: boundPort,
+                pid: ProcessInfo.processInfo.processIdentifier
+            )
+            do {
+                try MCPBridgeDiscovery.write(discovery, to: discoveryURL)
+            } catch {
+                lastError = "Couldn't write the MCP discovery file: \(error.localizedDescription)"
+            }
+            DaemonLog.client("mcp.started", fields: ["port": String(boundPort)])
+        case .failed(let error), .waiting(let error):
+            // Tear down so the toggle, or the next launch, can start a fresh listener.
+            current.cancel()
+            listener = nil
+            isRunning = false
+            port = nil
+            lastError = error.localizedDescription
+            MCPBridgeDiscovery.remove(at: discoveryURL, ifOwnedBy: ProcessInfo.processInfo.processIdentifier)
+            DaemonLog.client("mcp.failed", fields: ["error": error.localizedDescription])
+        case .cancelled:
+            listener = nil
+            isRunning = false
+            port = nil
+        default:
+            break
+        }
+    }
+
     func stop() {
+        let wasActive = listener != nil
         listener?.cancel()
         listener = nil
         isRunning = false
         port = nil
-        MCPBridgeDiscovery.remove(at: discoveryURL)
-        DaemonLog.client("mcp.stopped")
+        MCPBridgeDiscovery.remove(at: discoveryURL, ifOwnedBy: ProcessInfo.processInfo.processIdentifier)
+        if wasActive { DaemonLog.client("mcp.stopped") }
     }
 
     /// Evaluates one HTTP request against all MCP security gates. Exposed internally
     /// so `MCPServerTests` can test auth, Host/Origin, lock, rate limits, and tool dispatch directly.
     func handleHTTPRequest(_ request: HTTPRequest) async -> HTTPResponse {
         guard isEnabled else {
-            return .error(503, "Service Unavailable", "MCP server is disabled in Settings.")
+            return .error(503, "Service Unavailable", "The MCP server is turned off in CloudStream Settings.")
         }
 
         let hostHeader = Self.headerValue("host", in: request.headers)
@@ -252,7 +305,7 @@ final class MCPBridgeService {
             return .error(403, "Forbidden", "Browser Origin header rejected.")
         }
 
-        guard let expectedToken = currentToken(), !expectedToken.isEmpty else {
+        guard let expectedToken = currentToken() else {
             return .error(401, "Unauthorized", "No active MCP client token.")
         }
         let authHeader = Self.headerValue("authorization", in: request.headers)
@@ -268,11 +321,10 @@ final class MCPBridgeService {
             return .error(423, "Locked", "CloudStream is locked.")
         }
 
-        if request.method == "GET" && request.path == "/mcp/tools" {
+        switch (request.method, request.path) {
+        case ("GET", "/mcp/tools"):
             return .json(200, "OK", toolHandler.definitions)
-        }
-
-        if request.method == "POST" && request.path == "/mcp/call" {
+        case ("POST", "/mcp/call"):
             guard request.body.count <= MCPLimits.maxBridgeRequestBytes else {
                 return .error(413, "Payload Too Large", "Request body exceeds 256 KiB.")
             }
@@ -280,13 +332,15 @@ final class MCPBridgeService {
                   !call.name.isEmpty else {
                 return .error(400, "Bad Request", "Malformed tool call payload.")
             }
-            return await handleToolCall(call, clientId: clientId)
+            return await handleToolCall(call, clientId: clientId, token: providedToken)
+        case (_, "/mcp/tools"), (_, "/mcp/call"):
+            return .error(405, "Method Not Allowed", "Use GET /mcp/tools or POST /mcp/call.")
+        default:
+            return .error(404, "Not Found", "Unknown MCP bridge endpoint.")
         }
-
-        return .error(404, "Not Found", "Unknown MCP bridge endpoint.")
     }
 
-    private func handleToolCall(_ call: MCPToolCallRequest, clientId: String) async -> HTTPResponse {
+    private func handleToolCall(_ call: MCPToolCallRequest, clientId: String, token: String) async -> HTTPResponse {
         let start = ContinuousClock.now
         func elapsedMs() -> Int {
             let d = start.duration(to: ContinuousClock.now)
@@ -294,41 +348,34 @@ final class MCPBridgeService {
         }
 
         guard let definition = toolHandler.definition(named: call.name) else {
-            auditLog.record(tool: call.name, tier: .readOnly, outcome: "unknown_tool", clientId: clientId, durationMs: elapsedMs())
-            return .json(
-                200,
-                "OK",
-                MCPToolCallResponse(
-                    ok: false,
-                    tool: MCPAuditLog.sanitize(call.name),
-                    tier: .readOnly,
-                    outcome: "unknown_tool",
-                    payload: .object([:]),
-                    error: "Unknown tool: \(MCPAuditLog.sanitize(call.name))"
-                )
-            )
+            let name = MCPAuditLog.sanitize(call.name)
+            auditLog.record(tool: name, tier: .readOnly, outcome: "unknown_tool", clientId: clientId, durationMs: elapsedMs())
+            return .json(200, "OK", MCPToolCallResponse(
+                ok: false, tool: name, tier: .readOnly, outcome: "unknown_tool",
+                payload: .object([:]), error: "Unknown tool: \(name)"
+            ))
         }
 
-        let allowedRate = await rateLimiter.tryAcquire(tier: definition.tier)
-        guard allowedRate else {
+        var buckets = [definition.tier.label]
+        if definition.openWorld { buckets.append(MCPRateLimiter.networkBucket) }
+        guard await rateLimiter.tryAcquire(buckets: buckets) else {
             auditLog.record(tool: definition.name, tier: definition.tier, outcome: "rate_limited", clientId: clientId, durationMs: elapsedMs())
-            return .json(
-                200,
-                "OK",
-                MCPToolCallResponse(
-                    ok: false,
-                    tool: definition.name,
-                    tier: definition.tier,
-                    outcome: "rate_limited",
-                    payload: .object([:]),
-                    error: "Rate limit exceeded for \(definition.tier.displayName) tools."
-                )
-            )
+            return .json(200, "OK", MCPToolCallResponse(
+                ok: false, tool: definition.name, tier: definition.tier, outcome: "rate_limited",
+                payload: .object([:]), error: "Too many \(definition.tier.displayName.lowercased()) calls; wait a few seconds and try again."
+            ))
         }
 
+        let generation = lockGeneration()
         let context = MCPToolExecutionContext(
             autoApproveTier2: autoApproveTier2,
-            confirm: confirmPrompt
+            confirm: confirmPrompt,
+            stillAuthorized: { [weak self] in
+                // A lock, a token change or turning MCP off while a prompt waited withdraws its authority.
+                guard let self, self.isEnabled, !self.lockCheck(), self.lockGeneration() == generation,
+                      let current = self.currentToken() else { return false }
+                return MCPTokenStore.constantTimeEqual(current, token)
+            }
         )
         let response = await toolHandler.dispatch(call: call, context: context)
         auditLog.record(
@@ -338,20 +385,15 @@ final class MCPBridgeService {
             clientId: clientId,
             durationMs: elapsedMs()
         )
-        let encoded = (try? JSONEncoder().encode(response)) ?? Data()
-        if encoded.count > MCPLimits.maxBridgeResponseBytes {
-            return .json(
-                200,
-                "OK",
-                MCPToolCallResponse(
-                    ok: false,
-                    tool: definition.name,
-                    tier: definition.tier,
-                    outcome: "response_too_large",
-                    payload: .object(["maxBytes": .int(MCPLimits.maxBridgeResponseBytes)]),
-                    error: "Tool response exceeded the 2 MiB safety limit."
-                )
-            )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let encoded = (try? encoder.encode(response)) ?? Data()
+        guard !encoded.isEmpty, encoded.count <= MCPLimits.maxBridgeResponseBytes else {
+            return .json(200, "OK", MCPToolCallResponse(
+                ok: false, tool: definition.name, tier: definition.tier, outcome: "response_too_large",
+                payload: .object(["maxBytes": .int(MCPLimits.maxBridgeResponseBytes)]),
+                error: "The result was larger than 2 MiB; ask for fewer items with limit."
+            ))
         }
         return HTTPResponse(status: 200, reason: "OK", body: encoded)
     }
@@ -367,80 +409,199 @@ final class MCPBridgeService {
 
     nonisolated private func accept(_ connection: NWConnection) {
         connection.start(queue: queue)
-        receiveHTTP(connection: connection, accumulated: Data())
+        guard connectionGate.enter() else {
+            let session = MCPBridgeConnection(connection: connection, gate: nil)
+            Self.send(.error(503, "Service Unavailable", "Too many MCP connections."), on: session)
+            return
+        }
+        let session = MCPBridgeConnection(connection: connection, gate: connectionGate)
+        queue.asyncAfter(deadline: .now() + MCPLimits.bridgeReceiveTimeoutSeconds) {
+            // A client that never finishes its request loses the connection.
+            if session.markTimedOutIfWaiting() {
+                Self.send(.error(408, "Request Timeout", "The request did not arrive in time."), on: session)
+            }
+        }
+        receiveHTTP(session: session, accumulated: Data())
     }
 
-    nonisolated private func receiveHTTP(connection: NWConnection, accumulated: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self else {
-                connection.cancel()
-                return
-            }
-            if error != nil {
-                connection.cancel()
+    nonisolated private func receiveHTTP(session: MCPBridgeConnection, accumulated: Data) {
+        session.connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+            guard let self, error == nil, !session.isClosed else {
+                session.close()
                 return
             }
             var buffer = accumulated
             if let data { buffer.append(data) }
-            if buffer.count > MCPLimits.maxBridgeRequestBytes + 16_384 {
-                self.send(HTTPResponse.error(413, "Payload Too Large", "Request exceeds size limit."), on: connection)
-                return
-            }
-            if let parsed = Self.parseHTTPRequest(buffer) {
+            switch Self.parseHTTPRequest(buffer) {
+            case .reject(let response):
+                guard session.markRequestReceived() else { return }
+                Self.send(response, on: session)
+            case .complete(let request):
+                guard session.markRequestReceived() else { return }
                 Task { @MainActor in
-                    let response = await self.handleHTTPRequest(parsed)
-                    self.send(response, on: connection)
+                    let response = await self.handleHTTPRequest(request)
+                    Self.send(response, on: session)
                 }
-                return
+            case .incomplete:
+                if isComplete {
+                    guard session.markRequestReceived() else { return }
+                    Self.send(.error(400, "Bad Request", "Incomplete HTTP request."), on: session)
+                } else {
+                    self.receiveHTTP(session: session, accumulated: buffer)
+                }
             }
-            if isComplete {
-                self.send(HTTPResponse.error(400, "Bad Request", "Incomplete HTTP request."), on: connection)
-                return
-            }
-            self.receiveHTTP(connection: connection, accumulated: buffer)
         }
     }
 
-    nonisolated private func send(_ response: HTTPResponse, on connection: NWConnection) {
+    nonisolated private static func send(_ response: HTTPResponse, on session: MCPBridgeConnection) {
+        guard !session.isClosed else { return }
         let header = "HTTP/1.1 \(response.status) \(response.reason)\r\n" +
             "Content-Type: application/json\r\n" +
             "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
             "Content-Length: \(response.body.count)\r\n" +
             "Connection: close\r\n\r\n"
         var wire = Data(header.utf8)
         wire.append(response.body)
-        connection.send(content: wire, completion: .contentProcessed { _ in connection.cancel() })
+        session.connection.send(content: wire, completion: .contentProcessed { _ in session.close() })
     }
 
-    /// Parses a complete HTTP/1.1 request; returns nil when more body bytes are still arriving.
-    nonisolated static func parseHTTPRequest(_ data: Data) -> HTTPRequest? {
+    /// Parses one HTTP/1.1 request from the bytes received so far. Only
+    /// `GET` and `POST` with a `Content-Length` body are accepted; chunked
+    /// bodies, oversized headers or bodies and conflicting headers are refused.
+    nonisolated static func parseHTTPRequest(_ data: Data) -> ParseResult {
         let separator = Data("\r\n\r\n".utf8)
-        guard let headerEnd = data.range(of: separator) else { return nil }
+        guard let headerEnd = data.range(of: separator) else {
+            return data.count > MCPLimits.maxBridgeHeaderBytes
+                ? .reject(.error(431, "Request Header Fields Too Large", "Request headers exceed 16 KiB."))
+                : .incomplete
+        }
         let headerData = data[data.startIndex..<headerEnd.lowerBound]
-        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        guard headerData.count <= MCPLimits.maxBridgeHeaderBytes else {
+            return .reject(.error(431, "Request Header Fields Too Large", "Request headers exceed 16 KiB."))
+        }
+        guard let headerText = String(data: headerData, encoding: .utf8) else {
+            return .reject(.error(400, "Bad Request", "Request headers are not UTF-8."))
+        }
         let lines = headerText.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
-        let parts = requestLine.split(separator: " ", maxSplits: 2)
-        guard parts.count >= 2 else { return nil }
-        let method = String(parts[0]).uppercased()
+        let parts = (lines.first ?? "").split(separator: " ", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[2].hasPrefix("HTTP/1."), parts[1].hasPrefix("/") else {
+            return .reject(.error(400, "Bad Request", "Malformed request line."))
+        }
+        let method = String(parts[0])
+        guard method == "GET" || method == "POST" else {
+            return .reject(.error(405, "Method Not Allowed", "Only GET and POST are supported."))
+        }
         let rawPath = String(parts[1])
-        let path = rawPath.components(separatedBy: "?").first ?? rawPath
+        let path = String(rawPath.prefix { $0 != "?" && $0 != "#" })
 
         var headers: [String: String] = [:]
-        var contentLength = 0
         for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
+            guard let colon = line.firstIndex(of: ":") else {
+                return .reject(.error(400, "Bad Request", "Malformed header line."))
+            }
             let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            headers[name] = value
-            if name == "content-length", let length = Int(value), length >= 0 {
-                contentLength = length
+            guard !name.isEmpty, !name.contains(" ") else {
+                return .reject(.error(400, "Bad Request", "Malformed header name."))
             }
+            if let existing = headers[name] {
+                // Repeated security-relevant headers are ambiguous; refuse instead of guessing.
+                if ["host", "authorization", "origin", "content-length"].contains(name) && existing != value {
+                    return .reject(.error(400, "Bad Request", "Conflicting \(name) headers."))
+                }
+                continue
+            }
+            headers[name] = value
+        }
+        if headers["transfer-encoding"] != nil {
+            return .reject(.error(501, "Not Implemented", "Chunked request bodies are not supported."))
+        }
+        var contentLength = 0
+        if let rawLength = headers["content-length"] {
+            guard let length = Int(rawLength), length >= 0 else {
+                return .reject(.error(400, "Bad Request", "Invalid Content-Length."))
+            }
+            contentLength = length
+        } else if method == "POST" {
+            return .reject(.error(411, "Length Required", "POST requires Content-Length."))
+        }
+        guard contentLength <= MCPLimits.maxBridgeRequestBytes else {
+            return .reject(.error(413, "Payload Too Large", "Request body exceeds 256 KiB."))
         }
         let bodyStart = headerEnd.upperBound
-        let availableBody = data.count - bodyStart
-        guard availableBody >= contentLength else { return nil }
+        guard data.endIndex - bodyStart >= contentLength else { return .incomplete }
         let body = Data(data[bodyStart..<(bodyStart + contentLength)])
-        return HTTPRequest(method: method, path: path, headers: headers, body: body)
+        return .complete(HTTPRequest(method: method, path: path, headers: headers, body: body))
+    }
+}
+
+/// Caps how many bridge connections are open at once.
+final class MCPConnectionGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var open = 0
+
+    init(limit: Int) {
+        self.limit = max(1, limit)
+    }
+
+    var openCount: Int {
+        lock.withLock { open }
+    }
+
+    func enter() -> Bool {
+        lock.withLock {
+            guard open < limit else { return false }
+            open += 1
+            return true
+        }
+    }
+
+    func leave() {
+        lock.withLock { open = max(0, open - 1) }
+    }
+}
+
+/// One accepted bridge connection: closes exactly once and releases its gate slot.
+final class MCPBridgeConnection: @unchecked Sendable {
+    let connection: NWConnection
+    private let gate: MCPConnectionGate?
+    private let lock = NSLock()
+    private var requestReceived = false
+    private var closed = false
+
+    init(connection: NWConnection, gate: MCPConnectionGate?) {
+        self.connection = connection
+        self.gate = gate
+    }
+
+    var isClosed: Bool {
+        lock.withLock { closed }
+    }
+
+    /// True the first time a full request (or a refusal) is ready to answer.
+    func markRequestReceived() -> Bool {
+        lock.withLock {
+            guard !requestReceived, !closed else { return false }
+            requestReceived = true
+            return true
+        }
+    }
+
+    /// True when the request had not arrived yet, so the timeout answers it.
+    func markTimedOutIfWaiting() -> Bool {
+        markRequestReceived()
+    }
+
+    func close() {
+        let first: Bool = lock.withLock {
+            guard !closed else { return false }
+            closed = true
+            return true
+        }
+        guard first else { return }
+        connection.cancel()
+        gate?.leave()
     }
 }

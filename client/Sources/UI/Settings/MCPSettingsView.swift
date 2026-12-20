@@ -8,6 +8,7 @@ struct MCPSettingsSection: View {
     @State private var bridge = MCPBridgeService.shared
     @State private var showAuditLog = false
     @State private var copiedConfig = false
+    @State private var copiedCommand = false
     @State private var confirmRevoke = false
 
     var body: some View {
@@ -16,7 +17,7 @@ struct MCPSettingsSection: View {
                 get: { bridge.isEnabled },
                 set: { bridge.isEnabled = $0 }
             ))
-            .help("Allows local MCP-compatible AI assistants to talk to CloudStream over 127.0.0.1 using a scoped token. Disabled by default.")
+            .help("Lets AI assistants on this Mac (Claude Desktop, Claude Code, Cursor and other MCP clients) use CloudStream over 127.0.0.1 with a token you control. Off by default.")
 
             if bridge.isEnabled {
                 LabeledContent("Status") {
@@ -38,16 +39,17 @@ struct MCPSettingsSection: View {
                     get: { bridge.autoApproveTier2 },
                     set: { bridge.autoApproveTier2 = $0 }
                 ))
-                .help("Lets AI clients apply status, rating, favorite, note, page, extension toggle, and playback changes without preview confirmation. High-trust actions (Tier 3) always ask in-app.")
+                .help("Lets AI assistants change watch status, ratings, favorites, notes, pages, extension on/off and playback without asking each time. Repositories, installs, removals and history deletion always ask here.")
 
                 LabeledContent("Client Token") {
                     HStack(spacing: 8) {
                         Text(bridge.tokenFingerprint == "none" ? "None" : "Active (\(bridge.tokenFingerprint)…)")
                             .font(.callout.monospaced())
                             .foregroundStyle(.secondary)
-                        Button("Rotate") {
+                        Button(bridge.tokenFingerprint == "none" ? "Create" : "Rotate") {
                             _ = bridge.rotateToken()
                         }
+                        .help("Makes a new token. Clients set up with the old one stop working until you copy their configuration again.")
                         Button("Revoke", role: .destructive) {
                             confirmRevoke = true
                         }
@@ -55,7 +57,13 @@ struct MCPSettingsSection: View {
                     }
                 }
 
-                LabeledContent("MCP Config Snippet") {
+                if let tokenError = bridge.tokenError {
+                    Text(tokenError)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+
+                LabeledContent("Claude Desktop, Cursor") {
                     Button(copiedConfig ? "Copied" : "Copy Config JSON") {
                         let pasteboard = NSPasteboard.general
                         pasteboard.clearContents()
@@ -68,7 +76,22 @@ struct MCPSettingsSection: View {
                     }
                     .disabled(bridge.tokenFingerprint == "none")
                 }
-                .help("Copies a JSON config snippet containing the path to cloudstream-mcp and your scoped token.")
+                .help("Copies the mcpServers JSON with the path to cloudstream-mcp and your token. Keep it private: anyone with the token can use these tools while CloudStream runs.")
+
+                LabeledContent("Claude Code") {
+                    Button(copiedCommand ? "Copied" : "Copy Command") {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(bridge.claudeCodeCommand(), forType: .string)
+                        copiedCommand = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(2))
+                            copiedCommand = false
+                        }
+                    }
+                    .disabled(bridge.tokenFingerprint == "none")
+                }
+                .help("Copies a claude mcp add command for Terminal.")
 
                 LabeledContent("Audit Log") {
                     HStack(spacing: 8) {
@@ -81,7 +104,7 @@ struct MCPSettingsSection: View {
         } header: {
             Text("AI / MCP")
         } footer: {
-            Text("Loopback only (127.0.0.1) with Keychain-stored scoped tokens, never the engine bearer token. Tier 3 actions (repos, extension installs/uninstalls, library deletion) always require clicking confirmation in CloudStream. Raw SQLite, cookies, and credentials are never exposed.")
+            Text("Only programs on this Mac with the token can connect, and never while CloudStream is locked. Adding or removing repositories, installing or removing extensions and deleting library data always wait for you to confirm here. Cookies, passwords and the library database are never shared.")
                 .foregroundStyle(.secondary)
         }
         .confirmationDialog("Revoke the active MCP client token?", isPresented: $confirmRevoke) {
@@ -110,7 +133,7 @@ private struct MCPAuditLogSheet: View {
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-            Text("Records tool name, permission tier, outcome, client fingerprint, and duration only. No tokens, cookies, notes, or payloads are stored.")
+            Text("Tool name, permission tier, outcome, client fingerprint and duration only, kept until CloudStream quits. No tokens, cookies, notes or results are stored.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if auditLog.entries.isEmpty {

@@ -14,9 +14,11 @@ import org.objectweb.asm.Opcodes
 import org.objectweb.asm.commons.ClassRemapper
 import org.objectweb.asm.commons.Remapper
 import java.io.ByteArrayInputStream
+import java.nio.channels.Channels
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.zip.ZipInputStream
 
 /**
@@ -55,11 +57,14 @@ internal object ExtensionPreflight {
         require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
             "The file does not exist or is not a regular file."
         }
-        val size = Files.size(path)
-        require(size <= RepositoryTransport.MAX_ARTIFACT_BYTES) {
-            "The file is larger than 32 MiB."
+        // Read through a no-follow channel so a file swapped for a symbolic link
+        // after the check above is refused, and never read past the limit.
+        val bytes = Files.newByteChannel(path, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { channel ->
+            require(channel.size() <= RepositoryTransport.MAX_ARTIFACT_BYTES) { "The file is larger than 32 MiB." }
+            Channels.newInputStream(channel).readNBytes(RepositoryTransport.MAX_ARTIFACT_BYTES + 1)
         }
-        return inspectBytes(Files.readAllBytes(path))
+        require(bytes.size <= RepositoryTransport.MAX_ARTIFACT_BYTES) { "The file is larger than 32 MiB." }
+        return inspectBytes(bytes)
     }
 
     fun inspectBytes(source: ByteArray): ExtensionPreflightDto {

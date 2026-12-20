@@ -38,10 +38,10 @@ enum MCPTokenStore {
         GenericPasswordKeychain.delete(service: keychainService, account: keychainAccount)
     }
 
-    static func rotateToken() -> String {
+    /// A new token, or nil when the Keychain refused it (the old one then stays).
+    static func rotateToken() -> String? {
         let token = generateToken()
-        saveToken(token)
-        return token
+        return saveToken(token) ? token : nil
     }
 
     /// Constant-time comparison over UTF-8 bytes so timing never leaks token prefixes.
@@ -113,42 +113,60 @@ enum MCPLoopbackGuard {
     }
 }
 
-/// Per-tier token-bucket rate limiter protecting the app and providers from runaway AI loops.
+/// Token-bucket rate limiter protecting the app and providers from runaway AI loops.
+/// Every call spends from its tier's bucket; calls that reach provider or
+/// repository hosts also spend from the smaller `network` bucket.
 actor MCPRateLimiter {
     private struct Bucket {
         var tokens: Double
         var lastRefill: ContinuousClock.Instant
     }
 
-    private struct Spec {
+    struct Spec: Sendable {
         let capacity: Double
         let refillPerSecond: Double
     }
 
-    private static let specs: [MCPToolTier: Spec] = [
-        .readOnly: Spec(capacity: 60, refillPerSecond: 20),
-        .reversibleWrite: Spec(capacity: 20, refillPerSecond: 5),
-        .highTrust: Spec(capacity: 4, refillPerSecond: 0.2),
+    static let networkBucket = "network"
+
+    static let defaultSpecs: [String: Spec] = [
+        MCPToolTier.readOnly.label: Spec(capacity: 60, refillPerSecond: 20),
+        MCPToolTier.reversibleWrite.label: Spec(capacity: 20, refillPerSecond: 5),
+        MCPToolTier.highTrust.label: Spec(capacity: 6, refillPerSecond: 0.2),
+        networkBucket: Spec(capacity: 8, refillPerSecond: 0.5),
     ]
 
-    private var buckets: [MCPToolTier: Bucket] = [:]
+    private let specs: [String: Spec]
+    private var buckets: [String: Bucket] = [:]
     private let clock = ContinuousClock()
 
+    init(specs: [String: Spec] = MCPRateLimiter.defaultSpecs) {
+        self.specs = specs
+    }
+
     func tryAcquire(tier: MCPToolTier, now: ContinuousClock.Instant? = nil) -> Bool {
+        tryAcquire(buckets: [tier.label], now: now)
+    }
+
+    /// Takes one token from every named bucket, or from none when any is empty.
+    func tryAcquire(buckets names: [String], now: ContinuousClock.Instant? = nil) -> Bool {
         let instant = now ?? clock.now
-        let spec = Self.specs[tier] ?? Spec(capacity: 20, refillPerSecond: 5)
-        var bucket = buckets[tier] ?? Bucket(tokens: spec.capacity, lastRefill: instant)
-        let elapsed = bucket.lastRefill.duration(to: instant)
-        let seconds = max(0, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
-        bucket.tokens = min(spec.capacity, bucket.tokens + seconds * spec.refillPerSecond)
-        bucket.lastRefill = instant
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0
-            buckets[tier] = bucket
-            return true
+        var refilled: [String: Bucket] = [:]
+        for name in names {
+            let spec = specs[name] ?? Spec(capacity: 20, refillPerSecond: 5)
+            var bucket = buckets[name] ?? Bucket(tokens: spec.capacity, lastRefill: instant)
+            let elapsed = bucket.lastRefill.duration(to: instant)
+            let seconds = max(0, Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+            bucket.tokens = min(spec.capacity, bucket.tokens + seconds * spec.refillPerSecond)
+            bucket.lastRefill = max(bucket.lastRefill, instant)
+            refilled[name] = bucket
         }
-        buckets[tier] = bucket
-        return false
+        let allowed = refilled.values.allSatisfy { $0.tokens >= 1.0 }
+        for (name, var bucket) in refilled {
+            if allowed { bucket.tokens -= 1.0 }
+            buckets[name] = bucket
+        }
+        return allowed
     }
 
     func reset() {
@@ -215,25 +233,47 @@ struct MCPConfirmationRequest: Sendable, Equatable {
         self.tool = tool
         self.tier = tier
         self.title = title
-        self.detail = detail
-        self.warning = warning
+        self.detail = String(detail.prefix(2_000))
+        self.warning = warning.map { String($0.prefix(500)) }
     }
 }
 
+/// Native confirmation for MCP actions. Prompts run one at a time, bring
+/// CloudStream to the front, default to Cancel, and count as Cancel when
+/// nobody answers within `MCPLimits.confirmationTimeoutSeconds`.
+@MainActor
 enum MCPNativeConfirmation {
-    @MainActor
+    private static var queueTail: Task<Void, Never>?
+
     static func prompt(_ request: MCPConfirmationRequest) async -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = request.tier == .highTrust ? .warning : .informational
-        alert.messageText = request.title
-        var body = "An AI client requested \(request.tool) (\(request.tier.displayName)).\n\n\(request.detail)"
-        if let warning = request.warning, !warning.isEmpty {
-            body += "\n\nWarning: \(warning)"
+        let previous = queueTail
+        let turn = Task { @MainActor () -> Bool in
+            await previous?.value
+            return present(request)
         }
+        queueTail = Task { @MainActor in _ = await turn.value }
+        return await turn.value
+    }
+
+    private static func present(_ request: MCPConfirmationRequest) -> Bool {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.alertStyle = request.tier == .highTrust ? .critical : .informational
+        alert.messageText = request.title
+        var body = "An AI assistant connected through MCP asks to run \(request.tool) (\(request.tier.displayName)).\n\n\(request.detail)"
+        if let warning = request.warning, !warning.isEmpty {
+            body += "\n\n\(warning)"
+        }
+        body += "\n\nIf you didn't expect this, choose Cancel."
         alert.informativeText = body
-        // Cancel is the default button so an accidental Return never approves a mutation.
+        // Cancel is the default button so an accidental Return never approves a change.
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: request.tier == .highTrust ? "Confirm Action" : "Allow Once")
+        alert.addButton(withTitle: request.tier == .highTrust ? "Confirm" : "Allow Once")
+        let timeout = Timer(timeInterval: MCPLimits.confirmationTimeoutSeconds, repeats: false) { _ in
+            MainActor.assumeIsolated { NSApp.abortModal() }
+        }
+        RunLoop.main.add(timeout, forMode: .modalPanel)
+        defer { timeout.invalidate() }
         return alert.runModal() == .alertSecondButtonReturn
     }
 }

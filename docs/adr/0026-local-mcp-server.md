@@ -28,7 +28,7 @@ We evaluate three packaging options against the size budget, startup latency, an
 
 **Chosen architecture:**
 1. **`CloudStream.app/Contents/MacOS/cloudstream-mcp`** — a tiny Swift 6 command-line executable implementing MCP over line-delimited JSON-RPC 2.0 on `stdin`/`stdout` (zero extra entitlements, signed under Hardened Runtime). It never touches SQLite, Keychain secrets, or the engine's raw bearer token directly.
-2. **App-hosted loopback MCP bridge (`MCPBridgeService`)** — disabled by default (`UserPreferences.mcpEnabled = false`). When enabled in **Settings → Advanced → AI / MCP**, it binds strictly to `127.0.0.1` on an ephemeral port using `NWListener`, writes **only** `{ "port": N, "version": 1, "pid": P }` to `~/.cloudstream-macos/mcp/bridge.json` (mode `0600` in a `0700` directory — never the token), and serves `POST /mcp/call` and `GET /mcp/tools`.
+2. **App-hosted loopback MCP bridge (`MCPBridgeService`)** — disabled by default (the `mcp.enabled` preference is false). When enabled in **Settings → Advanced → AI / MCP**, it binds strictly to `127.0.0.1` on an ephemeral port using `NWListener`, writes **only** `{ "port": N, "version": 1, "pid": P }` to `~/.cloudstream-macos/mcp/bridge.json` (mode `0600` in a `0700` directory — never the token), and serves `POST /mcp/call` and `GET /mcp/tools`.
 3. **Engine IPC stays compatible with `ipcVersion: 7`** — we add two strictly additive read-only endpoints in `ExtensionRoutes.kt`:
    - `GET /workers/limits` — reports RAM-derived worker-pool caps (`WorkerPool.limitsFor`), overflow, warm-worker count, physical memory, and idle stop limits.
    - `POST /extensions/preflight` — static `.cs3` inspection against `RuntimeProfile` using `TranslationGuard.scan`, `Dex2jar`, and `CompatibilityAssessment.assess` **without loading, initializing, or executing any extension code**. Strict path, symlink, file-size (32 MiB), and zip-expansion (64 MiB) limits apply.
@@ -40,6 +40,7 @@ MCP is **disabled by default**. Once enabled by the user:
 - **Tier 1 — Read-only** (auto-allowed while MCP is enabled and app is unlocked):
   - `library_summary`, `library_search`, `library_get_title`, `library_list_pages`, `library_list_unresolved`, `library_find_duplicates`, `gallery_list`
   - `extensions_list`, `extensions_health`, `extensions_worker_limits`, `repos_list`
+  - `library_history`, `repo_catalog`, `player_status`
   - `extension_preflight` (static `.cs3` inspection; never executes extension code)
   - `search_providers`, `title_details`
 - **Tier 2 — Reversible writes** (dry-run/preview by default; applies only when `dryRun: false` and either the user enabled the **Auto-approve reversible changes** toggle in Settings or approves the native confirmation prompt):
@@ -47,12 +48,14 @@ MCP is **disabled by default**. Once enabled by the user:
   - `library_page_add`, `library_page_remove`
   - `library_reassign_or_merge` (routes through `LibraryStore` native transaction and `IdentityRecovery` snapshot rules)
   - `extension_set_enabled` (warns when enabling would exceed the Mac's RAM-based worker pool cap from `WorkerPool.limitsFor`)
-  - `player_status`, `player_control` (play/pause/seek/open title)
+  - `player_control` (play/pause, seek, next/previous episode, close)
 - **Tier 3 — High-trust actions** (**always** require an explicit native in-app user click confirmation sheet/alert; AI clients cannot self-approve via parameters or toggles):
   - `repo_add`, `repo_consent`, `repo_remove`, `repo_sync`
   - `extension_install`, `extension_uninstall`, `extension_update`
   - `library_delete` / history wipe
-  - Developer Mode loop: `dev_extension_scaffold`, `dev_extension_check`, `dev_extension_install` (additionally gated behind **Settings → Advanced → Developer mode** and sandboxed workers; never auto-enables)
+  - Planned (Phase 3): Developer Mode loop `dev_extension_scaffold`, `dev_extension_check`, `dev_extension_install`, additionally gated behind **Settings → Advanced → Developer mode** and sandboxed workers
+  - The prompt names the repository, extension or titles involved, is serialised (one at a time), defaults to Cancel and counts as Cancel after 120 s. After the click the bridge checks again that the app did not lock (`AppLock.generation`), the token did not change and MCP is still on.
+  - `extension_install` takes the download URL and digest from the repository catalog, never from the caller; the engine verifies consent, signing and the digest again.
 
 ### 3. Authentication, Pairing, Rate Limits, and Audit Log
 
@@ -65,15 +68,16 @@ MCP is **disabled by default**. Once enabled by the user:
   - Max stdio JSON-RPC line: 1 MiB.
   - Max HTTP bridge request body: 256 KiB.
   - Max HTTP bridge response body: 2 MiB (truncated cleanly if larger).
-  - Tool call timeout: 30 s (60 s for `extension_preflight`).
-  - Token-bucket rate limiter (`MCPRateLimiter`): separate buckets for read (60 burst, 20/s refill), write (20 burst, 5/s refill), and high-trust (4 burst, 0.2/s refill) so runaway loops cannot DoS the app or providers.
+  - Max HTTP headers: 16 KiB; at most 8 concurrent bridge connections; a request must arrive within 10 s; chunked bodies are refused.
+  - Tool call timeout: 45 s for reads, 90 s for `extension_preflight`, 210 s for calls that may wait on a confirmation.
+  - Token-bucket rate limiter (`MCPRateLimiter`): separate buckets for read (60 burst, 20/s refill), write (20 burst, 5/s refill), and high-trust (6 burst, 0.2/s refill), plus a `network` bucket (8 burst, 0.5/s) for tools that reach provider or repository hosts, so runaway loops cannot DoS the app or providers.
 - **Redacted audit log (`MCPAuditLog`):** bounded ring buffer (last 500 entries) persisted in memory (and viewable in **Settings → Advanced → AI / MCP**). Records only `timestamp`, `tool`, `tier`, `outcome` (`ok`, `dry_run`, `denied`, `error`, `rate_limited`, `locked`), `clientId` (short non-secret fingerprint prefix), and `durationMs`. Never records tokens, cookies, notes, full URLs, or response payloads.
 
 ### 4. Threat Model
 
 | Threat | Mitigation |
 |---|---|
-| **Prompt injection via scraped plots, titles, or extension descriptions** | Every tool result returning external/provider/catalog strings wraps them inside an explicit untrusted-data envelope (`untrusted: true`, `dataOrigin: "provider" \| "catalog" \| "user_library"`). Even if an injected string instructs the AI to call `repo_add`, `extension_install`, or `library_delete`, Tier 3 tools **always** block on a native macOS user-click confirmation dialog displaying the exact action and target. |
+| **Prompt injection via scraped plots, titles, or extension descriptions** | Every tool result returning external/provider/catalog strings, library titles included (they were scraped from providers), wraps them inside an explicit untrusted-data envelope (`untrusted: true`, `dataOrigin: "provider" \| "catalog" \| "user_library"`); only `system` data is trusted. Even if an injected string instructs the AI to call `repo_add`, `extension_install`, or `library_delete`, Tier 3 tools **always** block on a native macOS user-click confirmation dialog displaying the exact action and target. |
 | **Malicious `.cs3` archives passed to `extension_preflight`** | No class is ever loaded, initialized, or executed. Strict file validation (`isAbsolute`, `.cs3` suffix, regular file, `NOFOLLOW_LINKS`, ≤ 32 MiB), zip entry caps (≤ 32 MiB per entry, ≤ 64 MiB total expanded, ≤ 4,096 assets, ≤ 20,000 classes), and isolated temp directory deleted in `finally`. |
 | **Runaway tool loops / accidental worker-pool exhaustion** | Per-tier token-bucket rate limits; `extension_set_enabled` checks `GET /workers/limits` and returns a structured warning when enabled extensions exceed `maxRunning` (RAM-derived cap); Tier 2 writes support `dryRun` preview. |
 | **Browser DNS rebinding / cross-origin local probing** | `NWListener` binds strictly to `127.0.0.1`; `Host` allowlist (`127.0.0.1`, `localhost`, `[::1]`) and `Origin` rejection run before routing; bearer token required on every request. |
@@ -83,12 +87,14 @@ MCP is **disabled by default**. Once enabled by the user:
 
 ## Phasing
 
+- **Protocol:** MCP `2025-06-18`, `2025-03-26` and `2024-11-05` are negotiated in `initialize`. A tool that cannot run (app closed, locked, token revoked) answers with `isError: true` rather than a JSON-RPC error, and `tools/list` falls back to the catalog bundled with the executable (`MCPToolCatalog`) so clients still see the tools while CloudStream is closed. Cancelled calls get no response.
+
 - **Phase 1 (this change):**
   - ADR-0026 and `docs/mcp-api.md` (with ready-to-copy client configs).
   - Engine additive endpoints: `GET /workers/limits` and `POST /extensions/preflight` (with full Kotlin unit tests).
   - Swift MCP protocol core, `cloudstream-mcp` stdio CLI binary, `MCPBridgeService`, `MCPSecurity` (Keychain token, `Host`/`Origin` check, rate limits, redacted audit log, native confirmation gate), and **Settings → Advanced → AI / MCP** UI.
   - All Tier 1 read-only tools (library, gallery, extensions, repos, worker limits, static preflight, search, title details).
-  - All Tier 2 reversible tools (`library_set_status`, `library_set_rating`, `library_set_favorite`, `library_update_note`, `library_page_add`, `library_page_remove`, `library_reassign_or_merge`, `extension_set_enabled`, `player_status`, `player_control`) with `dryRun` preview support.
+  - All Tier 2 reversible tools (`library_set_status`, `library_set_rating`, `library_set_favorite`, `library_update_note`, `library_page_add`, `library_page_remove`, `library_reassign_or_merge`, `extension_set_enabled`, `player_control`) with `dryRun` preview support; `player_status`, `library_history` and `repo_catalog` are read-only.
   - Tier 3 repository/extension lifecycle and library deletion tools (`repo_add`, `repo_consent`, `repo_remove`, `repo_sync`, `extension_install`, `extension_uninstall`, `extension_update`, `library_delete`), strictly gated behind mandatory native in-app confirmation with no self-approval bypass.
 - **Phase 2 (follow-up PR):**
   - Sandboxed `catalog_compat_run` wrapper integration and extended batch diagnostics.

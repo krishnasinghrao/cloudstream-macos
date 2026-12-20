@@ -3,6 +3,18 @@ import Foundation
 struct MCPToolExecutionContext: Sendable {
     let autoApproveTier2: Bool
     let confirm: @MainActor @Sendable (MCPConfirmationRequest) async -> Bool
+    /// Checked after a prompt: false when the app locked, the token changed or MCP was turned off meanwhile.
+    let stillAuthorized: @MainActor @Sendable () -> Bool
+
+    init(
+        autoApproveTier2: Bool,
+        confirm: @escaping @MainActor @Sendable (MCPConfirmationRequest) async -> Bool,
+        stillAuthorized: @escaping @MainActor @Sendable () -> Bool = { true }
+    ) {
+        self.autoApproveTier2 = autoApproveTier2
+        self.confirm = confirm
+        self.stillAuthorized = stillAuthorized
+    }
 }
 
 /// Dependency container allowing `MCPServerTests` to run real `LibraryStore`
@@ -11,6 +23,7 @@ struct MCPDependencies: Sendable {
     let libraryStore: @MainActor @Sendable () -> LibraryStore
     let allProviders: @Sendable () async throws -> [ProviderInfoDto]
     let repos: @Sendable () async throws -> [RepositoryDto]
+    let repoPlugins: @Sendable (_ repoUrl: String) async throws -> [RepoPluginDto]
     let plugins: @Sendable () async throws -> [PluginDto]
     let health: @Sendable () async throws -> HealthDto
     let workerLimits: @Sendable () async throws -> WorkerLimitsDto
@@ -33,6 +46,7 @@ struct MCPDependencies: Sendable {
             libraryStore: { LibraryStore.shared },
             allProviders: { try await DaemonClient.shared.allProviders() },
             repos: { try await DaemonClient.shared.repos() },
+            repoPlugins: { try await DaemonClient.shared.repoPlugins($0) },
             plugins: { try await DaemonClient.shared.plugins() },
             health: { try await DaemonClient.shared.connectAndVerify() },
             workerLimits: { try await DaemonClient.shared.workerLimits() },
@@ -177,7 +191,7 @@ struct MCPToolDispatcher: Sendable {
     }
 
     static func make(dependencies: MCPDependencies) -> MCPToolDispatcher {
-        let defs = catalogDefinitions()
+        let defs = MCPToolCatalog.all
         let defsByName = Dictionary(uniqueKeysWithValues: defs.map { ($0.name, $0) })
         return MCPToolDispatcher(definitions: defs) { call, context in
             guard let def = defsByName[call.name] else {
@@ -194,11 +208,18 @@ struct MCPToolDispatcher: Sendable {
             do {
                 return try await execute(def: def, args: args, deps: dependencies, context: context)
             } catch {
+                var outcome = "error"
+                if let toolError = error as? MCPToolError {
+                    switch toolError {
+                    case .invalidArguments: outcome = "invalid_arguments"
+                    case .notFound: outcome = "not_found"
+                    }
+                }
                 return MCPToolCallResponse(
                     ok: false,
                     tool: def.name,
                     tier: def.tier,
-                    outcome: "error",
+                    outcome: outcome,
                     payload: .object([:]),
                     error: error.localizedDescription
                 )
@@ -243,14 +264,14 @@ struct MCPToolDispatcher: Sendable {
                 "moviesWatched": .int(stats.moviesWatched),
                 "secondsWatched": .double(stats.secondsWatched),
             ])
-            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: data))
+            return ok(def, MCPToolCallResponse.envelope(origin: .system, data: data))
 
         case "library_search":
             let store = deps.libraryStore()
-            let query = args["query"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let query = try optionalString("query", in: args, maxLength: 200) ?? ""
             let filterType = args["watchType"]?.stringValue.flatMap(parseWatchType)
             let favoriteOnly = args["favoriteOnly"]?.boolValue ?? false
-            let limit = min(200, max(1, args["limit"]?.intValue ?? 50))
+            let limit = boundedLimit(args, defaultValue: 50, maximum: 200)
             let filtered = try visibleLibraryItems(in: store).filter { item in
                 if favoriteOnly && !item.isFavorite { return false }
                 if let filterType, item.watchType != filterType { return false }
@@ -272,7 +293,7 @@ struct MCPToolDispatcher: Sendable {
             let itemId = try requiredString("itemId", in: args)
             let store = deps.libraryStore()
             guard let item = try findItem(id: itemId, in: store) else {
-                throw MCPToolError.notFound("Library title not found for itemId.")
+                throw MCPToolError.notFound("No library title has this itemId.")
             }
             let sources = try store.titleSources(itemID: item.id)
             var obj = itemDetailObject(item)
@@ -285,6 +306,34 @@ struct MCPToolDispatcher: Sendable {
                 ])
             })
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object(obj)))
+
+        case "library_history":
+            let store = deps.libraryStore()
+            let limit = boundedLimit(args, defaultValue: 50, maximum: 200)
+            let rows = try store.watchHistory(limit: limit)
+            var titles: [String: StoredMediaItem?] = [:]
+            let formatter = ISO8601DateFormatter()
+            let entries: [MCPJSONValue] = try rows.map { row in
+                if titles[row.itemID] == nil { titles[row.itemID] = .some(try store.item(id: row.itemID)) }
+                let item = titles[row.itemID] ?? nil
+                return .object([
+                    "itemId": .string(row.itemID),
+                    "title": .optionalString(item?.title),
+                    "providerName": .optionalString(item?.providerName),
+                    "mediaType": .optionalString(item?.mediaType),
+                    "isMovie": .bool(row.isMovie),
+                    "season": .optionalInt(row.season),
+                    "episode": .optionalInt(row.episode),
+                    "watched": .bool(row.watched),
+                    "positionSeconds": .double(row.positionSeconds),
+                    "durationSeconds": .double(row.durationSeconds),
+                    "updatedAt": .string(formatter.string(from: row.updatedAt)),
+                ])
+            }
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "count": .int(entries.count),
+                "entries": .array(entries),
+            ])))
 
         case "library_list_pages":
             let store = deps.libraryStore()
@@ -375,7 +424,7 @@ struct MCPToolDispatcher: Sendable {
             let store = deps.libraryStore()
             let counts = try store.galleryCounts()
             let boards = try store.galleryBoardTree()
-            let limit = min(200, max(1, args["limit"]?.intValue ?? 50))
+            let limit = boundedLimit(args, defaultValue: 50, maximum: 200)
             let scope: GalleryScope
             if let boardId = args["boardId"]?.stringValue, !boardId.isEmpty {
                 scope = .board(boardId)
@@ -487,8 +536,36 @@ struct MCPToolDispatcher: Sendable {
             ])
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: data))
 
+        case "repo_catalog":
+            let repo = try await findRepository(try requiredString("repoUrl", in: args), deps: deps)
+            let plugins = try await deps.repoPlugins(repo.url)
+            let data: MCPJSONValue = .object([
+                "repository": .string(repo.url),
+                "count": .int(plugins.count),
+                "extensions": .array(plugins.prefix(500).map { plugin in
+                    .object([
+                        "name": .string(plugin.name),
+                        "internalName": .string(plugin.internalName),
+                        "version": .int(plugin.version),
+                        "language": .optionalString(plugin.language),
+                        "tvTypes": .array(plugin.tvTypes.map(MCPJSONValue.string)),
+                        "description": .optionalString(plugin.description.map { String($0.prefix(500)) }),
+                        "tier": .optionalString(plugin.tier),
+                        "isInstalled": .bool(plugin.isInstalled),
+                        "updateAvailable": .bool(plugin.isUpdateAvailable),
+                        "installationAllowed": .optionalBool(plugin.installationAllowed),
+                        "installationBlockedReason": .optionalString(plugin.installationBlockedReason),
+                        "installationId": .optionalString(plugin.installationId),
+                    ])
+                }),
+            ])
+            return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: data))
+
         case "extension_preflight":
-            let path = try requiredString("path", in: args)
+            let path = try requiredString("path", in: args, maxLength: 4_096)
+            guard path.hasPrefix("/"), path.lowercased().hasSuffix(".cs3") else {
+                throw MCPToolError.invalidArguments("path must be an absolute path to a .cs3 file.")
+            }
             let report = try await deps.preflightExtension(path)
             let data: MCPJSONValue = .object([
                 "runtimeProfile": .string(report.runtimeProfile),
@@ -527,9 +604,9 @@ struct MCPToolDispatcher: Sendable {
             return ok(def, MCPToolCallResponse.envelope(origin: .extensionArtifact, data: data, warnings: report.warnings))
 
         case "search_providers":
-            let query = try requiredString("query", in: args)
-            let providers = args["providers"]?.arrayValue?.compactMap(\.stringValue)
-            let limit = min(100, max(1, args["limit"]?.intValue ?? 25))
+            let query = try requiredString("query", in: args, maxLength: 200)
+            let providers = try optionalStringArray("providers", in: args, maxCount: 20)
+            let limit = boundedLimit(args, defaultValue: 25, maximum: 100)
             let results = try await deps.search(query, providers, limit)
             let data: MCPJSONValue = .object([
                 "count": .int(results.count),
@@ -548,8 +625,8 @@ struct MCPToolDispatcher: Sendable {
             return ok(def, MCPToolCallResponse.envelope(origin: .provider, data: data))
 
         case "title_details":
-            let provider = try requiredString("provider", in: args)
-            let url = try requiredString("url", in: args)
+            let provider = try requiredString("provider", in: args, maxLength: 200)
+            let url = try requiredString("url", in: args, maxLength: 4_096)
             let refresh = args["refresh"]?.boolValue ?? false
             let details = try await deps.details(provider, url, refresh)
             let data: MCPJSONValue = .object([
@@ -635,7 +712,7 @@ struct MCPToolDispatcher: Sendable {
 
         case "library_update_note":
             let itemId = try requiredString("itemId", in: args)
-            let note = args["note"]?.stringValue
+            let note = try optionalString("note", in: args, maxLength: 4_000, trim: false)
             let store = deps.libraryStore()
             guard let item = try findItem(id: itemId, in: store) else {
                 throw MCPToolError.notFound("Library title not found.")
@@ -691,19 +768,18 @@ struct MCPToolDispatcher: Sendable {
 
         case "library_reassign_or_merge":
             let action = try requiredString("action", in: args)
-            guard let itemIds = args["itemIds"]?.arrayValue?.compactMap(\.stringValue), !itemIds.isEmpty else {
-                throw MCPToolError.invalidArguments("itemIds must be a non-empty array.")
-            }
+            let itemIds = try requiredItemIDs(in: args)
             let store = deps.libraryStore()
             switch action {
             case "merge":
                 guard itemIds.count >= 2 else {
                     throw MCPToolError.invalidArguments("merge requires at least 2 itemIds.")
                 }
+                let names = try titleNames(itemIds, in: store)
                 if let preview = await gateTier2(
                     def: def, args: args, context: context,
                     title: "Merge library titles?",
-                    detail: "Merge \(itemIds.count) library titles into one primary entry using LibraryStore transaction."
+                    detail: "Merge \(itemIds.count) titles into one:\n\(names)"
                 ) { return preview }
                 try store.mergeTitles(itemIDs: itemIds)
                 return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
@@ -712,13 +788,18 @@ struct MCPToolDispatcher: Sendable {
                 ])))
             case "reassign":
                 let providerId = try requiredString("providerId", in: args)
-                let providers = try await deps.allProviders().map {
+                let installed = try await deps.allProviders()
+                let providers = installed.map {
                     LibraryIdentityMigration.Provider(id: $0.providerId ?? $0.name, name: $0.name)
                 }
+                guard let target = installed.first(where: { ($0.providerId ?? $0.name) == providerId }) else {
+                    throw MCPToolError.notFound("No installed provider has this providerId.")
+                }
+                let names = try titleNames(itemIds, in: store)
                 if let preview = await gateTier2(
                     def: def, args: args, context: context,
-                    title: "Reassign provider identity?",
-                    detail: "Reassign \(itemIds.count) unresolved title(s) to providerId '\(providerId)' with IdentityRecovery snapshot."
+                    title: "Move titles to another provider?",
+                    detail: "Point \(itemIds.count) unresolved title(s) at \(target.name):\n\(names)\nThe library keeps a recovery snapshot."
                 ) { return preview }
                 let report = try store.reassignProvider(itemIDs: itemIds, providerID: providerId, providers: providers)
                 return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
@@ -762,7 +843,13 @@ struct MCPToolDispatcher: Sendable {
 
         case "player_control":
             let action = try requiredString("action", in: args)
+            guard MCPToolCatalog.playerActions.contains(action) else {
+                throw MCPToolError.invalidArguments("action must be one of: \(MCPToolCatalog.playerActions.joined(separator: ", ")).")
+            }
             let seconds = args["seconds"]?.doubleValue
+            if let seconds, !seconds.isFinite || abs(seconds) > 86_400 {
+                throw MCPToolError.invalidArguments("seconds must be a finite number within a day.")
+            }
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: "Control playback?",
@@ -774,14 +861,17 @@ struct MCPToolDispatcher: Sendable {
                 "message": .string(message),
             ])))
 
-        // --- Tier 3: High-trust actions (ALWAYS native confirmation!) ---
+        // --- Tier 3: high-trust actions, always confirmed in the app ---
         case "repo_add":
-            let repoUrl = try requiredString("repoUrl", in: args)
+            let repoUrl = try requiredRepositoryURL(in: args)
+            if let existing = try? await deps.repos().first(where: { $0.url == repoUrl }) {
+                throw MCPToolError.invalidArguments("This repository is already added as \(existing.name); use repo_sync to refresh it.")
+            }
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Add repository?",
-                detail: "Add and sync repository URL:\n\(repoUrl)",
-                warning: "Repositories supply third-party extension code."
+                title: "Add a repository?",
+                detail: "Add and download the catalog of:\n\(repoUrl)",
+                warning: "Repositories supply third-party extension code. Add only ones you trust."
             ) { return denied }
             let repo = try await deps.syncRepo(repoUrl, false)
             await deps.refreshExtensions()
@@ -790,95 +880,111 @@ struct MCPToolDispatcher: Sendable {
                 "url": .string(repo.url),
                 "tier": .string(repo.tier),
                 "status": .string(repo.status),
+                "consentRequired": .bool(repo.consentRequired),
+                "pluginCount": .int(repo.pluginCount),
             ])))
 
         case "repo_consent":
-            let repoUrl = try requiredString("repoUrl", in: args)
+            let repo = try await findRepository(try requiredString("repoUrl", in: args), deps: deps)
             guard let allow = args["allow"]?.boolValue else {
                 throw MCPToolError.invalidArguments("allow boolean is required.")
             }
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: allow ? "Allow installs from repository?" : "Revoke repository consent?",
-                detail: "Repository: \(repoUrl)\nAllow installs: \(allow)",
-                warning: allow ? "Only allow repositories you trust." : nil
+                title: allow ? "Allow installs from \(repo.name)?" : "Stop installs from \(repo.name)?",
+                detail: "Repository: \(repo.url)\nTrust: \(repo.tier)\(repo.keyFingerprint.map { "\nSigning key: \($0)" } ?? "")",
+                warning: allow ? "Extensions from this repository run third-party code. Allow only repositories you trust." : nil
             ) { return denied }
-            let repo = try await deps.setRepoConsent(repoUrl, allow)
+            let updated = try await deps.setRepoConsent(repo.url, allow)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: .object([
-                "url": .string(repo.url),
-                "consented": .bool(repo.consented),
+                "url": .string(updated.url),
+                "consented": .bool(updated.consented),
             ])))
 
         case "repo_remove":
-            let repoUrl = try requiredString("repoUrl", in: args)
+            let repo = try await findRepository(try requiredString("repoUrl", in: args), deps: deps)
             let deletePlugins = args["deleteDownloadedPlugins"]?.boolValue ?? true
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Remove repository?",
-                detail: "Repository: \(repoUrl)\nDelete installed extensions: \(deletePlugins)",
-                warning: deletePlugins ? "Extensions installed from this repository will be uninstalled." : nil
+                title: "Remove \(repo.name)?",
+                detail: "Repository: \(repo.url)\nInstalled extensions from it: \(repo.installedCount)",
+                warning: deletePlugins && repo.installedCount > 0
+                    ? "Its \(repo.installedCount) installed extension(s) and their data will be removed too." : nil
             ) { return denied }
-            try await deps.removeRepo(repoUrl, deletePlugins)
+            try await deps.removeRepo(repo.url, deletePlugins)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: .object([
-                "url": .string(repoUrl),
+                "url": .string(repo.url),
                 "removed": .bool(true),
             ])))
 
         case "repo_sync":
-            let repoUrl = try requiredString("repoUrl", in: args)
+            let repo = try await findRepository(try requiredString("repoUrl", in: args), deps: deps)
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Sync repository?",
-                detail: "Sync catalog from: \(repoUrl)"
+                title: "Sync \(repo.name)?",
+                detail: "Download the catalog again from:\n\(repo.url)",
+                warning: "If automatic updates are on, its installed extensions may update too."
             ) { return denied }
-            let repo = try await deps.syncRepo(repoUrl, false)
+            let synced = try await deps.syncRepo(repo.url, false)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: .object([
-                "url": .string(repo.url),
-                "status": .string(repo.status),
-                "pluginCount": .int(repo.pluginCount),
+                "url": .string(synced.url),
+                "status": .string(synced.status),
+                "pluginCount": .int(synced.pluginCount),
+                "error": .optionalString(synced.error),
             ])))
 
         case "extension_install":
-            let repoUrl = try requiredString("repoUrl", in: args)
-            let internalName = try requiredString("internalName", in: args)
-            let pluginUrl = args["pluginUrl"]?.stringValue ?? ""
-            let fileHash = args["fileHash"]?.stringValue
+            let repo = try await findRepository(try requiredString("repoUrl", in: args), deps: deps)
+            let internalName = try requiredString("internalName", in: args, maxLength: 200)
+            let requestedHash = try optionalString("fileHash", in: args, maxLength: 128)
+            // The catalog, never the caller, says what is downloaded; the engine checks it again.
+            guard let entry = try await deps.repoPlugins(repo.url).first(where: { $0.internalName == internalName }) else {
+                throw MCPToolError.notFound("\(repo.name) offers no extension named \(internalName). Use repo_catalog to list them.")
+            }
+            if entry.installationAllowed == false {
+                throw MCPToolError.invalidArguments(entry.installationBlockedReason ?? "Installing from this repository is not allowed yet.")
+            }
+            if let requestedHash, let catalogHash = entry.fileHash,
+               requestedHash.lowercased() != catalogHash.lowercased() {
+                throw MCPToolError.invalidArguments("The catalog entry changed since fileHash was read; list it again with repo_catalog.")
+            }
+            let action = entry.isInstalled ? "Update" : "Install"
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Install extension?",
-                detail: "Install '\(internalName)' from \(repoUrl).",
-                warning: "Extensions execute third-party code inside sandboxed workers."
+                title: "\(action) \(entry.name)?",
+                detail: "\(entry.name) version \(entry.version) from \(repo.name)\nRepository: \(repo.url)\nTrust: \(entry.tier ?? repo.tier)",
+                warning: "Extensions run third-party code in a sandboxed worker."
             ) { return denied }
-            let plugin = try await deps.installPlugin(repoUrl, internalName, pluginUrl, fileHash)
+            let plugin = try await deps.installPlugin(repo.url, entry.internalName, entry.url, entry.fileHash)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: serializePlugin(plugin)))
 
         case "extension_uninstall":
-            let installationId = try requiredString("installationId", in: args)
+            let target = try await findPlugin(try requiredString("installationId", in: args), deps: deps)
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Uninstall extension?",
-                detail: "Uninstall extension ID: \(installationId)",
-                warning: "Its private data will be removed."
+                title: "Uninstall \(target.name)?",
+                detail: "Installation: \(target.id)\nProviders: \(target.providers.prefix(10).joined(separator: ", "))",
+                warning: "Its settings and private data will be removed."
             ) { return denied }
-            try await deps.uninstallPlugin(installationId)
+            try await deps.uninstallPlugin(target.id)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: .object([
-                "installationId": .string(installationId),
+                "installationId": .string(target.id),
                 "uninstalled": .bool(true),
             ])))
 
         case "extension_update":
-            let installationId = try requiredString("installationId", in: args)
+            let target = try await findPlugin(try requiredString("installationId", in: args), deps: deps)
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Update extension?",
-                detail: "Update extension ID: \(installationId)"
+                title: "Update \(target.name)?",
+                detail: "Installed version: \(target.version)\(target.availableVersion.map { "\nCatalog version: \($0)" } ?? "")\nRepository: \(target.repositoryUrl ?? "none")"
             ) { return denied }
-            let plugin = try await deps.updatePlugin(installationId)
+            let plugin = try await deps.updatePlugin(target.id)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: serializePlugin(plugin)))
 
@@ -887,13 +993,12 @@ struct MCPToolDispatcher: Sendable {
             let store = deps.libraryStore()
             switch mode {
             case "remove_items":
-                guard let itemIds = args["itemIds"]?.arrayValue?.compactMap(\.stringValue), !itemIds.isEmpty else {
-                    throw MCPToolError.invalidArguments("itemIds must be a non-empty array.")
-                }
+                let itemIds = try requiredItemIDs(in: args)
+                let names = try titleNames(itemIds, in: store)
                 if let denied = await requireTier3(
                     def: def, context: context,
-                    title: "Remove titles from library?",
-                    detail: "Remove \(itemIds.count) title(s) from collections and Favorites. History and notes are kept."
+                    title: "Remove \(itemIds.count) title(s) from your library?",
+                    detail: "\(names)\n\nThey leave every collection and Favorites. History and notes stay."
                 ) { return denied }
                 try store.removeFromLibrary(itemIDs: itemIds)
                 return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
@@ -903,9 +1008,9 @@ struct MCPToolDispatcher: Sendable {
             case "clear_history":
                 if let denied = await requireTier3(
                     def: def, context: context,
-                    title: "Clear ALL watch history?",
-                    detail: "Delete every resume position and watched mark for the active profile.",
-                    warning: "This action cannot be undone."
+                    title: "Erase all watch history?",
+                    detail: "Every resume position and watched mark of the active profile will be deleted.",
+                    warning: "This can't be undone."
                 ) { return denied }
                 try store.clearAllWatchHistory()
                 return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
@@ -930,7 +1035,7 @@ struct MCPToolDispatcher: Sendable {
 
     // MARK: - Permission Gates
 
-    /// Tier 2 gate: returns a dry-run preview or denial response if execution should stop, nil to proceed.
+    /// Tier 2 gate: returns a dry-run preview or a denial when the change must not run, nil to proceed.
     @MainActor
     private static func gateTier2(
         def: MCPToolDefinition,
@@ -951,7 +1056,9 @@ struct MCPToolDispatcher: Sendable {
                     "dryRun": .bool(true),
                     "plannedAction": .string(detail),
                     "warning": .optionalString(warning),
-                    "note": .string("Pass dryRun: false to apply (or enable Auto-approve reversible changes in Settings)."),
+                    "note": .string(context.autoApproveTier2
+                        ? "Nothing changed. Call again with dryRun: false to apply."
+                        : "Nothing changed. Call again with dryRun: false to ask the user to approve it in CloudStream."),
                 ]),
                 warnings: warning.map { [$0] } ?? []
             )
@@ -962,18 +1069,17 @@ struct MCPToolDispatcher: Sendable {
         let approved = await context.confirm(
             MCPConfirmationRequest(tool: def.name, tier: .reversibleWrite, title: title, detail: detail, warning: warning)
         )
-        if approved { return nil }
-        return MCPToolCallResponse(
-            ok: false,
-            tool: def.name,
-            tier: .reversibleWrite,
-            outcome: "denied",
-            payload: .object(["reason": .string("user_cancelled")]),
-            error: "User cancelled the requested change."
-        )
+        guard approved else {
+            return denial(def, tier: .reversibleWrite, reason: "user_cancelled", message: "The user declined this change in CloudStream.")
+        }
+        guard context.stillAuthorized() else {
+            return denial(def, tier: .reversibleWrite, reason: "authorization_changed",
+                          message: "CloudStream locked, or its MCP access changed, while the confirmation was open; nothing changed.")
+        }
+        return nil
     }
 
-    /// Tier 3 gate: ALWAYS invokes the native confirmation prompt. No argument or setting can bypass it.
+    /// Tier 3 gate: ALWAYS asks in the app. No argument or setting can skip it.
     @MainActor
     private static func requireTier3(
         def: MCPToolDefinition,
@@ -985,14 +1091,25 @@ struct MCPToolDispatcher: Sendable {
         let approved = await context.confirm(
             MCPConfirmationRequest(tool: def.name, tier: .highTrust, title: title, detail: detail, warning: warning)
         )
-        if approved { return nil }
-        return MCPToolCallResponse(
+        guard approved else {
+            return denial(def, tier: .highTrust, reason: "confirmation_required",
+                          message: "The user did not confirm this action in CloudStream; nothing changed.")
+        }
+        guard context.stillAuthorized() else {
+            return denial(def, tier: .highTrust, reason: "authorization_changed",
+                          message: "CloudStream locked, or its MCP access changed, while the confirmation was open; nothing changed.")
+        }
+        return nil
+    }
+
+    private static func denial(_ def: MCPToolDefinition, tier: MCPToolTier, reason: String, message: String) -> MCPToolCallResponse {
+        MCPToolCallResponse(
             ok: false,
             tool: def.name,
-            tier: .highTrust,
+            tier: tier,
             outcome: "denied",
-            payload: .object(["reason": .string("confirmation_required")]),
-            error: "High-trust action requires explicit in-app user confirmation and was denied."
+            payload: .object(["reason": .string(reason)]),
+            error: message
         )
     }
 
@@ -1006,11 +1123,105 @@ struct MCPToolDispatcher: Sendable {
         MCPToolCallResponse(ok: true, tool: def.name, tier: def.tier, outcome: "ok", payload: payload, warnings: warnings)
     }
 
-    private static func requiredString(_ key: String, in args: [String: MCPJSONValue]) throws -> String {
-        guard let value = args[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+    private static func requiredString(
+        _ key: String,
+        in args: [String: MCPJSONValue],
+        maxLength: Int = 1_024
+    ) throws -> String {
+        guard let value = try optionalString(key, in: args, maxLength: maxLength), !value.isEmpty else {
             throw MCPToolError.invalidArguments("Missing required string argument: \(key)")
         }
         return value
+    }
+
+    /// Nil when absent or JSON null; an error when present with another type or too long.
+    private static func optionalString(
+        _ key: String,
+        in args: [String: MCPJSONValue],
+        maxLength: Int,
+        trim: Bool = true
+    ) throws -> String? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let string = raw.stringValue else {
+            throw MCPToolError.invalidArguments("\(key) must be a string.")
+        }
+        let value = trim ? string.trimmingCharacters(in: .whitespacesAndNewlines) : string
+        guard value.count <= maxLength, value.utf8.count <= MCPLimits.maxStringArgumentBytes else {
+            throw MCPToolError.invalidArguments("\(key) is longer than \(maxLength) characters.")
+        }
+        return value
+    }
+
+    private static func optionalStringArray(_ key: String, in args: [String: MCPJSONValue], maxCount: Int) throws -> [String]? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let array = raw.arrayValue else {
+            throw MCPToolError.invalidArguments("\(key) must be an array of strings.")
+        }
+        let strings = array.compactMap(\.stringValue).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard strings.count == array.count else {
+            throw MCPToolError.invalidArguments("\(key) must contain only non-empty strings.")
+        }
+        guard strings.count <= maxCount, strings.allSatisfy({ $0.utf8.count <= 1_024 }) else {
+            throw MCPToolError.invalidArguments("\(key) may hold at most \(maxCount) entries.")
+        }
+        return strings.isEmpty ? nil : strings
+    }
+
+    private static func boundedLimit(_ args: [String: MCPJSONValue], defaultValue: Int, maximum: Int) -> Int {
+        min(maximum, max(1, args["limit"]?.intValue ?? defaultValue))
+    }
+
+    /// `itemIds` without duplicates, at most `MCPLimits.maxItemIDsPerCall`.
+    private static func requiredItemIDs(in args: [String: MCPJSONValue]) throws -> [String] {
+        guard let ids = try optionalStringArray("itemIds", in: args, maxCount: MCPLimits.maxItemIDsPerCall), !ids.isEmpty else {
+            throw MCPToolError.invalidArguments("itemIds must be a non-empty array of at most \(MCPLimits.maxItemIDsPerCall) IDs.")
+        }
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
+    /// The URL the engine will store: normalised like the Add Repository field, https only, no credentials.
+    private static func requiredRepositoryURL(in args: [String: MCPJSONValue]) throws -> String {
+        let raw = try requiredString("repoUrl", in: args, maxLength: 2_048)
+        let normalized = DaemonClient.normalizeRepoUrl(raw)
+        guard normalized.components(separatedBy: "://").count == 2,
+              let components = URLComponents(string: normalized),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil else {
+            throw MCPToolError.invalidArguments("repoUrl must be an https repository URL.")
+        }
+        return normalized
+    }
+
+    /// Names for a confirmation prompt; every ID must exist so the prompt never shows a guess.
+    @MainActor
+    private static func titleNames(_ ids: [String], in store: LibraryStore) throws -> String {
+        var names: [String] = []
+        for id in ids {
+            guard let item = try store.item(id: id) else {
+                throw MCPToolError.notFound("No library title has the itemId \(String(id.prefix(80))).")
+            }
+            names.append("• \(String(item.title.prefix(120))) (\(item.providerName))")
+        }
+        let shown = names.prefix(12).joined(separator: "\n")
+        return names.count > 12 ? shown + "\n… and \(names.count - 12) more" : shown
+    }
+
+    private static func findRepository(_ rawURL: String, deps: MCPDependencies) async throws -> RepositoryDto {
+        let repos = try await deps.repos()
+        let normalized = DaemonClient.normalizeRepoUrl(rawURL)
+        guard let repo = repos.first(where: { $0.url == rawURL }) ?? repos.first(where: { $0.url == normalized }) else {
+            throw MCPToolError.notFound("No added repository has this URL. Use repos_list to see them.")
+        }
+        return repo
+    }
+
+    private static func findPlugin(_ installationId: String, deps: MCPDependencies) async throws -> PluginDto {
+        guard let plugin = try await deps.plugins().first(where: { $0.id == installationId }) else {
+            throw MCPToolError.notFound("No installed extension has this installationId. Use extensions_list to see them.")
+        }
+        return plugin
     }
 
     private static func parseWatchType(_ raw: String) -> WatchType? {
@@ -1045,9 +1256,10 @@ struct MCPToolDispatcher: Sendable {
         return items
     }
 
+    /// Any title the profile knows, history-only ones and legacy IDs included.
     @MainActor
     private static func findItem(id: String, in store: LibraryStore) throws -> StoredMediaItem? {
-        try visibleLibraryItems(in: store).first(where: { $0.id == id })
+        try store.item(id: id)
     }
 
     private static func detailsDto(for item: StoredMediaItem) -> DetailsDto {
@@ -1146,145 +1358,5 @@ struct MCPToolDispatcher: Sendable {
                 ])
             } ?? .null,
         ])
-    }
-
-    // MARK: - Tool Catalog
-
-    private static func schema(_ properties: [String: MCPJSONValue], required: [String] = []) -> MCPJSONValue {
-        var obj: [String: MCPJSONValue] = [
-            "type": .string("object"),
-            "properties": .object(properties),
-        ]
-        if !required.isEmpty {
-            obj["required"] = .array(required.map(MCPJSONValue.string))
-        }
-        return .object(obj)
-    }
-
-    private static func prop(_ type: String, _ description: String) -> MCPJSONValue {
-        .object(["type": .string(type), "description": .string(description)])
-    }
-
-    static func catalogDefinitions() -> [MCPToolDefinition] {
-        [
-            // Tier 1 — Read-only
-            MCPToolDefinition(name: "library_summary", description: "Return watch-status counts, favorites, watch stats, pages, unresolved groups, and gallery counts.", tier: .readOnly, inputSchema: schema([:])),
-            MCPToolDefinition(name: "library_search", description: "Search active profile library entries via LibraryStore.", tier: .readOnly, inputSchema: schema([
-                "query": prop("string", "Substring filter on title, provider, or note."),
-                "watchType": prop("string", "Optional filter: watching, plan_to_watch, completed, on_hold, dropped."),
-                "favoriteOnly": prop("boolean", "Only return favorites."),
-                "limit": prop("integer", "Maximum results (1-200, default 50)."),
-            ])),
-            MCPToolDefinition(name: "library_get_title", description: "Get full metadata, progress, rating, note, and merged sources for one library title.", tier: .readOnly, inputSchema: schema([
-                "itemId": prop("string", "Library item ID."),
-            ], required: ["itemId"])),
-            MCPToolDefinition(name: "library_list_pages", description: "List custom library pages or entries in one page.", tier: .readOnly, inputSchema: schema([
-                "pageId": prop("string", "Optional page ID to list its entries."),
-            ])),
-            MCPToolDefinition(name: "library_list_unresolved", description: "List library titles whose provider is missing or unknown.", tier: .readOnly, inputSchema: schema([:])),
-            MCPToolDefinition(name: "library_find_duplicates", description: "Detect duplicate titles across providers.", tier: .readOnly, inputSchema: schema([:])),
-            MCPToolDefinition(name: "gallery_list", description: "List gallery counts, boards, and still metadata (no image bytes).", tier: .readOnly, inputSchema: schema([
-                "boardId": prop("string", "Optional board ID filter."),
-                "limit": prop("integer", "Maximum stills (1-200, default 50)."),
-            ])),
-            MCPToolDefinition(name: "extensions_list", description: "List installed extensions with state, tier, version, providers, and compatibility summary.", tier: .readOnly, inputSchema: schema([:])),
-            MCPToolDefinition(name: "extensions_health", description: "Return daemon health, isolation mode, restore phase, and per-provider stage outcomes.", tier: .readOnly, inputSchema: schema([:])),
-            MCPToolDefinition(name: "extensions_worker_limits", description: "Return RAM-derived worker pool cap, overflow, running workers, and memory limits.", tier: .readOnly, inputSchema: schema([:])),
-            MCPToolDefinition(name: "repos_list", description: "List configured repositories with tier, consent, status, and key fingerprint.", tier: .readOnly, inputSchema: schema([:])),
-            MCPToolDefinition(name: "extension_preflight", description: "Statically inspect a local .cs3 file against RuntimeProfile without executing extension code.", tier: .readOnly, inputSchema: schema([
-                "path": prop("string", "Absolute path to a regular .cs3 file."),
-            ], required: ["path"])),
-            MCPToolDefinition(name: "search_providers", description: "Search enabled providers (results are untrusted external data).", tier: .readOnly, inputSchema: schema([
-                "query": prop("string", "Search query."),
-                "providers": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Optional provider IDs.")]),
-                "limit": prop("integer", "Maximum results (1-100, default 25)."),
-            ], required: ["query"])),
-            MCPToolDefinition(name: "title_details", description: "Fetch title details from a provider (result is untrusted external data).", tier: .readOnly, inputSchema: schema([
-                "provider": prop("string", "Provider ID or unambiguous name."),
-                "url": prop("string", "Title URL from search results."),
-                "refresh": prop("boolean", "Bypass engine details cache."),
-            ], required: ["provider", "url"])),
-
-            // Tier 2 — Reversible writes
-            MCPToolDefinition(name: "library_set_status", description: "Update a library title's watch status (dry-run by default unless auto-approve is on).", tier: .reversibleWrite, inputSchema: schema([
-                "itemId": prop("string", "Library item ID."),
-                "watchType": prop("string", "watching, plan_to_watch, completed, on_hold, dropped, or none."),
-                "dryRun": prop("boolean", "Preview change without modifying the library."),
-            ], required: ["itemId", "watchType"])),
-            MCPToolDefinition(name: "library_set_rating", description: "Set a title's 0-5 star rating via LibraryStore.", tier: .reversibleWrite, inputSchema: schema([
-                "itemId": prop("string", "Library item ID."),
-                "rating": prop("integer", "Integer rating 0-5 (0 clears)."),
-                "dryRun": prop("boolean", "Preview change without modifying the library."),
-            ], required: ["itemId", "rating"])),
-            MCPToolDefinition(name: "library_set_favorite", description: "Set or clear favorite status for a library title.", tier: .reversibleWrite, inputSchema: schema([
-                "itemId": prop("string", "Library item ID."),
-                "favorite": prop("boolean", "Desired favorite state."),
-                "dryRun": prop("boolean", "Preview change without modifying the library."),
-            ], required: ["itemId", "favorite"])),
-            MCPToolDefinition(name: "library_update_note", description: "Update or clear a title's personal note.", tier: .reversibleWrite, inputSchema: schema([
-                "itemId": prop("string", "Library item ID."),
-                "note": prop("string", "Note text (empty clears)."),
-                "dryRun": prop("boolean", "Preview change without modifying the library."),
-            ], required: ["itemId"])),
-            MCPToolDefinition(name: "library_page_add", description: "Add a title to a custom library page.", tier: .reversibleWrite, inputSchema: schema([
-                "pageId": prop("string", "Target page ID."),
-                "itemId": prop("string", "Library item ID."),
-                "dryRun": prop("boolean", "Preview change without modifying the library."),
-            ], required: ["pageId", "itemId"])),
-            MCPToolDefinition(name: "library_page_remove", description: "Remove a title from a custom library page.", tier: .reversibleWrite, inputSchema: schema([
-                "pageId": prop("string", "Target page ID."),
-                "itemId": prop("string", "Library item ID."),
-                "dryRun": prop("boolean", "Preview change without modifying the library."),
-            ], required: ["pageId", "itemId"])),
-            MCPToolDefinition(name: "library_reassign_or_merge", description: "Reassign unresolved titles to an installed provider ID or merge duplicate titles through LibraryStore.", tier: .reversibleWrite, inputSchema: schema([
-                "action": prop("string", "Either 'merge' or 'reassign'."),
-                "itemIds": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Target library item IDs.")]),
-                "providerId": prop("string", "Installed provider ID (required for 'reassign')."),
-                "dryRun": prop("boolean", "Preview change without modifying the library."),
-            ], required: ["action", "itemIds"])),
-            MCPToolDefinition(name: "extension_set_enabled", description: "Enable or disable an installed extension; warns if enabled count exceeds the RAM worker cap.", tier: .reversibleWrite, inputSchema: schema([
-                "installationId": prop("string", "Extension installation ID."),
-                "enabled": prop("boolean", "Desired enabled state."),
-                "dryRun": prop("boolean", "Preview change without modifying extensions."),
-            ], required: ["installationId", "enabled"])),
-            MCPToolDefinition(name: "player_status", description: "Return current player status, title, episode, position, and duration.", tier: .reversibleWrite, inputSchema: schema([:])),
-            MCPToolDefinition(name: "player_control", description: "Control active playback (toggle_play_pause, seek_by, seek_to, next_episode, previous_episode, close).", tier: .reversibleWrite, inputSchema: schema([
-                "action": prop("string", "Playback action name."),
-                "seconds": prop("number", "Seconds offset or position for seek_by / seek_to."),
-                "dryRun": prop("boolean", "Preview action without controlling playback."),
-            ], required: ["action"])),
-
-            // Tier 3 — High-trust actions (ALWAYS require explicit in-app confirmation!)
-            MCPToolDefinition(name: "repo_add", description: "Add and sync a repository URL (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "repoUrl": prop("string", "HTTPS repository URL."),
-            ], required: ["repoUrl"])),
-            MCPToolDefinition(name: "repo_consent", description: "Grant or revoke install consent for a repository (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "repoUrl": prop("string", "Repository URL."),
-                "allow": prop("boolean", "Allow installs from this repository."),
-            ], required: ["repoUrl", "allow"])),
-            MCPToolDefinition(name: "repo_remove", description: "Remove a repository (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "repoUrl": prop("string", "Repository URL."),
-                "deleteDownloadedPlugins": prop("boolean", "Also uninstall its extensions (default true)."),
-            ], required: ["repoUrl"])),
-            MCPToolDefinition(name: "repo_sync", description: "Sync a repository catalog (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "repoUrl": prop("string", "Repository URL."),
-            ], required: ["repoUrl"])),
-            MCPToolDefinition(name: "extension_install", description: "Install an extension from a repository (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "repoUrl": prop("string", "Repository URL."),
-                "internalName": prop("string", "Extension internal name."),
-                "pluginUrl": prop("string", "Catalog artifact URL."),
-                "fileHash": prop("string", "Optional catalog SHA-256 guard."),
-            ], required: ["repoUrl", "internalName"])),
-            MCPToolDefinition(name: "extension_uninstall", description: "Uninstall an extension (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "installationId": prop("string", "Extension installation ID."),
-            ], required: ["installationId"])),
-            MCPToolDefinition(name: "extension_update", description: "Update an installed extension (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "installationId": prop("string", "Extension installation ID."),
-            ], required: ["installationId"])),
-            MCPToolDefinition(name: "library_delete", description: "Remove titles from library or clear all watch history (ALWAYS requires explicit in-app confirmation).", tier: .highTrust, inputSchema: schema([
-                "mode": prop("string", "'remove_items' or 'clear_history'."),
-                "itemIds": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Item IDs for 'remove_items'.")]),
-            ], required: ["mode"])),
-        ]
     }
 }
