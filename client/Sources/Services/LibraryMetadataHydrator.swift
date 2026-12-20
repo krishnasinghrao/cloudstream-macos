@@ -299,9 +299,12 @@ enum WorkerWarmthReport {
     /// Sends the counts when they differ from what the engine last took. An
     /// emptied library is sent too, once, so the engine stops ranking by the
     /// titles that are gone; a send that fails is tried again next time.
+    /// - Parameter send: tests' stand-in for the engine; nil posts to it.
     static func sendIfChanged(library: LibraryStore = .shared,
-                              send: ([String: Int]) async -> Bool = { await DaemonClient.shared.reportLibraryTitles($0) }) async {
+                              send: (([String: Int]) async -> Bool)? = nil) async {
         guard let counts = try? library.libraryTitlesByProvider(), counts != (lastSent ?? [:]) else { return }
-        if await send(counts) { lastSent = counts }
+        let taken: Bool
+        if let send { taken = await send(counts) } else { taken = await DaemonClient.shared.reportLibraryTitles(counts) }
+        if taken { lastSent = counts }
     }
 }
