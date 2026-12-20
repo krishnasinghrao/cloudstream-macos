@@ -375,16 +375,15 @@ object ProviderExecutor {
     private suspend fun joinDetailsFlight(provider: MainAPI, url: String): DetailsDto {
         val key = detailsCacheKey(provider, url)
         val flight = synchronized(detailsFlights) {
-            val flight = detailsFlights[key] ?: DetailsFlight().also { flight ->
+            val flight = detailsFlights[key]?.takeIf { !it.result.isCompleted } ?: DetailsFlight().also { flight ->
                 detailsFlights[key] = flight
                 flight.job = flightScope.launch {
-                    try {
-                        flight.result.complete(fetchDetails(provider, url))
-                    } catch (failure: Throwable) {
-                        flight.result.completeExceptionally(failure)
-                    } finally {
-                        synchronized(detailsFlights) { if (detailsFlights[key] === flight) detailsFlights.remove(key) }
-                    }
+                    val outcome = runCatching { fetchDetails(provider, url) }
+                    // Leave the table before answering: a caller that has its
+                    // answer and asks again must start a new load, never join
+                    // this finished one (a failure would be served again).
+                    synchronized(detailsFlights) { if (detailsFlights[key] === flight) detailsFlights.remove(key) }
+                    outcome.fold({ flight.result.complete(it) }, { flight.result.completeExceptionally(it) })
                 }
             }
             flight.waiting += 1
