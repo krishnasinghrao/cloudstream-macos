@@ -50,7 +50,7 @@ runs:
     # still verified by the steps that stage it.
     - name: Cache media stack
       id: media-cache
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       with:
         path: client/build/media-stack
         key: media-stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh', 'client/project.yml') }}
