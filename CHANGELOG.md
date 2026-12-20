@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.5.0
+
 ### Added
 
 - **AI assistants through MCP** ([ADR-0026](docs/adr/0026-local-mcp-server.md),
