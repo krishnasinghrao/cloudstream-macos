@@ -55,7 +55,12 @@ class CompatibilityAssessmentTest {
     @Test fun `Android UI listener types link at startup`() {
         val listeners = listOf("android/content/DialogInterface", "android/content/DialogInterface\$OnClickListener",
             "android/content/DialogInterface\$OnCancelListener", "android/content/DialogInterface\$OnDismissListener",
-            "android/view/View", "android/view/View\$OnClickListener", "android/view/View\$OnLongClickListener")
+            "android/view/View", "android/view/View\$OnClickListener", "android/view/View\$OnLongClickListener",
+            // #69: reached at load time by Eclipsia, NetMirror and others, and while searching by UHDmovies.
+            "android/graphics/Typeface", "android/view/ViewGroup", "android/view/ViewGroup\$LayoutParams",
+            "android/view/ViewGroup\$MarginLayoutParams", "android/widget/TextView",
+            "android/content/pm/PackageManager", "android/content/pm/PackageManager\$NameNotFoundException",
+            "android/content/pm/PackageInfo", "android/util/AndroidException")
         val report = CompatibilityAssessment.assess(listOf(jar(mapOf("ext/Entry" to classBytes("ext/Entry", "java/lang/Object", *listeners.toTypedArray())))), "ext.Entry")
         assertEquals(emptyList(), report.missing.map { it.type }, "no listener type is a missing host class")
 
