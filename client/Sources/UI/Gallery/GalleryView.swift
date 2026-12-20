@@ -179,7 +179,7 @@ struct GalleryView: View {
     var body: some View {
         let query = windowSession.libraryFilter
         let options = options
-        let _ = cache.update(Cache.Key(profileID: ProfileStore.shared.activeID, version: LibraryStore.shared.version,
+        let _ = cache.update(Cache.Key(profileID: ProfileStore.shared.activeID, version: LibraryStore.shared.galleryVersion,
                                        scope: scope, query: query, options: options.arrangement, showsStills: showsStills))
 
         ScrollView(.vertical) {
@@ -206,9 +206,14 @@ struct GalleryView: View {
         }
         .onExitCommand { windowSession.clearStillSelection() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            let selected = selectedIDs
-            if showsStills, !selected.isEmpty {
-                selectionBar(selected)
+            VStack(spacing: 0) {
+                if let progress = GalleryTransferService.shared.progress {
+                    transferBar(progress)
+                }
+                let selected = selectedIDs
+                if showsStills, !selected.isEmpty {
+                    selectionBar(selected)
+                }
             }
         }
         .navigationTitle(title)
@@ -227,6 +232,30 @@ struct GalleryView: View {
         let picked = windowSession.selectedStills
         guard !picked.isEmpty else { return [] }
         return cache.sequence.filter { picked.contains($0) }
+    }
+
+    /// An export or import under way, with a way to stop it (review
+    /// 2026-12, L-5).
+    private func transferBar(_ progress: GalleryTransferService.Progress) -> some View {
+        HStack(spacing: 12) {
+            Text(progress.label)
+                .font(.callout.weight(.medium))
+                .monospacedDigit()
+            if progress.total > 0 {
+                ProgressView(value: progress.fraction)
+                    .frame(maxWidth: 240)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+            Spacer(minLength: 12)
+            Button("Stop") { GalleryTransferService.shared.cancel() }
+                .disabled(progress.cancelling)
+        }
+        .controlSize(.regular)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 10)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func selectionBar(_ ids: [String]) -> some View {

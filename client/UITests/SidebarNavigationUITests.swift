@@ -165,6 +165,31 @@ final class SidebarNavigationUITests: XCTestCase {
     }
 
     @MainActor
+    /// In a short window the sidebar's rows stop above the account footer
+    /// and scroll; before, the list ran under the footer and Gallery and
+    /// Extensions were drawn through the account row.
+    @MainActor
+    func testSidebarRowsStopAboveTheFooterInAShortWindow() throws {
+        let app = launchSidebarApp()
+        defer { app.terminate() }
+        let window = app.windows.firstMatch
+        // Drag the bottom-right corner up and in: the window stops at its
+        // minimum size.
+        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -2, dy: -2))
+        corner.press(forDuration: 0.2, thenDragTo: corner.withOffset(CGVector(dx: -2000, dy: -2000)))
+        let sidebar = app.outlines["Main Sidebar"]
+        XCTAssertTrue(sidebar.waitForExistence(timeout: 10))
+        // The footer (account row, at least 40 points) sits below the list.
+        XCTAssertLessThanOrEqual(sidebar.frame.maxY, window.frame.maxY - 40,
+                                 "the sidebar list runs under the footer (list \(sidebar.frame), window \(window.frame))")
+        // The last row can still be reached and used.
+        let extensions = sidebar.staticTexts["Extensions"].firstMatch
+        for delta in [-1000.0, 1000.0] where !extensions.isHittable { sidebar.scroll(byDeltaX: 0, deltaY: delta) }
+        XCTAssertTrue(extensions.isHittable, "Extensions can't be reached in a short window")
+        extensions.click()
+        XCTAssertTrue(app.windows["Extensions"].waitForExistence(timeout: 10))
+    }
+
     private func launchSidebarApp(appearance: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["CS_IN_MEMORY_DB"] = "1"

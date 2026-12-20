@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 import UniformTypeIdentifiers
 
 /// The shot gallery's folders on disk (ADR-0024, Part 3): exporting a board,
@@ -80,6 +81,13 @@ enum GalleryTransfer {
         var memberships: [String: [String]]
     }
 
+    /// A cancel that an export running off the main thread can read.
+    final class Cancellation: Sendable {
+        private let flag = Mutex(false)
+        func cancel() { flag.withLock { $0 = true } }
+        var isCancelled: Bool { flag.withLock { $0 } }
+    }
+
     struct ExportResult: Sendable {
         var folder: URL
         var stills: Int
@@ -93,10 +101,15 @@ enum GalleryTransfer {
         var alreadyHere = 0
         var unreadable = 0
         var boardsCreated = 0
+        /// Cancelled before the last image.
+        var stopped = false
+        /// A board the stills were going onto was deleted meanwhile.
+        var boardGone = false
 
         /// "Added 12 stills and 3 boards. 2 were already here."
         var summary: String {
             var sentences: [String] = []
+            if stopped { sentences.append("Import stopped.") }
             var counts = [added == 1 ? "1 still" : "\(added) stills"]
             if boardsCreated > 0 { counts.append(boardsCreated == 1 ? "1 board" : "\(boardsCreated) boards") }
             sentences.append("Added " + counts.joined(separator: " and ") + ".")
@@ -104,6 +117,7 @@ enum GalleryTransfer {
             if unreadable > 0 {
                 sentences.append(unreadable == 1 ? "1 file couldn’t be read as an image." : "\(unreadable) files couldn’t be read as images.")
             }
+            if boardGone { sentences.append("A board was deleted meanwhile, so some stills are in Unsorted.") }
             return sentences.joined(separator: " ")
         }
     }
@@ -138,10 +152,27 @@ enum GalleryTransfer {
         return try decoder.decode(Manifest.self, from: data)
     }
 
-    /// The manifest of an export folder; nil when the folder has none.
+    /// Largest manifest an import reads: a real one for `maxImportFiles`
+    /// stills is a few MB (review 2026-12, L-6).
+    static let maxManifestBytes = 16 * 1_048_576
+
+    enum TransferError: LocalizedError, Equatable {
+        case manifestTooLarge
+
+        var errorDescription: String? {
+            switch self {
+            case .manifestTooLarge: "That folder’s gallery file is too large to be a CloudStream export."
+            }
+        }
+    }
+
+    /// The manifest of an export folder; nil when the folder has none. Reads
+    /// a file, so call it off the main thread.
     static func readManifest(in folder: URL) throws -> Manifest? {
         let url = folder.appendingPathComponent(manifestName)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size <= maxManifestBytes else { throw TransferError.manifestTooLarge }
         return try decode(Data(contentsOf: url))
     }
 
@@ -165,16 +196,23 @@ enum GalleryTransfer {
         return DownloadPolicy.sanitizedFileName("\(still.caption.replacing(" · ", with: " ")) \(stamp)")
     }
 
-    /// `base` or "base 2", "base 3"… whichever `taken` doesn't hold (ignoring
-    /// case); the answer is added to `taken`.
+    /// How names are compared, as the Mac's file system does: ignoring
+    /// case. Swift's strings already treat the two spellings of an accented
+    /// letter ("é" as one character, or e and an accent) as equal.
+    static func nameKey(_ name: String) -> String {
+        name.lowercased()
+    }
+
+    /// `base` or "base 2", "base 3"… whichever `taken` doesn't hold
+    /// (`nameKey`); the answer's key is added to `taken`.
     static func unique(_ base: String, extension ext: String = "", taken: inout Set<String>) -> String {
         func name(_ counter: Int) -> String {
             let stem = counter == 1 ? base : "\(base) \(counter)"
             return ext.isEmpty ? stem : "\(stem).\(ext)"
         }
         var counter = 1
-        while taken.contains(name(counter).lowercased()) { counter += 1 }
-        taken.insert(name(counter).lowercased())
+        while taken.contains(nameKey(name(counter))) { counter += 1 }
+        taken.insert(nameKey(name(counter)))
         return name(counter)
     }
 
@@ -189,7 +227,9 @@ enum GalleryTransfer {
 
     static func parseScreenshotName(_ base: String) -> ScreenshotName {
         let trimmed = base.trimmingCharacters(in: .whitespaces)
-        let pattern = #"^(.+?)\s+(?:S(\d+), E(\d+)\s+|Episode (\d+)\s+)?(?:(\d+)\.)?(\d{1,2})\.(\d{2})(?: \d+)?$"#
+        // Hours, seasons and episodes have a few digits at most, so a name
+        // full of digits can't overflow the sums below (review 2026-12, M-4).
+        let pattern = #"^(.+?)\s+(?:S(\d{1,4}), E(\d{1,5})\s+|Episode (\d{1,5})\s+)?(?:(\d{1,3})\.)?(\d{1,2})\.(\d{2})(?: \d+)?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) else {
             return ScreenshotName(title: trimmed.isEmpty ? "Image" : trimmed)
@@ -206,7 +246,7 @@ enum GalleryTransfer {
         }
         return ScreenshotName(title: title, season: group(2).flatMap(Int.init),
                               episode: group(3).flatMap(Int.init) ?? group(4).flatMap(Int.init),
-                              positionSeconds: Double(hours * 3600 + minutes * 60 + seconds))
+                              positionSeconds: Double(hours) * 3600 + Double(minutes * 60 + seconds))
     }
 
     // MARK: - Files
@@ -214,18 +254,43 @@ enum GalleryTransfer {
     /// Copies the plan's images into a new folder inside `destination`,
     /// named after the plan ("Lighting 2" when "Lighting" is there), and
     /// writes the manifest beside them.
+    ///
+    /// The folder is built under a hidden name and renamed only once every
+    /// image and the manifest are in it, so a failure (a full disk, a name
+    /// clash) or a cancel leaves nothing behind (review 2026-12, L-1).
+    /// - Parameter isCancelled: checked before each image; true stops the
+    ///   export with `CancellationError`.
+    /// - Parameter progress: the number of stills handled so far.
     static func write(_ plan: Plan, to destination: URL, imageURL: (String) -> URL,
-                      exportedAt: Date = Date()) throws -> ExportResult {
+                      exportedAt: Date = Date(), isCancelled: () -> Bool = { false },
+                      progress: (Int) -> Void = { _ in }) throws -> ExportResult {
         let manager = FileManager.default
-        let existing = Set(((try? manager.contentsOfDirectory(atPath: destination.path)) ?? []).map { $0.lowercased() })
+        let existing = Set(((try? manager.contentsOfDirectory(atPath: destination.path)) ?? []).map(nameKey))
         var taken = existing
-        let root = destination.appendingPathComponent(unique(DownloadPolicy.sanitizedFileName(plan.name), taken: &taken),
-                                                      isDirectory: true)
+        let finalName = unique(DownloadPolicy.sanitizedFileName(plan.name), taken: &taken)
+        let finalURL = destination.appendingPathComponent(finalName, isDirectory: true)
+        let root = destination.appendingPathComponent(".CloudStream export \(UUID().uuidString)", isDirectory: true)
         try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        do {
+            let result = try fill(root, plan: plan, imageURL: imageURL, exportedAt: exportedAt,
+                                  isCancelled: isCancelled, progress: progress)
+            try manager.moveItem(at: root, to: finalURL)
+            return ExportResult(folder: finalURL, stills: result.stills, missing: result.missing)
+        } catch {
+            try? manager.removeItem(at: root)
+            throw error
+        }
+    }
+
+    /// Writes the plan's folders, images and manifest into `root`.
+    private static func fill(_ root: URL, plan: Plan, imageURL: (String) -> URL, exportedAt: Date,
+                             isCancelled: () -> Bool, progress: (Int) -> Void) throws -> (stills: Int, missing: Int) {
+        let manager = FileManager.default
         // Folder path (by board names) to its place on disk and its relative path.
         var folders: [[String]: (url: URL, relative: [String])] = [[]: (root, [])]
-        var namesTaken: [[String]: Set<String>] = [[]: [manifestName.lowercased()]]
+        var namesTaken: [[String]: Set<String>] = [[]: [nameKey(manifestName)]]
         var files: [String: String] = [:]
+        var handled = Set<String>()
         var missing = 0
         for folder in plan.folders.sorted(by: { $0.path.count < $1.path.count }) {
             var path: [String] = []
@@ -244,9 +309,13 @@ enum GalleryTransfer {
             guard let target = folders[folder.path] else { continue }
             var names = namesTaken[folder.path] ?? []
             for still in folder.stills {
+                if isCancelled() { throw CancellationError() }
+                defer {
+                    if handled.insert(still.id).inserted { progress(handled.count) }
+                }
                 let source = imageURL(still.id)
                 guard manager.fileExists(atPath: source.path) else {
-                    if files[still.id] == nil { missing += 1 }
+                    if files[still.id] == nil, !handled.contains(still.id) { missing += 1 }
                     continue
                 }
                 let name = unique(fileBaseName(for: still), extension: "png", taken: &names)
@@ -257,7 +326,12 @@ enum GalleryTransfer {
         }
         let document = manifest(for: plan, files: files, exportedAt: exportedAt)
         try encode(document).write(to: root.appendingPathComponent(manifestName), options: .atomic)
-        return ExportResult(folder: root, stills: document.stills.count, missing: missing)
+        return (document.stills.count, missing)
+    }
+
+    /// Stills an export of `plan` writes, each once: its progress total.
+    static func stillCount(of plan: Plan) -> Int {
+        Set(plan.folders.flatMap { $0.stills.map(\.id) }).count
     }
 
     /// The image files among `urls`, looking inside folders (not hidden

@@ -72,6 +72,38 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Library:** a title saved before its provider showed a poster now gets
   one when its details are next loaded, or from TMDB in builds with a TMDB
   key. Titles still without one are checked again once a week.
+- **Security:** posters, artwork and subtitle files are now downloaded
+  through the engine's network guard, the same one extension web pages use.
+  An address an extension gives can no longer reach devices on your home
+  network by using a name that points there.
+- **Gallery:** a still saved with G just before the player closes is no
+  longer lost without a word. It's saved once the frame is written, and if
+  it can't be, a message says so. Images left behind by an interrupted
+  save or import are cleaned up.
+- **Pages:** a title that gets its poster later now shows it on your pages
+  too, not only in the Library. Titles whose provider sent an empty poster
+  address are checked again once a week like ones with none.
+- **Gallery:** importing an image whose name looks like a very long
+  timestamp no longer quits the app.
+- **Gallery:** an export that fails or is stopped leaves no half-written
+  folder behind, and imports and exports show their progress with a Stop
+  button. An import keeps going, into Unsorted, if its board is deleted
+  meanwhile, and an exported gallery's file is read without freezing the
+  window.
+- **Gallery:** the Gallery screen no longer reloads every still whenever
+  something unrelated in the library changes, and exporting a large
+  gallery starts faster.
+- **Gallery:** the full-screen still follows display changes, such as
+  unplugging a screen, and pressing F in a second window shows that
+  window's still.
+- **Gallery:** after G, the Add to Board button goes away once the still is
+  on a board, rather than staying for eight seconds.
+- **Change Poster:** the size shown for a picked image is its real size,
+  not the preview's.
+- **Links:** a Continue Watching link opened from another app now opens the
+  title's page rather than starting playback.
+- **Sidebar:** in a short window the sidebar's rows no longer draw over
+  the account button at the bottom. The list stops above it and scrolls.
 
 ## 1.3.1
 

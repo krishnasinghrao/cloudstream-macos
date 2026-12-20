@@ -1253,6 +1253,38 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(MpvCommandReply.Kind(rawValue: MpvCommandReply.tag(.still, sequence: 3) & 0xff), .still)
     }
 
+    /// G pressed just before the player closes (review 2026-12, M-2): once
+    /// mpv's core is gone, a written frame is filed and a missing one is
+    /// dropped, and a late reply files nothing twice.
+    func testAStillAskedForAsThePlayerClosesIsFiledOrDropped() async throws {
+        let (vm, fake) = start()
+        defer { vm.close() }
+        vm.handleProgress(elapsed: 61, duration: 1440)
+        vm.saveStill()
+        let written = try XCTUnwrap(fake.stills.last)
+        try GalleryFixture.png(width: 240, height: 100).write(to: written)
+        vm.saveStill()
+        let lost = try XCTUnwrap(fake.stills.last)
+        XCTAssertNotEqual(written, lost)
+
+        vm.settleUnansweredStills(fromView: ObjectIdentifier(fake))
+        let store = LibraryStore.shared
+        let writtenID = written.deletingPathExtension().lastPathComponent
+        let lostID = lost.deletingPathExtension().lastPathComponent
+        await settle { (try? store.galleryStill(id: writtenID)) != nil }
+        defer { try? store.deleteGalleryStill(id: writtenID) }
+        XCTAssertNotNil(try store.galleryStill(id: writtenID), "a frame mpv wrote before closing is filed")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(try store.galleryStill(id: lostID), "a frame never written is not filed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lost.path))
+
+        vm.handleCommandReply(MpvCommandReply(kind: .still, error: nil, url: written))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.galleryStills(in: .all).filter { $0.id == writtenID }.count, 1, "a late reply files nothing twice")
+        vm.settleUnansweredStills(fromView: ObjectIdentifier(fake))
+        XCTAssertEqual(try store.galleryStills(in: .all).filter { $0.id == writtenID }.count, 1)
+    }
+
     func testScreenshotAndFrameStepReachTheEngine() {
         let (vm, fake) = start()
         defer { vm.close() }

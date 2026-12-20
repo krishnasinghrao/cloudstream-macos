@@ -170,7 +170,8 @@ final class ImageCache {
     /// A larger image (up to the source limit) is decoded alone.
     nonisolated static let maxConcurrentDecodePixels = 24_000_000
     nonisolated private static let decodes = AsyncLimiter(limit: maxConcurrentDecodePixels)
-    nonisolated private let session: URLSession
+    /// nil: through the engine's proxy (`ArtworkEgress`).
+    nonisolated private let session: URLSession?
     nonisolated private let maxResponseBytes: Int
 
     nonisolated private static let bytesSincePrune = Mutex<Int64>(0)
@@ -184,7 +185,7 @@ final class ImageCache {
     }
 
     /// - Parameter directory: tests pass a private cache directory.
-    init(directory: URL? = nil, session: URLSession = BoundedHTTPResource.session, maxResponseBytes: Int = BoundedHTTPResource.imageBytes,
+    init(directory: URL? = nil, session: URLSession? = nil, maxResponseBytes: Int = BoundedHTTPResource.imageBytes,
          maxDiskBytes: Int64 = ImageCache.defaultMaxDiskBytes) {
         self.session = session
         self.maxResponseBytes = maxResponseBytes

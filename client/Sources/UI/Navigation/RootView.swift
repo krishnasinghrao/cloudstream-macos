@@ -378,6 +378,26 @@ struct SidebarView: View {
     @Environment(WindowSession.self) private var windowSession
 
     var body: some View {
+        // The footer sits below the list, not over it. As a bottom safe-area
+        // inset it had no background of its own, so in a short window the
+        // last rows (Gallery, Extensions) were drawn straight through the
+        // account row. Below the list, the list ends above the footer and
+        // scrolls whatever no longer fits.
+        VStack(spacing: 0) {
+            sidebarList
+                .frame(maxHeight: .infinity)
+                .layoutPriority(1)
+            VStack(spacing: 0) {
+                Divider()
+                // Only takes space while an update needs attention.
+                SidebarUpdateRow()
+                ProfileSwitcher()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var sidebarList: some View {
         List(selection: selection) {
             Section {
                 Label("Home", systemImage: "house").tag(AppDestination.home)
@@ -404,15 +424,6 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .accessibilityIdentifier("Main Sidebar")
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                // Separates the footer from rows scrolling beneath it.
-                Divider()
-                // Only takes space while an update needs attention.
-                SidebarUpdateRow()
-                ProfileSwitcher()
-            }
-        }
     }
 
     /// Clicks, arrow keys and type-select go through the same navigateTo as

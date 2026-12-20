@@ -234,12 +234,16 @@ extension WindowSession {
     /// canonical implementation in `DaemonClient.normalizeRepoUrl`).
     /// `cloudstreamapp://` / `cloudstreamplayer://<query>` route to search.
     func handleDeepLink(_ url: URL) {
-        perform(DeepLinkRouter.route(url))
+        perform(DeepLinkRouter.route(url), fromLink: true)
     }
 
     /// Executes a route from a URL, Spotlight, Handoff, App Intents or the
     /// Dock/menu bar menus (Phase 9).
-    func perform(_ route: DeepLinkRoute) {
+    /// - Parameter fromLink: the route came from a link another app opened
+    ///   (a web page, a message). Such a link never starts playback by
+    ///   itself: Continue Watching opens the title's page instead, where one
+    ///   click plays it (review 2026-12, L-9).
+    func perform(_ route: DeepLinkRoute, fromLink: Bool = false) {
         // Links, Spotlight, Shortcuts and the menus must not reach the
         // library while it is locked; the lock screen is showing instead.
         if AppLock.shared.isLocked, route != .ignored {
@@ -262,6 +266,11 @@ extension WindowSession {
             catch { AppState.shared.presentError("Couldn’t read Continue Watching: \(error.localizedDescription)"); return }
             guard let item = rows.first else {
                 navigateTo(.home)
+                return
+            }
+            if fromLink {
+                navigateTo(.home)
+                openLibraryItem(id: item.id, provider: item.providerName, providerID: item.providerID, url: item.providerURL)
                 return
             }
             LibraryStore.shared.startResume(item: item, appState: AppState.shared)

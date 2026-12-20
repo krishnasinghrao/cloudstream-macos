@@ -98,6 +98,40 @@ struct GalleryFiles: Sendable {
         try? FileManager.default.removeItem(at: thumbnailURL(stillID: stillID, storeName: storeName))
     }
 
+    /// The still a gallery file belongs to: `<id>.png` or `<id>.thumb.jpg`;
+    /// nil for any other name.
+    static func stillID(ofFile name: String) -> String? {
+        let id: Substring
+        if name.hasSuffix(".thumb.jpg") { id = name.dropLast(".thumb.jpg".count) }
+        else if name.hasSuffix(".png") { id = name.dropLast(".png".count) }
+        else { return nil }
+        return isValidStillID(String(id)) ? String(id) : nil
+    }
+
+    /// Removes the images of stills the gallery no longer has: a frame
+    /// written as the player closed, or an import cut short by a quit
+    /// (review 2026-12, M-2). Files written in the last `grace` seconds are
+    /// kept, because a still's image is written before its row is saved;
+    /// files that aren't a still's image are left alone.
+    /// - Returns: how many files were removed.
+    @discardableResult
+    func prune(storeName: String, keeping ids: Set<String>, grace: TimeInterval = 600, now: Date = Date()) -> Int {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder(storeName: storeName),
+                                                                       includingPropertiesForKeys: keys,
+                                                                       options: [.skipsHiddenFiles]) else { return 0 }
+        var removed = 0
+        for file in files {
+            guard let id = Self.stillID(ofFile: file.lastPathComponent), !ids.contains(id) else { continue }
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            guard values?.isRegularFile == true else { continue }
+            let modified = values?.contentModificationDate ?? .distantPast
+            guard now.timeIntervalSince(modified) > grace else { continue }
+            if (try? FileManager.default.removeItem(at: file)) != nil { removed += 1 }
+        }
+        return removed
+    }
+
     /// Removes a deleted profile's whole gallery folder.
     func removeFolder(storeName: String) {
         guard !storeName.isEmpty, storeName != ".", storeName != "..", !storeName.contains("/") else { return }
