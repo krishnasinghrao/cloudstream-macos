@@ -1960,7 +1960,7 @@ final class LibraryStore {
     func reassignableBatch(itemID: String, siblings: [String], providerID: String) throws -> [String] {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
-        let known = Set(try context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
+        let known = try Set(context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
         var batch: [String] = []
         for id in [itemID] + siblings where known.contains(id) && !batch.contains(id) {
             batch.append(id)
@@ -2046,8 +2046,10 @@ final class LibraryStore {
                 directory: configuration.url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true),
                 reason: "provider-identity-v2")
         }
-        let mapping = Dictionary(uniqueKeysWithValues: report.changes.map { ($0.oldID, $0.newID) }
-            + report.localChanges.map { ($0.oldID, $0.newID) } + report.merges.map { ($0.oldID, $0.intoID) })
+        var renames: [(String, String)] = report.changes.map { ($0.oldID, $0.newID) }
+        renames += report.localChanges.map { ($0.oldID, $0.newID) }
+        renames += report.merges.map { ($0.oldID, $0.intoID) }
+        let mapping = Dictionary(uniqueKeysWithValues: renames)
         let rows = try transaction.fetch(FetchDescriptor<StoredMediaItem>())
         let changes = Dictionary(uniqueKeysWithValues: report.changes.map { ($0.oldID, $0) })
         let localChanges = Dictionary(uniqueKeysWithValues: report.localChanges.map { ($0.oldID, $0) })
