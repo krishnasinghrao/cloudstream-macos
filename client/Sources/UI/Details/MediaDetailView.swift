@@ -930,6 +930,7 @@ struct MediaDetailView: View {
                                 posterURL: LibraryStore.shared.displayPosterURL(for: item),
                                 posterHeaders: item.posterHeaders,
                                 layout: .shelf(posterWidth: 150),
+                                onRest: { await appState.prefetchDetails(for: .result(item)) },
                             )
                         }
                         .buttonStyle(.plain)

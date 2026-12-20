@@ -71,6 +71,28 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertTrue(condition(), "Discover fixture did not reach the expected state")
     }
 
+    func testAFirstHomeShowsEachSectionAsItArrivesInTheProvidersOrder() async throws {
+        var continuation: AsyncThrowingStream<HomeStreamEventDto, Error>.Continuation?
+        let stream = AsyncThrowingStream<HomeStreamEventDto, Error> { continuation = $0 }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("home-stream-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = DiscoverStore(loadHome: { _, _ in XCTFail("page 1 streams"); throw URLError(.badURL) },
+                                  homeStream: { _ in stream }, savedPages: HomePageStore(file: file))
+        store.load(provider: "P")
+        await settle { continuation != nil }
+        let slow = HomePageListDto(name: "Slow", isHorizontal: false, items: [result("S", provider: "P")])
+        let fast = HomePageListDto(name: "Fast", isHorizontal: false, items: [result("F", provider: "P")])
+        continuation?.yield(HomeStreamEventDto(type: "shelf", index: 1, lists: [fast]))
+        await settle { store.rows.map(\.name) == ["Fast"] }
+        XCTAssertEqual(store.state, .loading, "shown while the rest still loads")
+        continuation?.yield(HomeStreamEventDto(type: "shelf", index: 0, lists: [slow]))
+        await settle { store.rows.map(\.name) == ["Slow", "Fast"] }
+        continuation?.yield(HomeStreamEventDto(type: "done", home: HomePageDto(provider: "P", page: 1, hasNext: false, lists: [slow, fast])))
+        await settle { store.state == .loaded }
+        XCTAssertEqual(store.rows.map(\.name), ["Slow", "Fast"])
+        continuation?.finish()
+    }
+
     func testLatePageTwoCannotAppendAfterRefreshOfSameProvider() async {
         let gate = HomeGate()
         let store = DiscoverStore(loadHome: gate.loader)

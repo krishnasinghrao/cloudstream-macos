@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.newSearchResponseList
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -18,6 +19,11 @@ import kotlin.test.assertTrue
  * fallback — exercised through fake providers with no network.
  */
 class ProviderExecutorTest {
+    /** Search results are remembered (ProviderExecutor search memory); each test starts without them. */
+    @kotlin.test.AfterTest fun forgetSearches() {
+        ProviderExecutor.invalidateCaches()
+        ProviderExecutor.now = System::currentTimeMillis
+    }
 
     /** Modern-API provider: overrides search(query, page). */
     private class ModernApi(
@@ -198,6 +204,32 @@ class ProviderExecutorTest {
         assertEquals("partial", home.outcome)
     }
 
+    @Test fun `each homepage section is reported as it loads, before the slowest one`() = runBlocking {
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reported = java.util.Collections.synchronizedList(mutableListOf<Pair<Int, String>>())
+        val provider = object : MainAPI() {
+            override var name = "Streamed"
+            override val mainPage = listOf(
+                com.lagradost.cloudstream3.MainPageData("Slow", "/slow"),
+                com.lagradost.cloudstream3.MainPageData("Fast", "/fast"),
+            )
+            override suspend fun getMainPage(page: Int, request: com.lagradost.cloudstream3.MainPageRequest): com.lagradost.cloudstream3.HomePageResponse {
+                if (request.name == "Slow") slow.await()
+                @Suppress("DEPRECATION_ERROR")
+                return com.lagradost.cloudstream3.HomePageResponse(listOf(com.lagradost.cloudstream3.HomePageList(request.name, emptyList())))
+            }
+        }
+        val loading = async(kotlinx.coroutines.Dispatchers.Default) {
+            ProviderExecutor.loadHome(provider, 1) { shelf -> reported.add(shelf.index to shelf.lists.single().name) }
+        }
+        kotlinx.coroutines.withTimeout(2_000) { while (reported.isEmpty()) delay(5) }
+        assertEquals(listOf(1 to "Fast"), reported.toList(), "the fast section arrives while the slow one still loads")
+        slow.complete(Unit)
+        val home = loading.await()
+        assertEquals(listOf(1 to "Fast", 0 to "Slow"), reported.toList())
+        assertEquals(listOf("Slow", "Fast"), home.lists.map { it.name }, "the whole page keeps the provider's order")
+    }
+
     @Test fun `sequential homepage keeps successful shelves when a later shelf times out`() = runBlocking {
         val calls = mutableListOf<String>()
         val provider = object : MainAPI() {
@@ -221,4 +253,54 @@ class ProviderExecutorTest {
         assertEquals(listOf("Slow", "Never"), home.failedSections, "sections cut off by the budget did not load either (PERF-02)")
     }
 
+    private class CountingApi(override var name: String) : MainAPI() {
+        override var mainUrl = "https://counting.example"
+        override val supportedTypes = setOf(TvType.Movie)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        var fail = false
+        override suspend fun search(query: String, page: Int): SearchResponseList? {
+            calls.incrementAndGet()
+            if (fail) return null
+            @Suppress("DEPRECATION_ERROR")
+            val item = MovieSearchResponse(name = "$name-$query", url = "https://counting.example/1", apiName = name, type = TvType.Movie)
+            return newSearchResponseList(listOf(item), hasNext = false)
+        }
+    }
+
+    @Test
+    fun `a recent search is remembered whatever its case and spacing`() = runBlocking {
+        val api = CountingApi("Remembered")
+        val first = ProviderExecutor.searchOne(api, "The Bear")
+        val again = ProviderExecutor.searchOne(api, "  the   bear ")
+        assertEquals(1, api.calls.get(), "the second search was answered from memory")
+        assertEquals(first.results, again.results)
+        ProviderExecutor.searchOne(api, "the bear season 2")
+        assertEquals(2, api.calls.get(), "another query asks the site")
+    }
+
+    @Test
+    fun `failures are not remembered and a remembered search expires`() = runBlocking {
+        var clock = 1_000_000L
+        ProviderExecutor.now = { clock }
+        val api = CountingApi("Expiring").apply { fail = true }
+        assertTrue(ProviderExecutor.searchOne(api, "q").error != null)
+        api.fail = false
+        assertTrue(ProviderExecutor.searchOne(api, "q").error == null)
+        assertEquals(2, api.calls.get(), "the failure was not kept")
+        ProviderExecutor.searchOne(api, "q")
+        assertEquals(2, api.calls.get())
+        clock += ProviderExecutor.SEARCH_CACHE_TTL_MS + 1
+        ProviderExecutor.searchOne(api, "q")
+        assertEquals(3, api.calls.get(), "an old answer is asked for again")
+        ProviderExecutor.invalidateCaches()
+        ProviderExecutor.searchOne(api, "q")
+        assertEquals(4, api.calls.get(), "changing extensions forgets every search")
+    }
+
+    @Test
+    fun `a search with no budget of its own gives up after 20 seconds`() {
+        assertEquals(20_000L, OperationBudget.forSearch(null))
+        assertEquals(60_000L, OperationBudget.forSearch(60_000L), "an extension that asks for longer gets it")
+        assertEquals(120_000L, OperationBudget.forHint(null), "title pages and links keep their budget")
+    }
 }

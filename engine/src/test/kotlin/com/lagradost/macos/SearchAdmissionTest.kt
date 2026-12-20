@@ -8,10 +8,15 @@ import kotlin.test.*
 
 /** Streaming uses searchOne; batch must share that exact operation permit. */
 class SearchAdmissionTest {
+    /** Search results are remembered (ProviderExecutor search memory); each test starts without them. */
+    @kotlin.test.AfterTest fun forgetSearches() = ProviderExecutor.invalidateCaches()
+
     private class GatedProvider(private val gate: CompletableDeferred<Unit>,
                                 private val active: AtomicInteger, private val maximum: AtomicInteger,
                                 private val entered: AtomicInteger) : MainAPI() {
-        override var name = "Admission-${System.nanoTime()}"
+        // Distinct names: identical searches of one provider in flight are shared.
+        override var name = "Admission-${counter.incrementAndGet()}"
+        companion object { private val counter = AtomicInteger() }
         override suspend fun search(query: String): List<SearchResponse> {
             val concurrent = active.incrementAndGet()
             maximum.accumulateAndGet(concurrent, ::maxOf)

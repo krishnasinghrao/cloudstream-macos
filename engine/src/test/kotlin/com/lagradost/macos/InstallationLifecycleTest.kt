@@ -206,9 +206,12 @@ class InstallationLifecycleTest {
         assertEquals(emptyList(), manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR))
         assertEquals(changed.generation, DaemonState.snapshot().installations.getValue(record.id).generation)
 
-        // A higher catalog version is applied automatically.
+        // A higher catalog version is applied automatically, but not while the extension is in use.
         catalog = list(2)
         RepositoryService.sync(community.url, fetcher)
+        val held = manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR) { it.id == record.id }
+        assertEquals(listOf(record.id to true), held.map { it.installationId to it.deferred })
+        assertEquals(changed.generation, DaemonState.snapshot().installations.getValue(record.id).generation, "held, not replaced")
         val results = manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR)
         assertEquals(listOf(record.id to null), results.map { it.installationId to it.error })
         assertEquals(2, DaemonState.snapshot().installations.getValue(record.id).metadata.version)

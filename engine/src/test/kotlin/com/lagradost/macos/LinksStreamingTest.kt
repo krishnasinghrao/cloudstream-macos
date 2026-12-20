@@ -1,6 +1,9 @@
 package com.lagradost.macos
 
 import com.lagradost.cloudstream3.MainAPI
+import com.lagradost.macos.models.LinksResponseDto
+import com.lagradost.macos.models.OperationFailureDto
+import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.newSubtitleFile
@@ -29,6 +32,8 @@ import kotlin.test.assertTrue
  * cached, and stream URLs keep their signed query strings.
  */
 class LinksStreamingTest {
+    /** Resolved links (also partial ones) are kept briefly; each test starts without them. */
+    @kotlin.test.AfterTest fun forgetLinks() = ProviderExecutor.invalidateCaches()
 
     /** Emits a fast low-quality link, then (after a delay) a slow 1080p one. */
     private class StagedApi(override var name: String) : MainAPI() {
@@ -198,5 +203,16 @@ class LinksStreamingTest {
 
         ProviderExecutor.loadLinks(api, "episode-other")
         assertEquals(2, api.calls, "different episode data is a different cache key")
+    }
+
+    @Test
+    fun `a partial resolution is kept briefly, one cut short by its time limit is not`() {
+        fun response(vararg codes: String) = LinksResponseDto(provider = "P", providerId = "P",
+            links = listOf(StreamLinkDto(url = "https://cdn.example/a.mp4", name = "n", source = "s", quality = 720, type = "VIDEO")),
+            failures = codes.map { OperationFailureDto(code = it, stage = "links", requestId = "r", publicMessage = it, retryable = false) })
+        assertEquals(3 * 60_000L, ProviderExecutor.linksTtl(response()))
+        assertEquals(ProviderExecutor.PARTIAL_LINKS_CACHE_TTL_MS, ProviderExecutor.linksTtl(response("http_403")))
+        assertEquals(null, ProviderExecutor.linksTtl(response("http_403", "timeout")))
+        assertEquals(null, ProviderExecutor.linksTtl(response().copy(links = emptyList())))
     }
 }

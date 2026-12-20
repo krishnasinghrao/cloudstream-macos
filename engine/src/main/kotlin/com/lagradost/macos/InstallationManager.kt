@@ -528,15 +528,19 @@ internal class InstallationManager(
         }
     }
 
-    data class UpdateResult(val installationId: String, val name: String, val error: String?)
+    /** [deferred]: not updated now because the extension is in use; tried again later. */
+    data class UpdateResult(val installationId: String, val name: String, val error: String?, val deferred: Boolean = false)
 
     /**
      * Applies available updates. Automatic runs are conservative for hashless
      * entries (RT-08): only a higher catalog version is applied; an
      * always-update (-1) or republished entry stays offered to the user.
      */
-    suspend fun updateAll(repoUrl: String? = null, actor: String = "user"): List<UpdateResult> =
+    /** @param defer an update this answers true for waits: the background refresh holds back extensions in use. */
+    suspend fun updateAll(repoUrl: String? = null, actor: String = "user",
+        defer: (DaemonState.InstalledExtension) -> Boolean = { false }): List<UpdateResult> =
         availableUpdates(repoUrl).filter { record -> actor != AUTO_UPDATE_ACTOR || automaticallyUpdatable(record) }.map { record ->
+            if (defer(record)) return@map UpdateResult(record.id, record.metadata.name, null, deferred = true)
             try { update(record.id, actor); UpdateResult(record.id, record.metadata.name, null) } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 UpdateResult(record.id, record.metadata.name, ExtensionException.from(failure).message)

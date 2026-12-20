@@ -10,7 +10,7 @@ import Foundation
 @MainActor
 @Observable
 final class DiscoverStore {
-    static let shared = DiscoverStore()
+    static let shared = DiscoverStore(homeStream: { DaemonClient.shared.homeStream(provider: $0) })
 
     enum LoadState: Equatable {
         case idle
@@ -34,6 +34,8 @@ final class DiscoverStore {
     private(set) var failedSections: [String] = []
 
     typealias HomeLoader = @Sendable (_ provider: String, _ page: Int) async throws -> HomePageDto
+    /// Page 1 section by section; nil loads it whole through `HomeLoader`.
+    typealias HomeStream = @Sendable (_ provider: String) -> AsyncThrowingStream<HomeStreamEventDto, Error>
 
     @ObservationIgnored private var page = 1
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -45,6 +47,7 @@ final class DiscoverStore {
     /// Engine/provider configuration the shown rows were loaded under.
     @ObservationIgnored private var loadedConfiguration: [UInt64] = []
     @ObservationIgnored private let loadHome: HomeLoader
+    @ObservationIgnored private let homeStream: HomeStream?
     @ObservationIgnored private let savedPages: HomePageStore
     /// Saved pages by provider key; nil until the file has been read.
     @ObservationIgnored private var saved: [String: HomePageStore.Page]?
@@ -56,8 +59,10 @@ final class DiscoverStore {
     @ObservationIgnored private var requestedProvider: String?
 
     init(loadHome: @escaping HomeLoader = { try await DaemonClient.shared.home(provider: $0, page: $1) },
+         homeStream: HomeStream? = nil,
          savedPages: HomePageStore = HomePageStore(file: HomePageStore.defaultFile())) {
         self.loadHome = loadHome
+        self.homeStream = homeStream
         self.savedPages = savedPages
     }
 
@@ -193,9 +198,22 @@ final class DiscoverStore {
         }
         state = .loading
         let loadHome = loadHome
+        let homeStream = homeStream
+        // With nothing on screen (a first load, no saved copy), sections show
+        // as they arrive instead of all at once after the slowest. A copy
+        // already shown stays until the whole page is in, so it never shrinks.
+        let showsSectionsAsTheyLoad = rows.isEmpty
         loadTask = Task { [weak self] in
             do {
-                let home = try await loadHome(provider, 1)
+                let home: HomePageDto
+                if let homeStream {
+                    home = try await Self.collect(homeStream(provider)) { lists in
+                        guard showsSectionsAsTheyLoad, let self, self.generation == generation, !Task.isCancelled else { return }
+                        self.rows = Self.merge([], with: lists)
+                    }
+                } else {
+                    home = try await loadHome(provider, 1)
+                }
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
                 let fresh = Self.merge([], with: home.lists)
                 // Rows kept from an earlier load or the saved copy belong to this same provider.
@@ -224,6 +242,29 @@ final class DiscoverStore {
                 self.state = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Reads a homepage stream to its end: `onSections` gets every section so
+    /// far, in the provider's order, as each arrives; returns the whole page.
+    static func collect(_ stream: AsyncThrowingStream<HomeStreamEventDto, Error>,
+                        onSections: ([HomePageListDto]) -> Void) async throws -> HomePageDto {
+        var byIndex: [Int: [HomePageListDto]] = [:]
+        for try await event in stream {
+            switch event.type {
+            case "shelf":
+                guard let index = event.index, let lists = event.lists else { continue }
+                byIndex[index] = lists
+                onSections(byIndex.keys.sorted().flatMap { byIndex[$0] ?? [] })
+            case "done":
+                if let home = event.home { return home }
+            case "error":
+                if let failure = event.failure { throw DaemonClient.DaemonError.operationFailure(failure) }
+                throw DaemonClient.DaemonError.extensionFailure(code: "home", message: event.error ?? "The homepage didn't load.")
+            default:
+                continue
+            }
+        }
+        throw DaemonClient.DaemonError.streamEnded
     }
 
     /// Next page, appended into the existing rows (same-named shelves grow).

@@ -19,6 +19,7 @@ import com.lagradost.macos.models.MediaRelayRevokeRequestDto
 import com.lagradost.macos.models.VerifierStartRequestDto
 import com.lagradost.macos.models.VerifierStartResponseDto
 import com.lagradost.macos.models.VerifierStopRequestDto
+import com.lagradost.macos.models.HomeStreamEventDto
 import com.lagradost.macos.models.WorkerLibraryRequestDto
 import com.lagradost.macos.models.WorkerPinRequestDto
 import com.lagradost.macos.models.WorkerPinResponseDto
@@ -174,6 +175,49 @@ internal fun Route.mediaRoutes() {
         if (home.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
             ErrorResponseDto(failure.publicMessage, failure = failure))
         else call.respond(home)
+    }
+
+    // GET /home/stream — the same page as /home, with each section sent as
+    // soon as it loads, so a first Home shows its first shelves without
+    // waiting for the slowest one.
+    get("/home/stream") {
+        Metrics.recordRequest("home/stream")
+        if (!RateLimiter.check("home")) {
+            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
+            return@get
+        }
+        val pluginId = call.request.queryParameters["plugin"].orEmpty()
+        val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
+        val provider = ProviderExecutor.findProvider(pluginId)
+        if (provider == null || page < 1) {
+            call.respond(HttpStatusCode.BadRequest,
+                ErrorResponseDto(error = "invalid request", detail = "usage: /home/stream?plugin=<provider>&page=<n>"))
+            return@get
+        }
+        val json = Json { encodeDefaults = true }
+        call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
+            val writer = this
+            fun send(event: HomeStreamEventDto) {
+                val text = json.encodeToString(HomeStreamEventDto.serializer(), event) + "\n"
+                synchronized(writer) {
+                    writer.write(text)
+                    writer.flush()
+                }
+            }
+            val last = call.withConnectionCancellation {
+                try {
+                    val home = ProviderExecutor.loadHome(provider, page) { shelf ->
+                        send(HomeStreamEventDto(type = "shelf", index = shelf.index, lists = shelf.lists))
+                    }
+                    val failure = home.failures.firstOrNull()
+                    if (home.outcome == "failure" && failure != null) HomeStreamEventDto(type = "error", error = failure.publicMessage, failure = failure)
+                    else HomeStreamEventDto(type = "done", home = home)
+                } catch (failure: OperationException) {
+                    HomeStreamEventDto(type = "error", error = failure.failure.publicMessage, failure = failure.failure)
+                }
+            }
+            send(last)
+        }
     }
 
     get("/details") {

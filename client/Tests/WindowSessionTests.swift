@@ -4,6 +4,10 @@ import XCTest
 
 @MainActor
 final class WindowSessionTests: XCTestCase {
+    override func setUp() async throws {
+        RecentSearchResults.shared.removeAll()
+    }
+
     private func result(_ name: String) -> SearchResultDto {
         .init(name: name, url: "https://fixture.test/\(name)", provider: "Fixture",
             type: "Movie", posterUrl: nil, quality: nil, score: nil,
@@ -133,6 +137,33 @@ final class WindowSessionTests: XCTestCase {
         try await until { session.searchResults.count == 2 }
         XCTAssertEqual(session.searchResults.map(\.name), ["first", "second"])
         XCTAssertTrue(session.isSearching)
+    }
+
+    func testARecentSearchShowsItsResultsAtOnceWhenSearchedAgain() async throws {
+        var streams: [AsyncThrowingStream<SearchStreamEventDto, Error>.Continuation] = []
+        let session = WindowSession(searchStream: { _ in AsyncThrowingStream { streams.append($0) } })
+        defer { session.cancelSearch(); streams.forEach { $0.finish() } }
+        session.searchQuery = "Severance"
+        session.commitSearch()
+        try await until { streams.count == 1 }
+        streams[0].yield(event("severance"))
+        streams[0].finish()
+        try await until { !session.isSearching }
+
+        session.searchQuery = "other"
+        session.commitSearch()
+        try await until { streams.count == 2 }
+        session.searchQuery = "  severance "
+        session.commitSearch()
+        try await until { streams.count == 3 }
+        XCTAssertEqual(session.searchResults.map(\.name), ["severance"], "shown before any extension answers")
+        streams[2].yield(event("severance"))
+        streams[2].yield(event("severance s2"))
+        try await until { session.searchResults.count == 2 }
+        XCTAssertEqual(session.searchResults.map(\.name), ["severance", "severance s2"], "new results join without duplicates")
+
+        WindowSessionRegistry().invalidateProfileNavigation()
+        XCTAssertNil(RecentSearchResults.shared.results(for: "severance"), "another profile never sees them")
     }
 
     private func until(_ condition: () -> Bool) async throws {

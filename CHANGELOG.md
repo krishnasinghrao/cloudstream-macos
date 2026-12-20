@@ -104,6 +104,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   title's page rather than starting playback.
 - **Sidebar:** in a short window the sidebar's rows no longer draw over
   the account button at the bottom. The list stops above it and scrolls.
+- **Title logos:** a title's logo no longer often shows as plain text the
+  first time its page opens. The logo now loads ahead of the cast photos and
+  episode pictures, and a logo that arrives late still replaces the text.
 
 ### Changed
 
@@ -129,6 +132,25 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   search already running for the same words, and the last results of a burst
   show at once instead of waiting for the next extension to answer. Retry
   still searches again from the start.
+- **Searches are remembered:** searching the same words again within 10
+  minutes shows the earlier results at once, whatever the case or spacing,
+  while the extensions are asked again. Failed or empty answers aren't kept,
+  and an extension that hasn't answered after 20 seconds is given up on, so
+  one stuck site no longer holds a search open.
+- **Most-used extensions stay ready:** the app keeps the extensions you use
+  most, and those with the most titles in your library, running in the
+  background, so opening their titles doesn't wait for them to start. How
+  many it keeps depends on the Mac's memory. Extension code that was already
+  checked on an earlier start isn't checked again, so starting is quicker.
+- **Quicker title pages:** resting the pointer on a card loads that title's
+  page and logo, so clicking it opens at once. A title's video links are
+  reused for a few minutes when you play it again, or for 90 seconds when
+  one of its sources failed.
+- **Home fills in shelf by shelf:** the first time a homepage loads, each
+  shelf shows as soon as it arrives instead of all of them waiting for the
+  slowest.
+- **Extension updates wait:** an extension you're using, or used in the last
+  15 minutes, is updated once you've stopped using it, instead of mid-play.
 
 ### Security
 

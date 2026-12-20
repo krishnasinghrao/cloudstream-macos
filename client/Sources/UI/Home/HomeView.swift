@@ -144,7 +144,8 @@ struct HomeView: View {
                         } label: {
                             PosterCard(title: item.title, subtitle: item.cardSubtitle,
                                        posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
-                                       layout: .shelf(posterWidth: 168))
+                                       layout: .shelf(posterWidth: 168),
+                                       onRest: { await appState.prefetchDetails(for: item.detailCoordinate) })
                         }
                         .buttonStyle(.plain)
                         .contextMenu { titleMenu(item) }
@@ -376,6 +377,7 @@ struct DiscoverSection: View {
                                 posterURL: LibraryStore.shared.displayPosterURL(for: item),
                                 posterHeaders: item.posterHeaders,
                                 layout: .shelf(posterWidth: 150, landscapeHint: row.isHorizontal),
+                                onRest: { await appState.prefetchDetails(for: .result(item)) },
                             )
                         }
                         .buttonStyle(.plain)

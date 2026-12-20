@@ -313,6 +313,25 @@ data class HomePageListDto(
 )
 
 /**
+ * GET /home/stream — one line per homepage section as it loads (`shelf`, with
+ * its place in the provider's order), then `done` with the whole page, or
+ * `error`.
+ */
+@Serializable
+data class HomeStreamEventDto(
+    val type: String, // "shelf" | "done" | "error"
+    val index: Int? = null,
+    val lists: List<HomePageListDto> = emptyList(),
+    val home: HomePageDto? = null,
+    val error: String? = null,
+    val failure: OperationFailureDto? = null,
+)
+
+/** One homepage request's sections, at [index] in the provider's declared order. */
+@Serializable
+data class HomeShelfDto(val index: Int, val lists: List<HomePageListDto> = emptyList())
+
+/**
  * One newline-delimited JSON event of the `/search/stream` NDJSON response.
  * Results stream in per provider: `provider_result` events arrive as each
  * provider completes (5 s cap each), `provider_error` reports failures, and

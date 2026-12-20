@@ -209,4 +209,14 @@ internal object OperationBudget {
     const val DEFAULT_MS = 120_000L
     const val WORKER_MARGIN_MS = 2_000L
     fun forHint(hint: Long?): Long = (hint ?: DEFAULT_MS).coerceIn(5_000L, 480_000L)
+
+    /**
+     * A search's budget when the extension names none. Results stream in as
+     * each extension answers, but one that never answers held a search slot
+     * and the search's end for two minutes; extensions that need longer
+     * still say so themselves.
+     */
+    const val SEARCH_DEFAULT_MS = 20_000L
+
+    fun forSearch(hint: Long?): Long = forHint(hint ?: SEARCH_DEFAULT_MS)
 }

@@ -346,11 +346,19 @@ internal object WorkerPool {
     private val crashes = ConcurrentHashMap<String, MutableList<Long>>()
     /** Set once the engine begins to exit; worker exits after it are not crashes. */
     @Volatile var shuttingDown = false
+        private set
     val isShuttingDown: Boolean get() = shuttingDown
+
+    /** Whether [installationId]'s worker runs a call, is pinned, or was used within [recentMs]. */
+    fun isInUse(installationId: String, recentMs: Long, now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
+        reservations.values.any { slot ->
+            slot.handle.record.id == installationId && slot.state != State.RELEASED &&
+                (slot.calls > 0 || isPinned(slot.handle, now) || now - (slot.client?.lastUsed ?: 0L) < recentMs)
+        }
+    }
 
     /** Workers starting or running (stopping ones are leaving). */
     fun runningCount(): Int = synchronized(poolLock) { reservations.values.count { it.state == State.STARTING || it.state == State.RUNNING } }
-        private set
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
@@ -746,8 +754,13 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         return payload.results?.take(MAX_RESULTS)?.map(::clean)
     }
 
-    suspend fun remoteHome(page: Int, timeoutMs: Long): HomePageDto {
-        val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs)
+    suspend fun remoteHome(page: Int, timeoutMs: Long, onShelf: ((com.lagradost.macos.models.HomeShelfDto) -> Unit)? = null): HomePageDto {
+        val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs) { element ->
+            val shelf = runCatching { FrameCodec.json.decodeFromJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(), element) }.getOrNull()
+            if (onShelf != null && shelf != null && shelf.index in 0 until MAX_SHELVES) {
+                onShelf(shelf.copy(lists = shelf.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) }))
+            }
+        }
         return home.copy(provider = name, providerId = providerId, page = page,
             lists = home.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) },
             failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) })

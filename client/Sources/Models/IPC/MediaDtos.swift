@@ -339,6 +339,17 @@ struct HomePageListDto: Codable, Sendable, Hashable, Identifiable {
     var id: String { name }
 }
 
+/// GET /home/stream: each homepage section as it loads (`shelf`, with its
+/// place in the provider's order), then `done` with the whole page, or `error`.
+struct HomeStreamEventDto: Codable, Sendable {
+    let type: String // "shelf" | "done" | "error"
+    var index: Int? = nil
+    var lists: [HomePageListDto]? = nil
+    var home: HomePageDto? = nil
+    var error: String? = nil
+    var failure: OperationFailureDto? = nil
+}
+
 struct HomePageDto: Codable, Sendable {
     let provider: String
     var providerId: String? = nil
