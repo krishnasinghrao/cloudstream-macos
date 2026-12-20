@@ -7,6 +7,22 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Fixed
+
+- **Library:** choosing a provider for a title it already has saved, for
+  example after removing one of two copies of the same extension, now
+  merges the two into one title instead of failing with "conflicting
+  provider identities". Status, favourite, rating, notes, history,
+  playback settings and pages are kept, and the other titles in the group
+  move over too.
+- **Library:** a library database that another app or a restore left
+  without its `-wal` and `-shm` files opens again. It used to fail at
+  launch with "SQLite 14".
+- **Extensions:** Eclipsia, EclipsiaAnime, NetMirror, UHDmovies, StreamPlay
+  and other extensions that stopped on missing Android types (`Typeface`,
+  `ViewGroup`, `TextView`, `PackageManager`) get further. Extensions that
+  draw their own Android screens may still stop on other missing types.
+
 ## 1.4.0
 
 ### Added
