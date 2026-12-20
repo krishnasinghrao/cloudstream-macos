@@ -105,6 +105,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Sidebar:** in a short window the sidebar's rows no longer draw over
   the account button at the bottom. The list stops above it and scrolls.
 
+### Security
+
+- **Engine:** OkHttp 5.5.1, which stops trusting eight compromised eMudhra
+  intermediate certificates. DNS-over-HTTPS still falls back to the Mac's
+  resolver only when the chosen resolver can't be reached.
+
 ## 1.3.1
 
 ### Fixed
