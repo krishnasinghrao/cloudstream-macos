@@ -129,9 +129,6 @@ final class ExtensionsStore {
             if changed {
                 providerFingerprint = fingerprint
                 providerGeneration &+= 1
-                // Results remembered from the old set of extensions could
-                // show an extension that's gone, disabled or updated.
-                RecentSearchResults.shared.removeAll()
             }
             plugins = installed
             if changed { onProvidersChanged?() }

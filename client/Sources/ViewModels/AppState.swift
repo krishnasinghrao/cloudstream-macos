@@ -255,6 +255,9 @@ final class AppState {
         // Bootstrap reconciles once per engine; later installs, removals and
         // enable changes reach the library through this.
         extensions.onProvidersChanged = { [weak self] in
+            // Results remembered from the old set of extensions could show
+            // one that's gone, turned off or updated.
+            RecentSearchResults.shared.removeAll()
             guard let self, self.isEngineBootstrapped, LibraryStore.shared.profileStoreHealth == .available else { return }
             self.reconcileLibraryIdentities()
         }
