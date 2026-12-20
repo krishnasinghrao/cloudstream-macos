@@ -164,7 +164,6 @@ final class SidebarNavigationUITests: XCTestCase {
         app.outlines["Main Sidebar"].staticTexts[label].firstMatch
     }
 
-    @MainActor
     /// In a short window the sidebar's rows stop above the account footer
     /// and scroll; before, the list ran under the footer and Gallery and
     /// Extensions were drawn through the account row.
