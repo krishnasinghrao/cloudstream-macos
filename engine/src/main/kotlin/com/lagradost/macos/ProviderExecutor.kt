@@ -352,7 +352,59 @@ object ProviderExecutor {
      * @param refresh bypasses (and replaces) the cached entry — the client's ⌘R.
      */
     suspend fun loadDetails(provider: MainAPI, url: String, refresh: Boolean = false): DetailsDto {
-        if (!refresh) cachedDetails(provider, url)?.let { return it }
+        if (refresh) return fetchDetails(provider, url)
+        cachedDetails(provider, url)?.let { return it }
+        return joinDetailsFlight(provider, url)
+    }
+
+    /**
+     * One load shared by identical requests in flight: opening a title while
+     * the episode check or the background metadata fill is loading it waits
+     * for that load instead of running the extension a second time. As with
+     * links (ENG-07), the load runs outside any one caller and the last
+     * caller to leave stops it. A refresh never joins: it must be a new load.
+     */
+    private class DetailsFlight {
+        val result = CompletableDeferred<DetailsDto>()
+        var job: Job? = null
+        var waiting = 0
+    }
+
+    private val detailsFlights = HashMap<String, DetailsFlight>()
+
+    private suspend fun joinDetailsFlight(provider: MainAPI, url: String): DetailsDto {
+        val key = detailsCacheKey(provider, url)
+        val flight = synchronized(detailsFlights) {
+            val flight = detailsFlights[key] ?: DetailsFlight().also { flight ->
+                detailsFlights[key] = flight
+                flight.job = flightScope.launch {
+                    try {
+                        flight.result.complete(fetchDetails(provider, url))
+                    } catch (failure: Throwable) {
+                        flight.result.completeExceptionally(failure)
+                    } finally {
+                        synchronized(detailsFlights) { if (detailsFlights[key] === flight) detailsFlights.remove(key) }
+                    }
+                }
+            }
+            flight.waiting += 1
+            flight
+        }
+        try {
+            return flight.result.await()
+        } finally {
+            val abandoned = synchronized(detailsFlights) {
+                flight.waiting -= 1
+                if (flight.waiting == 0 && !flight.result.isCompleted) {
+                    if (detailsFlights[key] === flight) detailsFlights.remove(key)
+                    flight.job
+                } else null
+            }
+            abandoned?.cancel()
+        }
+    }
+
+    private suspend fun fetchDetails(provider: MainAPI, url: String): DetailsDto {
         val start = System.currentTimeMillis()
         val budget = OperationBudget.forHint(provider.loadTimeoutMs)
         val details = try {
