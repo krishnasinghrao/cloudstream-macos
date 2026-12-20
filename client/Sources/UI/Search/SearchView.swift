@@ -18,7 +18,7 @@ struct SearchView: View {
                         Label("Search stopped early: \(searchError)", systemImage: "exclamationmark.triangle")
                             .font(.callout).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Retry") { windowSession.commitSearch() }
+                        Button("Retry") { windowSession.retrySearch() }
                     }
                     .padding(.horizontal, 24)
                     resultsHeader
@@ -45,7 +45,7 @@ struct SearchView: View {
                             description: Text("Some providers couldn't search."),
                         )
                         providerFailureList
-                        Button("Retry") { windowSession.commitSearch() }
+                        Button("Retry") { windowSession.retrySearch() }
                             .buttonStyle(.borderedProminent)
                     }
                     .padding(.top, 40)
@@ -114,7 +114,7 @@ struct SearchView: View {
                 systemImage: "exclamationmark.triangle",
                 description: Text(message),
             )
-            Button("Retry") { windowSession.commitSearch() }
+            Button("Retry") { windowSession.retrySearch() }
                 .buttonStyle(.borderedProminent)
         }
         .padding(.top, 40)
@@ -190,7 +190,7 @@ struct SearchView: View {
                 } label: {
                     HStack {
                         Text("\(windowSession.searchProviderErrors.count) provider\(windowSession.searchProviderErrors.count == 1 ? "" : "s") failed")
-                        Button("Retry") { windowSession.commitSearch() }
+                        Button("Retry") { windowSession.retrySearch() }
                             .buttonStyle(.borderless)
                     }
                 }
@@ -204,7 +204,8 @@ struct SearchView: View {
     private var providerShelves: some View {
         let grouped = groupedResultsByProvider()
 
-        return VStack(alignment: .leading, spacing: 28) {
+        // Lazy: a search across many extensions can make dozens of shelves.
+        return LazyVStack(alignment: .leading, spacing: 28) {
             ForEach(grouped, id: \.provider) { group in
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
@@ -227,9 +228,10 @@ struct SearchView: View {
                                     PosterCard(
                                         title: result.name,
                                         subtitle: result.year.map(String.init) ?? MediaTypeDisplay.name(for: result.type),
-                                        posterURL: result.posterUrl,
+                                        posterURL: LibraryStore.shared.displayPosterURL(for: result),
                                         posterHeaders: result.posterHeaders,
                                         layout: .shelf(posterWidth: 168),
+                                        onRest: { await appState.prefetchDetails(for: .result(result)) },
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -241,6 +243,7 @@ struct SearchView: View {
                     }
                     .scrollIndicators(.hidden)
                 }
+                .task(id: group.results.map(\.id)) { await ImageCache.shared.prefetch(DiscoverSection.prefetchRequests(group.results)) }
             }
         }
     }

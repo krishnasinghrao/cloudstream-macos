@@ -622,4 +622,30 @@ class MediaRelayTest {
             proxy.stop(0)
         }
     }
+
+    @Test fun `the production relay client is built once and reuses its connections`() = RouteHarness().use { harness ->
+        val allowed = MediaRelay.addressAllowed
+        MediaRelay.clientOverride = null
+        MediaRelay.addressAllowed = { true }
+        val peers = CopyOnWriteArrayList<Int>()
+        val body = "segment-bytes".toByteArray()
+        origin.createContext("/reuse/") { exchange ->
+            peers += exchange.remoteAddress.port
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        try {
+            val first = MediaRelay.client()
+            assertSame(first, MediaRelay.client(), "one client while the base client is unchanged")
+            assertSame(first.dns, MediaRelay.client().dns)
+            val (_, paths) = register(harness, url("/reuse/one.bin") to emptyMap(), url("/reuse/two.bin") to emptyMap())
+            assertEquals("segment-bytes", String(harness.raw(paths[0]).bytes))
+            assertEquals("segment-bytes", String(harness.raw(paths[1]).bytes))
+            assertEquals(2, peers.size)
+            assertEquals(peers[0], peers[1], "the second segment rides the first one's pooled connection")
+        } finally {
+            MediaRelay.addressAllowed = allowed
+        }
+    }
 }

@@ -7,6 +7,173 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.4.0
+
+### Added
+
+- **Gallery** ([ADR-0024](docs/adr/0024-shot-gallery.md)): press G while
+  something plays to save the frame, without subtitles, at the film's own
+  size. Stills land in Unsorted and can go on boards you make in the
+  sidebar's new Gallery section, with boards inside boards and a still on as
+  many boards as you like. Stills sit in rows that keep each frame's shape,
+  open large with their film, episode and moment, and Play from Here goes
+  back to that moment. Backups don't include the gallery yet.
+- **Gallery stills, part 2:** saved frames lose their black bars and show
+  their aspect ratio by name, such as "2.39:1 (Scope)". Each still gets its
+  five main colours as swatches you can click to copy, and you can add your
+  own tags. The filter field finds stills by film, tag or ratio, and each
+  gallery screen has Ratio and Tag pickers.
+- **Gallery stills, part 3:** export a board, Unsorted or the whole gallery
+  as a folder of images, and import images, folders of old screenshots or
+  an exported gallery. Old screenshot names give the film and moment, and
+  importing an export on another Mac brings back its boards and tags. In
+  builds with a TMDB key, stills show the film's director and
+  cinematographer, and the filter field finds stills by either.
+- **Gallery redesign:** the gallery is now one Gallery row in the sidebar,
+  with Stills and Boards. Boards show as collage cards and open as their
+  own pages, with the boards inside them on top. Stills can be shown in
+  rows, columns or a grid, grouped by film, ratio, month or tag, sorted
+  six ways including by colour, filtered by ratio, tag, kind or whether
+  they're on a board, and resized. Each board remembers its own view. A
+  still opens large on a dark background, goes full screen with F, steps
+  with the arrow keys and shows its details in clear sections beside it.
+- **Save posters to the Gallery:** right-click a title anywhere, or the
+  artwork on its page, and choose Save Poster to Gallery. The poster is
+  saved at the largest size available and can go on boards like a still.
+- **Export chosen stills:** ⌘-click or ⇧-click stills to pick them, then
+  export them as one folder or add them all to a board. Export Still… on a
+  still's menu exports just that one.
+- **Zoom into stills:** pinch, press ⌘+ and ⌘- (⌘0 to fit), use the zoom
+  buttons, or double-click to see actual pixels, then drag or scroll to
+  look around.
+- **Choose your own poster** ([ADR-0025](docs/adr/0025-custom-posters.md)):
+  right-click a title's poster anywhere, or the artwork on its page, and
+  choose Change Poster… to pick from every poster TMDB has for it (by
+  language, or with no text), the artwork of its other sources, your
+  Gallery stills, an image file, a pasted image or a link. An image that
+  isn't poster-shaped is cropped first, where you choose. The poster shows
+  everywhere the title does, stays through refreshes and comes back with a
+  backup, and Use Default Poster puts the old one back.
+
+### Fixed
+
+- Gallery: wide stills no longer spill over their neighbours in Grid view
+  or across a board's collage card, and the collage always shows one large
+  still beside two small ones.
+- Gallery: a still opened in full screen no longer leaves an empty band
+  across the top, and its title and buttons line up.
+- Gallery: the still view's buttons work in full screen, which now fills
+  the screen without a title bar, and its top bar sits clear of the
+  window's title bar.
+- Gallery: the still view's buttons are small rounded rectangles that match
+  the rest of the app, with Play from Here in white.
+- Library and pages: in the Layout menu, Gallery and By Artwork now each
+  show their own icon; they were the wrong way round.
+- **Gallery:** Save Poster to Gallery now saves the poster you chose with
+  Change Poster, not the provider's.
+- **Library:** a title saved before its provider showed a poster now gets
+  one when its details are next loaded, or from TMDB in builds with a TMDB
+  key. Titles still without one are checked again once a week.
+- **Security:** posters, artwork and subtitle files are now downloaded
+  through the engine's network guard, the same one extension web pages use.
+  An address an extension gives can no longer reach devices on your home
+  network by using a name that points there.
+- **Gallery:** a still saved with G just before the player closes is no
+  longer lost without a word. It's saved once the frame is written, and if
+  it can't be, a message says so. Images left behind by an interrupted
+  save or import are cleaned up.
+- **Pages:** a title that gets its poster later now shows it on your pages
+  too, not only in the Library. Titles whose provider sent an empty poster
+  address are checked again once a week like ones with none.
+- **Gallery:** importing an image whose name looks like a very long
+  timestamp no longer quits the app.
+- **Gallery:** an export that fails or is stopped leaves no half-written
+  folder behind, and imports and exports show their progress with a Stop
+  button. An import keeps going, into Unsorted, if its board is deleted
+  meanwhile, and an exported gallery's file is read without freezing the
+  window.
+- **Gallery:** the Gallery screen no longer reloads every still whenever
+  something unrelated in the library changes, and exporting a large
+  gallery starts faster.
+- **Gallery:** the full-screen still follows display changes, such as
+  unplugging a screen, and pressing F in a second window shows that
+  window's still.
+- **Gallery:** after G, the Add to Board button goes away once the still is
+  on a board, rather than staying for eight seconds.
+- **Change Poster:** the size shown for a picked image is its real size,
+  not the preview's.
+- **Links:** a Continue Watching link opened from another app now opens the
+  title's page rather than starting playback.
+- **Sidebar:** in a short window the sidebar's rows no longer draw over
+  the account button at the bottom. The list stops above it and scrolls.
+- **Title logos:** a title's logo no longer often shows as plain text the
+  first time its page opens. The logo now loads ahead of the cast photos and
+  episode pictures, and a logo that arrives late still replaces the text.
+- **Home:** leaving Home, or closing its window, while its shelves were still
+  arriving could stop the extension behind them, so its next search or play
+  had to start it again. A slow window also no longer holds up that
+  extension's other work.
+- **Search:** after an extension is updated, turned off or removed, a search
+  no longer shows results remembered from before. A remembered result the
+  new search doesn't return again goes away once the search ends.
+- **Extensions:** Test now checks each site again instead of passing on
+  search results and links remembered from the last few minutes.
+- **Most-used extensions:** the library filling in missing details, episode
+  checks and pages loaded for a resting pointer no longer count as using an
+  extension, so the ones kept running are the ones you actually use. The
+  last minutes of use before quitting are kept too.
+
+### Changed
+
+- **Smoother streaming through the relay:** sources the app relays (those
+  that need their own headers or cookies) now reuse their connection to the
+  video server instead of opening a new one for every segment, range and
+  seek, and a paused stream is no longer dropped after 10 seconds, so
+  resuming doesn't have to reconnect.
+- **Faster extension traffic:** extensions' connections pass each piece on
+  at once instead of holding small writes back, a site whose first address
+  doesn't answer is tried at its next address after 3 seconds instead of 15,
+  and opening a title that is already loading in the background waits for
+  that load instead of starting a second one.
+- **Posters load ahead:** the cards just past the edge of Home's Discover
+  shelves and of search results load while the first ones show, so
+  scrolling a shelf shows artwork instead of placeholders. Nothing is loaded
+  ahead on a low-data or metered network.
+- **Snappier screens:** while the library fills in missing years and posters
+  in the background, screens update together every few seconds instead of
+  after every title. History, the Library's sort and filter menu, resizing
+  the window and long episode lists also do less work each time they redraw.
+- **Search:** pressing Return, or picking a suggestion, no longer restarts a
+  search already running for the same words, and the last results of a burst
+  show at once instead of waiting for the next extension to answer. Retry
+  still searches again from the start.
+- **Searches are remembered:** searching the same words again within 10
+  minutes shows the earlier results at once, whatever the case or spacing,
+  instead of asking every extension again. Failed or empty answers aren't
+  kept, so those extensions are asked again, and an extension that hasn't
+  answered after 20 seconds is given up on, so one stuck site no longer
+  holds a search open.
+- **Most-used extensions stay ready:** the app keeps the extensions you use
+  most, and those with the most titles in your library, running in the
+  background, so opening their titles doesn't wait for them to start. How
+  many it keeps depends on the Mac's memory. Extension code that was already
+  checked on an earlier start isn't checked again, so starting is quicker.
+- **Quicker title pages:** resting the pointer on a card loads that title's
+  page and logo, so clicking it opens at once. A title's video links are
+  reused for a few minutes when you play it again, or for 90 seconds when
+  one of its sources failed.
+- **Home fills in shelf by shelf:** the first time a homepage loads, each
+  shelf shows as soon as it arrives instead of all of them waiting for the
+  slowest.
+- **Extension updates wait:** an extension you're using, or used in the last
+  15 minutes, is updated once you've stopped using it, instead of mid-play.
+
+### Security
+
+- **Engine:** OkHttp 5.5.1, which stops trusting eight compromised eMudhra
+  intermediate certificates. DNS-over-HTTPS still falls back to the Mac's
+  resolver only when the chosen resolver can't be reached.
+
 ## 1.3.1
 
 ### Fixed

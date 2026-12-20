@@ -111,7 +111,9 @@ internal object WorkerMain {
             }
             Op.HOME -> handle(frame) {
                 val request = decode<HomeRequest>(frame.payload)
-                val home = ProviderExecutor.loadHome(provider(request.provider), request.page)
+                val home = ProviderExecutor.loadHome(provider(request.provider), request.page) { shelf ->
+                    send(Frame(frame.id, Op.EVENT, FrameCodec.json.encodeToJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(), shelf)))
+                }
                 reply(frame.id, com.lagradost.macos.models.HomePageDto.serializer(), home.copy(failures = home.failures.map { unresolved(frame.id, it) }))
             }
             Op.DETAILS -> handle(frame) {

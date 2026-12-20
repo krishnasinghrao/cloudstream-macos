@@ -80,7 +80,7 @@ struct KeyboardShortcutsView: View {
         ("Title Page", [("⌘R", "Reload details"), ("⌘D", "Add to / remove from Favorites"), ("⇧⌘R", "Surprise me (Home)")]),
         ("Player Window", [("Space / K", "Play / pause"), ("← → / J L", "Seek (⇧ doubles)"), ("↑ ↓", "Volume"),
                     ("S", "Skip intro / credits"), ("N", "Next episode"), ("Z / X", "Subtitle earlier / later"),
-                    (", / .", "Previous / next frame"), ("F", "Full screen"), ("M", "Mute"), ("Esc", "Dismiss Up Next / exit")]),
+                    (", / .", "Previous / next frame"), ("G", "Save still to the Gallery"), ("F", "Full screen"), ("M", "Mute"), ("Esc", "Dismiss Up Next / exit")]),
         ("Playback Menu (any window)", [("⇧⌘→ / ⇧⌘←", "Skip forward / back 10 seconds"), ("⇧⌘↑ / ⇧⌘↓", "Volume up / down"),
                     ("⇧⌘N", "Next episode"), ("⇧⌘M", "Mute")]),
         ("Library", [("⌥⌘N", "New library page"), ("⌥⌘E", "Export backup"), ("⌥⌘I", "Import backup"),

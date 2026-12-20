@@ -30,7 +30,7 @@ struct LibraryPageView: View {
         func update(_ key: Key, _ make: () -> (LibraryPageSummary?, Content)) {
             guard key != self.key else { return }
             (page, content) = make()
-            artwork = content.titles.map { LibraryArtworkItem(id: $0.id, url: $0.posterURL ?? $0.bannerURL) }
+            artwork = content.titles.map { LibraryArtworkItem(id: $0.id, url: LibraryStore.shared.displayPosterURL(for: $0) ?? $0.bannerURL) }
             entriesByID = Dictionary(content.titles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             self.key = key
         }
@@ -247,7 +247,7 @@ struct PageEntryCard: View {
                             isDub: entry.audio == "dub", progress: progress)
             } else {
                 PosterCard(title: entry.title, subtitle: MediaTypeDisplay.name(for: entry.mediaType),
-                           posterURL: entry.posterURL ?? entry.bannerURL, layout: layout,
+                           posterURL: LibraryStore.shared.displayPosterURL(for: entry) ?? entry.bannerURL, layout: layout,
                            geometryHint: geometryHint, onGeometry: onGeometry)
             }
         }
@@ -262,6 +262,8 @@ struct PageEntryCard: View {
                 Button("Open", action: openTitle)
             }
             AddToPageMenu(details: details, episode: entry.episodeDto)
+            SavePosterToGalleryButton(details: details)
+            ChangePosterMenuItems(details: details)
             Divider()
             Button("Remove from Page", role: .destructive) {
                 LibraryStore.shared.perform { try LibraryStore.shared.removePageEntry(id: entry.id) }

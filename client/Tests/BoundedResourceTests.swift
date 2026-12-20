@@ -275,6 +275,46 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(try names(), ["artwork-layout.json", "c.img"])
     }
 
+    /// A shelf's next cards are loaded ahead into memory, the way the cards ask for them.
+    @MainActor
+    func testPrefetchLoadsAShelfAheadAndNeverTwice() async throws {
+        let cache = ImageCache(directory: directory)
+        let names = ["a", "b", "c"]
+        for name in names {
+            server.set("/ahead-\(name).png", .init(body: try png(width: 40, height: 60), contentType: "image/png"))
+        }
+        let requests = names.compactMap { ArtworkRequest(url: server.url("/ahead-\($0).png")) }
+        await cache.prefetch(requests)
+        for request in requests {
+            XCTAssertNotNil(cache.synchronousMemoryImage(for: request.url, headers: request.headers, rendition: request.rendition),
+                            "a card shows it in its first frame")
+        }
+        let loaded = server.requests.count
+        await cache.prefetch(requests)
+        XCTAssertEqual(server.requests.count, loaded, "artwork already in memory is not loaded again")
+    }
+
+    /// The page's hero and title logo never wait for a turn behind cards,
+    /// even when every card turn is held by a slow host.
+    @MainActor
+    func testUrgentArtworkDoesNotWaitBehindSlowCards() async throws {
+        let cache = ImageCache(directory: directory)
+        let slow = Data(repeating: 7, count: 4 * 65_536)
+        for index in 0..<ImageCache.maxConcurrentLoads {
+            server.set("/slow-\(index).png", .init(body: slow, contentType: "image/png", chunkDelay: 1.5))
+        }
+        server.set("/logo.png", .init(body: try png(width: 120, height: 40), contentType: "image/png"))
+        let cards = (0..<ImageCache.maxConcurrentLoads).map { index in
+            Task { await cache.image(for: server.url("/slow-\(index).png"), rendition: .thumbnail) }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let started = ContinuousClock.now
+        let logo = await cache.image(for: server.url("/logo.png"), rendition: .thumbnail, urgent: true)
+        XCTAssertNotNil(logo)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3), "the cards' slow hosts held every ordinary turn")
+        for card in cards { _ = await card.value }
+    }
+
     /// PERF-05, D2: Settings ▸ Storage changes the artwork limit at once and remembers it.
     @MainActor
     func testANewArtworkLimitPrunesAtOnceAndIsRemembered() async throws {

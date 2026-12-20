@@ -71,6 +71,28 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertTrue(condition(), "Discover fixture did not reach the expected state")
     }
 
+    func testAFirstHomeShowsEachSectionAsItArrivesInTheProvidersOrder() async throws {
+        var continuation: AsyncThrowingStream<HomeStreamEventDto, Error>.Continuation?
+        let stream = AsyncThrowingStream<HomeStreamEventDto, Error> { continuation = $0 }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("home-stream-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = DiscoverStore(loadHome: { _, _ in XCTFail("page 1 streams"); throw URLError(.badURL) },
+                                  homeStream: { _ in stream }, savedPages: HomePageStore(file: file))
+        store.load(provider: "P")
+        await settle { continuation != nil }
+        let slow = HomePageListDto(name: "Slow", isHorizontal: false, items: [result("S", provider: "P")])
+        let fast = HomePageListDto(name: "Fast", isHorizontal: false, items: [result("F", provider: "P")])
+        continuation?.yield(HomeStreamEventDto(type: "shelf", index: 1, lists: [fast]))
+        await settle { store.rows.map(\.name) == ["Fast"] }
+        XCTAssertEqual(store.state, .loading, "shown while the rest still loads")
+        continuation?.yield(HomeStreamEventDto(type: "shelf", index: 0, lists: [slow]))
+        await settle { store.rows.map(\.name) == ["Slow", "Fast"] }
+        continuation?.yield(HomeStreamEventDto(type: "done", home: HomePageDto(provider: "P", page: 1, hasNext: false, lists: [slow, fast])))
+        await settle { store.state == .loaded }
+        XCTAssertEqual(store.rows.map(\.name), ["Slow", "Fast"])
+        continuation?.finish()
+    }
+
     func testLatePageTwoCannotAppendAfterRefreshOfSameProvider() async {
         let gate = HomeGate()
         let store = DiscoverStore(loadHome: gate.loader)
@@ -822,6 +844,18 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertTrue(try store.allEntries().isEmpty)
     }
 
+    func testRememberedFiltersApplyOnlyWhileATitleMatchesThem() {
+        var options = LibraryViewOptions()
+        options.category = MediaCategory.anime.rawValue
+        options.provider = "Gone"
+        let filters = LibraryView.activeFilters(options: options, categories: [.anime, .movies], providers: ["Here"])
+        XCTAssertEqual(filters.category, .anime)
+        XCTAssertNil(filters.provider, "no title of the collection comes from that source any more")
+        options.provider = "Here"
+        XCTAssertEqual(LibraryView.activeFilters(options: options, categories: [.movies], providers: ["Here"]).provider, "Here")
+        XCTAssertNil(LibraryView.activeFilters(options: options, categories: [.movies], providers: ["Here"]).category)
+    }
+
     func testLibrarySortAndNoteSearch() throws {
         let store = LibraryStore(inMemory: true)
         let a = series([], url: "u/alpha"), b = series([], url: "u/beta")
@@ -889,6 +923,57 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(try store.items(withWatchType: .completed).first?.releaseYear, 2019)
         XCTAssertTrue(try store.titlesNeedingMetadata(includeTMDb: false).isEmpty)
         XCTAssertFalse(first.isRunning)
+    }
+
+    func testLibraryTitlesAreCountedByProviderForTheEngine() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: movie("u/a", year: 2001, provider: "Alpha"), watchType: .watching)
+        try store.upsertLibraryEntry(details: movie("u/b", year: 2002, provider: "Alpha"), watchType: .completed)
+        try store.upsertLibraryEntry(details: movie("u/c", year: 2003, provider: "Beta"), watchType: .planToWatch)
+        XCTAssertEqual(try store.libraryTitlesByProvider(), ["Alpha": 2, "Beta": 1])
+    }
+
+    func testLibraryCountsAreMarkedSentOnlyOnceTheEngineTakesThem() async throws {
+        let store = LibraryStore(inMemory: true)
+        let details = movie("u/a", year: 2001, provider: "Alpha")
+        try store.upsertLibraryEntry(details: details, watchType: .watching)
+        WorkerWarmthReport.engineStarted()
+        var sent: [[String: Int]] = []
+        var accepts = false
+        let send: ([String: Int]) async -> Bool = { counts in sent.append(counts); return accepts }
+
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        XCTAssertEqual(sent, [["Alpha": 1], ["Alpha": 1]], "a send the engine didn't take is tried again")
+
+        accepts = true
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        XCTAssertEqual(sent.count, 3, "unchanged counts the engine has are not sent again")
+
+        try store.removeFromLibrary(details: details)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
+        XCTAssertEqual(sent.last, [:], "an emptied library is sent, so the engine forgets the old counts")
+        XCTAssertEqual(sent.count, 4)
+        WorkerWarmthReport.engineStarted()
+    }
+
+    func testHydratorShowsWhatOneRunLearnedTogether() async throws {
+        let store = LibraryStore(inMemory: true)
+        for index in 0..<5 {
+            try store.upsertLibraryEntry(details: movie("u/title-\(index)", year: nil), watchType: .watching)
+        }
+        let before = store.version
+        let hydrator = makeHydrator(store) { _, url in self.movie(url, year: 2020) }
+        let worked = await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(worked, 5)
+        XCTAssertEqual(store.version, before + 1, "five titles learned a year: one library change, not five")
+        XCTAssertTrue(try store.items(withWatchType: .watching).allSatisfy { $0.releaseYear == 2020 })
+
+        let quiet = store.version
+        await makeHydrator(store) { _, url in self.movie(url, year: 2020) }.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(store.version, quiet, "a run that learned nothing changes nothing on screen")
     }
 
     func testFailedTitlesWaitLongerEachTime() throws {

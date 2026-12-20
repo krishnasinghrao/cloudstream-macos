@@ -353,9 +353,11 @@ struct MediaDetailView: View {
 
         /// - Parameter posterShape: the poster's decoded shape, when known.
         ///   Consulted only when there is no backdrop; unknown means portrait.
-        init(details: DetailsDto, posterShape: ArtworkGeometry? = nil) {
+        /// - Parameter poster: the poster the user chose (ADR-0025), shown in
+        ///   place of the provider's.
+        init(details: DetailsDto, posterShape: ArtworkGeometry? = nil, poster chosen: String? = nil) {
             if let banner = details.backgroundPosterUrl?.nonEmpty { self = .backdrop(banner) }
-            else if let poster = details.posterUrl?.nonEmpty {
+            else if let poster = chosen ?? details.posterUrl?.nonEmpty {
                 self = posterShape?.isLandscape == true ? .thumbnail(poster) : .poster(poster)
             }
             else { self = .none }
@@ -363,8 +365,8 @@ struct MediaDetailView: View {
 
         /// The poster whose shape decides between `.thumbnail` and `.poster`:
         /// nil whenever a backdrop exists, so those titles do no extra work.
-        static func posterToMeasure(in details: DetailsDto) -> String? {
-            details.backgroundPosterUrl?.nonEmpty == nil ? details.posterUrl?.nonEmpty : nil
+        static func posterToMeasure(in details: DetailsDto, poster chosen: String? = nil) -> String? {
+            details.backgroundPosterUrl?.nonEmpty == nil ? (chosen ?? details.posterUrl?.nonEmpty) : nil
         }
 
         var height: CGFloat {
@@ -380,27 +382,27 @@ struct MediaDetailView: View {
     private func heroArtwork(_ artwork: HeroArtwork, height: CGFloat) -> some View {
         switch artwork {
         case .backdrop(let url):
-            PosterImage(url: url, alignment: .top, headers: details.posterHeaders, rendition: .full)
+            PosterImage(url: url, alignment: .top, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .thumbnail(let url):
             // Centred rather than top-aligned: many video thumbnails carry
             // letterbox bars at the top and bottom.
-            PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full)
+            PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .poster(let url):
             ZStack {
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full)
+                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
                     .blur(radius: 40, opaque: true)
                     .opacity(0.55)
                     .clipped()
                     .accessibilityHidden(true)
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full)
+                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .aspectRatio(2 / 3, contentMode: .fit)
                     .frame(height: height - 120)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -421,7 +423,8 @@ struct MediaDetailView: View {
     /// The lone poster's shape, read through the same shared cache request
     /// the hero's PosterImage makes, so it never adds a download.
     private var posterShapeRequest: ArtworkRequest? {
-        ArtworkRequest(url: HeroArtwork.posterToMeasure(in: details), headers: details.posterHeaders, rendition: .full)
+        ArtworkRequest(url: HeroArtwork.posterToMeasure(in: details, poster: LibraryStore.shared.customPoster(for: details)),
+                       headers: details.posterHeaders, rendition: .full)
     }
 
     private struct ShapeLoad: Hashable {
@@ -434,7 +437,7 @@ struct MediaDetailView: View {
         let posterShape = shapeRequest.flatMap {
             posterShapeLoader.phase(for: $0).asset?.geometry ?? ImageCache.shared.geometry(for: $0)
         }
-        let artwork = HeroArtwork(details: details, posterShape: posterShape)
+        let artwork = HeroArtwork(details: details, posterShape: posterShape, poster: LibraryStore.shared.customPoster(for: details))
         let heroHeight = artwork.height
 
         return ZStack(alignment: .bottomLeading) {
@@ -475,8 +478,13 @@ struct MediaDetailView: View {
             .padding(.bottom, 16)
         }
         .frame(height: heroHeight)
+        // Right-click the artwork; the buttons keep their own menus.
+        .contextMenu {
+            SavePosterToGalleryButton(details: details)
+            ChangePosterMenuItems(details: details)
+        }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
-            await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0)
+            await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0, urgent: true)
         }
     }
 
@@ -919,9 +927,10 @@ struct MediaDetailView: View {
                             PosterCard(
                                 title: item.name,
                                 subtitle: [item.year.map(String.init), MediaTypeDisplay.name(for: item.type)].compactMap { $0 }.first,
-                                posterURL: item.posterUrl,
+                                posterURL: LibraryStore.shared.displayPosterURL(for: item),
                                 posterHeaders: item.posterHeaders,
                                 layout: .shelf(posterWidth: 150),
+                                onRest: { await appState.prefetchDetails(for: .result(item)) },
                             )
                         }
                         .buttonStyle(.plain)
@@ -974,6 +983,9 @@ struct MediaDetailView: View {
             }
 
             // Lazy: providers can return hundreds of episodes per season.
+            // Worked out once for the list, not once per row: each answer
+            // sorts every episode of the show.
+            let upNext = nextPick?.episode
             LazyVStack(spacing: 10) {
                 ForEach(Array(episodesForSelectedSeason().enumerated()), id: \.element.id) { index, episode in
                     EpisodeRow(
@@ -982,7 +994,7 @@ struct MediaDetailView: View {
                         title: details,
                         indexLabel: "Episode \(episode.episode ?? index + 1)",
                         progress: cachedProgress[episode.data],
-                        isUpNext: nextPick?.episode == episode,
+                        isUpNext: upNext == episode,
                         onPlay: {
                             playEpisodeFromRow(episode)
                         },
@@ -1186,8 +1198,23 @@ struct MediaDetailView: View {
 ///
 /// While a logo is loading the text is held back (it keeps its slot) so it
 /// never flashes and is then swapped for the logo; it appears when there is
-/// no logo, the logo fails, or it is slower than `patience`. Whichever shows
-/// first stays for the visit.
+/// no logo, the logo fails, or it is slower than `patience`. A logo that
+/// arrives after that still replaces the text: the text used to stay for the
+/// whole visit, so a logo that took a little longer on a first open only
+/// showed once the page was opened again.
+enum HeroTitlePresentation: Equatable {
+    case logo
+    /// The text's slot, empty while the logo may still come.
+    case waiting
+    case text
+
+    static func of(hasLogoRequest: Bool, logoLoaded: Bool, logoFailed: Bool, patienceOver: Bool) -> Self {
+        guard hasLogoRequest else { return .text }
+        if logoLoaded { return .logo }
+        return logoFailed || patienceOver ? .text : .waiting
+    }
+}
+
 private struct HeroTitle: View {
     let name: String
     let logoURL: String?
@@ -1202,8 +1229,11 @@ private struct HeroTitle: View {
     var body: some View {
         let request = ArtworkRequest(url: logoURL, headers: headers)
         let phase = loader.phase(for: request)
-        let asset = fellBack ? nil : phase.asset
-        let waitingForLogo: Bool = if request == nil || fellBack { false } else if case .failure = phase { false } else { true }
+        let failed: Bool = if case .failure = phase { true } else { false }
+        let presentation = HeroTitlePresentation.of(hasLogoRequest: request != nil, logoLoaded: phase.asset != nil,
+                                                    logoFailed: failed, patienceOver: fellBack)
+        let asset = presentation == .logo ? phase.asset : nil
+        let waitingForLogo = presentation == .waiting
         ZStack(alignment: .bottomLeading) {
             if let asset {
                 Image(nsImage: asset.image)
@@ -1229,7 +1259,7 @@ private struct HeroTitle: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: waitingForLogo)
         .task(id: request) {
             fellBack = false
-            await loader.load(request)
+            await loader.load(request, urgent: true)
         }
         .task(id: request) {
             guard request != nil else { return }

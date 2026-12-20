@@ -267,9 +267,14 @@ internal object WorkerPool {
      * extensions just used are the ones a user comes back to. The rest still
      * stop after [idleStopMs], and the memory checks apply to all of them.
      */
-    @Volatile var warmIdleStopMs = 20 * 60_000L
-    /** How many of the most recently used workers [warmIdleStopMs] covers. */
-    @Volatile var keepWarm = DEFAULT_KEEP_WARM
+    @Volatile var warmIdleStopMs = DEFAULT_WARM_IDLE_STOP_MS
+    /**
+     * The best-ranked extensions (WorkerWarmth: use, library titles, recency)
+     * stay running this long when idle, and are started ahead.
+     */
+    const val DEFAULT_WARM_IDLE_STOP_MS = 3 * 60 * 60_000L
+    /** How many of the best-ranked workers [warmIdleStopMs] covers, by this Mac's memory. */
+    @Volatile var keepWarm = WorkerWarmth.keepWarmCount(physicalMemoryBytes, defaultLimits.first)
     const val DEFAULT_KEEP_WARM = 2
     /**
      * An idle worker whose resident memory has grown past this is restarted
@@ -341,6 +346,16 @@ internal object WorkerPool {
     /** Set once the engine begins to exit; worker exits after it are not crashes. */
     @Volatile var shuttingDown = false
         private set
+    val isShuttingDown: Boolean get() = shuttingDown
+
+    /** Whether [installationId]'s worker runs a call, is pinned, or was used within [recentMs]. */
+    fun isInUse(installationId: String, recentMs: Long, now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
+        reservations.values.any { slot ->
+            slot.handle.record.id == installationId && slot.state != State.RELEASED &&
+                (slot.calls > 0 || isPinned(slot.handle, now) || now - (slot.client?.lastUsed ?: 0L) < recentMs)
+        }
+    }
+
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
@@ -584,8 +599,9 @@ internal object WorkerPool {
             if (bytes > maxIdleResidentBytes) slot to bytes else null
         }.toMap()
         val victims = synchronized(poolLock) {
-            val recent = reservations.values.filter { it.state == State.RUNNING && it.client != null }
-                .sortedByDescending { it.client?.lastUsed ?: 0L }.take(keepWarm.coerceAtLeast(0)).toSet()
+            val running = reservations.values.filter { it.state == State.RUNNING && it.client != null }
+            val warm = WorkerWarmth.ranked(running.map { it.handle }, now).take(keepWarm.coerceAtLeast(0)).toSet()
+            val recent = running.filter { it.handle in warm }.toSet()
             reservations.values.filter {
                 val limit = if (it in recent) warmIdleStopMs else idleStopMs
                 idle(it) && (now - (it.client?.lastUsed ?: now) > limit || it in oversized || it.client?.recycleRequested == true)
@@ -684,6 +700,7 @@ internal object WorkerPool {
         overflow = 4
         idleStopMs = 5 * 60_000L
         warmIdleStopMs = 20 * 60_000L
+        WorkerWarmth.resetForTest()
         // Tests that idle-stop by [idleStopMs] keep nothing warm; one test sets it.
         keepWarm = 0
         capacityWaitMs = DEFAULT_CAPACITY_WAIT_MS
@@ -734,8 +751,16 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         return payload.results?.take(MAX_RESULTS)?.map(::clean)
     }
 
-    suspend fun remoteHome(page: Int, timeoutMs: Long): HomePageDto {
-        val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs)
+    suspend fun remoteHome(page: Int, timeoutMs: Long, onShelf: ((com.lagradost.macos.models.HomeShelfDto) -> Unit)? = null): HomePageDto {
+        val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs) { element ->
+            val shelf = runCatching { FrameCodec.json.decodeFromJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(), element) }.getOrNull()
+            if (onShelf != null && shelf != null && shelf.index in 0 until MAX_SHELVES) {
+                val trimmed = shelf.copy(lists = shelf.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) })
+                // A failure past this point is the listener's, never the
+                // extension's: the reader stops a worker whose events throw.
+                runCatching { onShelf(trimmed) }
+            }
+        }
         return home.copy(provider = name, providerId = providerId, page = page,
             lists = home.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) },
             failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) })

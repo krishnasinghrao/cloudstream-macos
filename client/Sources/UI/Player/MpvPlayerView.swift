@@ -133,7 +133,13 @@ struct MpvPlayerView: NSViewRepresentable {
         if coordinator.player?.videoView === nsView {
             coordinator.player?.videoView = nil
         }
-        nsView.shutdown()
+        // A still asked for just before closing is answered once mpv's core
+        // is gone: filed when its frame was written, else reported lost.
+        let player = coordinator.player
+        let viewID = ObjectIdentifier(nsView)
+        nsView.shutdown(whenDestroyed: {
+            Task { @MainActor in player?.settleUnansweredStills(fromView: viewID) }
+        })
         coordinator.player = nil
     }
 

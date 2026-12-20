@@ -76,6 +76,14 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var favoriteSortPosition: Double? = nil
         /// The title this source was merged into (ADR-0020); older apps ignore it.
         var mergedIntoID: String? = nil
+        /// The poster the user chose (ADR-0025): its reference, the public
+        /// https address it came from (another Mac downloads it again), and,
+        /// for one with no such address, a small JPEG copy. Older apps
+        /// ignore them.
+        var customPoster: String? = nil
+        var customPosterSourceURL: String? = nil
+        var customPosterUpdatedAt: Date? = nil
+        var customPosterImage: Data? = nil
     }
 
     struct Episode: Codable, Sendable, Equatable {
@@ -277,6 +285,8 @@ struct BackupDocument: Codable, Sendable, Equatable {
                 try check(item.providerID != nil, "missing stable provider identity")
             }
             try check(item.identityVersion.map { (0...LibraryIdentity.version).contains($0) } ?? true, "identity version")
+            try validateCustomPoster(item, check)
+            try check(item.customPosterUpdatedAt.map(validDate) ?? true, "poster timestamp")
         }
         var episodeIDs = Set<String>()
         for episode in episodes {
@@ -311,6 +321,23 @@ struct BackupDocument: Codable, Sendable, Equatable {
 
     /// Pages: unique IDs and names, usable names, and entries that name a
     /// portable title once each.
+    /// Maximum size of one poster copy, matching the app's own limit.
+    static let maxCustomPosterImageBytes = 2 * 1024 * 1024
+
+    private func validateCustomPoster(_ item: Item, _ check: (Bool, String) throws -> Void) throws {
+        if let reference = item.customPoster {
+            let prefix = "cloudstream-poster:"
+            try check(reference.hasPrefix(prefix) && UUID(uuidString: String(reference.dropFirst(prefix.count))) != nil,
+                      "poster reference")
+        }
+        if let source = item.customPosterSourceURL {
+            try check(source.utf8.count <= 2048 && source.lowercased().hasPrefix("https://"), "poster address")
+        }
+        if let image = item.customPosterImage {
+            try check(!image.isEmpty && image.count <= Self.maxCustomPosterImageBytes, "poster image")
+        }
+    }
+
     private func validatePages(_ check: (Bool, String) throws -> Void, validDate: (Date) -> Bool) throws {
         guard let pages else { return }
         try check(pages.count <= 1_000, "page count")

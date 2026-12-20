@@ -21,6 +21,8 @@ import kotlin.test.assertTrue
  *   parked task, so a blank submission doesn't destroy the pending scrape.
  */
 class ReviewFixRegressionTest {
+    /** Search results are remembered (ProviderExecutor search memory); each test starts without them. */
+    @kotlin.test.AfterTest fun forgetSearches() = ProviderExecutor.invalidateCaches()
 
     // ------------------------------------------------------------------ P1-9
 

@@ -13,8 +13,10 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.addEpisodes
 import com.lagradost.cloudstream3.newAnimeLoadResponse
 import com.lagradost.cloudstream3.newEpisode
+import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -157,5 +159,59 @@ class DetailsMetadataTest {
         ProviderExecutor.loadDetails(b, "https://series.example/show")
         assertEquals(1, a.loads.get())
         assertEquals(1, b.loads.get())
+    }
+
+    private class GatedApi : MainAPI() {
+        override var name = "GatedDetails"
+        override var mainUrl = "https://gated.example"
+        override val supportedTypes = setOf(TvType.Movie)
+        val loads = AtomicInteger()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val cancelled = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        override suspend fun load(url: String): LoadResponse? {
+            loads.incrementAndGet()
+            started.complete(Unit)
+            try { gate.await() } catch (failure: kotlinx.coroutines.CancellationException) { cancelled.complete(Unit); throw failure }
+            return newMovieLoadResponse("Film", url, TvType.Movie, url)
+        }
+    }
+
+    @Test
+    fun `identical requests in flight share one load`() = runBlocking {
+        val api = GatedApi()
+        val first = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.loadDetails(api, "https://gated.example/film") }
+        api.started.await()
+        val second = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.loadDetails(api, "https://gated.example/film") }
+        kotlinx.coroutines.delay(100)
+        api.gate.complete(Unit)
+        assertEquals(first.await(), second.await())
+        assertEquals(1, api.loads.get(), "the second request joined the first load")
+    }
+
+    @Test
+    fun `a refresh does not join a load in flight`() = runBlocking {
+        val api = GatedApi()
+        val first = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.loadDetails(api, "https://gated.example/film") }
+        api.started.await()
+        val refresh = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.loadDetails(api, "https://gated.example/film", refresh = true) }
+        kotlinx.coroutines.delay(100)
+        api.gate.complete(Unit)
+        first.await(); refresh.await()
+        assertEquals(2, api.loads.get())
+    }
+
+    @Test
+    fun `the load stops when its last caller leaves`() = runBlocking {
+        val api = GatedApi()
+        val only = async(kotlinx.coroutines.Dispatchers.Default) { ProviderExecutor.loadDetails(api, "https://gated.example/film") }
+        api.started.await()
+        only.cancel()
+        kotlinx.coroutines.withTimeout(5_000) { api.cancelled.await() }
+        // A later request starts a new load rather than waiting on the stopped one.
+        api.gate.complete(Unit)
+        assertNotNull(ProviderExecutor.loadDetails(api, "https://gated.example/film"))
+        assertEquals(2, api.loads.get())
     }
 }

@@ -9,6 +9,7 @@ final class WindowSessionRegistry {
     static let shared = WindowSessionRegistry()
     private final class Entry {
         weak var session: WindowSession?
+        weak var window: NSWindow?
         var tokens: [NSObjectProtocol] = []
         init(_ session: WindowSession) { self.session = session }
     }
@@ -45,6 +46,7 @@ final class WindowSessionRegistry {
             pending.showShortcuts = false
         }
         let entry = Entry(session)
+        entry.window = window
         entries[session.id] = entry
         activationOrder.insert(session.id, at: 0)
         if activeID == nil || window?.isKeyWindow == true { activate(session.id) }
@@ -59,6 +61,12 @@ final class WindowSessionRegistry {
                     MainActor.assumeIsolated { self?.unregister(id) }
                 })
         }
+    }
+
+    /// The window a session belongs to, for actions on the window itself
+    /// (the still view's full screen).
+    func window(for session: WindowSession) -> NSWindow? {
+        entries[session.id]?.window
     }
 
     func activate(_ id: UUID) {
@@ -82,12 +90,16 @@ final class WindowSessionRegistry {
     }
 
     func invalidateProfileNavigation() {
+        RecentSearchResults.shared.removeAll()
         for session in entries.values.compactMap(\.session) + [pending] {
             session.detailPath.removeAll()
             session.clearSearch()
             session.libraryFilter = ""
-            if case .page = session.selection {
-                session.selection = .home
+            session.openStill = nil
+            session.clearStillSelection()
+            switch session.selection {
+            case .page, .board: session.selection = .home
+            default: break
             }
         }
     }

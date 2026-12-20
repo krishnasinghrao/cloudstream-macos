@@ -31,13 +31,15 @@ struct PosterImage: View {
     var headers: [String: String]? = nil
     var rendition: ArtworkRendition = .thumbnail
     var contentMode: ContentMode = .fill
+    /// The artwork the page is about: loads ahead of cards (`ImageCache`).
+    var urgent = false
     @State private var loader = ArtworkLoader()
 
     var body: some View {
         let request = ArtworkRequest(url: url, headers: headers, rendition: rendition)
         ArtworkSurface(asset: loader.phase(for: request).asset, contentMode: contentMode,
                        alignment: alignment, placeholderIcon: placeholderIcon)
-            .task(id: request) { await loader.load(request) }
+            .task(id: request) { await loader.load(request, urgent: urgent) }
     }
 }
 
@@ -157,6 +159,12 @@ final class ImageCache {
     /// this many response bodies are ever held.
     nonisolated static let maxConcurrentLoads = 6
     nonisolated private static let loads = AsyncLimiter(limit: maxConcurrentLoads)
+    /// The page's own hero artwork and title logo load in a lane of their
+    /// own: on a show's page they used to queue behind every cast photo and
+    /// episode thumbnail, so the logo often missed its moment and the title
+    /// showed as text.
+    nonisolated static let maxConcurrentUrgentLoads = 2
+    nonisolated private static let urgentLoads = AsyncLimiter(limit: maxConcurrentUrgentLoads)
     /// Disk-cache reads get their own turns: a cached poster must not wait
     /// behind slow network loads. Most are small thumbnail files.
     nonisolated static let maxConcurrentDiskLoads = 12
@@ -168,9 +176,17 @@ final class ImageCache {
     /// so this is what bounds decode memory when many large images arrive:
     /// about 96 MB, i.e. a dozen 1080p backdrops or two 12-megapixel ones.
     /// A larger image (up to the source limit) is decoded alone.
+    /// Artwork loaded ahead of being shown (`prefetch`) takes at most this
+    /// many of the network turns, so cards already on screen keep the rest.
+    nonisolated static let maxConcurrentPrefetches = 2
+    nonisolated private static let prefetches = AsyncLimiter(limit: maxConcurrentPrefetches)
+    /// How many cards of a shelf are loaded ahead: more than a wide window
+    /// shows, so the next ones are ready as it scrolls.
+    nonisolated static let shelfPrefetchCount = 12
     nonisolated static let maxConcurrentDecodePixels = 24_000_000
     nonisolated private static let decodes = AsyncLimiter(limit: maxConcurrentDecodePixels)
-    nonisolated private let session: URLSession
+    /// nil: through the engine's proxy (`ArtworkEgress`).
+    nonisolated private let session: URLSession?
     nonisolated private let maxResponseBytes: Int
 
     nonisolated private static let bytesSincePrune = Mutex<Int64>(0)
@@ -184,7 +200,7 @@ final class ImageCache {
     }
 
     /// - Parameter directory: tests pass a private cache directory.
-    init(directory: URL? = nil, session: URLSession = BoundedHTTPResource.session, maxResponseBytes: Int = BoundedHTTPResource.imageBytes,
+    init(directory: URL? = nil, session: URLSession? = nil, maxResponseBytes: Int = BoundedHTTPResource.imageBytes,
          maxDiskBytes: Int64 = ImageCache.defaultMaxDiskBytes) {
         self.session = session
         self.maxResponseBytes = maxResponseBytes
@@ -318,13 +334,31 @@ final class ImageCache {
 
     /// nil when the artwork is unavailable: offline, rejected status or type,
     /// over the byte budget, or not a decodable image within the pixel budget.
-    func image(for urlString: String, headers: [String: String]? = nil, rendition: ArtworkRendition = .full) async -> NSImage? {
+    /// - Parameter urgent: the artwork the page is about (hero, title logo):
+    ///   its network load never waits behind cards.
+    func image(for urlString: String, headers: [String: String]? = nil, rendition: ArtworkRendition = .full,
+               urgent: Bool = false) async -> NSImage? {
         let key = Self.memoryKey(for: urlString, headers: headers, rendition: rendition)
         if let cached = memory.object(forKey: key) {
             return cached
         }
         if let existingTask = inFlight[key] {
             return await existingTask.value
+        }
+        // A poster the user chose is read from the profile's poster folder,
+        // never fetched or put in the pruned disk cache (ADR-0025).
+        if CustomPosterReference.isReference(urlString) {
+            guard let file = LibraryStore.shared.customPosterFileURL(for: urlString) else { return nil }
+            let maxDimension = rendition.maxDimension
+            let task = Task<NSImage?, Never> { await CustomPosterFiles.load(file, maxDimension: maxDimension) }
+            inFlight[key] = task
+            let image = await task.value
+            if inFlight[key] == task { inFlight.removeValue(forKey: key) }
+            if let image {
+                memory.set(image, forKey: key)
+                rememberGeometry(image, url: urlString, headers: headers)
+            }
+            return image
         }
 
         let diskURL = diskURL(for: Self.cacheKey(for: urlString, headers: headers))
@@ -336,6 +370,7 @@ final class ImageCache {
         let maxBytes = maxResponseBytes
         let maxDimension = rendition.maxDimension
         let diskLimit = maxDiskBytes
+        let lane = urgent ? Self.urgentLoads : Self.loads
 
         // The user is looking at the placeholder: not background work.
         let task = Task.detached(priority: .userInitiated) { () -> NSImage? in
@@ -361,8 +396,13 @@ final class ImageCache {
                 request.setValue(value, forHTTPHeaderField: field)
             }
             do {
-                return try await Self.loads.run { [request] () -> NSImage? in
-                    let loaded = try await BoundedHTTPResource.load(request, maxBytes: maxBytes, acceptsContentType: Self.acceptsImageType, session: session)
+                // The engine's proxy is found before a network turn is taken:
+                // while the engine starts, waiting for it inside a turn held
+                // every card's load (and the page's own artwork) behind it.
+                let resolved: URLSession
+                if let session { resolved = session } else { resolved = try await ArtworkEgress.shared.session() }
+                return try await lane.run { [request] () -> NSImage? in
+                    let loaded = try await BoundedHTTPResource.load(request, maxBytes: maxBytes, acceptsContentType: Self.acceptsImageType, session: resolved)
                     guard !Task.isCancelled else { return nil }
                     guard let decoded = await Self.decode(loaded, maxDimension: maxDimension) else {
                         DaemonLog.client("image.rejected", fields: ["reason": "undecodable_or_pixel_budget"])
@@ -395,6 +435,29 @@ final class ImageCache {
             inFlight.removeValue(forKey: key)
         }
         return result
+    }
+
+    /// Loads artwork the user is likely to see next (the cards of a shelf
+    /// just past the window's edge) into the memory and disk caches, so it
+    /// shows at once instead of as a placeholder. Returns when every request
+    /// has been tried; cancelling stops the ones still waiting. Nothing is
+    /// loaded ahead offline or on a network marked as low data or metered.
+    func prefetch(_ requests: [ArtworkRequest]) async {
+        let network = ConnectivityMonitor.shared
+        guard network.isOnline, !network.isConstrained, !network.isExpensive else { return }
+        let wanted = requests.filter { memory.object(forKey: $0.id) == nil && inFlight[$0.id] == nil }
+        guard !wanted.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for request in wanted {
+                group.addTask { [weak self] in
+                    guard let cache = self else { return }
+                    _ = try? await ImageCache.prefetches.run { () async -> Bool in
+                        guard !Task.isCancelled else { return false }
+                        return await cache.image(for: request.url, headers: request.headers, rendition: request.rendition) != nil
+                    }
+                }
+            }
+        }
     }
 
     /// Servers that mislabel artwork as generic binary are tolerated; text or

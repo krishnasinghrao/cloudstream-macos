@@ -254,6 +254,11 @@ struct VerifierStopRequestDto: Encodable, Sendable {
 
 /// POST /workers/pin — keeps the provider's extension worker running while
 /// the player uses it (ENG-02).
+/// POST /workers/library — library titles by provider name.
+struct WorkerLibraryRequestDto: Encodable, Sendable {
+    let titles: [String: Int]
+}
+
 struct WorkerPinRequestDto: Encodable, Sendable {
     let provider: String
 }
@@ -332,6 +337,17 @@ struct HomePageListDto: Codable, Sendable, Hashable, Identifiable {
     let isHorizontal: Bool
     let items: [SearchResultDto]
     var id: String { name }
+}
+
+/// GET /home/stream: each homepage section as it loads (`shelf`, with its
+/// place in the provider's order), then `done` with the whole page, or `error`.
+struct HomeStreamEventDto: Codable, Sendable {
+    let type: String // "shelf" | "done" | "error"
+    var index: Int? = nil
+    var lists: [HomePageListDto]? = nil
+    var home: HomePageDto? = nil
+    var error: String? = nil
+    var failure: OperationFailureDto? = nil
 }
 
 struct HomePageDto: Codable, Sendable {

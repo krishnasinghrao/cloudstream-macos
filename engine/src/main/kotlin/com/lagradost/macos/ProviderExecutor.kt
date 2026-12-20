@@ -17,6 +17,7 @@ import com.lagradost.macos.models.ActorDto
 import com.lagradost.macos.models.DetailsDto
 import com.lagradost.macos.models.EpisodeDto
 import com.lagradost.macos.models.HomePageDto
+import com.lagradost.macos.models.HomeShelfDto
 import com.lagradost.macos.models.HomePageListDto
 import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.NextAiringDto
@@ -36,6 +37,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -161,23 +163,114 @@ object ProviderExecutor {
     /**
      * Searches a single provider with the full barrier treatment — used by the
      * NDJSON streaming endpoint so faster providers surface first.
+     *
+     * @param fresh asks the extension even when a recent answer is remembered
+     *   or the same search is running (the extension test must measure the
+     *   site, not this memory). Its answer is remembered as usual.
      */
-    suspend fun searchOne(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore? = null): ProviderSearchResult {
+    suspend fun searchOne(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore? = null,
+        fresh: Boolean = false): ProviderSearchResult {
+        val key = searchCacheKey(provider, query)
+        if (fresh) return runSearch(provider, query, starts, key)
+        cachedSearch(key)?.let { return it }
+        return joinSearchFlight(key) { runSearch(provider, query, starts, key) }
+    }
+
+    private suspend fun runSearch(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore?,
+        key: String): ProviderSearchResult {
+        val generation = cacheGeneration.get()
         // ENG-03: a search whose worker must start first takes one of its
         // fan-out's start slots, for the whole search, before a search permit.
         val start = starts?.takeIf { provider is RemoteProvider && !provider.handle.running }
         start?.acquire()
         try {
             searchPermits.acquire()
-            return try { executeSearch(provider, query) } finally { searchPermits.release() }
+            try { return executeSearch(provider, query).also { storeSearch(key, it, generation) } } finally { searchPermits.release() }
         } finally {
             start?.release()
         }
     }
 
+    // ------------------------------------------------------------ search memory
+
+    /**
+     * Recent searches are remembered: going back to an earlier query, typing
+     * it again or searching it from another window shows each extension's
+     * results at once instead of asking every site again. Only results that
+     * came back are kept, never a failure or an empty answer, and an entry
+     * lasts [SEARCH_CACHE_TTL_MS]. Keyed by provider and the query with case
+     * and spacing evened out.
+     */
+    const val SEARCH_CACHE_TTL_MS = 10 * 60_000L
+    private const val SEARCH_CACHE_MAX_ENTRIES = 400
+
+    private data class CachedSearch(val result: ProviderSearchResult, val storedAt: Long)
+
+    private val searchCache = object : LinkedHashMap<String, CachedSearch>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearch>?): Boolean =
+            size > SEARCH_CACHE_MAX_ENTRIES
+    }
+
+    internal fun normalizedQuery(query: String): String =
+        query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").lowercase(java.util.Locale.ROOT)
+
+    private fun searchCacheKey(provider: MainAPI, query: String) = "${PluginBridge.providerId(provider)}\u0000${normalizedQuery(query)}"
+
+    private fun cachedSearch(key: String): ProviderSearchResult? = synchronized(searchCache) {
+        val entry = searchCache[key] ?: return null
+        if (now() - entry.storedAt > SEARCH_CACHE_TTL_MS) {
+            searchCache.remove(key)
+            return null
+        }
+        entry.result
+    }
+
+    /** Kept unless an invalidation came after the search began ([generation]): that answer may be the replaced extension's. */
+    private fun storeSearch(key: String, result: ProviderSearchResult, generation: Long) {
+        if (result.error != null || result.failure != null || result.results.isEmpty()) return
+        synchronized(searchCache) { if (cacheGeneration.get() == generation) searchCache[key] = CachedSearch(result, now()) }
+    }
+
+    /** One search shared by identical requests in flight (the last caller to leave stops it). */
+    private class SearchFlight {
+        val result = CompletableDeferred<ProviderSearchResult>()
+        var job: Job? = null
+        var waiting = 0
+    }
+
+    private val searchFlights = HashMap<String, SearchFlight>()
+
+    private suspend fun joinSearchFlight(key: String, search: suspend () -> ProviderSearchResult): ProviderSearchResult {
+        val flight = synchronized(searchFlights) {
+            val flight = searchFlights[key]?.takeIf { !it.result.isCompleted } ?: SearchFlight().also { flight ->
+                searchFlights[key] = flight
+                flight.job = flightScope.launch {
+                    val outcome = runCatching { search() }
+                    synchronized(searchFlights) { if (searchFlights[key] === flight) searchFlights.remove(key) }
+                    outcome.fold({ flight.result.complete(it) }, { flight.result.completeExceptionally(it) })
+                }
+            }
+            flight.waiting += 1
+            flight
+        }
+        try {
+            return flight.result.await()
+        } finally {
+            val abandoned = synchronized(searchFlights) {
+                flight.waiting -= 1
+                if (flight.waiting == 0 && !flight.result.isCompleted) {
+                    if (searchFlights[key] === flight) searchFlights.remove(key)
+                    flight.job
+                } else null
+            }
+            // The last caller leaves once the search has stopped, as when it ran the search itself.
+            abandoned?.let { withContext(kotlinx.coroutines.NonCancellable) { it.cancelAndJoin() } }
+        }
+    }
+
     private suspend fun executeSearch(provider: MainAPI, query: String): ProviderSearchResult {
         val start = System.nanoTime()
-        val budget = OperationBudget.forHint(provider.searchTimeoutMs)
+        val budget = OperationBudget.forSearch(provider.searchTimeoutMs)
         return try {
             val results = safeProvider(provider, "search") {
                 if (provider is RemoteProvider) provider.remoteSearch(query, budget + REMOTE_MARGIN_MS)
@@ -205,13 +298,19 @@ object ProviderExecutor {
      * Providers without a homepage throw NotImplementedError from the base
      * method; that surfaces as an empty home response, not a crash.
      */
-    suspend fun loadHome(provider: MainAPI, page: Int): HomePageDto {
+    /**
+     * @param onShelf called with each homepage request's sections as soon as
+     *   they load, so a first Home can show its first shelves without waiting
+     *   for the slowest one (`/home/stream`). The returned page is the same
+     *   either way.
+     */
+    suspend fun loadHome(provider: MainAPI, page: Int, onShelf: ((HomeShelfDto) -> Unit)? = null): HomePageDto {
         require(page > 0) { "Homepage page must be positive" }
         if (!provider.hasMainPage && provider.mainPage.isEmpty()) return HomePageDto(provider = provider.name, providerId = PluginBridge.providerId(provider), page = page)
         val start = System.currentTimeMillis()
         val budget = OperationBudget.forHint(provider.getMainPageTimeoutMs)
         if (provider is RemoteProvider) {
-            val home = try { safeProvider(provider, "getMainPage") { provider.remoteHome(page, budget + REMOTE_MARGIN_MS) } }
+            val home = try { safeProvider(provider, "getMainPage") { provider.remoteHome(page, budget + REMOTE_MARGIN_MS, onShelf) } }
                 catch (failure: OperationException) { OperationHealth.failure(provider, OperationHealth.Stage.HOME, failure.failure); throw failure }
             if (home.failures.isEmpty()) Metrics.recordProviderSuccess(provider.name, System.currentTimeMillis() - start)
             else Metrics.recordProviderFailure(provider.name, home.failures.first().code)
@@ -238,7 +337,10 @@ object ProviderExecutor {
                             try {
                                 safeProvider(provider, "getMainPage[$index]") {
                                     provider.getMainPage(page, MainPageRequest(data.name, data.data, data.horizontalImages))
-                                }?.let { completed[index] = it } ?: throw OperationFailures.capture(provider, "getMainPage", ProviderNoDataException())
+                                }?.let { response ->
+                                    completed[index] = response
+                                    onShelf?.let { report -> runCatching { report(HomeShelfDto(index, response.items.map { toListDto(it, provider) })) } }
+                                } ?: throw OperationFailures.capture(provider, "getMainPage", ProviderNoDataException())
                             } catch (failure: OperationException) { failures.add(failure.failure) }
                         }
                         if (provider.sequentialMainPage) {
@@ -312,8 +414,27 @@ object ProviderExecutor {
         entry.details
     }
 
-    internal fun storeDetails(provider: MainAPI, url: String, details: DetailsDto) = synchronized(detailsCache) {
-        detailsCache[detailsCacheKey(provider, url)] = CachedDetails(details, now())
+    /** @param generation [cacheGeneration] when the load began; nil stores unconditionally. */
+    internal fun storeDetails(provider: MainAPI, url: String, details: DetailsDto, generation: Long? = null) = synchronized(detailsCache) {
+        if (generation == null || cacheGeneration.get() == generation) detailsCache[detailsCacheKey(provider, url)] = CachedDetails(details, now())
+    }
+
+    /**
+     * Bumped by every invalidation. A search or details load stores its
+     * answer only when no invalidation came while it ran: an extension
+     * updated, disabled or removed meanwhile must not have its old version's
+     * answer remembered for the new one.
+     */
+    private val cacheGeneration = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * Takes running searches and details loads whose key [matches] out of the
+     * join tables: callers already waiting keep their answer, but a new request
+     * starts its own load on the extension as it is now.
+     */
+    private fun forgetFlights(matches: (String) -> Boolean) {
+        synchronized(searchFlights) { searchFlights.keys.removeAll(matches) }
+        synchronized(detailsFlights) { detailsFlights.keys.removeAll(matches) }
     }
 
     /**
@@ -322,7 +443,10 @@ object ProviderExecutor {
      * replaced plugin never serves its predecessor's results.
      */
     fun invalidateCaches() {
+        cacheGeneration.incrementAndGet()
+        forgetFlights { true }
         synchronized(detailsCache) { detailsCache.clear() }
+        synchronized(searchCache) { searchCache.clear() }
         synchronized(linksCache) { linksCache.clear(); linksRevisions.clear() }
         DaemonLog.info("provider.caches_invalidated")
     }
@@ -330,7 +454,10 @@ object ProviderExecutor {
     /** Drops cached responses produced by one provider (extension or built-in). */
     fun invalidateProvider(providerId: String) {
         val prefix = "$providerId\u0000"
+        cacheGeneration.incrementAndGet()
+        forgetFlights { it.startsWith(prefix) }
         synchronized(detailsCache) { detailsCache.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(searchCache) { searchCache.keys.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
             linksCache.keys.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }
@@ -340,7 +467,10 @@ object ProviderExecutor {
     /** Drops cached responses produced by one installation's providers. */
     fun invalidateCaches(installationId: String) {
         val prefix = "$installationId:"
+        cacheGeneration.incrementAndGet()
+        forgetFlights { it.startsWith(prefix) }
         synchronized(detailsCache) { detailsCache.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(searchCache) { searchCache.keys.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
             linksCache.keys.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }
@@ -352,7 +482,60 @@ object ProviderExecutor {
      * @param refresh bypasses (and replaces) the cached entry — the client's ⌘R.
      */
     suspend fun loadDetails(provider: MainAPI, url: String, refresh: Boolean = false): DetailsDto {
-        if (!refresh) cachedDetails(provider, url)?.let { return it }
+        if (refresh) return fetchDetails(provider, url)
+        cachedDetails(provider, url)?.let { return it }
+        return joinDetailsFlight(provider, url)
+    }
+
+    /**
+     * One load shared by identical requests in flight: opening a title while
+     * the episode check or the background metadata fill is loading it waits
+     * for that load instead of running the extension a second time. As with
+     * links (ENG-07), the load runs outside any one caller and the last
+     * caller to leave stops it. A refresh never joins: it must be a new load.
+     */
+    private class DetailsFlight {
+        val result = CompletableDeferred<DetailsDto>()
+        var job: Job? = null
+        var waiting = 0
+    }
+
+    private val detailsFlights = HashMap<String, DetailsFlight>()
+
+    private suspend fun joinDetailsFlight(provider: MainAPI, url: String): DetailsDto {
+        val key = detailsCacheKey(provider, url)
+        val flight = synchronized(detailsFlights) {
+            val flight = detailsFlights[key]?.takeIf { !it.result.isCompleted } ?: DetailsFlight().also { flight ->
+                detailsFlights[key] = flight
+                flight.job = flightScope.launch {
+                    val outcome = runCatching { fetchDetails(provider, url) }
+                    // Leave the table before answering: a caller that has its
+                    // answer and asks again must start a new load, never join
+                    // this finished one (a failure would be served again).
+                    synchronized(detailsFlights) { if (detailsFlights[key] === flight) detailsFlights.remove(key) }
+                    outcome.fold({ flight.result.complete(it) }, { flight.result.completeExceptionally(it) })
+                }
+            }
+            flight.waiting += 1
+            flight
+        }
+        try {
+            return flight.result.await()
+        } finally {
+            val abandoned = synchronized(detailsFlights) {
+                flight.waiting -= 1
+                if (flight.waiting == 0 && !flight.result.isCompleted) {
+                    if (detailsFlights[key] === flight) detailsFlights.remove(key)
+                    flight.job
+                } else null
+            }
+            // The last caller leaves once the load has stopped, as when it ran the load itself.
+            abandoned?.let { withContext(kotlinx.coroutines.NonCancellable) { it.cancelAndJoin() } }
+        }
+    }
+
+    private suspend fun fetchDetails(provider: MainAPI, url: String): DetailsDto {
+        val generation = cacheGeneration.get()
         val start = System.currentTimeMillis()
         val budget = OperationBudget.forHint(provider.loadTimeoutMs)
         val details = try {
@@ -366,7 +549,7 @@ object ProviderExecutor {
         }
         Metrics.recordProviderSuccess(provider.name, System.currentTimeMillis() - start)
         OperationHealth.success(provider, OperationHealth.Stage.DETAILS)
-        storeDetails(provider, url, details)
+        storeDetails(provider, url, details, generation)
         return details
     }
 
@@ -383,9 +566,16 @@ object ProviderExecutor {
      * frequently signed with a near expiry.
      */
     private const val LINKS_CACHE_TTL_MS = 3 * 60_000L
+    /**
+     * A partial result (links found while a mirror failed) is kept this long:
+     * reopening the title, a retry or the next episode within a minute or so
+     * starts from those links instead of scraping again. Never one cut short
+     * by its time limit, which a longer limit could improve on.
+     */
+    internal const val PARTIAL_LINKS_CACHE_TTL_MS = 90_000L
     private const val LINKS_CACHE_MAX_ENTRIES = 64
 
-    private data class CachedLinks(val response: LinksResponseDto, val storedAt: Long)
+    private data class CachedLinks(val response: LinksResponseDto, val storedAt: Long, val ttlMs: Long = LINKS_CACHE_TTL_MS)
 
     private val linksCache = object : LinkedHashMap<String, CachedLinks>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedLinks>?): Boolean =
@@ -397,7 +587,7 @@ object ProviderExecutor {
     private fun cachedLinks(provider: MainAPI, data: String): LinksResponseDto? = synchronized(linksCache) {
         val key = linksCacheKey(provider, data)
         val entry = linksCache[key] ?: return null
-        if (System.currentTimeMillis() - entry.storedAt > LINKS_CACHE_TTL_MS) {
+        if (now() - entry.storedAt > entry.ttlMs) {
             linksCache.remove(key)
             return null
         }
@@ -415,8 +605,16 @@ object ProviderExecutor {
         if (response.links.isEmpty()) return
         synchronized(linksCache) {
             val key = linksCacheKey(provider, data)
-            if (linksRevisions[key] == revision) linksCache[key] = CachedLinks(response, System.currentTimeMillis())
+            if (linksRevisions[key] == revision) linksCache[key] = CachedLinks(response, now(), linksTtl(response) ?: return)
         }
+    }
+
+    /** How long a resolution is kept: in full, as partial, or (null) not at all. */
+    internal fun linksTtl(response: LinksResponseDto): Long? = when {
+        response.links.isEmpty() -> null
+        response.failures.isEmpty() -> LINKS_CACHE_TTL_MS
+        response.failures.any { it.code == "timeout" || it.code == "network_timeout" } -> null
+        else -> PARTIAL_LINKS_CACHE_TTL_MS
     }
 
     /**
@@ -635,7 +833,7 @@ object ProviderExecutor {
             links = finalLinks, subtitles = remote?.subtitles ?: synchronized(subtitles) { subtitles.values.toList() },
             failures = failures, outcome = if (failures.isEmpty()) "success" else if (finalLinks.isEmpty()) "failure" else "partial",
             skipped = skipped)
-        if (failures.isEmpty()) storeLinks(provider, data, response, revision)
+        storeLinks(provider, data, response, revision)
         return response
     }
 

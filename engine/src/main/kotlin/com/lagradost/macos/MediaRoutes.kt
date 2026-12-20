@@ -19,6 +19,8 @@ import com.lagradost.macos.models.MediaRelayRevokeRequestDto
 import com.lagradost.macos.models.VerifierStartRequestDto
 import com.lagradost.macos.models.VerifierStartResponseDto
 import com.lagradost.macos.models.VerifierStopRequestDto
+import com.lagradost.macos.models.HomeStreamEventDto
+import com.lagradost.macos.models.WorkerLibraryRequestDto
 import com.lagradost.macos.models.WorkerPinRequestDto
 import com.lagradost.macos.models.WorkerPinResponseDto
 import com.lagradost.macos.models.WorkerUnpinRequestDto
@@ -40,9 +42,13 @@ import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
 import io.ktor.server.routing.head
 import io.ktor.server.routing.post
+import com.lagradost.macos.worker.Op
+import com.lagradost.macos.worker.WorkerWarmth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import io.ktor.server.routing.Route
@@ -90,7 +96,9 @@ internal fun Route.mediaRoutes() {
         val filter = call.request.queryParameters["plugins"]
             ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
-        val results: List<SearchResultDto> = ProviderExecutor.searchAll(query, ProviderExecutor.providers(filter))
+        val searched = ProviderExecutor.providers(filter)
+        searched.forEach { WorkerWarmth.recordUse(it, Op.SEARCH) }
+        val results: List<SearchResultDto> = ProviderExecutor.searchAll(query, searched)
         call.respond(results)
     }
 
@@ -112,6 +120,7 @@ internal fun Route.mediaRoutes() {
             ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
         val providers = ProviderExecutor.providers(filter)
+        providers.forEach { WorkerWarmth.recordUse(it, Op.SEARCH) }
         val json = Json { encodeDefaults = true }
 
         // NDJSON: one SearchStreamEventDto per line; results stream in per
@@ -168,11 +177,68 @@ internal fun Route.mediaRoutes() {
             return@get
         }
 
+        WorkerWarmth.recordUse(provider, Op.HOME)
         val home: HomePageDto = ProviderExecutor.loadHome(provider, page)
         val failure = home.failures.firstOrNull()
         if (home.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
             ErrorResponseDto(failure.publicMessage, failure = failure))
         else call.respond(home)
+    }
+
+    // GET /home/stream — the same page as /home, with each section sent as
+    // soon as it loads, so a first Home shows its first shelves without
+    // waiting for the slowest one.
+    get("/home/stream") {
+        Metrics.recordRequest("home/stream")
+        if (!RateLimiter.check("home")) {
+            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
+            return@get
+        }
+        val pluginId = call.request.queryParameters["plugin"].orEmpty()
+        val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
+        val provider = ProviderExecutor.findProvider(pluginId)
+        if (provider == null || page < 1) {
+            call.respond(HttpStatusCode.BadRequest,
+                ErrorResponseDto(error = "invalid request", detail = "usage: /home/stream?plugin=<provider>&page=<n>"))
+            return@get
+        }
+        WorkerWarmth.recordUse(provider, Op.HOME)
+        val json = Json { encodeDefaults = true }
+        call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
+            val writer = this
+            fun send(event: HomeStreamEventDto) {
+                val text = json.encodeToString(HomeStreamEventDto.serializer(), event) + "\n"
+                synchronized(writer) {
+                    writer.write(text)
+                    writer.flush()
+                }
+            }
+            val last = call.withConnectionCancellation {
+                // Shelves are queued here and written by this request's own
+                // coroutine. A shelf from an extension arrives on the thread
+                // that reads its worker: writing the socket there would stall
+                // every call on that worker behind a slow reader, and a closed
+                // connection would make the worker look broken and be stopped.
+                val shelves = Channel<HomeStreamEventDto>(Channel.UNLIMITED)
+                val writing = launch(Dispatchers.IO) { for (shelf in shelves) send(shelf) }
+                val outcome = try {
+                    val home = ProviderExecutor.loadHome(provider, page) { shelf ->
+                        shelves.trySend(HomeStreamEventDto(type = "shelf", index = shelf.index, lists = shelf.lists))
+                    }
+                    val failure = home.failures.firstOrNull()
+                    if (home.outcome == "failure" && failure != null) HomeStreamEventDto(type = "error", error = failure.publicMessage, failure = failure)
+                    else HomeStreamEventDto(type = "done", home = home)
+                } catch (failure: OperationException) {
+                    HomeStreamEventDto(type = "error", error = failure.failure.publicMessage, failure = failure.failure)
+                } finally {
+                    shelves.close()
+                }
+                // Every shelf is written before the page's last line.
+                writing.join()
+                outcome
+            }
+            send(last)
+        }
     }
 
     get("/details") {
@@ -188,7 +254,7 @@ internal fun Route.mediaRoutes() {
                 HttpStatusCode.BadRequest,
                 ErrorResponseDto(
                     error = "invalid request",
-                    detail = "usage: /details?plugin=<provider>&url=<result url>[&refresh=1]",
+                    detail = "usage: /details?plugin=<provider>&url=<result url>[&refresh=1][&background=1]",
                 ),
             )
             return@get
@@ -205,6 +271,9 @@ internal fun Route.mediaRoutes() {
         }
 
         val refresh = call.request.queryParameters["refresh"] == "1"
+        // background=1: the app's own library fill, episode checks and pages
+        // loaded for a resting pointer, which aren't the user using the extension.
+        if (call.request.queryParameters["background"] != "1") WorkerWarmth.recordUse(provider, Op.DETAILS)
         val details = try { ProviderExecutor.loadDetails(provider, url, refresh) }
         catch (failure: OperationException) {
             call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
@@ -244,6 +313,7 @@ internal fun Route.mediaRoutes() {
             return@post
         }
 
+        WorkerWarmth.recordUse(provider, Op.LINKS)
         call.withConnectionCancellation {
             val links: LinksResponseDto = ProviderExecutor.loadLinks(provider, request.data, refresh = request.refresh, budgetMs = request.budgetMs)
             val failure = links.failures.firstOrNull()
@@ -300,6 +370,7 @@ internal fun Route.mediaRoutes() {
             )
             return@post
         }
+        WorkerWarmth.recordUse(provider, Op.LINKS)
 
         val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
@@ -366,6 +437,16 @@ internal fun Route.mediaRoutes() {
         val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
         val warming = handle?.let { com.lagradost.macos.worker.WorkerPool.warm(it) } ?: false
         call.respond(mapOf("status" to if (warming) "starting" else "unchanged"))
+    }
+
+    // POST /workers/library — how many library titles come from each
+    // provider; one of the things that decides which extensions stay running.
+    post("/workers/library") {
+        Metrics.recordRequest("workers/library")
+        val request = call.receive<WorkerLibraryRequestDto>()
+        com.lagradost.macos.worker.WorkerWarmth.libraryTitles = request.titles.entries
+            .filter { it.key.length <= 200 && it.value > 0 }.take(500).associate { it.key to it.value.coerceAtMost(100_000) }
+        call.respond(mapOf("status" to "ok"))
     }
 
     post("/workers/unpin") {

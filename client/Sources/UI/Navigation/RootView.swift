@@ -42,6 +42,12 @@ struct RootView: View {
         }
     }
 
+    /// A still open over this window; not while it fills the screen in
+    /// its own window.
+    private var windowShowsStill: Bool {
+        windowSession.openStill != nil && !windowSession.stillPresented
+    }
+
     var body: some View {
         @Bindable var windowSession = windowSession
 
@@ -75,6 +81,18 @@ struct RootView: View {
         .background(ToolbarInsetReader(inset: $toolbarInset).frame(width: 0, height: 0))
         .sheet(isPresented: $windowSession.showShortcuts) { KeyboardShortcutsView() }
         .pageEditing(windowSession)
+        .boardEditing(windowSession)
+        .posterEditing(windowSession)
+        // A still opened from the gallery fills the window, sidebar too.
+        .overlay {
+            if windowShowsStill {
+                StillViewer()
+                    .environment(windowSession)
+                    .transition(.opacity)
+            }
+        }
+        .toolbar(windowShowsStill ? .hidden : .automatic, for: .windowToolbar)
+        .animation(.easeInOut(duration: 0.18), value: windowShowsStill)
         .overlay {
             if AppLock.shared.isLocked {
                 LockView()
@@ -196,6 +214,10 @@ struct RootView: View {
                 .navigationTitle("Extensions")
         case .page(let id):
             LibraryPageView(pageID: id)
+        case .gallery:
+            GalleryView(scope: .all)
+        case .board(let id):
+            GalleryView(scope: .board(id))
         }
     }
 
@@ -356,6 +378,26 @@ struct SidebarView: View {
     @Environment(WindowSession.self) private var windowSession
 
     var body: some View {
+        // The footer sits below the list, not over it. As a bottom safe-area
+        // inset it had no background of its own, so in a short window the
+        // last rows (Gallery, Extensions) were drawn straight through the
+        // account row. Below the list, the list ends above the footer and
+        // scrolls whatever no longer fits.
+        VStack(spacing: 0) {
+            sidebarList
+                .frame(maxHeight: .infinity)
+                .layoutPriority(1)
+            VStack(spacing: 0) {
+                Divider()
+                // Only takes space while an update needs attention.
+                SidebarUpdateRow()
+                ProfileSwitcher()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var sidebarList: some View {
         List(selection: selection) {
             Section {
                 Label("Home", systemImage: "house").tag(AppDestination.home)
@@ -373,20 +415,15 @@ struct SidebarView: View {
             }
 
             Section {
+                GallerySidebarRow()
+            }
+
+            Section {
                 Label("Extensions", systemImage: "puzzlepiece.extension").tag(AppDestination.extensions)
             }
         }
         .listStyle(.sidebar)
         .accessibilityIdentifier("Main Sidebar")
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                // Separates the footer from rows scrolling beneath it.
-                Divider()
-                // Only takes space while an update needs attention.
-                SidebarUpdateRow()
-                ProfileSwitcher()
-            }
-        }
     }
 
     /// Clicks, arrow keys and type-select go through the same navigateTo as
@@ -394,7 +431,9 @@ struct SidebarView: View {
     /// filter clears. The list never empties the selection.
     private var selection: Binding<AppDestination?> {
         Binding {
-            windowSession.selection
+            // A board's page sits inside the Gallery tab.
+            if case .board = windowSession.selection { return .gallery }
+            return windowSession.selection
         } set: { destination in
             if let destination { windowSession.navigateTo(destination) }
         }

@@ -75,6 +75,16 @@ final class StoredMediaItem {
     /// progress, history and playback settings; its title-level state lives
     /// on the primary.
     var mergedIntoID: String?
+    /// The poster the user chose for this title (ADR-0025): a
+    /// `cloudstream-poster:<id>` reference to the copy kept in the profile's
+    /// poster folder. nil shows the provider's `posterURL`. Refreshes never
+    /// change it; only Change Poster and Use Default Poster do.
+    var customPosterRef: String?
+    /// Where the chosen poster came from when it is a public https image
+    /// (TMDB, say), so a restore on another Mac can download it again.
+    /// nil for a file, a paste or a Gallery still: backups carry a copy.
+    var customPosterSourceURL: String?
+    var customPosterUpdatedAt: Date?
 
     init(
         id: String,
@@ -130,6 +140,9 @@ final class StoredMediaItem {
             watchTypeRaw = raw
         }
     }
+
+    /// The poster cards show: the user's choice, else the provider's.
+    var displayPosterURL: String? { customPosterRef ?? posterURL }
 
     /// nil when the total duration is unknown — a progress fraction against
     /// an unknown length is not a fraction.

@@ -126,6 +126,24 @@ class PluginBridgeTest {
         assertNotNull(PluginBridge.loadedInstallation(record.id))
     }
 
+    @Test fun `a start from the cached translation reuses the recorded checks instead of walking the code again`() = runBlocking<Unit> {
+        val (_, installed) = install("Fixture", ExtensionTestSupport.extension("fixture"))
+        val record = DaemonState.snapshot().installations[installed.id]!!
+        val recorded = assertNotNull(record.compatibility, "the install assessed host compatibility")
+        val key = ArtifactStore.translationKey(record.artifactHash)
+        assertTrue(File(CloudDirs.pluginCacheDir, "${key}_oversized.json").isFile, "the oversized-method scan is kept beside the JAR")
+
+        val reused = PluginBridge.prepare(record, ArtifactStore.source(record.artifactHash), reuseTranslation = true)
+        assertSame(recorded, reused.compatibility, "every JAR matched its digest: the receipt's assessment stands")
+        assertEquals(record.jarHashes, reused.jarHashes)
+
+        // A receipt from an older runtime profile is assessed again.
+        val older = record.copy(compatibility = recorded.copy(profile = "cloudstream-macos-runtime-0"))
+        val reassessed = PluginBridge.prepare(older, ArtifactStore.source(record.artifactHash), reuseTranslation = true)
+        assertEquals(RuntimeProfile.VERSION, reassessed.compatibility?.profile)
+        assertNotSame(older.compatibility, reassessed.compatibility)
+    }
+
     @Test fun `publication rollback keeps registries consistent when a generation is replaced`() = runBlocking<Unit> {
         val (manager, record) = install("Fixture", ExtensionTestSupport.extension("fixture"))
         val first = PluginBridge.loadedInstallation(record.id)!!

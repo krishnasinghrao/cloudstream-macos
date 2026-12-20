@@ -214,7 +214,7 @@ final class MetalVideoView: NSView {
             if error != nil { reportPlaybackFailure("load_refused") }
             return
         }
-        let url = kind == .screenshot ? pendingScreenshots.removeValue(forKey: userdata) : nil
+        let url = kind == .screenshot || kind == .still ? pendingScreenshots.removeValue(forKey: userdata) : nil
         // Untagged commands only matter when they fail.
         guard kind != .other || error != nil else { return }
         onCommandReply?(MpvCommandReply(kind: kind, error: error, url: url))
@@ -1536,6 +1536,18 @@ final class MetalVideoView: NSView {
         Self.commandAsync(mpv, ["screenshot-to-file", url.path, "subtitles"], tag: tag)
     }
 
+    /// Writes the current frame as the film shows it, without subtitles or
+    /// the player's controls, at the video's own size (ADR-0024).
+    func takeStill(to url: URL) {
+        guard let mpv = mpvHandle else {
+            onCommandReply?(MpvCommandReply(kind: .still, error: "the player is not running", url: url))
+            return
+        }
+        let tag = nextCommandTag(.still)
+        pendingScreenshots[tag] = url
+        Self.commandAsync(mpv, ["screenshot-to-file", url.path, "video"], tag: tag)
+    }
+
     /// Single-frame step; pauses playback like mpv's `.` / `,`.
     func frameStep(forward: Bool) {
         guard let mpv = mpvHandle else { return }
@@ -1644,6 +1656,13 @@ final class MetalVideoView: NSView {
     }
 
     func shutdown() {
+        shutdown(whenDestroyed: {})
+    }
+
+    /// Tears down like `shutdown()`, then runs `whenDestroyed` once mpv's
+    /// core is gone, so any frame it was still writing is complete or will
+    /// never come (review 2026-12, M-2). Off the main thread.
+    func shutdown(whenDestroyed: @escaping @Sendable () -> Void) {
         stopDisplayLink()
         if let observedWindow {
             NotificationCenter.default.removeObserver(
@@ -1653,17 +1672,18 @@ final class MetalVideoView: NSView {
             )
             self.observedWindow = nil
         }
-        performShutdown()
+        performShutdown(whenDestroyed: whenDestroyed)
     }
 
     /// Idempotent teardown. Callbacks are detached synchronously (cheap); the
     /// expensive part — draining the event and render queues, freeing the
     /// render context, and `mpv_terminate_destroy` (which joins mpv's network
     /// threads) — runs as an ordered chain off the main thread (T1).
-    nonisolated func performShutdown() {
+    nonisolated func performShutdown(whenDestroyed: (@Sendable () -> Void)? = nil) {
         renderLock.lock()
         guard !isTornDownState else {
             renderLock.unlock()
+            whenDestroyed?()
             return
         }
         isTornDownState = true
@@ -1728,6 +1748,7 @@ final class MetalVideoView: NSView {
                 handles.freeRenderContext()
                 DispatchQueue.global(qos: .utility).async {
                     handles.destroyCore()
+                    whenDestroyed?()
                 }
             }
         }

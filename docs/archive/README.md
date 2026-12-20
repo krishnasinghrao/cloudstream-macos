@@ -29,6 +29,7 @@ cross-references between reports, tables and evidence still line up.
 | Hardening | [Remediation-Plan](plans/Remediation-Plan.md) | in the plan (superseded) |
 | Player | [Player-Remediation-Plan](plans/Player-Remediation-Plan.md) | in the plan |
 | November 2026 player audits and the `sprint-experimental` branch | [audit/player-2026-11](audit/player-2026-11/README.md) | [Sprint-Reconciliation-2026-11-12](plans/Sprint-Reconciliation-2026-11-12.md): what `main` took, rebuilt and left out |
+| December 2026 audit and the 1.2.0 release | [Master-Audit-2026-12](audit/Master-Audit-2026-12.md) (every item closed) | [Release-Readiness-2026-12-11](plans/Release-Readiness-2026-12-11.md), [Next-Work-2026-12-11](plans/Next-Work-2026-12-11.md); what was left moved to [Remaining-Work](../Remaining-Work.md) |
 | UI and platform | [UI-Remediation-Plan](plans/UI-Remediation-Plan.md) | implemented |
 | Offline features | [Offline-Features-Plan](plans/Offline-Features-Plan.md) | implemented |
 | Siri integration | [Siri-Integration-Plan](plans/Siri-Integration-Plan.md) | draft, never built |
@@ -57,6 +58,6 @@ and December: the [November QA audit and its sign-off](audit/qa-audit-2026-11/)
 (at `qa-audit/` in the repository root until 1.2.0), the
 [streaming and data audit of 9 December](audit/Audit-2026-12-09.md) and the
 [December adversarial audit](audit/Adversarial-Audit-2026-12.md), both merged
-into the [master audit](../Master-Audit-2026-12.md). Some of their
+into the [master audit](audit/Master-Audit-2026-12.md). Some of their
 evidence links point at files on the machine where the audit ran and do not
 open elsewhere.

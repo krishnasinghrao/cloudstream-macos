@@ -37,7 +37,7 @@ final class EpisodeUpdateChecker {
              AppLock.shared.isLocked ? nil : AppLock.shared.generation
          },
          loadDetails: @escaping @MainActor (String, String) async throws -> DetailsDto = {
-             try await DaemonClient.shared.details(provider: $0, url: $1)
+             try await DaemonClient.shared.details(provider: $0, url: $1, background: true)
          },
          requestNotificationAuthorization: @escaping @MainActor () async -> Bool = {
              (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true

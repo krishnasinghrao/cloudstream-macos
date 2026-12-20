@@ -19,8 +19,12 @@ struct PosterCard: View {
     var imageCache: ImageCache = .shared
     var geometryHint: ArtworkGeometry? = nil
     var onGeometry: ((ArtworkGeometry) -> Void)? = nil
+    /// Runs once the pointer has rested on the card (`HoverIntent.delay`),
+    /// to load what opening it will need.
+    var onRest: (@MainActor () async -> Void)? = nil
 
     @State private var artworkLoader = ArtworkLoader()
+    @State private var hoverIntent = HoverIntent()
     @Environment(\.artworkCardShape) private var shape
 
     @State private var hovering = false
@@ -109,7 +113,42 @@ struct PosterCard: View {
         .help(subtitle.map { $0.isEmpty ? title : "\(title) — \($0)" } ?? title)
         .onHover { hovering in
             self.hovering = hovering
+            if hovering, let onRest { hoverIntent.begin(onRest) } else { hoverIntent.end() }
         }
+        .onDisappear { hoverIntent.end() }
+    }
+}
+
+/// Waits for the pointer to rest before acting, so sweeping across a shelf
+/// starts nothing. Leaving cancels only the wait: work that has started
+/// finishes, because the click that usually follows will want it.
+@MainActor
+final class HoverIntent {
+    static let delay: Duration = .milliseconds(300)
+
+    private let delay: Duration
+    private var waiting: Task<Void, Never>?
+
+    init(delay: Duration = HoverIntent.delay) {
+        self.delay = delay
+    }
+
+    var isWaiting: Bool { waiting != nil }
+
+    func begin(_ action: @escaping @MainActor () async -> Void) {
+        waiting?.cancel()
+        let delay = delay
+        waiting = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.waiting = nil
+            Task { await action() }
+        }
+    }
+
+    func end() {
+        waiting?.cancel()
+        waiting = nil
     }
 }
 
@@ -225,7 +264,7 @@ struct ContinueWatchingCard: View {
             PosterCard(
                 title: item.title,
                 subtitle: subtitleText,
-                posterURL: item.posterURL ?? item.bannerURL,
+                posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
                 progressFraction: item.displayProgress,
                 layout: .shelf(posterWidth: 168),
             )
@@ -243,6 +282,7 @@ struct ContinueWatchingCard: View {
             } label: {
                 Label("Mark as Watched", systemImage: "checkmark.circle")
             }
+            ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
             Divider()
             Button(role: .destructive) {
                 onRemove()
@@ -280,7 +320,7 @@ struct RecentlySearchedCard: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                PosterImage(url: result.posterUrl, headers: result.posterHeaders, contentMode: .fit)
+                PosterImage(url: LibraryStore.shared.displayPosterURL(for: result), headers: result.posterHeaders, contentMode: .fit)
                     .frame(width: 76, height: 46)
                     .clipShape(.rect(cornerRadius: 6, style: .continuous))
 

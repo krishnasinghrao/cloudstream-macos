@@ -6,6 +6,9 @@ struct TMDbFacts: Equatable, Sendable {
     let releaseDate: Date?
     let runtimeMinutes: Int?
     let imdbID: String?
+    /// TMDB's main poster, as a file path; fills a title the provider gave
+    /// no poster (ADR-0025).
+    var posterPath: String? = nil
 }
 
 /// One saved title as the TMDB lookup sees it.
@@ -114,7 +117,8 @@ struct TMDbMetadataClient: Sendable {
         // An ID that points at a title from another era is a provider mistake;
         // keep its IDs out and its date off the library.
         if let expectedYear, let date, abs(TitleMetadata.year(of: date) - expectedYear) > 1 { return nil }
-        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb)
+        let poster = (json["poster_path"] as? String).flatMap { TMDbPosterOption.isPlainPath($0) ? $0 : nil }
+        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb, posterPath: poster)
     }
 
     private func find(imdb: String, kind: TMDbTitleQuery.Kind) async throws -> Int? {
@@ -180,5 +184,65 @@ struct TMDbMetadataClient: Sendable {
             throw TMDbLookupError.unavailable
         }
         return json
+    }
+}
+
+/// Who directed and who shot a film or one episode, from TMDB's crew list.
+struct TMDbCrew: Equatable, Sendable {
+    let directors: [String]
+    let cinematographers: [String]
+}
+
+extension TMDbMetadataClient {
+    /// The directors and directors of photography of a film, or of one
+    /// episode of a series. nil when TMDB has no certain match for the
+    /// title, or a series still has no episode.
+    func crew(_ query: TMDbTitleQuery, season: Int?, episode: Int?) async throws -> TMDbCrew? {
+        guard isEnabled, let facts = try await lookup(query) else { return nil }
+        let path: String
+        switch query.kind {
+        case .movie:
+            path = "movie/\(facts.tmdbID)/credits"
+        case .tv:
+            guard let season, let episode else { return nil }
+            path = "tv/\(facts.tmdbID)/season/\(season)/episode/\(episode)/credits"
+        }
+        guard let json = try await get(path, []) else { return nil }
+        return Self.crew(fromCredits: json)
+    }
+
+    /// Names in TMDB's order, each once.
+    static func crew(fromCredits json: [String: Any]) -> TMDbCrew {
+        let members = json["crew"] as? [[String: Any]] ?? []
+        func names(for jobs: Set<String>) -> [String] {
+            var seen = Set<String>()
+            return members.compactMap { member -> String? in
+                guard let job = member["job"] as? String, jobs.contains(job),
+                      let name = (member["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.isEmpty, seen.insert(name).inserted else { return nil }
+                return name
+            }
+        }
+        return TMDbCrew(directors: names(for: ["Director"]),
+                        cinematographers: names(for: ["Director of Photography", "Cinematography"]))
+    }
+}
+
+extension TMDbMetadataClient {
+    /// Every poster TMDB has for the title, in any language, most liked
+    /// first (ADR-0025). Empty when TMDB has no certain match.
+    func posters(_ query: TMDbTitleQuery) async throws -> [TMDbPosterOption] {
+        guard isEnabled else { return [] }
+        let id: Int
+        if let known = query.tmdbID, known > 0 {
+            id = known
+        } else if let facts = try await lookup(query) {
+            id = facts.tmdbID
+        } else {
+            return []
+        }
+        let path = query.kind == .movie ? "movie/\(id)/images" : "tv/\(id)/images"
+        guard let json = try await get(path, []) else { return [] }
+        return TMDbPosterOption.options(fromImages: json)
     }
 }

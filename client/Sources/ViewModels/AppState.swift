@@ -17,6 +17,10 @@ enum AppDestination: Hashable {
     case extensions
     /// One of the user's library pages (ADR-0021), by ID.
     case page(String)
+    /// The shot gallery (ADR-0024): the Gallery tab with its stills and
+    /// boards, or one board's page by ID.
+    case gallery
+    case board(String)
 
     /// The Library collection this destination shows, if any.
     var libraryCollection: LibraryCollection? {
@@ -27,7 +31,7 @@ enum AppDestination: Hashable {
         case .onHold: .onHold
         case .dropped: .dropped
         case .favorites: .favorites
-        case .home, .search, .downloaded, .history, .extensions, .page: nil
+        case .home, .search, .downloaded, .history, .extensions, .page, .gallery, .board: nil
         }
     }
 
@@ -46,18 +50,29 @@ enum AppDestination: Hashable {
         case .history: "History"
         case .extensions: "Extensions"
         case .page: "Page"
+        case .gallery: "Gallery"
+        case .board: "Board"
         }
     }
 
     /// Screens whose titles the window's search field filters instead of searching providers.
     var filtersLibrary: Bool {
-        if case .page = self { return true }
-        return libraryCollection != nil
+        switch self {
+        case .page, .gallery, .board: return true
+        default: return libraryCollection != nil
+        }
     }
 }
 
 /// Details are pushed onto the NavigationStack; coordinates let us push before
 /// the network call resolves and swap in the loaded DTO.
+extension StoredMediaItem {
+    /// The title page this library entry opens (`WindowSession.openLibraryItem`).
+    var detailCoordinate: DetailCoordinate {
+        .libraryItem(id: id, provider: providerName, providerID: providerID, url: providerURL)
+    }
+}
+
 enum DetailCoordinate: Hashable {
     case result(SearchResultDto)
     case libraryItem(id: String, provider: String, providerID: String? = nil, url: String)
@@ -103,6 +118,8 @@ final class AppState {
 
     var windowSession: WindowSession { WindowSessionRegistry.shared.routedSession }
     @ObservationIgnored private var detailsCache = DetailsCache()
+    /// Title pages being loaded for a resting pointer (`prefetchDetails`).
+    @ObservationIgnored private var hoverPrefetches: Set<DetailCoordinate> = []
     /// Info pages saved on disk (PERF-03).
     @ObservationIgnored private let detailsPages = DetailsPageStore(directory: DetailsPageStore.defaultDirectory())
     @ObservationIgnored private var detailsSaveTask: Task<Void, Never>?
@@ -120,7 +137,10 @@ final class AppState {
 
     /// A provider's address, credentials or enable state changed: details
     /// loaded before the change are no longer authoritative.
-    func providerSettingsChanged() { providerSettingsGeneration &+= 1 }
+    func providerSettingsChanged() {
+        providerSettingsGeneration &+= 1
+        RecentSearchResults.shared.removeAll()
+    }
 
     /// True when the details shown for `coordinate` come from an earlier
     /// engine/provider configuration or are older than the freshness window.
@@ -235,6 +255,9 @@ final class AppState {
         // Bootstrap reconciles once per engine; later installs, removals and
         // enable changes reach the library through this.
         extensions.onProvidersChanged = { [weak self] in
+            // Results remembered from the old set of extensions could show
+            // one that's gone, turned off or updated.
+            RecentSearchResults.shared.removeAll()
             guard let self, self.isEngineBootstrapped, LibraryStore.shared.profileStoreHealth == .available else { return }
             self.reconcileLibraryIdentities()
         }
@@ -336,6 +359,8 @@ final class AppState {
         MediaResolverService.shared.reset()
         WebViewSessionService.shared.reset()
         WebContentNetworkPolicy.shared.reset()
+        // Artwork's proxy went with the old engine too.
+        ArtworkEgress.shared.reset()
         solvePollTask?.cancel()
         mediaPollTask?.cancel()
         webViewPollTask?.cancel()
@@ -483,6 +508,9 @@ final class AppState {
         if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
             Task { await DaemonClient.shared.warmWorker(provider: provider) }
         }
+        // Which extensions the engine keeps running also depends on the library.
+        WorkerWarmthReport.engineStarted()
+        Task { await WorkerWarmthReport.sendIfChanged() }
         if !preferences.repositoryMigrationComplete {
             do {
                 try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)
@@ -648,7 +676,8 @@ final class AppState {
     /// view owns rendering the failure — no shared "error of the top of the
     /// path" that smears one screen's error onto the next.
     /// - Parameter refresh: bypass both this cache and the daemon's (⌘R).
-    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false) async -> Result<DetailsDto, Error> {
+    /// - Parameter background: not the user opening the page (see `DaemonClient.details`).
+    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false, background: Bool = false) async -> Result<DetailsDto, Error> {
         if !refresh, let cached = detailsCache.current(coordinate, generation: detailsGeneration) { return .success(cached) }
 
         guard isEngineReady else {
@@ -663,6 +692,7 @@ final class AppState {
                 provider: coordinate.requestProvider,
                 url: coordinate.url,
                 refresh: refresh,
+                background: background,
             )
             // Stored under the generation that requested it: a change during
             // the request leaves this entry stale rather than authoritative.
@@ -673,6 +703,27 @@ final class AppState {
         } catch {
             return .failure(error)
         }
+    }
+
+    /// How many title pages a resting pointer may load at once. A sweep across
+    /// a shelf never queues more than this behind the extension.
+    static let maxHoverPrefetches = 2
+
+    /// Loads a title's page, and its title logo, while the pointer rests on
+    /// its card, so opening it a moment later is instant. The open that
+    /// follows joins this request in the engine instead of starting another.
+    /// Nothing happens without an engine, for a page already held, or when
+    /// two pages are already loading this way.
+    func prefetchDetails(for coordinate: DetailCoordinate) async {
+        guard isEngineReady,
+              detailsCache.current(coordinate, generation: detailsGeneration) == nil,
+              !hoverPrefetches.contains(coordinate),
+              hoverPrefetches.count < Self.maxHoverPrefetches else { return }
+        hoverPrefetches.insert(coordinate)
+        defer { hoverPrefetches.remove(coordinate) }
+        guard case .success(let details) = await loadDetails(for: coordinate, background: true),
+              let logo = ArtworkRequest(url: details.logoUrl, headers: details.posterHeaders) else { return }
+        await ImageCache.shared.prefetch([logo])
     }
 }
 

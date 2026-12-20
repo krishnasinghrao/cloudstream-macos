@@ -142,8 +142,10 @@ struct HomeView: View {
                             windowSession.openLibraryItem(id: item.id, provider: item.providerName,
                                                           providerID: item.providerID, url: item.providerURL)
                         } label: {
-                            PosterCard(title: item.title, subtitle: item.cardSubtitle, posterURL: item.posterURL ?? item.bannerURL,
-                                       layout: .shelf(posterWidth: 168))
+                            PosterCard(title: item.title, subtitle: item.cardSubtitle,
+                                       posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
+                                       layout: .shelf(posterWidth: 168),
+                                       onRest: { await appState.prefetchDetails(for: item.detailCoordinate) })
                         }
                         .buttonStyle(.plain)
                         .contextMenu { titleMenu(item) }
@@ -183,6 +185,8 @@ struct HomeView: View {
             LibraryStore.shared.toggleFavorite(item)
         }
         AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
+        SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
+        ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
         Divider()
         Button("Remove from Library", role: .destructive) { LibraryStore.shared.removeFromLibrary(item) }
     }
@@ -370,9 +374,10 @@ struct DiscoverSection: View {
                             PosterCard(
                                 title: item.name,
                                 subtitle: [item.year.map(String.init), item.quality, MediaTypeDisplay.name(for: item.type)].compactMap { $0 }.first,
-                                posterURL: item.posterUrl,
+                                posterURL: LibraryStore.shared.displayPosterURL(for: item),
                                 posterHeaders: item.posterHeaders,
                                 layout: .shelf(posterWidth: 150, landscapeHint: row.isHorizontal),
+                                onRest: { await appState.prefetchDetails(for: .result(item)) },
                             )
                         }
                         .buttonStyle(.plain)
@@ -383,6 +388,15 @@ struct DiscoverSection: View {
                 .padding(.vertical, 4)
             }
             .scrollIndicators(.hidden)
+        }
+        // The shelf's next cards are loaded while the first ones show.
+        .task(id: row.items.map(\.id)) { await ImageCache.shared.prefetch(Self.prefetchRequests(row.items)) }
+    }
+
+    /// The same artwork requests the shelf's cards make.
+    static func prefetchRequests(_ items: [SearchResultDto]) -> [ArtworkRequest] {
+        items.prefix(ImageCache.shelfPrefetchCount).compactMap {
+            ArtworkRequest(url: LibraryStore.shared.displayPosterURL(for: $0), headers: $0.posterHeaders)
         }
     }
 }
@@ -402,6 +416,8 @@ struct DiscoverItemMenu: View {
             }
         }
         AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
+        SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
+        ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
         Button("Search All Providers") {
             windowSession.searchQuery = item.name
             windowSession.navigateTo(.search)

@@ -29,6 +29,8 @@ final class FakeTransport: PlayerTransport {
     func setFillsScreen(_ fills: Bool) {}
     func addSubtitles(_ subtitles: [PlaybackSubtitle]) {}
     func takeScreenshot(to url: URL) { screenshots.append(url) }
+    var stills: [URL] = []
+    func takeStill(to url: URL) { stills.append(url) }
     func frameStep(forward: Bool) { frameSteps.append(forward) }
     var queued: [String] = []
     var queueCancels = 0
@@ -1213,6 +1215,74 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(attempts, 3, "bounded: the first attempt plus two retries")
         XCTAssertNil(vm.notice, "logged, not announced")
         XCTAssertNotEqual(vm.phase, .failed, "playback itself is not failed by the keep-alive")
+    }
+
+    /// G saves a clean frame without stopping playback; the engine's reply
+    /// files it in Unsorted with the title, episode and moment (ADR-0024).
+    func testSavedStillIsFiledInUnsortedWithItsMoment() async throws {
+        let (vm, fake) = start()
+        defer { vm.close() }
+        vm.handleProgress(elapsed: 754, duration: 1440)
+        vm.saveStill()
+        let failed = try XCTUnwrap(fake.stills.last, "the still goes to the engine, not the screenshot folder")
+        vm.handleCommandReply(MpvCommandReply(kind: .still, error: "write failed", url: failed))
+        XCTAssertEqual(vm.notice, "Couldn’t save the still.")
+        XCTAssertNil(vm.savedStillID)
+
+        vm.saveStill()
+        XCTAssertEqual(fake.stills.count, 2)
+        let target = try XCTUnwrap(fake.stills.last)
+        XCTAssertTrue(fake.screenshots.isEmpty)
+        XCTAssertEqual(target.pathExtension, "png")
+        try GalleryFixture.png(width: 240, height: 100).write(to: target)
+        vm.handleCommandReply(MpvCommandReply(kind: .still, error: nil, url: target))
+        await settle { vm.savedStillID != nil }
+        let id = try XCTUnwrap(vm.savedStillID)
+        let store = LibraryStore.shared
+        defer { try? store.deleteGalleryStill(id: id) }
+        XCTAssertEqual(vm.notice, "Still saved to the Gallery")
+        let still = try XCTUnwrap(store.galleryStill(id: id))
+        XCTAssertEqual(still.title, "Feature")
+        XCTAssertEqual(still.episodeLabel, "S1 · E1")
+        XCTAssertEqual(still.timestamp, "12:34")
+        XCTAssertEqual(still.pixelWidth, 240)
+        XCTAssertEqual(still.pixelHeight, 100)
+        XCTAssertTrue(still.canPlayFromHere)
+        XCTAssertTrue(try store.galleryStills(in: .unsorted).contains { $0.id == id })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.stillThumbnailURL(id: id).path))
+        XCTAssertEqual(MpvCommandReply.Kind(rawValue: MpvCommandReply.tag(.still, sequence: 3) & 0xff), .still)
+    }
+
+    /// G pressed just before the player closes (review 2026-12, M-2): once
+    /// mpv's core is gone, a written frame is filed and a missing one is
+    /// dropped, and a late reply files nothing twice.
+    func testAStillAskedForAsThePlayerClosesIsFiledOrDropped() async throws {
+        let (vm, fake) = start()
+        defer { vm.close() }
+        vm.handleProgress(elapsed: 61, duration: 1440)
+        vm.saveStill()
+        let written = try XCTUnwrap(fake.stills.last)
+        try GalleryFixture.png(width: 240, height: 100).write(to: written)
+        vm.saveStill()
+        let lost = try XCTUnwrap(fake.stills.last)
+        XCTAssertNotEqual(written, lost)
+
+        vm.settleUnansweredStills(fromView: ObjectIdentifier(fake))
+        let store = LibraryStore.shared
+        let writtenID = written.deletingPathExtension().lastPathComponent
+        let lostID = lost.deletingPathExtension().lastPathComponent
+        await settle { (try? store.galleryStill(id: writtenID)) != nil }
+        defer { try? store.deleteGalleryStill(id: writtenID) }
+        XCTAssertNotNil(try store.galleryStill(id: writtenID), "a frame mpv wrote before closing is filed")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(try store.galleryStill(id: lostID), "a frame never written is not filed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lost.path))
+
+        vm.handleCommandReply(MpvCommandReply(kind: .still, error: nil, url: written))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.galleryStills(in: .all).filter { $0.id == writtenID }.count, 1, "a late reply files nothing twice")
+        vm.settleUnansweredStills(fromView: ObjectIdentifier(fake))
+        XCTAssertEqual(try store.galleryStills(in: .all).filter { $0.id == writtenID }.count, 1)
     }
 
     func testScreenshotAndFrameStepReachTheEngine() {

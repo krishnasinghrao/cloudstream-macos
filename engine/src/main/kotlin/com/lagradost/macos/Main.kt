@@ -114,6 +114,8 @@ fun main(args: Array<String>) {
         RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
         com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, reason -> RepositoryService.installations.quarantine(id, reason) }
         Runtime.getRuntime().addShutdownHook(Thread({
+            // A small file, written before waiting on the workers.
+            com.lagradost.macos.worker.WorkerWarmth.save()
             com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
         }, "worker-pool-shutdown"))
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
@@ -135,11 +137,7 @@ fun main(args: Array<String>) {
     // Serve /health immediately; committed extensions restore in the background
     // with per-extension deadlines, crash quarantine and safe-mode support.
     val server = embeddedServer(Netty, host = "127.0.0.1", port = port) { module() }
-    // The app is the only client and is leaving when the engine is told to
-    // stop, so open requests get a short grace; the server's own shutdown
-    // hook (added by start) then ends well inside ShutdownWatchdog's limit.
-    server.engineConfig.shutdownGracePeriod = 250
-    server.engineConfig.shutdownTimeout = 1_500
+    EngineServerConfig.apply(server.engineConfig)
     server.start(wait = false)
     val boundPort = kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().single().port }
     DaemonLog.info("daemon.listening", mapOf("port" to boundPort))
@@ -154,6 +152,10 @@ fun main(args: Array<String>) {
                 DaemonLog.info("extensions.restored", mapOf("phase" to result.phase, "restored" to result.restored,
                     "failed" to result.failed, "quarantined" to result.quarantined))
                 RepositoryService.installations.collectGarbage()
+                // The extensions used most, and those the library relies on, start ahead.
+                com.lagradost.macos.worker.WorkerWarmth.start(com.lagradost.macos.worker.WorkerPool.scope, handles = {
+                    PluginBridge.allProviders().filterIsInstance<com.lagradost.macos.worker.RemoteProvider>().map { it.handle }.distinct()
+                })
             } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 DaemonLog.error("extensions.restore_failed", mapOf("error" to failure.javaClass.simpleName))
@@ -335,6 +337,26 @@ internal fun isolationHealth(): com.lagradost.macos.models.IsolationHealthDto {
  * app, the native player, ffmpeg and external players all address it as
  * `127.0.0.1:<port>`; `localhost` and `[::1]` are loopback spellings too.
  */
+/** Settings of the engine's own HTTP server (loopback only; the app is its one client). */
+internal object EngineServerConfig {
+    /**
+     * Netty closes a response its reader has not taken for this long; its
+     * default is 10 s. A paused player stops reading once its buffer is full,
+     * so a relayed stream was cut 10 s into every pause and the player had to
+     * reconnect and request the source again on resume.
+     */
+    const val RESPONSE_WRITE_TIMEOUT_SECONDS = 300
+
+    fun apply(config: io.ktor.server.netty.NettyApplicationEngine.Configuration) {
+        // The app is the only client and is leaving when the engine is told to
+        // stop, so open requests get a short grace; the server's own shutdown
+        // hook (added by start) then ends well inside ShutdownWatchdog's limit.
+        config.shutdownGracePeriod = 250
+        config.shutdownTimeout = 1_500
+        config.responseWriteTimeoutSeconds = RESPONSE_WRITE_TIMEOUT_SECONDS
+    }
+}
+
 internal object LoopbackHost {
     private val names = setOf("127.0.0.1", "localhost", "[::1]")
 

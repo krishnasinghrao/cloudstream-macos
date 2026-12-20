@@ -17,6 +17,7 @@ case "$suite" in
     backup)
         sources+=(
             Models/WatchType.swift Models/LibraryViewOptions.swift Models/SubtitleStyle.swift
+            Models/GalleryViewOptions.swift
             Services/Contracts/LibraryPagePolicy.swift
             Services/UserPreferences.swift Services/Playback/LinkRanker.swift
             Services/Backup/BackupDocument.swift Services/Backup/BackupPreferencePolicy.swift

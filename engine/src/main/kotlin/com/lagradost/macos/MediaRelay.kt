@@ -95,7 +95,7 @@ internal object MediaRelay {
     private val sessions = LinkedHashMap<String, Session>()
     private val resources = HashMap<String, Pair<String, Resource>>()   // resource id -> (session id, resource)
     internal var now: () -> Long = System::currentTimeMillis
-    /** Tests supply a client that trusts their fixture; production derives one per request. */
+    /** Tests supply a client that trusts their fixture; production derives one from the base client. */
     internal var clientOverride: OkHttpClient? = null
 
     class Registration(val sessionId: String, val paths: List<String>)
@@ -330,7 +330,32 @@ internal object MediaRelay {
         if (System.getProperty("cs.test.relayAllowsLoopback") == "true") { address -> address.isLoopbackAddress || RepositoryTransport.isPublicAddress(address) }
         else RepositoryTransport::isPublicAddress
 
-    internal fun client(): OkHttpClient = clientOverride ?: app.baseClient.newBuilder().apply {
+    /**
+     * The address check as one resolver object. OkHttp reuses a pooled
+     * connection only for an equal `Dns` (Address.equalsNonHost), so a
+     * resolver made per request meant every relayed range, HLS segment and
+     * seek opened a new TCP and TLS connection to the CDN.
+     */
+    private val relayDns = okhttp3.Dns { hostname ->
+        // SEC-02: DNS validation against private, loopback and link-local addresses (SSRF defense)
+        val addresses = app.baseClient.dns.lookup(hostname)
+        if (addresses.isEmpty() || addresses.any { !addressAllowed(it) }) {
+            throw RejectedMediaResourceException("restricted destination address")
+        }
+        addresses
+    }
+
+    /** The relay client and the base client it was built from; rebuilt only when network settings replace the base. */
+    @Volatile private var relayClient: Pair<OkHttpClient, OkHttpClient>? = null
+
+    internal fun client(): OkHttpClient {
+        clientOverride?.let { return it }
+        val base = app.baseClient
+        relayClient?.takeIf { it.first === base }?.let { return it.second }
+        return buildClient(base).also { relayClient = base to it }
+    }
+
+    private fun buildClient(base: OkHttpClient): OkHttpClient = base.newBuilder().apply {
         // The connection pool and resolver are shared; provider interceptors,
         // the response cache and cookies are not part of a media byte fetch.
         interceptors().clear()
@@ -346,14 +371,7 @@ internal object MediaRelay {
         connectTimeout(15, TimeUnit.SECONDS)
         readTimeout(15, TimeUnit.SECONDS)
         callTimeout(0, TimeUnit.SECONDS)
-        // SEC-02: DNS validation against private, loopback and link-local addresses (SSRF defense)
-        dns { hostname ->
-            val addresses = app.baseClient.dns.lookup(hostname)
-            if (addresses.isEmpty() || addresses.any { !addressAllowed(it) }) {
-                throw RejectedMediaResourceException("restricted destination address")
-            }
-            addresses
-        }
+        dns(relayDns)
     }.build()
 
     private fun origin(uri: URI): String {

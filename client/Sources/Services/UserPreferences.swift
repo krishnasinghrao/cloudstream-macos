@@ -361,6 +361,20 @@ final class UserPreferences {
         didSet { defaults.set(try? JSONEncoder().encode(libraryViewOptions), forKey: "libraryViewOptions") }
     }
 
+    /// Layout, grouping, sort and filters of the Gallery tab ("all") and of
+    /// each board's page ("board:<id>"), as `GalleryViewOptions.key` names them.
+    var galleryViewOptions: [String: GalleryViewOptions] {
+        didSet { defaults.set(try? JSONEncoder().encode(galleryViewOptions), forKey: "galleryViewOptions") }
+    }
+
+    /// Drops the views of boards not in `boardIDs`; the Gallery page's stays.
+    func pruneGalleryViewOptions(keepingBoards boardIDs: Set<String>) {
+        let kept = galleryViewOptions.filter { key, _ in
+            key == GalleryViewOptions.key(boardID: nil) || boardIDs.contains { GalleryViewOptions.key(boardID: $0) == key }
+        }
+        if kept.count != galleryViewOptions.count { galleryViewOptions = kept }
+    }
+
     var recentlySearched: [SearchResultDto] {
         didSet {
             defaults.set(try? JSONEncoder().encode(Array(recentlySearched.prefix(8))), forKey: "recentlySearched")
@@ -435,6 +449,8 @@ final class UserPreferences {
         self.homeShelf = Self.homeShelf(from: defaults.object(forKey: "homeShelf"))
         self.libraryViewOptions = defaults.data(forKey: "libraryViewOptions")
             .flatMap { try? JSONDecoder().decode([String: LibraryViewOptions].self, from: $0) } ?? [:]
+        self.galleryViewOptions = defaults.data(forKey: "galleryViewOptions")
+            .flatMap { try? JSONDecoder().decode([String: GalleryViewOptions].self, from: $0) } ?? [:]
         if let data = defaults.data(forKey: "recentlySearched"),
            let decoded = try? JSONDecoder().decode([SearchResultDto].self, from: data) {
             self.recentlySearched = decoded

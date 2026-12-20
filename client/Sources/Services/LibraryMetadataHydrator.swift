@@ -40,6 +40,8 @@ final class LibraryMetadataHydrator {
     static let idleInterval: Duration = .seconds(10 * 60)
     /// Back-off after TMDB says too many requests.
     static let tmdbRateLimitPause: TimeInterval = 60
+    /// How often facts learned during a run are shown, at most.
+    static let publishInterval: Duration = .seconds(10)
 
     private let library: LibraryStore
     private let backoff: ProviderBackoff
@@ -70,7 +72,7 @@ final class LibraryMetadataHydrator {
              AppLock.shared.isLocked ? nil : AppLock.shared.generation
          },
          loadDetails: @escaping @MainActor (String, String) async throws -> DetailsDto = {
-             try await DaemonClient.shared.details(provider: $0, url: $1)
+             try await DaemonClient.shared.details(provider: $0, url: $1, background: true)
          }) {
         self.library = library
         self.backoff = backoff
@@ -89,6 +91,9 @@ final class LibraryMetadataHydrator {
             while !Task.isCancelled {
                 guard let self else { return }
                 let worked = await self.runOnce(appState: appState)
+                // Between busy batches the library hardly changes; between idle
+                // ones its counts by provider may have.
+                if worked == 0, appState.isEngineBootstrapped { await WorkerWarmthReport.sendIfChanged() }
                 await self.pause(worked > 0 ? Self.batchPause : Self.idleInterval)
             }
         }
@@ -170,6 +175,19 @@ final class LibraryMetadataHydrator {
             var worked = 0, providerFacts = 0, tmdbMatched = 0, failed = 0
             var tmdbOn = useTMDb
             var requested = false
+            // Facts are saved quietly and shown together: one library change
+            // per title made every screen read and sort the library again
+            // every few seconds while a large library filled in.
+            var unpublished = false
+            var lastPublished = ContinuousClock.now
+            @MainActor func learned(_ changed: Bool) {
+                guard changed else { return }
+                unpublished = true
+                guard ContinuousClock.now - lastPublished >= Self.publishInterval else { return }
+                self.library.publishBackgroundChanges()
+                unpublished = false
+                lastPublished = ContinuousClock.now
+            }
             /// Spaces requests out; false when the run should end.
             func spaced(_ duration: Duration) async -> Bool {
                 defer { requested = true }
@@ -198,7 +216,9 @@ final class LibraryMetadataHydrator {
                         self.backoff.recordSuccess(item.provider)
                         // Only the captured row is written; a provider payload
                         // cannot redirect the update to another title.
-                        if (try? self.library.absorbMetadata(details: details, itemID: item.id)) == true { providerFacts += 1 }
+                        let changed = (try? self.library.absorbMetadata(details: details, itemID: item.id, notify: false)) == true
+                        if changed { providerFacts += 1 }
+                        learned(changed)
                     } catch {
                         guard current() else { break }
                         if Self.isProviderUnavailable(error) {
@@ -217,14 +237,16 @@ final class LibraryMetadataHydrator {
                 guard doTMDb, tmdbOn, !providerFailed || item.failures >= 2 else { continue }
                 guard let query = try? self.library.tmdbQuery(itemID: item.id) else {
                     // A kind of media TMDB does not list: nothing to ask.
-                    try? self.library.absorbTMDb(nil, itemID: item.id)
+                    try? self.library.absorbTMDb(nil, itemID: item.id, notify: false)
                     continue
                 }
                 guard await spaced(self.tmdbSpacingDuration) else { break }
                 do {
                     let facts = try await self.tmdb.lookup(query)
                     guard current() else { break }
-                    if (try? self.library.absorbTMDb(facts, itemID: item.id)) != nil, facts != nil { tmdbMatched += 1 }
+                    let changed = try? self.library.absorbTMDb(facts, itemID: item.id, notify: false)
+                    if changed != nil, facts != nil { tmdbMatched += 1 }
+                    learned(changed == true)
                 } catch TMDbLookupError.unauthorized {
                     self.tmdbDisabled = true
                     tmdbOn = false
@@ -238,6 +260,7 @@ final class LibraryMetadataHydrator {
                     try? self.library.recordMetadataFailure(itemID: item.id)
                 }
             }
+            if unpublished { self.library.publishBackgroundChanges() }
             if worked > 0 {
                 DaemonLog.client("library.metadata_run", fields: [
                     "titles": String(worked), "provider_facts": String(providerFacts),
@@ -258,5 +281,30 @@ final class LibraryMetadataHydrator {
     nonisolated static func isProviderUnavailable(_ error: Error) -> Bool {
         if case .http(statusCode: 422, _)? = error as? DaemonClient.DaemonError { return true }
         return false
+    }
+}
+
+/// Tells the engine how many library titles come from each provider, so the
+/// extensions the library relies on are among those it keeps running. Sent
+/// when the engine starts and again only when the counts change.
+@MainActor
+enum WorkerWarmthReport {
+    private static var lastSent: [String: Int]?
+
+    /// The engine forgets the counts when it restarts.
+    static func engineStarted() {
+        lastSent = nil
+    }
+
+    /// Sends the counts when they differ from what the engine last took. An
+    /// emptied library is sent too, once, so the engine stops ranking by the
+    /// titles that are gone; a send that fails is tried again next time.
+    /// - Parameter send: tests' stand-in for the engine; nil posts to it.
+    static func sendIfChanged(library: LibraryStore = .shared,
+                              send: (([String: Int]) async -> Bool)? = nil) async {
+        guard let counts = try? library.libraryTitlesByProvider(), counts != (lastSent ?? [:]) else { return }
+        let taken: Bool
+        if let send { taken = await send(counts) } else { taken = await DaemonClient.shared.reportLibraryTitles(counts) }
+        if taken { lastSent = counts }
     }
 }

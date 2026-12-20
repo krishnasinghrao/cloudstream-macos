@@ -20,9 +20,11 @@
 - `client/Sources/Services/EngineDemand.swift` owns bridge-poll activity.
   Health and bridge polls are passive. Provider diagnostics retain their
   existing passive accounting.
-- `client/Sources/Models/WatchType.swift` and `LibraryViewOptions.swift` contain
-  library values used by preferences, persistence and UI. They do not require
-  constructing a view or a SwiftData container.
+- `client/Sources/Models/WatchType.swift`, `LibraryViewOptions.swift` and
+  `GalleryViewOptions.swift` contain library values used by preferences,
+  persistence and UI. They do not require constructing a view or a SwiftData
+  container, and must not use other app types: the isolated preferences
+  tests (`scripts/test_swift_core.sh backup`) compile them alone.
 - `client/Sources/Models/MediaPresentation.swift` owns media categories and
   display formatting without SwiftUI. `DesignSystem.swift` contains palette,
   button styling and loading UI; detail components live beside `MediaDetailView`.
@@ -99,7 +101,9 @@ runs on GitHub; no Mac is needed to build or publish. To release:
    on the released commit at that moment, and only then does the in-app
    updater see the release.
 4. Merge the **Back-merge main into Development** pull request that the
-   release workflow opens, also with a merge commit.
+   release workflow opens, also with a merge commit. It comes from
+   `back-merge/main`, a copy of `main`, so deleting its branch after the
+   merge leaves `main` alone.
 
 A hotfix goes into `main` by pull request; then run prepare-release from
 `main` (patch) and continue from step 2.

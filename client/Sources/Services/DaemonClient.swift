@@ -287,6 +287,26 @@ actor DaemonClient {
         ])
     }
 
+    /// Page 1 of a homepage, section by section (`GET /home/stream`). An
+    /// engine without the endpoint (404/405) answers through `/home` as one
+    /// `done` event.
+    nonisolated func homeStream(provider: String, page: Int = 1) -> AsyncThrowingStream<HomeStreamEventDto, Error> {
+        eventStream(path: "home/stream") { client, continuation in
+            let request = try await client.makeRequest("home/stream", queryItems: [
+                URLQueryItem(name: "plugin", value: provider),
+                URLQueryItem(name: "page", value: String(page)),
+            ])
+            let (bytes, response) = try await Self.session.bytes(for: request)
+            if let http = response as? HTTPURLResponse, http.statusCode == 404 || http.statusCode == 405 {
+                let home = try await client.home(provider: provider, page: page)
+                continuation.yield(HomeStreamEventDto(type: "done", home: home))
+                return
+            }
+            try Self.validate(response, data: nil)
+            try await Self.requireDone(Self.consumeEvents(bytes.lines, into: continuation) { $0.type == "done" || $0.type == "error" })
+        }
+    }
+
     /// Progressive search over NDJSON: each provider has a 5 s barrier.
     nonisolated func searchStream(_ query: String, plugins: [String]? = nil) -> AsyncThrowingStream<SearchStreamEventDto, Error> {
         eventStream(path: "search/stream") { client, continuation in
@@ -302,12 +322,17 @@ actor DaemonClient {
     }
 
     /// - Parameter refresh: bypass the daemon's 10-minute details cache (⌘R).
-    func details(provider: String, url: String, refresh: Bool = false) async throws -> DetailsDto {
+    /// - Parameter background: the app's own work (the library's background
+    ///   fill, episode checks, a page loaded for a resting pointer), which the
+    ///   engine doesn't count as using the extension when it ranks which ones
+    ///   to keep running.
+    func details(provider: String, url: String, refresh: Bool = false, background: Bool = false) async throws -> DetailsDto {
         var items = [
             URLQueryItem(name: "plugin", value: provider),
             URLQueryItem(name: "url", value: url),
         ]
         if refresh { items.append(URLQueryItem(name: "refresh", value: "1")) }
+        if background { items.append(URLQueryItem(name: "background", value: "1")) }
         return try await get("details", queryItems: items)
     }
 
@@ -356,6 +381,16 @@ actor DaemonClient {
     /// request itself starts the worker as before.
     func warmWorker(provider: String) async {
         let _: Acknowledgement? = try? await post("workers/warm", body: WorkerPinRequestDto(provider: provider))
+    }
+
+    /// Library titles by provider name, one input to which extensions the
+    /// engine keeps running. A failure only means ranking goes by use until
+    /// the counts are sent again.
+    /// - Returns: whether the engine took them.
+    @discardableResult
+    func reportLibraryTitles(_ titles: [String: Int]) async -> Bool {
+        let acknowledged: Acknowledgement? = try? await post("workers/library", body: WorkerLibraryRequestDto(titles: titles))
+        return acknowledged != nil
     }
 
     /// Releases a pin; failures are irrelevant (the engine caps every pin's

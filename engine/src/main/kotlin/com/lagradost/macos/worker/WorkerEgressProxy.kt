@@ -104,6 +104,11 @@ internal class WorkerEgressProxy(
                 remote.soTimeout = poll
                 runCatching { socket.keepAlive = true }
                 runCatching { remote.keepAlive = true }
+                // Each chunk is written as soon as it is read: holding small
+                // writes back for an ACK (Nagle) only delays TLS handshakes
+                // and request headers passing through the tunnel.
+                runCatching { socket.tcpNoDelay = true }
+                runCatching { remote.tcpNoDelay = true }
                 val activity = AtomicLong(System.currentTimeMillis())
                 // The reply direction closes both on an error or an idle timeout.
                 val back = pool.submit {
@@ -188,10 +193,11 @@ internal class WorkerEgressProxy(
             DaemonLog.info("worker.egress_refused", fields)
             return null to if (addresses.isEmpty()) REPLY_HOST_UNREACHABLE else REPLY_NOT_ALLOWED
         }
-        for (address in addresses) {
+        val timeouts = connectTimeouts(addresses.size)
+        for ((index, address) in addresses.withIndex()) {
             val socket = Socket()
             try {
-                socket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MS)
+                socket.connect(InetSocketAddress(address, port), timeouts[index])
                 return socket to REPLY_SUCCEEDED
             } catch (_: IOException) {
                 runCatching { socket.close() }
@@ -242,6 +248,12 @@ internal class WorkerEgressProxy(
         const val MAX_CONNECTIONS = 256
         private const val HANDSHAKE_TIMEOUT_MS = 10_000
         private const val CONNECT_TIMEOUT_MS = 15_000
+        /** For an address with another one after it: a host whose first address is dead answers on the next within seconds, not after 15 s. */
+        private const val FALLBACK_CONNECT_TIMEOUT_MS = 3_000
+
+        /** Connect timeout for each of [count] addresses, tried in order: short while another remains, the full wait for the last. */
+        internal fun connectTimeouts(count: Int): List<Int> =
+            List(count) { index -> if (index < count - 1) FALLBACK_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS }
         /** Longer than any keep-alive OkHttp or WebKit holds an idle connection for (5 min). */
         const val TUNNEL_IDLE_MS = 10 * 60_000L
         private const val IDLE_POLL_MS = 30_000L

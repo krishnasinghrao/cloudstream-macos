@@ -85,6 +85,20 @@ struct PlayerScreenView: View {
                     .accessibilityAddTraits(.updatesFrequently)
             }
 
+            // Files the still just saved with G onto boards (ADR-0024).
+            if let stillID = player.savedStillID, player.error == nil {
+                AddToBoardMenu(stillID: stillID, onFiled: { player.dismissSavedStill() })
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .modifier(PlayerHUDSurface(cornerRadius: 12))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 100)
+                    .transition(.opacity)
+            }
+
             if let error = player.error {
                 PlayerErrorCard(message: error, player: player)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -99,6 +113,7 @@ struct PlayerScreenView: View {
         .animation(.easeInOut(duration: 0.2), value: player.hudVisible)
         .animation(.easeInOut(duration: 0.2), value: player.error != nil)
         .animation(.easeInOut(duration: 0.2), value: player.notice)
+        .animation(.easeInOut(duration: 0.2), value: player.savedStillID)
         .animation(.easeInOut(duration: 0.25), value: player.upNext)
         .animation(.easeInOut(duration: 0.2), value: player.activeSkip)
         .onChange(of: player.hudVisible) { _, visible in
