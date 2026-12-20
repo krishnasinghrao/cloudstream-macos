@@ -1,0 +1,64 @@
+name: Mac toolchain
+description: >
+  Selects Xcode, checks the runner can build and run the macOS 15 arm64
+  target, and sets up JDK 17, Gradle, xcodegen and the cached media stack
+  (libmpv and FFmpeg built for the app's minimum macOS). Shared by the client
+  job in ci.yml and the package workflow. Run it after actions/checkout.
+
+inputs:
+  xcode-version:
+    # The macos-15 image defaults to Xcode 16.4, whose SDK predates the macOS
+    # 26 APIs the app uses and whose compiler crashes on this code base. The
+    # image also carries Xcode 26.x, so the jobs select it and still run on
+    # macOS 15, the app's minimum OS.
+    description: Xcode to select from /Applications
+    default: "26.3"
+
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode
+      shell: bash
+      env:
+        XCODE_VERSION: ${{ inputs.xcode-version }}
+      run: |
+        set -euo pipefail
+        developer_dir="/Applications/Xcode_${XCODE_VERSION}.app"
+        [[ -d "$developer_dir" ]] || { echo "::error::Xcode ${XCODE_VERSION} is not installed on this runner image"; ls /Applications | grep -i '^Xcode' || true; exit 1; }
+        sudo xcode-select -s "$developer_dir"
+        xcodebuild -version
+        swift --version
+    - name: Runner can build and run the macOS 15 arm64 target
+      shell: bash
+      run: |
+        set -euo pipefail
+        sw_vers
+        [[ "$(uname -m)" == "arm64" ]] || { echo "::error::This job needs an arm64 runner"; exit 1; }
+        major="$(sw_vers -productVersion | cut -d. -f1)"
+        (( major >= 15 )) || { echo "::error::This job needs macOS 15 or newer to execute the tests"; exit 1; }
+        xcrun --sdk macosx --show-sdk-version
+    # A vendor JDK: its jlink image is self-contained, which Homebrew's is not.
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: "17"
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
+    - name: Install xcodegen
+      shell: bash
+      run: brew install xcodegen
+    # The key covers everything that decides the result; a restored cache is
+    # still verified by the steps that stage it.
+    - name: Cache media stack
+      id: media-cache
+      uses: actions/cache@v5
+      with:
+        path: client/build/media-stack
+        key: media-stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh', 'client/project.yml') }}
+    - name: Build media stack
+      if: steps.media-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m venv "$RUNNER_TEMP/media-venv"
+        "$RUNNER_TEMP/media-venv/bin/pip" install -r scripts/media-build-requirements.txt
+        PATH="$RUNNER_TEMP/media-venv/bin:$PATH" scripts/build_media_stack.sh

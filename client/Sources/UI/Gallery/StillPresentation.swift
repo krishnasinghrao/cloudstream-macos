@@ -13,8 +13,6 @@ final class StillPresentationController: NSObject, NSWindowDelegate {
     private weak var session: WindowSession?
     private var savedOptions: NSApplication.PresentationOptions?
 
-    var isPresenting: Bool { window != nil }
-
     func present(session: WindowSession, appState: AppState) {
         if let window {
             window.makeKeyAndOrderFront(nil)
