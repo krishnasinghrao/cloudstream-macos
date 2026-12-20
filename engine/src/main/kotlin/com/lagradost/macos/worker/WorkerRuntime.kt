@@ -357,8 +357,6 @@ internal object WorkerPool {
         }
     }
 
-    /** Workers starting or running (stopping ones are leaving). */
-    fun runningCount(): Int = synchronized(poolLock) { reservations.values.count { it.state == State.STARTING || it.state == State.RUNNING } }
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {

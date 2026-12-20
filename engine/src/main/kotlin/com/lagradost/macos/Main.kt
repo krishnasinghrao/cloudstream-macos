@@ -151,9 +151,9 @@ fun main(args: Array<String>) {
                     "failed" to result.failed, "quarantined" to result.quarantined))
                 RepositoryService.installations.collectGarbage()
                 // The extensions used most, and those the library relies on, start ahead.
-                com.lagradost.macos.worker.WorkerWarmth.start(com.lagradost.macos.worker.WorkerPool.scope) {
+                com.lagradost.macos.worker.WorkerWarmth.start(com.lagradost.macos.worker.WorkerPool.scope, handles = {
                     PluginBridge.allProviders().filterIsInstance<com.lagradost.macos.worker.RemoteProvider>().map { it.handle }.distinct()
-                }
+                })
             } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 DaemonLog.error("extensions.restore_failed", mapOf("error" to failure.javaClass.simpleName))
