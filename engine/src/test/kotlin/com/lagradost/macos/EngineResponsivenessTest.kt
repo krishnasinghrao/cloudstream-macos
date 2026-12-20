@@ -1,7 +1,10 @@
 package com.lagradost.macos
 
+import com.lagradost.macos.worker.Op
 import com.lagradost.macos.worker.WorkerEgressProxy
+import com.lagradost.macos.worker.WorkerWarmth
 import io.ktor.server.netty.NettyApplicationEngine
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -21,5 +24,38 @@ class EngineResponsivenessTest {
         assertEquals(listOf(15_000), WorkerEgressProxy.connectTimeouts(1))
         assertEquals(listOf(3_000, 3_000, 15_000), WorkerEgressProxy.connectTimeouts(3))
         assertEquals(emptyList(), WorkerEgressProxy.connectTimeouts(0))
+    }
+
+    @AfterTest fun after() = WorkerWarmth.resetForTest()
+
+    @Test fun `extensions rank by plays first, library titles and recency, and fade over a week`() {
+        var clock = 1_000_000_000_000L
+        WorkerWarmth.now = { clock }
+        repeat(2) { WorkerWarmth.recordUse("player", Op.LINKS) }
+        repeat(8) { WorkerWarmth.recordUse("searched", Op.SEARCH) }
+        WorkerWarmth.recordUse("searched", Op.VERIFY)
+        clock += 2 * 60 * 60_000L // past the recent bonus
+        val played = WorkerWarmth.score("player", listOf("PlayerProvider"))
+        val searched = WorkerWarmth.score("searched", listOf("SearchProvider"))
+        assertTrue(played > searched, "two plays outweigh eight searches ($played vs $searched)")
+        assertTrue(played >= WorkerWarmth.MIN_WARM_SCORE && searched < WorkerWarmth.MIN_WARM_SCORE)
+
+        WorkerWarmth.libraryTitles = mapOf("LibraryProvider" to 40)
+        assertTrue(WorkerWarmth.score("unused", listOf("LibraryProvider")) > played, "40 library titles rank an unused extension first")
+        assertEquals(0.0, WorkerWarmth.score("unused", listOf("OtherProvider")))
+
+        val before = WorkerWarmth.score("player", emptyList())
+        clock += WorkerWarmth.HALF_LIFE_MS
+        assertEquals(before / 2, WorkerWarmth.score("player", emptyList()), 1e-9)
+        WorkerWarmth.recordUse("player", Op.LINKS)
+        assertTrue(WorkerWarmth.score("player", emptyList()) > before, "a fresh play adds its points and the recent bonus")
+    }
+
+    @Test fun `how many extensions stay running follows the Mac's memory and leaves room in the pool`() {
+        val gib = 1024L * 1024 * 1024
+        assertEquals(2, WorkerWarmth.keepWarmCount(8 * gib, maxRunning = 4))
+        assertEquals(3, WorkerWarmth.keepWarmCount(16 * gib, maxRunning = 6))
+        assertEquals(5, WorkerWarmth.keepWarmCount(32 * gib, maxRunning = 8))
+        assertEquals(1, WorkerWarmth.keepWarmCount(32 * gib, maxRunning = 2))
     }
 }

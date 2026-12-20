@@ -903,6 +903,14 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertFalse(first.isRunning)
     }
 
+    func testLibraryTitlesAreCountedByProviderForTheEngine() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: movie("u/a", year: 2001, provider: "Alpha"), watchType: .watching)
+        try store.upsertLibraryEntry(details: movie("u/b", year: 2002, provider: "Alpha"), watchType: .completed)
+        try store.upsertLibraryEntry(details: movie("u/c", year: 2003, provider: "Beta"), watchType: .planToWatch)
+        XCTAssertEqual(try store.libraryTitlesByProvider(), ["Alpha": 2, "Beta": 1])
+    }
+
     func testHydratorShowsWhatOneRunLearnedTogether() async throws {
         let store = LibraryStore(inMemory: true)
         for index in 0..<5 {

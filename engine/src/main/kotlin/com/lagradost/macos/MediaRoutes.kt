@@ -19,6 +19,7 @@ import com.lagradost.macos.models.MediaRelayRevokeRequestDto
 import com.lagradost.macos.models.VerifierStartRequestDto
 import com.lagradost.macos.models.VerifierStartResponseDto
 import com.lagradost.macos.models.VerifierStopRequestDto
+import com.lagradost.macos.models.WorkerLibraryRequestDto
 import com.lagradost.macos.models.WorkerPinRequestDto
 import com.lagradost.macos.models.WorkerPinResponseDto
 import com.lagradost.macos.models.WorkerUnpinRequestDto
@@ -366,6 +367,16 @@ internal fun Route.mediaRoutes() {
         val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
         val warming = handle?.let { com.lagradost.macos.worker.WorkerPool.warm(it) } ?: false
         call.respond(mapOf("status" to if (warming) "starting" else "unchanged"))
+    }
+
+    // POST /workers/library — how many library titles come from each
+    // provider; one of the things that decides which extensions stay running.
+    post("/workers/library") {
+        Metrics.recordRequest("workers/library")
+        val request = call.receive<WorkerLibraryRequestDto>()
+        com.lagradost.macos.worker.WorkerWarmth.libraryTitles = request.titles.entries
+            .filter { it.key.length <= 200 && it.value > 0 }.take(500).associate { it.key to it.value.coerceAtMost(100_000) }
+        call.respond(mapOf("status" to "ok"))
     }
 
     post("/workers/unpin") {

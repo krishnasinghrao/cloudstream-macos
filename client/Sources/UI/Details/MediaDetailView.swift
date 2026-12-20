@@ -382,27 +382,27 @@ struct MediaDetailView: View {
     private func heroArtwork(_ artwork: HeroArtwork, height: CGFloat) -> some View {
         switch artwork {
         case .backdrop(let url):
-            PosterImage(url: url, alignment: .top, headers: details.posterHeaders, rendition: .full)
+            PosterImage(url: url, alignment: .top, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .thumbnail(let url):
             // Centred rather than top-aligned: many video thumbnails carry
             // letterbox bars at the top and bottom.
-            PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full)
+            PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .poster(let url):
             ZStack {
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full)
+                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
                     .blur(radius: 40, opaque: true)
                     .opacity(0.55)
                     .clipped()
                     .accessibilityHidden(true)
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full)
+                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .aspectRatio(2 / 3, contentMode: .fit)
                     .frame(height: height - 120)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -484,7 +484,7 @@ struct MediaDetailView: View {
             ChangePosterMenuItems(details: details)
         }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
-            await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0)
+            await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0, urgent: true)
         }
     }
 
@@ -1197,8 +1197,23 @@ struct MediaDetailView: View {
 ///
 /// While a logo is loading the text is held back (it keeps its slot) so it
 /// never flashes and is then swapped for the logo; it appears when there is
-/// no logo, the logo fails, or it is slower than `patience`. Whichever shows
-/// first stays for the visit.
+/// no logo, the logo fails, or it is slower than `patience`. A logo that
+/// arrives after that still replaces the text: the text used to stay for the
+/// whole visit, so a logo that took a little longer on a first open only
+/// showed once the page was opened again.
+enum HeroTitlePresentation: Equatable {
+    case logo
+    /// The text's slot, empty while the logo may still come.
+    case waiting
+    case text
+
+    static func of(hasLogoRequest: Bool, logoLoaded: Bool, logoFailed: Bool, patienceOver: Bool) -> Self {
+        guard hasLogoRequest else { return .text }
+        if logoLoaded { return .logo }
+        return logoFailed || patienceOver ? .text : .waiting
+    }
+}
+
 private struct HeroTitle: View {
     let name: String
     let logoURL: String?
@@ -1213,8 +1228,11 @@ private struct HeroTitle: View {
     var body: some View {
         let request = ArtworkRequest(url: logoURL, headers: headers)
         let phase = loader.phase(for: request)
-        let asset = fellBack ? nil : phase.asset
-        let waitingForLogo: Bool = if request == nil || fellBack { false } else if case .failure = phase { false } else { true }
+        let failed: Bool = if case .failure = phase { true } else { false }
+        let presentation = HeroTitlePresentation.of(hasLogoRequest: request != nil, logoLoaded: phase.asset != nil,
+                                                    logoFailed: failed, patienceOver: fellBack)
+        let asset = presentation == .logo ? phase.asset : nil
+        let waitingForLogo = presentation == .waiting
         ZStack(alignment: .bottomLeading) {
             if let asset {
                 Image(nsImage: asset.image)
@@ -1240,7 +1258,7 @@ private struct HeroTitle: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: waitingForLogo)
         .task(id: request) {
             fellBack = false
-            await loader.load(request)
+            await loader.load(request, urgent: true)
         }
         .task(id: request) {
             guard request != nil else { return }

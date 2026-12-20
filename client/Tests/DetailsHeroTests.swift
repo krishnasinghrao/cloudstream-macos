@@ -122,4 +122,17 @@ final class DetailsHeroTests: XCTestCase {
         XCTAssertEqual(wrapped.pixelsWide, 348)
         XCTAssertEqual(wrapped.pixelsHigh, 82, "actions wrap to two measured rows")
     }
+
+    /// A logo slower than the patience used to leave the title as text for
+    /// the whole visit; it now replaces the text when it arrives.
+    func testATitleLogoThatArrivesLateStillReplacesTheText() {
+        typealias P = HeroTitlePresentation
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: false, logoFailed: false, patienceOver: false), .waiting)
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: false, logoFailed: false, patienceOver: true), .text)
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: true, logoFailed: false, patienceOver: true), .logo,
+                       "the logo arrived after the text was shown")
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: false, logoFailed: true, patienceOver: false), .text)
+        XCTAssertEqual(P.of(hasLogoRequest: false, logoLoaded: false, logoFailed: false, patienceOver: false), .text)
+    }
+
 }

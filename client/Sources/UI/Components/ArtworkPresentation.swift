@@ -165,13 +165,13 @@ final class ArtworkLoader {
         return .loading
     }
 
-    func load(_ request: ArtworkRequest?, cache: ImageCache = .shared, force: Bool = false) async {
+    func load(_ request: ArtworkRequest?, cache: ImageCache = .shared, force: Bool = false, urgent: Bool = false) async {
         let token = UUID()
         generation = token
         if !force, let request, completion?.request == request, completion?.asset != nil { return }
         completion = nil
         guard let request else { return }
-        let image = await cache.image(for: request.url, headers: request.headers, rendition: request.rendition)
+        let image = await cache.image(for: request.url, headers: request.headers, rendition: request.rendition, urgent: urgent)
         guard !Task.isCancelled, generation == token else { return }
         completion = Completion(request: request, asset: image.flatMap { ArtworkAsset(image: $0) })
     }

@@ -493,6 +493,9 @@ final class AppState {
         if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
             Task { await DaemonClient.shared.warmWorker(provider: provider) }
         }
+        // Which extensions the engine keeps running also depends on the library.
+        WorkerWarmthReport.engineStarted()
+        Task { await WorkerWarmthReport.sendIfChanged() }
         if !preferences.repositoryMigrationComplete {
             do {
                 try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)

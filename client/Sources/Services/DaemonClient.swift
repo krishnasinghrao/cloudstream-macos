@@ -358,6 +358,12 @@ actor DaemonClient {
         let _: Acknowledgement? = try? await post("workers/warm", body: WorkerPinRequestDto(provider: provider))
     }
 
+    /// Library titles by provider name, one input to which extensions the
+    /// engine keeps running. Failures are irrelevant: ranking then goes by use.
+    func reportLibraryTitles(_ titles: [String: Int]) async {
+        let _: Acknowledgement? = try? await post("workers/library", body: WorkerLibraryRequestDto(titles: titles))
+    }
+
     /// Releases a pin; failures are irrelevant (the engine caps every pin's
     /// lifetime and drops them all when the app locks).
     func unpinWorker(pinId: String) async {

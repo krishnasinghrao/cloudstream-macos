@@ -254,6 +254,11 @@ struct VerifierStopRequestDto: Encodable, Sendable {
 
 /// POST /workers/pin — keeps the provider's extension worker running while
 /// the player uses it (ENG-02).
+/// POST /workers/library — library titles by provider name.
+struct WorkerLibraryRequestDto: Encodable, Sendable {
+    let titles: [String: Int]
+}
+
 struct WorkerPinRequestDto: Encodable, Sendable {
     let provider: String
 }
