@@ -156,6 +156,10 @@ class AndroidStubConformanceTest {
         assertFailsWith<IllegalArgumentException> { group.addView(null) }
         assertFailsWith<IllegalStateException> { group.addView(first) }
         assertFailsWith<IndexOutOfBoundsException> { group.addView(android.view.View(null), 9) }
+        val appended = android.view.View(null)
+        group.addView(appended, -5)
+        assertSame(appended, group.getChildAt(2), "any negative index appends, as on Android")
+        group.removeView(appended)
         assertFailsWith<IllegalArgumentException> { first.setLayoutParams(null) }
         group.removeView(second)
         assertSame(first, group.getChildAt(0))

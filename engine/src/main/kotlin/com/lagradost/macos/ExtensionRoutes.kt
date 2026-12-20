@@ -288,10 +288,8 @@ internal fun Route.extensionRoutes() {
         if (!limited("preflight")) return@post
         val request = call.receive<com.lagradost.macos.models.ExtensionPreflightRequestDto>()
         guarded {
-            val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                ExtensionPreflight.inspectFile(request.path)
-            }
-            call.respond(report)
+            // In a process of its own: translating DEX could exhaust the engine's heap.
+            call.respond(PreflightProcess.inspect(request.path))
         }
     }
 

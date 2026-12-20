@@ -6,9 +6,6 @@ import com.lagradost.macos.models.PreflightMissingTypeDto
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.commons.ClassRemapper
@@ -35,6 +32,14 @@ internal object ExtensionPreflight {
     private const val MAX_CLASSES = 20_000
     private const val MAX_GRAPHICS_REFS = 64
     private const val MAX_OVERSIZED_LIST = 16
+    /** PluginBridge loads at most this many `classesN.dex` files. */
+    private const val MAX_DEX_FILES = 64
+    /** Every entry, read or skipped; skipping one still inflates it. */
+    private const val MAX_ZIP_ENTRIES = 20_000
+    private const val MAX_MANIFEST_BYTES = 64 * 1024
+    /** Manifest strings are the extension author's text and reach an AI agent. */
+    private const val MAX_TEXT_CHARS = 256
+    private const val MAX_TV_TYPES = 32
     private val DEX_NAME = Regex("classes(\\d*)\\.dex")
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -49,9 +54,15 @@ internal object ExtensionPreflight {
         val requiresResources: Boolean = false,
     )
 
-    fun inspectFile(rawPath: String): ExtensionPreflightDto {
+    fun inspectFile(rawPath: String): ExtensionPreflightDto = inspectBytes(readFile(rawPath))
+
+    /** The `.cs3` file's bytes after the path, type and size checks; the engine reads, the preflight process parses. */
+    fun readFile(rawPath: String): ByteArray {
+        require(rawPath.isNotBlank() && rawPath.length <= 4_096 && '\u0000' !in rawPath) {
+            "Choose an absolute path to a .cs3 extension file."
+        }
         val path = Path.of(rawPath)
-        require(path.isAbsolute && path.fileName?.toString()?.endsWith(".cs3") == true) {
+        require(path.isAbsolute && path.fileName?.toString()?.lowercase()?.endsWith(".cs3") == true) {
             "Choose an absolute path to a .cs3 extension file."
         }
         require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -64,7 +75,7 @@ internal object ExtensionPreflight {
             Channels.newInputStream(channel).readNBytes(RepositoryTransport.MAX_ARTIFACT_BYTES + 1)
         }
         require(bytes.size <= RepositoryTransport.MAX_ARTIFACT_BYTES) { "The file is larger than 32 MiB." }
-        return inspectBytes(bytes)
+        return bytes
     }
 
     fun inspectBytes(source: ByteArray): ExtensionPreflightDto {
@@ -78,33 +89,34 @@ internal object ExtensionPreflight {
         var hasAndroidUi = false
         var assetCount = 0
         var expanded = 0L
+        var entries = 0
 
         ZipInputStream(ByteArrayInputStream(source)).use { zip ->
             while (true) {
-                val entry = zip.nextEntry ?: break
+                val entry = try {
+                    zip.nextEntry
+                } catch (_: java.io.IOException) {
+                    throw IllegalArgumentException(NOT_AN_ARCHIVE)
+                } ?: break
+                require(++entries <= MAX_ZIP_ENTRIES) { "The archive has too many entries." }
                 val name = entry.name
                 val dexIndex = DEX_NAME.matchEntire(name)?.groupValues?.get(1)?.let { if (it.isEmpty()) 1 else it.toInt() }
                 if (name.startsWith("res/layout") || name.startsWith("res/drawable")) hasAndroidUi = true
                 val asset = name.removePrefix("assets/").takeIf { name.startsWith("assets/") && !entry.isDirectory && it.isNotEmpty() }
                 if (name != "manifest.json" && name != "resources.arsc" && asset == null && dexIndex == null) continue
-                val bytes = zip.readNBytes(MAX_ENTRY_BYTES + 1)
-                require(bytes.size <= MAX_ENTRY_BYTES) { "Archive entry exceeds size limit." }
+                val limit = if (name == "manifest.json") MAX_MANIFEST_BYTES else MAX_ENTRY_BYTES
+                val bytes = try {
+                    zip.readNBytes(limit + 1)
+                } catch (_: java.io.IOException) {
+                    throw IllegalArgumentException(NOT_AN_ARCHIVE)
+                }
+                require(bytes.size <= limit) {
+                    if (name == "manifest.json") "manifest.json is larger than 64 KiB." else "Archive entry exceeds size limit."
+                }
                 expanded += bytes.size
                 require(expanded <= MAX_EXPANDED_BYTES) { "Archive expands beyond size limit." }
                 when {
-                    name == "manifest.json" -> {
-                        val obj = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
-                        manifest = ManifestInfo(
-                            name = obj["name"]?.jsonPrimitive?.content,
-                            internalName = obj["internalName"]?.jsonPrimitive?.content,
-                            pluginClassName = obj["pluginClassName"]?.jsonPrimitive?.content,
-                            version = obj["version"]?.jsonPrimitive?.intOrNull,
-                            apiVersion = obj["apiVersion"]?.jsonPrimitive?.intOrNull,
-                            language = obj["language"]?.jsonPrimitive?.content,
-                            tvTypes = obj["tvTypes"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content } ?: emptyList(),
-                            requiresResources = obj["requiresResources"]?.jsonPrimitive?.booleanOrNull == true,
-                        )
-                    }
+                    name == "manifest.json" -> manifest = parseManifest(bytes)
                     name == "resources.arsc" -> hasResourceTable = true
                     asset != null -> {
                         require(asset.split('/').none { it == ".." || it.isEmpty() } && assetCount < MAX_ASSETS) {
@@ -113,6 +125,7 @@ internal object ExtensionPreflight {
                         assetCount += 1
                     }
                     dexIndex != null -> {
+                        require(dexIndex in 1..MAX_DEX_FILES) { "The archive has more than $MAX_DEX_FILES DEX files." }
                         require(dexEntries.put(dexIndex, bytes) == null) { "Duplicate DEX entry." }
                     }
                 }
@@ -158,6 +171,39 @@ internal object ExtensionPreflight {
         )
     }
 
+    internal const val NOT_AN_ARCHIVE = "The file is not a readable .cs3 extension archive."
+
+    /**
+     * The manifest's fields, each bounded. A parse failure gets a fixed
+     * message: the parser's own would quote the file's text back.
+     */
+    internal fun parseManifest(bytes: ByteArray): ManifestInfo {
+        val obj = try {
+            json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? kotlinx.serialization.json.JsonObject
+        } catch (_: kotlinx.serialization.SerializationException) {
+            null
+        } ?: throw IllegalArgumentException("manifest.json is not a valid JSON object.")
+        fun text(key: String): String? = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.takeIf { it.isString }?.content?.let(::bounded)
+        fun number(key: String): Int? = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+        return ManifestInfo(
+            name = text("name"),
+            internalName = text("internalName"),
+            pluginClassName = text("pluginClassName"),
+            version = number("version"),
+            apiVersion = number("apiVersion"),
+            language = text("language"),
+            tvTypes = (obj["tvTypes"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+                .mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content?.let(::bounded) }
+                .take(MAX_TV_TYPES),
+            requiresResources = (obj["requiresResources"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull == true,
+        )
+    }
+
+    /** Control characters out, at most [MAX_TEXT_CHARS]. */
+    internal fun bounded(raw: String): String =
+        raw.filterNot { it.isISOControl() }.take(MAX_TEXT_CHARS)
+
     internal fun inspectTranslated(
         jars: List<ByteArray>,
         manifest: ManifestInfo,
@@ -180,10 +226,11 @@ internal object ExtensionPreflight {
 
         val missingDtos = report.missing.map { item ->
             PreflightMissingTypeDto(
-                type = item.type,
+                type = item.type.take(512),
                 role = item.role,
                 isMember = item.type.contains('.'),
-                referencedBy = item.referencedBy,
+                // Class names are the extension's own text; a few are enough to find the code.
+                referencedBy = item.referencedBy.take(8).map(::bounded),
             )
         }
         val missingHostClassCount = missingDtos.count { !it.isMember }
