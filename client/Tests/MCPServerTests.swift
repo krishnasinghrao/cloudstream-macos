@@ -60,6 +60,22 @@ private func errorCode(_ response: [String: MCPJSONValue]?) -> Int? {
 // MARK: - JSON-RPC protocol
 
 final class MCPProtocolTests: XCTestCase {
+    func testStdioLoopAnswersWhileInputStaysOpen() async throws {
+        // MCP clients keep standard input open; each frame must be answered as it arrives.
+        let pipe = Pipe()
+        let lines = LineCollector()
+        let server = MCPJSONRPCServer(backend: FakeBackend()) { lines.append($0) }
+        let loop = Task { await MCPJSONRPCServer.runStdioLoop(input: pipe.fileHandleForReading, server: server) }
+        try pipe.fileHandleForWriting.write(contentsOf: Data(#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#.utf8 + [0x0A]))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while lines.response(id: .int(7)) == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNotNil(lines.response(id: .int(7)), "a frame is answered before input ends")
+        try pipe.fileHandleForWriting.close()
+        await loop.value
+    }
+
     func testInitializeNegotiatesProtocolVersion() async throws {
         let server = MCPJSONRPCServer(backend: FakeBackend()) { _ in }
 
