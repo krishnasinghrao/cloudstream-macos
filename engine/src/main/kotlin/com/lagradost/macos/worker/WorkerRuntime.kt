@@ -309,6 +309,19 @@ internal object WorkerPool {
             else -> 8 to 4
         }
     }
+
+    /** Current worker-pool budget and usage for diagnostics and MCP clients. */
+    fun limitsSnapshot(): com.lagradost.macos.models.WorkerLimitsDto =
+        com.lagradost.macos.models.WorkerLimitsDto(
+            maxRunning = maxRunning,
+            overflow = overflow,
+            runningWorkers = runningCount(),
+            keepWarm = keepWarm,
+            physicalMemoryBytes = physicalMemoryBytes,
+            maxIdleResidentBytes = maxIdleResidentBytes,
+            idleStopMs = idleStopMs,
+            warmIdleStopMs = warmIdleStopMs,
+        )
     /**
      * How long a start may wait for a busy worker to finish before capacity is
      * refused. Kept near the shortest normal operation budget, so search and

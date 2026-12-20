@@ -253,6 +253,14 @@ actor DaemonClient {
         try await post("extensions/legacy/dismiss", body: EmptyBody())
     }
 
+    func workerLimits() async throws -> WorkerLimitsDto {
+        try await get("workers/limits")
+    }
+
+    func preflightExtension(path: String) async throws -> ExtensionPreflightDto {
+        try await post("extensions/preflight", body: ExtensionPreflightRequestDto(path: path))
+    }
+
     func providerInfo() async throws -> [ProviderInfoDto] {
         try await get("providers")
     }

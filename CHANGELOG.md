@@ -7,6 +7,22 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Added
+
+- **AI assistants through MCP** ([ADR-0026](docs/adr/0026-local-mcp-server.md),
+  [setup and tools](docs/mcp-api.md)): turn on **Settings → Advanced → AI /
+  MCP** (off by default) and copy the configuration into Claude Desktop,
+  Claude Code, Cursor or another MCP client. The assistant can then look
+  through your library, history, pages, gallery, extensions and
+  repositories, search your providers, check a `.cs3` file's compatibility
+  without running it, and control the player. Changes to your library or
+  extensions show a preview first and apply only once you allow them, unless
+  you turn on auto-approve; adding or removing repositories, installing or
+  removing extensions and deleting library data always wait for you to
+  click Confirm in CloudStream. It works only on this Mac, only while
+  CloudStream is open and unlocked, and only with the token you can rotate
+  or revoke in Settings.
+
 ### Fixed
 
 - **Library:** choosing a provider for a title it already has saved, for

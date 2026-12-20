@@ -14,6 +14,7 @@ final class ApplicationShutdown {
         LibraryMetadataHydrator.shared.stop()
         BackupService.shared.stopScheduling()
         ConnectivityMonitor.shared.stop()
+        MCPBridgeService.shared.stop()
     }, terminate: { completion in DaemonSupervisor.shared.stop(completion: completion) })
 
     private enum State { case idle, stopping, finished }

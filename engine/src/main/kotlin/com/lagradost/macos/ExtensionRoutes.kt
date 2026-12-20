@@ -277,6 +277,24 @@ internal fun Route.extensionRoutes() {
         guarded { manager.dismissLegacyArtifacts(); call.respond(effectiveSettings()) }
     }
 
+    get("/workers/limits") {
+        Metrics.recordRequest("workers/limits")
+        call.respond(com.lagradost.macos.worker.WorkerPool.limitsSnapshot())
+    }
+
+    /** Static `.cs3` inspection against RuntimeProfile (never executes extension code). */
+    post("/extensions/preflight") {
+        Metrics.recordRequest("extensions/preflight")
+        if (!limited("preflight")) return@post
+        val request = call.receive<com.lagradost.macos.models.ExtensionPreflightRequestDto>()
+        guarded {
+            val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ExtensionPreflight.inspectFile(request.path)
+            }
+            call.respond(report)
+        }
+    }
+
     get("/extensions/audit") {
         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 200
         call.respond(mapOf("verified" to AuditLog.verify().toString(), "entries" to AuditLog.recent(limit).joinToString("\n")))

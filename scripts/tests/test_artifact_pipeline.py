@@ -231,6 +231,7 @@ class BundleSigningAndVerificationTests(Workspace):
         (self.root / "tool.c").write_text("int main(void) { return 0; }\n")
         clang(resources / "Binaries/ffmpeg", self.root / "tool.c")
         clang(resources / "runtime/bin/java", self.root / "tool.c")
+        clang(app / "Contents/MacOS/cloudstream-mcp", self.root / "tool.c")
         if outside_dependency:
             outside = self.root / "homebrew"
             outside.mkdir()
@@ -258,10 +259,19 @@ echo "closure=$NATIVE_CLOSURE"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("closure=verified", result.stdout)
         for nested in ("Contents/Frameworks/libdep.dylib", "Contents/Resources/Binaries/ffmpeg",
-                       "Contents/Resources/Binaries/libmpv.dylib", "Contents/Resources/runtime/bin/java"):
+                       "Contents/Resources/Binaries/libmpv.dylib", "Contents/Resources/runtime/bin/java",
+                       "Contents/MacOS/cloudstream-mcp"):
             self.assertEqual(sh("codesign", "--verify", "--strict", app / nested).returncode, 0, nested)
         inventory = json.loads((app.parent / "native-inventory.json").read_text())
-        self.assertEqual(len(inventory["binaries"]), 5)
+        self.assertEqual(len(inventory["binaries"]), 6)
+        self.assertIn("Contents/MacOS/cloudstream-mcp", {entry["path"] for entry in inventory["binaries"]})
+
+    def test_missing_mcp_executable_fails(self):
+        app = self.full_bundle()
+        (app / "Contents/MacOS/cloudstream-mcp").unlink()
+        result = self.helper(app, "distribution")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cloudstream-mcp is missing", result.stderr)
 
     def test_outside_dependency_is_development_only(self):
         app = self.full_bundle(outside_dependency=True)

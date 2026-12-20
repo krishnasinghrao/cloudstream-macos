@@ -302,3 +302,67 @@ data class ExtensionPreferencesUpdateRequestDto(
     val installationId: String,
     val updates: List<com.lagradost.macos.ExtensionPreferenceUpdateDto>,
 )
+
+/** POST /extensions/preflight body — path to a local `.cs3` file for static inspection. */
+@Serializable
+data class ExtensionPreflightRequestDto(
+    val path: String,
+)
+
+@Serializable
+data class PreflightMissingTypeDto(
+    val type: String,
+    /** `startup`, `provider`, or `other`. */
+    val role: String,
+    val isMember: Boolean = false,
+    val referencedBy: List<String> = emptyList(),
+)
+
+/** Static `.cs3` compatibility report (never loads or executes extension code). */
+@Serializable
+data class ExtensionPreflightDto(
+    val runtimeProfile: String,
+    val sha256: String,
+    val fileSizeBytes: Long,
+    val name: String? = null,
+    val internalName: String? = null,
+    val pluginClassName: String? = null,
+    val version: Int? = null,
+    val apiVersion: Int? = null,
+    val language: String? = null,
+    val tvTypes: List<String> = emptyList(),
+    val dexCount: Int = 0,
+    val assetCount: Int = 0,
+    val requiresResources: Boolean = false,
+    val hasResourceTable: Boolean = false,
+    val hasAndroidUi: Boolean = false,
+    val usesWebView: Boolean = false,
+    val androidGraphicsRefs: List<String> = emptyList(),
+    val missingHostClassCount: Int = 0,
+    val missingHostMemberCount: Int = 0,
+    val missingStartupCount: Int = 0,
+    val missingProviderCount: Int = 0,
+    val missingOtherCount: Int = 0,
+    val missing: List<PreflightMissingTypeDto> = emptyList(),
+    val truncated: Boolean = false,
+    val oversizedMethodCount: Int = 0,
+    val oversizedMethods: List<String> = emptyList(),
+    val impossibleReason: String? = null,
+    /** `compatible`, `compatible_with_notes`, `risky`, or `incompatible`. */
+    val verdict: String = "compatible",
+    val warnings: List<String> = emptyList(),
+)
+
+/** GET /workers/limits response — RAM-derived worker pool budget (ADR-0016). */
+@Serializable
+data class WorkerLimitsDto(
+    val maxRunning: Int,
+    val overflow: Int,
+    val runningWorkers: Int,
+    val keepWarm: Int,
+    val physicalMemoryBytes: Long? = null,
+    val maxIdleResidentBytes: Long,
+    val idleStopMs: Long,
+    val warmIdleStopMs: Long,
+)
+
