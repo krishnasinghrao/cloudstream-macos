@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import CloudStreamMac
+@testable import CloudStream
 
 final class MCPServerTests: XCTestCase {
     // MARK: - Protocol framing tests
