@@ -88,10 +88,10 @@ MCP is **disabled by default**. Once enabled by the user:
   - Engine additive endpoints: `GET /workers/limits` and `POST /extensions/preflight` (with full Kotlin unit tests).
   - Swift MCP protocol core, `cloudstream-mcp` stdio CLI binary, `MCPBridgeService`, `MCPSecurity` (Keychain token, `Host`/`Origin` check, rate limits, redacted audit log, native confirmation gate), and **Settings → Advanced → AI / MCP** UI.
   - All Tier 1 read-only tools (library, gallery, extensions, repos, worker limits, static preflight, search, title details).
-  - Core Tier 2 reversible tools (`library_set_status`, `library_set_rating`, `library_set_favorite`, `library_update_note`, `library_page_add`, `library_page_remove`, `library_reassign_or_merge`, `extension_set_enabled`, `player_status`, `player_control`) with `dryRun` preview support.
-  - Tier 3 enforcement gate wired in `MCPToolHandlers` so lifecycle/delete tools are registered as gated definitions that always require explicit in-app user confirmation and never self-approve.
+  - All Tier 2 reversible tools (`library_set_status`, `library_set_rating`, `library_set_favorite`, `library_update_note`, `library_page_add`, `library_page_remove`, `library_reassign_or_merge`, `extension_set_enabled`, `player_status`, `player_control`) with `dryRun` preview support.
+  - Tier 3 repository/extension lifecycle and library deletion tools (`repo_add`, `repo_consent`, `repo_remove`, `repo_sync`, `extension_install`, `extension_uninstall`, `extension_update`, `library_delete`), strictly gated behind mandatory native in-app confirmation with no self-approval bypass.
 - **Phase 2 (follow-up PR):**
-  - Full interactive execution flows for `repo_add`, `repo_consent`, `repo_remove`, `repo_sync`, `extension_install`, `extension_uninstall`, `extension_update`, `library_delete`, and `catalog_compat_run` wrapper integration.
+  - Sandboxed `catalog_compat_run` wrapper integration and extended batch diagnostics.
 - **Phase 3 (follow-up PR):**
   - Developer Mode authoring loop (`dev_extension_scaffold`, `dev_extension_check`, `dev_extension_install`) gated behind existing Developer Mode + sandboxed workers.
 

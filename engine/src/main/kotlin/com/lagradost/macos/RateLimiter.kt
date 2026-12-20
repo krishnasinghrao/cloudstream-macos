@@ -47,6 +47,8 @@ class RateLimiter(
             "write" to RateLimiter(capacity = 20, refillPerSecond = 10.0),
             // Connectivity / provider test runs fan out to every provider.
             "diagnose" to RateLimiter(capacity = 3, refillPerSecond = 0.1),
+            // Static `.cs3` preflight translates DEX bytes without executing code.
+            "preflight" to RateLimiter(capacity = 8, refillPerSecond = 2.0),
         )
 
         fun check(group: String): Boolean =

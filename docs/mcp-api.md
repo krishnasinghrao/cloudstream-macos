@@ -176,18 +176,18 @@ Pass `dryRun: true` (default when **Auto-approve reversible changes** is off) to
 
 ### Tier 3 — High-Trust Actions (Always require explicit in-app confirmation)
 
-All Tier 3 tools require a native macOS user click in CloudStream. AI clients cannot bypass this prompt with any argument or setting. In Phase 1, the confirmation gate and tool definitions are enforced; full lifecycle execution flows are tracked for Phase 2 and Phase 3.
+All Tier 3 tools require a native macOS user click in CloudStream. AI clients cannot bypass this prompt with any argument or setting.
 
-| Tool | Phase | Description |
+| Tool | Status | Description |
 |---|---|---|
-| `repo_add` | Phase 2 | Add a repository URL (policy & TOFU rules still apply) |
-| `repo_consent` | Phase 2 | Grant or revoke consent for a community/signed repository |
-| `repo_remove` | Phase 2 | Remove a repository |
-| `repo_sync` | Phase 2 | Sync a repository catalog |
-| `extension_install` | Phase 2 | Install an extension from a repository |
-| `extension_uninstall` | Phase 2 | Uninstall an extension |
-| `extension_update` | Phase 2 | Update an installed extension |
-| `library_delete` | Phase 2 | Remove library entries or clear watch history |
+| `repo_add` | Shipped | Add and sync a repository URL (policy & TOFU rules still apply) |
+| `repo_consent` | Shipped | Grant or revoke consent for a community/signed repository |
+| `repo_remove` | Shipped | Remove a repository |
+| `repo_sync` | Shipped | Sync a repository catalog |
+| `extension_install` | Shipped | Install an extension from a repository |
+| `extension_uninstall` | Shipped | Uninstall an extension |
+| `extension_update` | Shipped | Update an installed extension |
+| `library_delete` | Shipped | Remove library entries or clear watch history |
 | `dev_extension_scaffold` | Phase 3 | Scaffold a new extension project (Developer Mode required) |
 | `dev_extension_check` | Phase 3 | Statically validate a developer extension build (Developer Mode required) |
 | `dev_extension_install` | Phase 3 | Install a local `.cs3` build (Developer Mode + sandboxed workers required; starts disabled) |
