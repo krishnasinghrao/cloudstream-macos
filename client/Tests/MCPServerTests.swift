@@ -478,8 +478,10 @@ final class MCPBridgeToolTests: XCTestCase {
             plot: nil, year: 2016, durationMinutes: 116, score: nil, tags: [], actors: [],
             contentRating: nil, comingSoon: false, episodes: [], movieData: nil
         )
-        try store.setWatchType(details: details, watchType: .planToWatch)
-        return details.id
+        try store.upsertLibraryEntry(details: details, watchType: .planToWatch)
+        let itemId = LibraryStore.itemID(for: details)
+        XCTAssertNotNil(try store.item(id: itemId), "the fixture title is saved")
+        return itemId
     }
 
     func testDisabledWrongTokenHostOriginMethodAndLockGates() async throws {
@@ -576,7 +578,7 @@ final class MCPBridgeToolTests: XCTestCase {
         let declined = try await call(bridge, token: token, "library_set_status", apply)
         XCTAssertEqual(declined.outcome, "denied")
         XCTAssertEqual(state.prompts.count, 1)
-        XCTAssertTrue(state.prompts[0].detail.contains("Arrival"))
+        XCTAssertTrue(state.prompts.first?.detail.contains("Arrival") == true)
         XCTAssertEqual(try store.counts().completed, 0)
 
         state.confirmResult = true
