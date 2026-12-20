@@ -177,7 +177,7 @@ final class LibraryMetadataHydrator {
             // every few seconds while a large library filled in.
             var unpublished = false
             var lastPublished = ContinuousClock.now
-            func learned(_ changed: Bool) {
+            @MainActor func learned(_ changed: Bool) {
                 guard changed else { return }
                 unpublished = true
                 guard ContinuousClock.now - lastPublished >= Self.publishInterval else { return }
