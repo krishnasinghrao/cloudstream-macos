@@ -65,9 +65,7 @@ struct MCPSettingsSection: View {
 
                 LabeledContent("Claude Desktop, Cursor") {
                     Button(copiedConfig ? "Copied" : "Copy Config JSON") {
-                        let pasteboard = NSPasteboard.general
-                        pasteboard.clearContents()
-                        pasteboard.setString(bridge.configSnippet(), forType: .string)
+                        MCPClipboard.copySecret(bridge.configSnippet())
                         copiedConfig = true
                         Task { @MainActor in
                             try? await Task.sleep(for: .seconds(2))
@@ -80,9 +78,7 @@ struct MCPSettingsSection: View {
 
                 LabeledContent("Claude Code") {
                     Button(copiedCommand ? "Copied" : "Copy Command") {
-                        let pasteboard = NSPasteboard.general
-                        pasteboard.clearContents()
-                        pasteboard.setString(bridge.claudeCodeCommand(), forType: .string)
+                        MCPClipboard.copySecret(bridge.claudeCodeCommand())
                         copiedCommand = true
                         Task { @MainActor in
                             try? await Task.sleep(for: .seconds(2))

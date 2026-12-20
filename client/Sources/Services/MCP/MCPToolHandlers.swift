@@ -269,7 +269,13 @@ struct MCPToolDispatcher: Sendable {
         case "library_search":
             let store = deps.libraryStore()
             let query = try optionalString("query", in: args, maxLength: 200) ?? ""
-            let filterType = args["watchType"]?.stringValue.flatMap(parseWatchType)
+            let rawType = try optionalString("watchType", in: args, maxLength: 32)
+            let filterType = try rawType.flatMap { raw -> WatchType? in
+                guard let type = parseWatchType(raw) else {
+                    throw MCPToolError.invalidArguments("watchType must be one of: \(MCPToolCatalog.watchTypes.joined(separator: ", ")).")
+                }
+                return type
+            }
             let favoriteOnly = args["favoriteOnly"]?.boolValue ?? false
             let limit = boundedLimit(args, defaultValue: 50, maximum: 200)
             let filtered = try visibleLibraryItems(in: store).filter { item in
@@ -594,9 +600,9 @@ struct MCPToolDispatcher: Sendable {
                 "missingStartupCount": .int(report.missingStartupCount),
                 "missingProviderCount": .int(report.missingProviderCount),
                 "missingOtherCount": .int(report.missingOtherCount),
-                "missing": .array(report.missing.map { item in
+                "missing": .array(report.missing.prefix(64).map { item in
                     .object([
-                        "type": .string(item.type),
+                        "type": .string(String(item.type.prefix(512))),
                         "role": .string(item.role),
                         "isMember": .bool(item.isMember),
                     ])
@@ -666,9 +672,10 @@ struct MCPToolDispatcher: Sendable {
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: "Update watch status?",
-                detail: "Set '\(item.title)' to \(parsedStatus?.label ?? "removed from list")."
+                detail: "Set \(quoted(item)) to \(parsedStatus?.label ?? "removed from list")."
             ) { return preview }
-            try store.setWatchType(itemIDs: [item.id], watchType: parsedStatus)
+            let current = try refetch(item, in: store)
+            try store.setWatchType(itemIDs: [current.id], watchType: parsedStatus)
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "itemId": .string(item.id),
                 "watchType": .string(rawStatus),
@@ -686,9 +693,9 @@ struct MCPToolDispatcher: Sendable {
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: "Update rating?",
-                detail: "Set rating for '\(item.title)' to \(rating)/5."
+                detail: "Set the rating for \(quoted(item)) to \(rating)/5."
             ) { return preview }
-            try store.setUserRating(details: detailsDto(for: item), rating: rating)
+            try store.setUserRating(details: detailsDto(for: try refetch(item, in: store)), rating: rating)
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "itemId": .string(item.id),
                 "rating": .int(rating),
@@ -706,10 +713,12 @@ struct MCPToolDispatcher: Sendable {
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: favorite ? "Add to Favorites?" : "Remove from Favorites?",
-                detail: "Set favorite=\(favorite) for '\(item.title)'."
+                detail: favorite ? "Add \(quoted(item)) to Favorites." : "Remove \(quoted(item)) from Favorites."
             ) { return preview }
-            if item.isFavorite != favorite {
-                try store.toggleFavorite(details: detailsDto(for: item))
+            // Read again after the prompt: the title may have changed while it was open.
+            let current = try refetch(item, in: store)
+            if current.isFavorite != favorite {
+                try store.toggleFavorite(details: detailsDto(for: current))
             }
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "itemId": .string(item.id),
@@ -727,10 +736,10 @@ struct MCPToolDispatcher: Sendable {
                 def: def, args: args, context: context,
                 title: "Update personal note?",
                 detail: note == nil || note?.isEmpty == true
-                    ? "Clear personal note for '\(item.title)'."
-                    : "Update personal note for '\(item.title)' (\(note?.count ?? 0) chars)."
+                    ? "Clear the personal note for \(quoted(item))."
+                    : "Replace the personal note for \(quoted(item)) (\(note?.count ?? 0) characters)."
             ) { return preview }
-            try store.setUserNote(details: detailsDto(for: item), note: note)
+            try store.setUserNote(details: detailsDto(for: try refetch(item, in: store)), note: note)
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "itemId": .string(item.id),
                 "hasNote": .bool(!(note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)),
@@ -745,9 +754,10 @@ struct MCPToolDispatcher: Sendable {
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: "Add title to page?",
-                detail: "Add '\(item.title)' to page '\(page.name)'."
+                detail: "Add \(quoted(item)) to the page \(MCPConfirmationRequest.quoted(page.name))."
             ) { return preview }
-            try store.setPageMembership(pageID: pageId, details: detailsDto(for: item), episode: nil, isMember: true)
+            guard try store.page(id: pageId) != nil else { throw MCPToolError.notFound("Library page not found.") }
+            try store.setPageMembership(pageID: pageId, details: detailsDto(for: try refetch(item, in: store)), episode: nil, isMember: true)
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "pageId": .string(pageId),
                 "itemId": .string(item.id),
@@ -763,9 +773,10 @@ struct MCPToolDispatcher: Sendable {
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: "Remove title from page?",
-                detail: "Remove '\(item.title)' from page '\(page.name)'."
+                detail: "Remove \(quoted(item)) from the page \(MCPConfirmationRequest.quoted(page.name))."
             ) { return preview }
-            try store.setPageMembership(pageID: pageId, details: detailsDto(for: item), episode: nil, isMember: false)
+            guard try store.page(id: pageId) != nil else { throw MCPToolError.notFound("Library page not found.") }
+            try store.setPageMembership(pageID: pageId, details: detailsDto(for: try refetch(item, in: store)), episode: nil, isMember: false)
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "pageId": .string(pageId),
                 "itemId": .string(item.id),
@@ -805,7 +816,7 @@ struct MCPToolDispatcher: Sendable {
                 if let preview = await gateTier2(
                     def: def, args: args, context: context,
                     title: "Move titles to another provider?",
-                    detail: "Point \(itemIds.count) unresolved title(s) at \(target.name):\n\(names)\nThe library keeps a recovery snapshot."
+                    detail: "Point \(itemIds.count) unresolved title(s) at \(MCPConfirmationRequest.quoted(target.name)):\n\(names)\nThe library keeps a recovery snapshot."
                 ) { return preview }
                 let report = try store.reassignProvider(itemIDs: itemIds, providerID: providerId, providers: providers)
                 return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
@@ -836,8 +847,8 @@ struct MCPToolDispatcher: Sendable {
             }
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
-                title: enabled ? "Enable extension?" : "Disable extension?",
-                detail: "\(enabled ? "Enable" : "Disable") '\(target.name)' (\(installationId)).",
+                title: enabled ? "Enable an extension?" : "Disable an extension?",
+                detail: "\(enabled ? "Enable" : "Disable") \(MCPConfirmationRequest.quoted(target.name)).",
                 warning: warnings.first
             ) { return preview }
             let updated = try await deps.setPluginEnabled(installationId, enabled)
@@ -856,10 +867,16 @@ struct MCPToolDispatcher: Sendable {
             if let seconds, !seconds.isFinite || abs(seconds) > 86_400 {
                 throw MCPToolError.invalidArguments("seconds must be a finite number within a day.")
             }
+            if action == "seek_by" && seconds == nil {
+                throw MCPToolError.invalidArguments("seconds is required for seek_by.")
+            }
+            if action == "seek_to" && (seconds ?? -1) < 0 {
+                throw MCPToolError.invalidArguments("non-negative seconds is required for seek_to.")
+            }
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: "Control playback?",
-                detail: "Run player action '\(action)'."
+                detail: "Run the player action \(action)\(seconds.map { " (\($0) seconds)" } ?? "")."
             ) { return preview }
             let message = try deps.playerControl(action, seconds)
             return ok(def, MCPToolCallResponse.envelope(origin: .system, data: .object([
@@ -897,7 +914,7 @@ struct MCPToolDispatcher: Sendable {
             }
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: allow ? "Allow installs from \(repo.name)?" : "Stop installs from \(repo.name)?",
+                title: allow ? "Allow installs from \(MCPConfirmationRequest.quoted(repo.name, limit: 60))?" : "Stop installs from \(MCPConfirmationRequest.quoted(repo.name, limit: 60))?",
                 detail: "Repository: \(repo.url)\nTrust: \(repo.tier)\(repo.keyFingerprint.map { "\nSigning key: \($0)" } ?? "")",
                 warning: allow ? "Extensions from this repository run third-party code. Allow only repositories you trust." : nil
             ) { return denied }
@@ -913,7 +930,7 @@ struct MCPToolDispatcher: Sendable {
             let deletePlugins = args["deleteDownloadedPlugins"]?.boolValue ?? true
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Remove \(repo.name)?",
+                title: "Remove the repository \(MCPConfirmationRequest.quoted(repo.name, limit: 60))?",
                 detail: "Repository: \(repo.url)\nInstalled extensions from it: \(repo.installedCount)",
                 warning: deletePlugins && repo.installedCount > 0
                     ? "Its \(repo.installedCount) installed extension(s) and their data will be removed too." : nil
@@ -929,7 +946,7 @@ struct MCPToolDispatcher: Sendable {
             let repo = try await findRepository(try requiredString("repoUrl", in: args), deps: deps)
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Sync \(repo.name)?",
+                title: "Sync the repository \(MCPConfirmationRequest.quoted(repo.name, limit: 60))?",
                 detail: "Download the catalog again from:\n\(repo.url)",
                 warning: "If automatic updates are on, its installed extensions may update too."
             ) { return denied }
@@ -960,8 +977,8 @@ struct MCPToolDispatcher: Sendable {
             let action = entry.isInstalled ? "Update" : "Install"
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "\(action) \(entry.name)?",
-                detail: "\(entry.name) version \(entry.version) from \(repo.name)\nRepository: \(repo.url)\nTrust: \(entry.tier ?? repo.tier)",
+                title: "\(action) the extension \(MCPConfirmationRequest.quoted(entry.name, limit: 60))?",
+                detail: "\(MCPConfirmationRequest.quoted(entry.name)) version \(entry.version) from \(MCPConfirmationRequest.quoted(repo.name))\nRepository: \(repo.url)\nTrust: \(entry.tier ?? repo.tier)",
                 warning: "Extensions run third-party code in a sandboxed worker."
             ) { return denied }
             let plugin = try await deps.installPlugin(repo.url, entry.internalName, entry.url, entry.fileHash)
@@ -972,8 +989,8 @@ struct MCPToolDispatcher: Sendable {
             let target = try await findPlugin(try requiredString("installationId", in: args), deps: deps)
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Uninstall \(target.name)?",
-                detail: "Installation: \(target.id)\nProviders: \(target.providers.prefix(10).joined(separator: ", "))",
+                title: "Uninstall the extension \(MCPConfirmationRequest.quoted(target.name, limit: 60))?",
+                detail: "Installation: \(target.id)\nProviders: \(target.providers.prefix(10).map { MCPConfirmationRequest.quoted($0, limit: 40) }.joined(separator: ", "))",
                 warning: "Its settings and private data will be removed."
             ) { return denied }
             try await deps.uninstallPlugin(target.id)
@@ -987,7 +1004,7 @@ struct MCPToolDispatcher: Sendable {
             let target = try await findPlugin(try requiredString("installationId", in: args), deps: deps)
             if let denied = await requireTier3(
                 def: def, context: context,
-                title: "Update \(target.name)?",
+                title: "Update the extension \(MCPConfirmationRequest.quoted(target.name, limit: 60))?",
                 detail: "Installed version: \(target.version)\(target.availableVersion.map { "\nCatalog version: \($0)" } ?? "")\nRepository: \(target.repositoryUrl ?? "none")"
             ) { return denied }
             let plugin = try await deps.updatePlugin(target.id)
@@ -1051,8 +1068,18 @@ struct MCPToolDispatcher: Sendable {
         detail: String,
         warning: String? = nil
     ) async -> MCPToolCallResponse? {
-        let requestedDryRun = args["dryRun"]?.boolValue ?? !context.autoApproveTier2
-        if requestedDryRun {
+        // A preview unless the caller asks for the change itself, as every
+        // tool description says; auto-approve only skips the prompt after that.
+        let dryRun: Bool?
+        do {
+            dryRun = try optionalBool("dryRun", in: args)
+        } catch {
+            return MCPToolCallResponse(
+                ok: false, tool: def.name, tier: .reversibleWrite, outcome: "invalid_arguments",
+                payload: .object([:]), error: "dryRun must be true or false."
+            )
+        }
+        if dryRun ?? true {
             return MCPToolCallResponse(
                 ok: true,
                 tool: def.name,
@@ -1127,6 +1154,27 @@ struct MCPToolDispatcher: Sendable {
         warnings: [String] = []
     ) -> MCPToolCallResponse {
         MCPToolCallResponse(ok: true, tool: def.name, tier: def.tier, outcome: "ok", payload: payload, warnings: warnings)
+    }
+
+    /// A title for a prompt: its name in quotes and its provider.
+    private static func quoted(_ item: StoredMediaItem) -> String {
+        "\(MCPConfirmationRequest.quoted(item.title)) (\(MCPConfirmationRequest.clean(item.providerName, keepNewlines: false, limit: 40)))"
+    }
+
+    /// The title again after a prompt: it may have been merged, moved or removed while the prompt was open.
+    @MainActor
+    private static func refetch(_ item: StoredMediaItem, in store: LibraryStore) throws -> StoredMediaItem {
+        guard let current = try store.item(id: item.id) else {
+            throw MCPToolError.notFound("The title changed or was removed while the confirmation was open; nothing changed.")
+        }
+        return current
+    }
+
+    /// Nil when absent or JSON null; an error for any other type.
+    private static func optionalBool(_ key: String, in args: [String: MCPJSONValue]) throws -> Bool? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let value = raw.boolValue else { throw MCPToolError.invalidArguments("\(key) must be true or false.") }
+        return value
     }
 
     private static func requiredString(
@@ -1208,7 +1256,7 @@ struct MCPToolDispatcher: Sendable {
             guard let item = try store.item(id: id) else {
                 throw MCPToolError.notFound("No library title has the itemId \(String(id.prefix(80))).")
             }
-            names.append("• \(String(item.title.prefix(120))) (\(item.providerName))")
+            names.append("• \(quoted(item))")
         }
         let shown = names.prefix(12).joined(separator: "\n")
         return names.count > 12 ? shown + "\n… and \(names.count - 12) more" : shown
