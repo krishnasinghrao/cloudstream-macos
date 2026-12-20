@@ -299,6 +299,7 @@ struct LibraryView: View {
                 isSelected: selection.map { $0.contains(item.id) },
                 geometryHint: geometry,
                 onGeometry: { catalog.record($0, for: entry) },
+                onRest: selection == nil ? { await appState.prefetchDetails(for: item.detailCoordinate) } : nil,
             )
         }
         .buttonStyle(.plain)

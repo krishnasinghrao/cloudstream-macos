@@ -231,6 +231,7 @@ struct SearchView: View {
                                         posterURL: LibraryStore.shared.displayPosterURL(for: result),
                                         posterHeaders: result.posterHeaders,
                                         layout: .shelf(posterWidth: 168),
+                                        onRest: { await appState.prefetchDetails(for: .result(result)) },
                                     )
                                 }
                                 .buttonStyle(.plain)

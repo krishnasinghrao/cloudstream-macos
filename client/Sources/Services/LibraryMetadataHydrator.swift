@@ -91,6 +91,9 @@ final class LibraryMetadataHydrator {
             while !Task.isCancelled {
                 guard let self else { return }
                 let worked = await self.runOnce(appState: appState)
+                // Between busy batches the library hardly changes; between idle
+                // ones its counts by provider may have.
+                if worked == 0, appState.isEngineBootstrapped { await WorkerWarmthReport.sendIfChanged() }
                 await self.pause(worked > 0 ? Self.batchPause : Self.idleInterval)
             }
         }
@@ -278,5 +281,24 @@ final class LibraryMetadataHydrator {
     nonisolated static func isProviderUnavailable(_ error: Error) -> Bool {
         if case .http(statusCode: 422, _)? = error as? DaemonClient.DaemonError { return true }
         return false
+    }
+}
+
+/// Tells the engine how many library titles come from each provider, so the
+/// extensions the library relies on are among those it keeps running. Sent
+/// when the engine starts and again only when the counts change.
+@MainActor
+enum WorkerWarmthReport {
+    private static var lastSent: [String: Int]?
+
+    /// The engine forgets the counts when it restarts.
+    static func engineStarted() {
+        lastSent = nil
+    }
+
+    static func sendIfChanged(library: LibraryStore = .shared) async {
+        guard let counts = try? library.libraryTitlesByProvider(), !counts.isEmpty, counts != lastSent else { return }
+        lastSent = counts
+        await DaemonClient.shared.reportLibraryTitles(counts)
     }
 }

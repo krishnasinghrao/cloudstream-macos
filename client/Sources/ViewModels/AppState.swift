@@ -66,6 +66,13 @@ enum AppDestination: Hashable {
 
 /// Details are pushed onto the NavigationStack; coordinates let us push before
 /// the network call resolves and swap in the loaded DTO.
+extension StoredMediaItem {
+    /// The title page this library entry opens (`WindowSession.openLibraryItem`).
+    var detailCoordinate: DetailCoordinate {
+        .libraryItem(id: id, provider: providerName, providerID: providerID, url: providerURL)
+    }
+}
+
 enum DetailCoordinate: Hashable {
     case result(SearchResultDto)
     case libraryItem(id: String, provider: String, providerID: String? = nil, url: String)
@@ -111,6 +118,8 @@ final class AppState {
 
     var windowSession: WindowSession { WindowSessionRegistry.shared.routedSession }
     @ObservationIgnored private var detailsCache = DetailsCache()
+    /// Title pages being loaded for a resting pointer (`prefetchDetails`).
+    @ObservationIgnored private var hoverPrefetches: Set<DetailCoordinate> = []
     /// Info pages saved on disk (PERF-03).
     @ObservationIgnored private let detailsPages = DetailsPageStore(directory: DetailsPageStore.defaultDirectory())
     @ObservationIgnored private var detailsSaveTask: Task<Void, Never>?
@@ -493,6 +502,9 @@ final class AppState {
         if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
             Task { await DaemonClient.shared.warmWorker(provider: provider) }
         }
+        // Which extensions the engine keeps running also depends on the library.
+        WorkerWarmthReport.engineStarted()
+        Task { await WorkerWarmthReport.sendIfChanged() }
         if !preferences.repositoryMigrationComplete {
             do {
                 try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)
@@ -683,6 +695,27 @@ final class AppState {
         } catch {
             return .failure(error)
         }
+    }
+
+    /// How many title pages a resting pointer may load at once. A sweep across
+    /// a shelf never queues more than this behind the extension.
+    static let maxHoverPrefetches = 2
+
+    /// Loads a title's page, and its title logo, while the pointer rests on
+    /// its card, so opening it a moment later is instant. The open that
+    /// follows joins this request in the engine instead of starting another.
+    /// Nothing happens without an engine, for a page already held, or when
+    /// two pages are already loading this way.
+    func prefetchDetails(for coordinate: DetailCoordinate) async {
+        guard isEngineReady,
+              detailsCache.current(coordinate, generation: detailsGeneration) == nil,
+              !hoverPrefetches.contains(coordinate),
+              hoverPrefetches.count < Self.maxHoverPrefetches else { return }
+        hoverPrefetches.insert(coordinate)
+        defer { hoverPrefetches.remove(coordinate) }
+        guard case .success(let details) = await loadDetails(for: coordinate),
+              let logo = ArtworkRequest(url: details.logoUrl, headers: details.posterHeaders) else { return }
+        await ImageCache.shared.prefetch([logo])
     }
 }
 

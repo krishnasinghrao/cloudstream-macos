@@ -13,6 +13,9 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class MediaResourcePolicyTest {
+    /** Resolved links (also partial ones) are kept briefly; each test starts without them. */
+    @kotlin.test.AfterTest fun forgetLinks() = ProviderExecutor.invalidateCaches()
+
     private fun link(url: String = "https://cdn.invalid/v.mp4", playlist: List<String> = emptyList(),
                      audio: List<AudioTrackDto> = emptyList(), headers: Map<String, String> = emptyMap()) =
         StreamLinkDto(url, "Fixture", "fixture", 720, "VIDEO", headers, isPlaylist = playlist.isNotEmpty(), playlist = playlist, audioTracks = audio)

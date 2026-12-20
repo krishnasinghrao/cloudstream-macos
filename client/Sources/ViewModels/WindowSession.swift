@@ -149,10 +149,14 @@ final class WindowSession {
 
             // Progressive NDJSON stream: results appear per provider as each
             // finishes its barrier (Rules.md §4.3). Parallel search across all active providers.
-            searchResults = []
+            // A query searched in the last few minutes shows its results at
+            // once; the search still runs (the engine answers it from its own
+            // memory) and adds anything new.
+            let remembered = RecentSearchResults.shared.results(for: query) ?? []
+            searchResults = remembered
             searchProviderErrors = [:]
-            searchBuffer = []
-            var seenIDs = Set<String>()
+            searchBuffer = remembered
+            var seenIDs = Set(remembered.map(\.id))
             lastSearchFlush = ContinuousClock.now
             defer {
                 if generation == searchGeneration {
@@ -183,6 +187,7 @@ final class WindowSession {
                     case "done":
                         searchResults = searchBuffer
                         isSearching = false
+                        RecentSearchResults.shared.remember(searchBuffer, for: query)
                         return
                     default:
                         break
@@ -191,6 +196,7 @@ final class WindowSession {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 searchResults = searchBuffer
                 isSearching = false
+                RecentSearchResults.shared.remember(searchBuffer, for: query)
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
                 // Results that arrived before the failure stay visible next to it (audit M1).
@@ -336,5 +342,43 @@ extension WindowSession {
         case .ignored:
             break
         }
+    }
+}
+
+// MARK: - Recent search results
+
+/// The results of recent searches, shared by every window, so a query
+/// searched in the last [lifetime] shows its results the moment it is
+/// searched again. Kept in memory only, for at most [capacity] queries;
+/// cleared with the profile's navigation.
+@MainActor
+final class RecentSearchResults {
+    static let shared = RecentSearchResults()
+    static let lifetime: Duration = .seconds(10 * 60)
+    static let capacity = 20
+
+    private var entries: [(query: String, results: [SearchResultDto], at: ContinuousClock.Instant)] = []
+    var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
+
+    nonisolated static func normalized(_ query: String) -> String {
+        query.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    func results(for query: String) -> [SearchResultDto]? {
+        let key = Self.normalized(query)
+        entries.removeAll { now() - $0.at > Self.lifetime }
+        return entries.first { $0.query == key }?.results
+    }
+
+    func remember(_ results: [SearchResultDto], for query: String) {
+        let key = Self.normalized(query)
+        entries.removeAll { $0.query == key }
+        guard !results.isEmpty else { return }
+        entries.insert((key, results, now()), at: 0)
+        if entries.count > Self.capacity { entries.removeLast(entries.count - Self.capacity) }
+    }
+
+    func removeAll() {
+        entries.removeAll()
     }
 }

@@ -31,13 +31,15 @@ struct PosterImage: View {
     var headers: [String: String]? = nil
     var rendition: ArtworkRendition = .thumbnail
     var contentMode: ContentMode = .fill
+    /// The artwork the page is about: loads ahead of cards (`ImageCache`).
+    var urgent = false
     @State private var loader = ArtworkLoader()
 
     var body: some View {
         let request = ArtworkRequest(url: url, headers: headers, rendition: rendition)
         ArtworkSurface(asset: loader.phase(for: request).asset, contentMode: contentMode,
                        alignment: alignment, placeholderIcon: placeholderIcon)
-            .task(id: request) { await loader.load(request) }
+            .task(id: request) { await loader.load(request, urgent: urgent) }
     }
 }
 
@@ -157,6 +159,12 @@ final class ImageCache {
     /// this many response bodies are ever held.
     nonisolated static let maxConcurrentLoads = 6
     nonisolated private static let loads = AsyncLimiter(limit: maxConcurrentLoads)
+    /// The page's own hero artwork and title logo load in a lane of their
+    /// own: on a show's page they used to queue behind every cast photo and
+    /// episode thumbnail, so the logo often missed its moment and the title
+    /// showed as text.
+    nonisolated static let maxConcurrentUrgentLoads = 2
+    nonisolated private static let urgentLoads = AsyncLimiter(limit: maxConcurrentUrgentLoads)
     /// Disk-cache reads get their own turns: a cached poster must not wait
     /// behind slow network loads. Most are small thumbnail files.
     nonisolated static let maxConcurrentDiskLoads = 12
@@ -326,7 +334,10 @@ final class ImageCache {
 
     /// nil when the artwork is unavailable: offline, rejected status or type,
     /// over the byte budget, or not a decodable image within the pixel budget.
-    func image(for urlString: String, headers: [String: String]? = nil, rendition: ArtworkRendition = .full) async -> NSImage? {
+    /// - Parameter urgent: the artwork the page is about (hero, title logo):
+    ///   its network load never waits behind cards.
+    func image(for urlString: String, headers: [String: String]? = nil, rendition: ArtworkRendition = .full,
+               urgent: Bool = false) async -> NSImage? {
         let key = Self.memoryKey(for: urlString, headers: headers, rendition: rendition)
         if let cached = memory.object(forKey: key) {
             return cached
@@ -359,6 +370,7 @@ final class ImageCache {
         let maxBytes = maxResponseBytes
         let maxDimension = rendition.maxDimension
         let diskLimit = maxDiskBytes
+        let lane = urgent ? Self.urgentLoads : Self.loads
 
         // The user is looking at the placeholder: not background work.
         let task = Task.detached(priority: .userInitiated) { () -> NSImage? in
@@ -384,7 +396,7 @@ final class ImageCache {
                 request.setValue(value, forHTTPHeaderField: field)
             }
             do {
-                return try await Self.loads.run { [request] () -> NSImage? in
+                return try await lane.run { [request] () -> NSImage? in
                     let loaded = try await BoundedHTTPResource.load(request, maxBytes: maxBytes, acceptsContentType: Self.acceptsImageType, session: session)
                     guard !Task.isCancelled else { return nil }
                     guard let decoded = await Self.decode(loaded, maxDimension: maxDimension) else {

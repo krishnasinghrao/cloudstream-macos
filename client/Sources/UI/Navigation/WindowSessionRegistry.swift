@@ -90,6 +90,7 @@ final class WindowSessionRegistry {
     }
 
     func invalidateProfileNavigation() {
+        RecentSearchResults.shared.removeAll()
         for session in entries.values.compactMap(\.session) + [pending] {
             session.detailPath.removeAll()
             session.clearSearch()

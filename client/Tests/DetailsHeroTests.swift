@@ -122,4 +122,72 @@ final class DetailsHeroTests: XCTestCase {
         XCTAssertEqual(wrapped.pixelsWide, 348)
         XCTAssertEqual(wrapped.pixelsHigh, 82, "actions wrap to two measured rows")
     }
+
+    /// A logo slower than the patience used to leave the title as text for
+    /// the whole visit; it now replaces the text when it arrives.
+    func testATitleLogoThatArrivesLateStillReplacesTheText() {
+        typealias P = HeroTitlePresentation
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: false, logoFailed: false, patienceOver: false), .waiting)
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: false, logoFailed: false, patienceOver: true), .text)
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: true, logoFailed: false, patienceOver: true), .logo,
+                       "the logo arrived after the text was shown")
+        XCTAssertEqual(P.of(hasLogoRequest: true, logoLoaded: false, logoFailed: true, patienceOver: false), .text)
+        XCTAssertEqual(P.of(hasLogoRequest: false, logoLoaded: false, logoFailed: false, patienceOver: false), .text)
+    }
+
+
+    // MARK: - Loading a title's page while the pointer rests on its card
+
+    @MainActor
+    func testAPointerThatRestsOnACardLoadsItsPageOnce() async throws {
+        let intent = HoverIntent(delay: .milliseconds(30))
+        let loads = HoverCount()
+        intent.begin { loads.value += 1 }
+        XCTAssertTrue(intent.isWaiting)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(loads.value, 1)
+        XCTAssertFalse(intent.isWaiting)
+    }
+
+    @MainActor
+    func testAPointerThatPassesOverACardLoadsNothing() async throws {
+        let intent = HoverIntent(delay: .milliseconds(80))
+        let loads = HoverCount()
+        intent.begin { loads.value += 1 }
+        intent.end()
+        // Moving on to the next card replaces the wait instead of adding one.
+        intent.begin { loads.value += 10 }
+        intent.end()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(loads.value, 0)
+        XCTAssertFalse(intent.isWaiting)
+    }
+
+    @MainActor
+    func testLeavingACardDoesNotStopAPageThatHasStartedLoading() async throws {
+        let intent = HoverIntent(delay: .milliseconds(20))
+        let finished = HoverCount()
+        intent.begin {
+            try? await Task.sleep(for: .milliseconds(100))
+            finished.value += 1
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        intent.end()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(finished.value, 1)
+    }
+
+    @MainActor
+    func testALibraryCardLoadsThePageItsClickOpens() {
+        let item = StoredMediaItem(id: "lib-1", title: "Show", providerName: "Provider", providerID: "provider-id",
+                                   providerURL: "https://example.com/show", mediaType: "TvSeries")
+        let session = WindowSession()
+        session.openLibraryItem(id: item.id, provider: item.providerName, providerID: item.providerID, url: item.providerURL)
+        XCTAssertEqual(session.detailPath, [item.detailCoordinate])
+    }
+}
+
+@MainActor
+private final class HoverCount {
+    var value = 0
 }

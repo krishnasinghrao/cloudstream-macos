@@ -133,13 +133,20 @@ object PluginBridge {
 
         val expected = record.jarHashes.takeIf { reuseTranslation && it.size == dexEntries.size }
         // Methods too large to translate within a worker's memory become throwing stubs (TranslationGuard).
-        val oversized = dexEntries.values.map(TranslationGuard::scan)
-        val jars = dexEntries.values.mapIndexed { index, dex ->
-            translate(record.artifactHash, index, dex, expected?.get(index), oversized[index])
+        val translations = dexEntries.values.mapIndexed { index, dex ->
+            translate(record.artifactHash, index, dex, expected?.get(index))
         }
+        val jars = translations.map { it.bytes }
+        val oversized = translations.map { it.oversized }
         val jarHashes = jars.map(ArtifactDigest::sha256)
-        // Before any extension code runs: record host types it references that this engine lacks.
-        val compatibility = runCatching { CompatibilityAssessment.assess(jars, pluginClassName) }.getOrNull()
+        // Before any extension code runs: record host types it references that
+        // this engine lacks. The receipt already holds that answer for these
+        // exact JARs under this runtime profile (every one matched its recorded
+        // digest), so a worker start doesn't walk every class again for it.
+        val known = record.compatibility?.takeIf {
+            it.profile == RuntimeProfile.VERSION && translations.all(Translation::reused)
+        }
+        val compatibility = known ?: runCatching { CompatibilityAssessment.assess(jars, pluginClassName) }.getOrNull()
         compatibility?.let(CompatibilityAssessment::impossibleReason)?.let { throw UnsupportedExtensionException(it) }
         val loader = VerifiedClassLoader(jars, PluginBridge::class.java.classLoader, record.id)
 
@@ -178,20 +185,32 @@ object PluginBridge {
                 runCatching { PreferenceSchemaScanner.scan(jars) }.getOrDefault(PreferenceSchema())))
     }
 
+    /** One translated DEX: the JAR, the methods stubbed because they were too
+     * large to translate, and whether the JAR was the cached one. */
+    internal class Translation(val bytes: ByteArray, val oversized: List<TranslationGuard.Oversized>, val reused: Boolean)
+
     /** Returns JAR bytes. A cached file is reused only when its digest equals the
-     * receipt's; otherwise it is rebuilt from the verified DEX bytes. */
-    private fun translate(sourceHash: String, index: Int, dex: ByteArray, expectedHash: String?,
-        oversized: List<TranslationGuard.Oversized>): ByteArray {
+     * receipt's; otherwise it is rebuilt from the verified DEX bytes. The scan for
+     * methods too large to translate runs only when translating, or once for a
+     * cached JAR saved before its result was kept beside it. */
+    private fun translate(sourceHash: String, index: Int, dex: ByteArray, expectedHash: String?): Translation {
         val key = ArtifactDigest.sha256("$sourceHash:$TRANSLATION_PROFILE".toByteArray())
-        val target = File(CloudDirs.pluginCacheDir, if (index == 0) "$key.jar" else "${key}_${index + 1}.jar").toPath()
+        val name = if (index == 0) key else "${key}_${index + 1}"
+        val target = File(CloudDirs.pluginCacheDir, "$name.jar").toPath()
+        // Named so the cache's clean-up keeps it with its JAR (ArtifactStore).
+        val oversizedFile = File(CloudDirs.pluginCacheDir, "${name}_oversized.json").toPath()
         val lock = translationLocks.computeIfAbsent(target.toString()) { Any() }
         synchronized(lock) {
             if (expectedHash != null && Files.isRegularFile(target, NOFOLLOW_LINKS) && Files.size(target) <= MAX_EXPANDED_BYTES) {
                 val cached = Files.readAllBytes(target)
-                if (ArtifactDigest.sha256(cached) == expectedHash) return cached
+                if (ArtifactDigest.sha256(cached) == expectedHash) {
+                    val oversized = readOversized(oversizedFile) ?: TranslationGuard.scan(dex).also { writeOversized(oversizedFile, it) }
+                    return Translation(cached, oversized, reused = true)
+                }
                 DaemonLog.warn("plugin.jar_rebuilt", mapOf("artifact" to sourceHash, "index" to index))
             }
             AtomicFiles.privateDirectory(target.parent)
+            val oversized = TranslationGuard.scan(dex)
             val temp = Files.createTempFile(target.parent, ".translate-", ".jar")
             try {
                 Dex2jar.from(TranslationGuard.guard(dex, oversized)).reUseReg(true).topoLogicalSort().optimizeSynchronized().skipDebug().to(temp)
@@ -199,10 +218,38 @@ object PluginBridge {
                 require(bytes.isNotEmpty()) { "DEX translation produced no output" }
                 Files.write(temp, bytes)
                 Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)
-                return bytes
+                writeOversized(oversizedFile, oversized)
+                return Translation(bytes, oversized, reused = false)
             } finally {
                 Files.deleteIfExists(temp)
             }
+        }
+    }
+
+    private val oversizedJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    /** Kept beside a cached JAR; nil when missing or unreadable (the scan then runs again). */
+    private fun readOversized(file: java.nio.file.Path): List<TranslationGuard.Oversized>? = runCatching {
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > MAX_OVERSIZED_RECORD_BYTES) return null
+        oversizedJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(OversizedRecord.serializer()),
+            Files.readString(file)).map { it.toOversized() }
+    }.getOrNull()
+
+    private fun writeOversized(file: java.nio.file.Path, oversized: List<TranslationGuard.Oversized>) {
+        runCatching {
+            val text = oversizedJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(OversizedRecord.serializer()),
+                oversized.map(OversizedRecord::of))
+            AtomicFiles.write(file, text.toByteArray())
+        }
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class OversizedRecord(val owner: String, val name: String, val descriptor: String,
+        val statements: Int, val registers: Int, val tryBlocks: Int = 0) {
+        fun toOversized() = TranslationGuard.Oversized(owner, name, descriptor, statements, registers, tryBlocks)
+        companion object {
+            fun of(value: TranslationGuard.Oversized) =
+                OversizedRecord(value.owner, value.name, value.descriptor, value.statements, value.registers, value.tryBlocks)
         }
     }
 
@@ -478,6 +525,7 @@ object PluginBridge {
     private const val MAX_EXPANDED_BYTES = 64L * 1024 * 1024
     /** 2000-01-01T00:00:00Z: any constant within the ZIP DOS date range. */
     private const val FIXED_ENTRY_TIME = 946_684_800_000L
+    private const val MAX_OVERSIZED_RECORD_BYTES = 1L shl 20
 }
 
 /** Per-installation private storage handed to the plugin's Context. */
