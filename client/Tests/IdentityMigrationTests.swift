@@ -646,7 +646,7 @@ final class IdentityMigrationTests: XCTestCase {
         let version = store.version
         XCTAssertThrowsError(try store.migrateProviderIdentities(providers: providers))
         XCTAssertEqual(store.version, version)
-        XCTAssertEqual(Set(try store.allEntries().map(\.id)), ["old-a", "old-b"])
+        XCTAssertEqual(Set(try store.container!.mainContext.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id)), ["old-a", "old-b"])
     }
 
     func testSchemaInspectionLockFailureIsBoundedAndNeverBecomesAnEmptyStore() throws {
@@ -696,5 +696,229 @@ final class IdentityMigrationTests: XCTestCase {
         try validManifest.write(to: manifestURL)
         try Data("tampered".utf8).write(to: recovery)
         XCTAssertThrowsError(try SQLiteRecoverySnapshot.verify(recovery))
+    }
+
+    // MARK: Reassignment onto a title the chosen provider already holds (#66)
+
+    /// The copy of `legacy(nil)` that the surviving installation `first` saved.
+    private func survivor(of item: BackupDocument.Item, providerID: String = "first") -> BackupDocument.Item {
+        var row = item
+        row.id = LibraryIdentity.remote(providerID: providerID, url: item.providerURL)
+        row.providerID = providerID
+        row.identityVersion = LibraryIdentity.version
+        row.identityResolution = "resolved"
+        row.watchTypeRaw = WatchType.completed.rawValue
+        row.isFavorite = false
+        row.userRating = 0
+        row.userNote = nil
+        row.progressSeconds = 50
+        row.lastUpdated = Date(timeIntervalSince1970: 300)
+        return row
+    }
+
+    func testPlanMergesOnlyExplicitChoicesIntoAnIdentityAlreadyHeld() {
+        let url = "https://fixture.test/a"
+        let held = LibraryIdentity.remote(providerID: "first", url: url)
+        let items: [LibraryIdentityMigration.Item] = [
+            .init(id: "P|" + url, providerID: nil, providerName: "P", url: url, isDownload: false),
+            .init(id: held, providerID: "first", providerName: "P", url: url, isDownload: false)
+        ]
+        let chosen = LibraryIdentityMigration.plan(items: items, providers: [.init(id: "first", name: "P")],
+            assignments: ["P|" + url: .init(id: "first", name: "P")])
+        XCTAssertTrue(chosen.canApply)
+        XCTAssertEqual(chosen.merges, [.init(oldID: "P|" + url, intoID: held, providerID: "first")])
+        XCTAssertTrue(chosen.changes.isEmpty)
+        // Without the user's choice a name match never merges stored titles.
+        let automatic = LibraryIdentityMigration.plan(items: items, providers: [.init(id: "first", name: "P")])
+        XCTAssertFalse(automatic.canApply)
+        XCTAssertTrue(automatic.merges.isEmpty)
+    }
+
+    func testChoosingTheSurvivingProviderMergesTheTitleItAlreadyHolds() throws {
+        let store = LibraryStore(inMemory: true)
+        let old = legacy(nil)
+        let kept = survivor(of: old)
+        try store.importSnapshot(.init(items: [old, kept], episodes: [
+            .init(itemID: old.id, episodeData: "episode", season: 1, episode: 2,
+                  positionSeconds: 100, durationSeconds: 1000, watched: false, updatedAt: Date(timeIntervalSince1970: 100)),
+            .init(itemID: old.id, episodeData: "episode-2", season: 1, episode: 3,
+                  positionSeconds: 10, durationSeconds: 1000, watched: false, updatedAt: Date(timeIntervalSince1970: 100)),
+            .init(itemID: kept.id, episodeData: "episode", season: 1, episode: 2,
+                  positionSeconds: 50, durationSeconds: 1000, watched: true, updatedAt: Date(timeIntervalSince1970: 200))
+        ], playback: [
+            .init(itemID: old.id, audioLanguage: "ja", subtitleLanguage: "en", subtitlesOff: false,
+                  subtitleDelay: -2, speed: 1.5, introStart: nil, introEnd: nil, updatedAt: Date(timeIntervalSince1970: 100)),
+            .init(itemID: kept.id, audioLanguage: "en", subtitleLanguage: nil, subtitlesOff: true,
+                  subtitleDelay: 0, speed: 2, introStart: nil, introEnd: nil, updatedAt: Date(timeIntervalSince1970: 300))
+        ]), mode: .replace)
+        let providers: [LibraryIdentityMigration.Provider] = [.init(id: "first", name: "P")]
+        XCTAssertEqual(try store.unresolvedGroups(providers: providers).flatMap(\.titles).map(\.id), [old.id])
+
+        // The clicked title is the one that collides: it is still in the batch.
+        let batch = try store.reassignableBatch(itemID: old.id, siblings: [], providerID: "first")
+        XCTAssertEqual(batch, [old.id])
+        let report = try store.reassignProvider(itemIDs: batch, providerID: "first", providers: providers)
+        XCTAssertEqual(report.merges.map(\.intoID), [kept.id])
+        XCTAssertTrue(report.changes.isEmpty)
+
+        XCTAssertEqual(try store.container!.mainContext.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id), [kept.id], "one title remains")
+        let row = try XCTUnwrap(store.item(id: old.id), "the old link still finds the title")
+        XCTAssertEqual(row.id, kept.id)
+        XCTAssertEqual(row.providerID, "first")
+        XCTAssertEqual(row.watchTypeRaw, WatchType.onHold.rawValue, "the more active status wins")
+        XCTAssertTrue(row.isFavorite)
+        XCTAssertEqual(row.userRating, 4)
+        XCTAssertEqual(row.userNote, "Private note")
+        XCTAssertEqual(row.progressSeconds, 100, "the furthest position on the same episode")
+        let history = try store.episodeProgress(itemID: kept.id)
+        XCTAssertEqual(history["episode"]?.positionSeconds, 100)
+        XCTAssertEqual(history["episode"]?.watched, true)
+        XCTAssertEqual(history["episode-2"]?.positionSeconds, 10)
+        XCTAssertTrue(try store.episodeProgress(itemID: old.id).isEmpty)
+        XCTAssertEqual(try store.playbackPrefs(itemID: kept.id)?.speed, 2, "the settings changed last")
+        XCTAssertNil(try store.playbackPrefs(itemID: old.id))
+        XCTAssertTrue(try store.unresolvedGroups(providers: providers).isEmpty)
+    }
+
+    func testMergingKeepsAPositiveRatingAndRewiresMergedSources() throws {
+        let store = LibraryStore(inMemory: true)
+        var old = legacy(nil)
+        old.userRating = 0
+        var kept = survivor(of: old)
+        kept.userRating = 5
+        kept.ratingUpdatedAt = Date(timeIntervalSince1970: 250)
+        kept.mergedIntoID = old.id
+        kept.watchTypeRaw = -1
+        var other = survivor(of: legacy(nil, id: "Q|https://other.test/title"), providerID: "second")
+        other.providerURL = "https://other.test/title"
+        other.id = LibraryIdentity.remote(providerID: "second", url: other.providerURL)
+        other.providerName = "Q"
+        other.mergedIntoID = old.id
+        other.watchTypeRaw = -1
+        try store.importSnapshot(.init(items: [old, kept, other], episodes: [], playback: []), mode: .replace)
+        let providers: [LibraryIdentityMigration.Provider] = [.init(id: "first", name: "P"), .init(id: "second", name: "Q")]
+        XCTAssertEqual(try store.item(id: kept.id)?.mergedIntoID, old.id)
+
+        try store.reassignProvider(itemIDs: [old.id], providerID: "first", providers: providers)
+
+        let primary = try XCTUnwrap(store.item(id: kept.id))
+        XCTAssertNil(primary.mergedIntoID, "the survivor is the title's primary now, never its own source")
+        XCTAssertEqual(primary.userRating, 5, "an unrated row never clears a rating")
+        XCTAssertEqual(primary.watchTypeRaw, old.watchTypeRaw)
+        XCTAssertTrue(primary.isFavorite)
+        XCTAssertEqual(try store.item(id: other.id)?.mergedIntoID, kept.id)
+        XCTAssertEqual(try store.titleSources(itemID: other.id).map(\.id), [kept.id, other.id])
+    }
+
+    func testABatchFoldsCollidingSiblingsAndRekeysTheRest() throws {
+        let store = LibraryStore(inMemory: true)
+        func row(_ url: String) -> BackupDocument.Item {
+            var item = legacy(nil, id: "P|\(url)")
+            item.providerURL = url
+            item.lastEpisodeData = nil
+            return item
+        }
+        let a1 = row("https://a.fixture.test/1"), a2 = row("https://a.fixture.test/2")
+        let held = survivor(of: a2)
+        try store.importSnapshot(.init(items: [a1, a2, held], episodes: [], playback: []), mode: .replace)
+        let providers: [LibraryIdentityMigration.Provider] = [.init(id: "first", name: "P")]
+        let group = try store.reassignmentGroup(itemID: a1.id, providers: providers)
+        XCTAssertEqual(group.siblings, [a2.id])
+        let batch = try store.reassignableBatch(itemID: a1.id, siblings: group.siblings, providerID: "first")
+        XCTAssertEqual(batch, [a1.id, a2.id])
+        let report = try store.reassignProvider(itemIDs: batch, providerID: "first", providers: providers)
+        XCTAssertEqual(report.changes.map(\.oldID), [a1.id])
+        XCTAssertEqual(report.merges.map(\.oldID), [a2.id])
+        XCTAssertEqual(Set(try store.container!.mainContext.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id)),
+                       [LibraryIdentity.remote(providerID: "first", url: a1.providerURL), held.id])
+        XCTAssertEqual(try store.item(id: a2.id)?.id, held.id)
+    }
+
+    // MARK: Clean WAL stores without -wal/-shm files (#68)
+
+    /// A WAL-mode store whose last connection closed cleanly: SQLite has
+    /// checkpointed it and removed the -wal and -shm files.
+    private func cleanWALStore(in folder: URL, migrated: Bool = false) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = folder.appendingPathComponent("CloudStreamMac.store")
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(source.path, &database), SQLITE_OK)
+        let marker = migrated ? " CREATE TABLE ZLIBRARYMIGRATIONRECORD(Z_PK INTEGER);" : ""
+        XCTAssertEqual(sqlite3_exec(database, "PRAGMA journal_mode=WAL; CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('clean-wal');" + marker, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
+        // Closing checkpoints every frame. Builds that keep the sidecars are
+        // brought to the state another tool or a restore leaves behind.
+        try? FileManager.default.removeItem(atPath: source.path + "-wal")
+        try? FileManager.default.removeItem(atPath: source.path + "-shm")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path + "-wal"))
+        return source
+    }
+
+    private func fixtureValue(_ store: URL) throws -> String {
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(store.path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT value FROM fixture", -1, &statement, nil), SQLITE_OK)
+        defer { sqlite3_finalize(statement) }
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        return String(cString: try XCTUnwrap(sqlite3_column_text(statement, 0)))
+    }
+
+    func testCleanWALStoreWithoutSidecarsIsInspectedAndCopied() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("clean-wal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try cleanWALStore(in: root.appendingPathComponent("store"))
+        XCTAssertTrue(try SQLiteRecoverySnapshot.needsSchemaRecovery(source))
+        let recovery = try SQLiteRecoverySnapshot.create(source: source, directory: root.appendingPathComponent("copies"), reason: "fixture")
+        try SQLiteRecoverySnapshot.verify(recovery)
+        XCTAssertEqual(try fixtureValue(recovery), "clean-wal")
+
+        let migrated = try cleanWALStore(in: root.appendingPathComponent("migrated"), migrated: true)
+        XCTAssertFalse(try SQLiteRecoverySnapshot.needsSchemaRecovery(migrated))
+    }
+
+    /// A folder the process can't write makes the read-only connection fail to
+    /// create the WAL index, which is the failure #68 reported as SQLite 14.
+    func testCleanWALStoreInAFolderThatCantBeWrittenIsStillInspectedAndCopied() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("clean-wal-ro-\(UUID().uuidString)")
+        let folder = root.appendingPathComponent("store")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let source = try cleanWALStore(in: folder)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        XCTAssertTrue(try SQLiteRecoverySnapshot.needsSchemaRecovery(source))
+        let recovery = try SQLiteRecoverySnapshot.create(source: source, directory: root.appendingPathComponent("copies"), reason: "fixture")
+        try SQLiteRecoverySnapshot.verify(recovery)
+        XCTAssertEqual(try fixtureValue(recovery), "clean-wal")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path + "-wal"))
+    }
+
+    /// Committed WAL frames that only the -wal file holds are never skipped:
+    /// with them on disk the store isn't read as immutable, so inspection
+    /// either sees them or fails, and never reports the older main file.
+    func testWALFramesOnDiskAreNeverSkippedWhenTheFolderCantBeWritten() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wal-frames-ro-\(UUID().uuidString)")
+        let live = root.appendingPathComponent("live")
+        let folder = root.appendingPathComponent("store")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: live, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let writerStore = live.appendingPathComponent("CloudStreamMac.store")
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(writerStore.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        XCTAssertEqual(sqlite3_exec(writer, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE fixture(value TEXT); PRAGMA wal_checkpoint(TRUNCATE); CREATE TABLE ZLIBRARYMIGRATIONRECORD(Z_PK INTEGER);", nil, nil, nil), SQLITE_OK)
+        // The migration marker exists only as a committed frame in the -wal file.
+        let source = folder.appendingPathComponent("CloudStreamMac.store")
+        try FileManager.default.copyItem(at: writerStore, to: source)
+        try FileManager.default.copyItem(atPath: writerStore.path + "-wal", toPath: source.path + "-wal")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        XCTAssertNotEqual(try? SQLiteRecoverySnapshot.needsSchemaRecovery(source), true)
     }
 }
