@@ -420,6 +420,8 @@ struct SettingsView: View {
                 }
                 .help("Saves a support file with your extension setup and recent engine events. Passwords, cookies and tokens are removed.")
             }
+
+            MCPSettingsSection()
         }
         .formStyle(.grouped)
     }

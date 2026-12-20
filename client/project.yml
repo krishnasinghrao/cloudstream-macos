@@ -145,13 +145,42 @@ targets:
             cp -f "${REPO_ROOT}/engine/build/libs/daemon.jar" "${SRCROOT}/Resources/tools/daemon.jar"
           fi
         basedOnDependencyAnalysis: false
+    dependencies:
+      - target: CloudStreamMCP
+        link: false
+        embed: false
     postBuildScripts:
       - name: Stage Native Frameworks
         script: |
           bash "${SRCROOT}/../scripts/stage_frameworks.sh" "${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents"
         basedOnDependencyAnalysis: false
+      - name: Embed cloudstream-mcp CLI
+        script: |
+          set -e
+          MCP_SRC="${BUILT_PRODUCTS_DIR}/cloudstream-mcp"
+          MCP_DST="${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Contents/MacOS/cloudstream-mcp"
+          if [ -f "$MCP_SRC" ]; then
+            cp -f "$MCP_SRC" "$MCP_DST"
+            chmod 755 "$MCP_DST"
+          fi
+        basedOnDependencyAnalysis: false
       # dist is written only by scripts/publish_artifact.sh, after the
       # bundle is signed and verified. Xcode builds never publish.
+
+  CloudStreamMCP:
+    type: tool
+    platform: macOS
+    sources:
+      - path: MCPServer
+      - path: Sources/Services/MCP/MCPTypes.swift
+      - path: Sources/Services/MCP/MCPStdioTransport.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: false
+        SKIP_INSTALL: true
+        PRODUCT_NAME: cloudstream-mcp
+        PRODUCT_MODULE_NAME: CloudStreamMCP
+        ENABLE_HARDENED_RUNTIME: true
 
   CloudStreamMacTests:
     type: bundle.unit-test

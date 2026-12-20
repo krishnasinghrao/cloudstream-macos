@@ -92,6 +92,9 @@ sign_bundle() {
     if [[ "$identity" != "-" ]]; then options+=(--timestamp); fi
 
     local -a nested=()
+    if [[ -f "$contents/MacOS/cloudstream-mcp" ]]; then
+        nested+=("$contents/MacOS/cloudstream-mcp")
+    fi
     while IFS= read -r -d '' file; do
         file -b "$file" | grep -q "Mach-O" && nested+=("$file")
     done < <(find "$contents/Frameworks" "$contents/Resources" -type f -print0 2>/dev/null)
@@ -103,6 +106,9 @@ sign_bundle() {
                 # java needs its own entitlements (JIT); the app's do not propagate.
                 # Under the Hardened Runtime every build needs them, ad-hoc included.
                 codesign "${options[@]}" --entitlements "$ARTIFACT_CLIENT/java.entitlements" "$file" ;;
+            */MacOS/cloudstream-mcp)
+                # Pure Foundation/Darwin stdio CLI; loads no bundled libraries and needs no entitlements.
+                codesign "${options[@]}" "$file" ;;
             *)
                 # Executables that load bundled libraries (ffmpeg, jspawnhelper).
                 if [[ "$identity" == "-" ]] && file -b "$file" | grep -q "executable"; then
@@ -125,6 +131,9 @@ verify_bundle() {
     minimum="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$contents/Info.plist")"
 
     codesign --verify --deep --strict "$app"
+    if [[ -f "$contents/MacOS/cloudstream-mcp" ]]; then
+        codesign --verify --strict "$contents/MacOS/cloudstream-mcp" || { echo "error: bad signature: $contents/MacOS/cloudstream-mcp" >&2; return 1; }
+    fi
     local file
     while IFS= read -r -d '' file; do
         if file -b "$file" | grep -q "Mach-O"; then
@@ -156,6 +165,9 @@ verify_bundle() {
     done
     "$contents/Resources/Binaries/ffmpeg" -version > /dev/null 2>&1 || { echo "error: bundled ffmpeg does not start" >&2; return 1; }
     [[ -f "$contents/Resources/Binaries/libmpv.dylib" ]] || { echo "error: bundled libmpv is missing" >&2; return 1; }
+    if [[ -x "$contents/MacOS/cloudstream-mcp" ]]; then
+        "$contents/MacOS/cloudstream-mcp" --version > /dev/null 2>&1 || { echo "error: bundled cloudstream-mcp does not start" >&2; return 1; }
+    fi
     echo "    verified: signatures, entry points, native closure ($NATIVE_CLOSURE), minimum macOS $minimum"
 }
 

@@ -27,6 +27,16 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Added
 
+- **Opt-in local MCP server (`cloudstream-mcp`)**
+  ([ADR-0026](docs/adr/0026-local-mcp-server.md),
+  [API reference](docs/mcp-api.md)): enable it in **Settings → Advanced →
+  AI / MCP** (off by default) to let MCP-compatible AI assistants inspect and
+  manage your library, pages, gallery metadata, extensions, repositories, and
+  playback through the app's own APIs over loopback (`127.0.0.1`) with a
+  scoped Keychain token, per-tier rate limits, a redacted audit log, dry-run
+  previews for reversible changes, and mandatory in-app confirmation for
+  high-trust actions. Also adds static `.cs3` preflight inspection (no
+  extension code executed) and RAM-based worker-pool limit reporting.
 - **Gallery** ([ADR-0024](docs/adr/0024-shot-gallery.md)): press G while
   something plays to save the frame, without subtitles, at the film's own
   size. Stills land in Unsorted and can go on boards you make in the

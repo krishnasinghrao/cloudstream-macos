@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             BackupService.shared.startScheduling(appState: AppState.shared)
             SpotlightIndexer.shared.scheduleReindex()
             SoftwareUpdater.shared.start()
+            MCPBridgeService.shared.startIfEnabled()
         }
     }
 

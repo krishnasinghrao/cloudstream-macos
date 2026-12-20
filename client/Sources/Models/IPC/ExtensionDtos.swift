@@ -399,3 +399,58 @@ struct ExtensionPreferenceUpdateDto: Codable, Sendable, Hashable {
     let values: [String]?
     let remove: Bool
 }
+
+struct ExtensionPreflightRequestDto: Encodable, Sendable {
+    let path: String
+}
+
+struct PreflightMissingTypeDto: Codable, Sendable, Hashable {
+    let type: String
+    let role: String
+    var isMember: Bool = false
+    var referencedBy: [String] = []
+}
+
+struct ExtensionPreflightDto: Codable, Sendable, Hashable {
+    let runtimeProfile: String
+    let sha256: String
+    let fileSizeBytes: Int64
+    var name: String? = nil
+    var internalName: String? = nil
+    var pluginClassName: String? = nil
+    var version: Int? = nil
+    var apiVersion: Int? = nil
+    var language: String? = nil
+    var tvTypes: [String] = []
+    var dexCount: Int = 0
+    var assetCount: Int = 0
+    var requiresResources: Bool = false
+    var hasResourceTable: Bool = false
+    var hasAndroidUi: Bool = false
+    var usesWebView: Bool = false
+    var androidGraphicsRefs: [String] = []
+    var missingHostClassCount: Int = 0
+    var missingHostMemberCount: Int = 0
+    var missingStartupCount: Int = 0
+    var missingProviderCount: Int = 0
+    var missingOtherCount: Int = 0
+    var missing: [PreflightMissingTypeDto] = []
+    var truncated: Bool = false
+    var oversizedMethodCount: Int = 0
+    var oversizedMethods: [String] = []
+    var impossibleReason: String? = nil
+    var verdict: String = "compatible"
+    var warnings: [String] = []
+}
+
+struct WorkerLimitsDto: Codable, Sendable, Hashable {
+    let maxRunning: Int
+    let overflow: Int
+    let runningWorkers: Int
+    let keepWarm: Int
+    var physicalMemoryBytes: Int64? = nil
+    let maxIdleResidentBytes: Int64
+    let idleStopMs: Int64
+    let warmIdleStopMs: Int64
+}
+
