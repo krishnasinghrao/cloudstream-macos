@@ -230,6 +230,18 @@ internal object WorkerMain {
         phase("probeProviders")
         javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).init(null as java.security.KeyStore?)
         phase("probeTrust")
+        runCatching { java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces()) }.getOrNull()
+        phase("probeIfList")
+        runCatching { java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces()).forEach { runCatching { it.isVirtual; it.hardwareAddress; it.toString() } } }
+        phase("probeIfDetails")
+        runCatching { java.io.File(System.getProperty("java.io.tmpdir")).list() }
+        phase("probeTmp")
+        val native = java.security.SecureRandom.getInstance("NativePRNG")
+        phase("probeNativeCtor")
+        native.nextBytes(ByteArray(16))
+        phase("probeNativeBytes")
+        runCatching { java.security.SecureRandom.getInstance("SHA1PRNG").nextBytes(ByteArray(16)) }
+        phase("probeSha1")
         java.security.SecureRandom().nextBytes(ByteArray(16))
         phase("probeRandom")
         javax.net.ssl.SSLContext.getInstance("TLS").init(null, null, null)
