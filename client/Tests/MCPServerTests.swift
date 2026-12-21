@@ -1348,7 +1348,8 @@ extension MCPBridgeToolTests {
         XCTAssertEqual(entries.map { $0["itemId"]?.stringValue }, [itemId])
         XCTAssertEqual(entries.first?["position"]?.intValue, 1)
         XCTAssertEqual(try store.pageEntries(pageID: pageId).count, 1)
-        XCTAssertEqual(recorder.snapshots, ["library_add", "library_page_create", "library_page_add"])
+        // The helper runs the first two calls side by side, so they may finish in either order.
+        XCTAssertEqual(recorder.snapshots.sorted(), ["library_add", "library_page_add", "library_page_create"])
     }
 
     /// Writes [frames] to the helper and collects its answers by integer id.
