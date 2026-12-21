@@ -36,11 +36,21 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   path of each gallery image, and a failed extension stage now reports its
   cause, a redacted message and the extension's last error lines. These
   changes preview first like the others, and CloudStream keeps a recovery
-  copy of the library before applying them. Pages and episode notes made
-  this way are kept in backups.
+  copy of the library before applying them, and before an assistant
+  replaces a title's note or clears your watch history. Pages and episode
+  notes made this way are kept in backups.
 
 ### Fixed
 
+- **Extensions start about 8 seconds sooner.** Every extension process
+  spent 8 seconds setting up encryption before it could answer, because
+  its sandbox hid the system folder that holds the random number source.
+  Searches across several extensions, the first play of a title and
+  extensions that restart after being idle all wait less.
+- **Backups:** automatic and manual backups no longer fail with "The backup
+  file is damaged: Invalid preference 'playbackMaxQuality'". A setting at 0
+  or 1, such as Maximum quality at Best available or one download at a
+  time, was saved as on or off, and the backup then refused its own file.
 - **Library:** choosing a provider for a title it already has saved, for
   example after removing one of two copies of the same extension, now
   merges the two into one title instead of failing with "conflicting

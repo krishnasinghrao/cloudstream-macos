@@ -221,9 +221,12 @@ internal object WorkerMain {
             .onSuccess { phases["boot"] = it.coerceAtLeast(0) }
         // Before any client is built: every connection goes through the engine's egress proxy.
         request.egress?.let(WorkerEgress::install)
+        phase("egress")
         // The roots the Mac trusts, from the one file the sandbox lets it read.
         com.lagradost.macos.SystemTrust.install(System.getProperty(com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY))
-        NetworkSetup.apply(request.network)
+        phase("trust")
+        // Each step of the client build is timed on its own, so a slow one shows by name in `worker.started`.
+        NetworkSetup.apply(request.network, ::phase)
         phase("network")
         ProviderRuntimeBootstrap.initialize()
         phase("runtime")

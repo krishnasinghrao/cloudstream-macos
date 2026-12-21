@@ -180,9 +180,17 @@ internal class WorkerLauncher(
         }
     }
 
-    /** Every ancestor directory of [paths] (path resolution stats each one), plus the symlinked system roots. */
+    /**
+     * Every ancestor directory of [paths] (path resolution stats each one),
+     * plus the symlinked system roots and the folders above the system files
+     * the profile lets every worker read. Without `/dev` the JDK can't use
+     * /dev/random: `NativePRNG` is then unavailable, and the first
+     * `SecureRandom` (every HTTPS client, `UUID.randomUUID`) seeded itself
+     * from thread timing, which took 8 s of every worker start.
+     */
     private fun metadataPaths(paths: List<String>): List<String> {
         val result = sortedSetOf("/", "/private", "/var", "/tmp", "/etc", "/private/var", "/private/tmp")
+        result += SYSTEM_READ_PARENTS
         for (path in paths) {
             var parent = File(path).parentFile
             while (parent != null) { result += parent.path; parent = parent.parentFile }
@@ -199,6 +207,9 @@ internal class WorkerLauncher(
 
     companion object {
         const val SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+        /** The folders above the system files every worker reads (random devices, time zones, trust settings). */
+        internal val SYSTEM_READ_PARENTS = listOf("/dev", "/usr", "/usr/share", "/System", "/System/Library", "/Library",
+            "/Library/Preferences", "/private/var/db", "/private/var/run")
         /** Name resolution goes through this Unix socket; it is the only one a worker may connect to. */
         const val MDNS_RESPONDER = "/private/var/run/mDNSResponder"
         /** sysctl names the JVM reads at startup (CPU count, page and cache sizes, memory, OS version). */

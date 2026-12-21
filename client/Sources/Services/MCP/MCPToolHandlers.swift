@@ -896,10 +896,14 @@ struct MCPToolDispatcher: Sendable {
                     ? "Clear the personal note for \(quoted(item))."
                     : "Replace the personal note for \(quoted(item)) (\(note?.count ?? 0) characters)."
             ) { return preview }
-            try store.setUserNote(details: detailsDto(for: try refetch(item, in: store)), note: note)
+            let current = try refetch(item, in: store)
+            // The note it replaces exists nowhere else, so it is kept in a recovery copy first.
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            try store.setUserNote(details: detailsDto(for: current), note: note)
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "itemId": .string(item.id),
                 "hasNote": .bool(!(note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)),
+                "recoverySnapshot": .bool(snapshot),
             ])))
 
         case "library_page_add":
@@ -1509,12 +1513,15 @@ struct MCPToolDispatcher: Sendable {
                     def: def, context: context,
                     title: "Erase all watch history?",
                     detail: "Every resume position and watched mark of the active profile will be deleted.",
-                    warning: "This can't be undone."
+                    warning: "This can't be undone in CloudStream."
                 ) { return denied }
+                // A verified copy of the library first, so the history can still be recovered by hand.
+                let snapshot = try recoverySnapshot(def, deps: deps)
                 try store.clearAllWatchHistory()
                 return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                     "mode": .string(mode),
                     "cleared": .bool(true),
+                    "recoverySnapshot": .bool(snapshot),
                 ])))
             default:
                 throw MCPToolError.invalidArguments("mode must be 'remove_items' or 'clear_history'.")

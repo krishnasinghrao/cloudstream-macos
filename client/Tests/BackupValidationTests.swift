@@ -26,6 +26,55 @@ final class BackupValidationTests: XCTestCase {
                        ["maxConcurrentDownloads": .int(3)])
     }
 
+    /// Diagnostics showed automatic backups refused with "Invalid preference
+    /// 'playbackMaxQuality'" while Maximum quality was Best available (0):
+    /// the 0 read back from UserDefaults was taken for `false`.
+    func testDefaultsNumbersZeroAndOneStayNumbers() {
+        XCTAssertEqual(BackupValue(any: NSNumber(value: 0)), .int(0))
+        XCTAssertEqual(BackupValue(any: NSNumber(value: 1)), .int(1))
+        XCTAssertEqual(BackupValue(any: NSNumber(value: 0.0)), .double(0))
+        XCTAssertEqual(BackupValue(any: NSNumber(value: 1.0)), .double(1))
+        XCTAssertEqual(BackupValue(any: NSNumber(value: true)), .bool(true))
+        XCTAssertEqual(BackupValue(any: NSNumber(value: false)), .bool(false))
+        XCTAssertEqual(BackupValue(any: true), .bool(true))
+        XCTAssertEqual(BackupValue(any: 0), .int(0))
+    }
+
+    func testSceneNotesFromABackupFollowTheAppsRules() {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let incoming = [
+            SceneNote(season: 1, episode: 2, timestampSeconds: 83.27, text: "  Mirror shot  ", updatedAt: date),
+            SceneNote(season: nil, episode: 3, timestampSeconds: -4, text: "Whole episode", updatedAt: date),
+            SceneNote(season: 1, episode: 4, timestampSeconds: nil, text: "   ", updatedAt: date),
+            SceneNote(season: nil, episode: nil, timestampSeconds: 1, text: String(repeating: "x", count: SceneNotes.maxTextLength + 50),
+                      updatedAt: date),
+        ]
+        let merged = SceneNotes.sorted(SceneNotes.merged([], incoming))
+        XCTAssertEqual(merged.count, 3, "an empty note is dropped")
+        XCTAssertEqual(merged.first(where: { $0.episode == 2 })?.text, "Mirror shot")
+        XCTAssertEqual(merged.first(where: { $0.episode == 2 })?.timestampSeconds, 83.3)
+        XCTAssertNil(merged.first(where: { $0.episode == 3 })?.timestampSeconds, "a negative moment means the whole episode")
+        XCTAssertEqual(merged.first(where: { $0.episode == nil })?.text.count, SceneNotes.maxTextLength)
+    }
+
+    @MainActor func testPreferencesAtZeroOrOneExportAndValidate() throws {
+        let name = "cloudstream-backup-zero-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = UserPreferences(defaults: defaults)
+        preferences.playbackMaxQuality = 1080
+        preferences.playbackMaxQuality = 0
+        preferences.maxConcurrentDownloads = 1
+        preferences.nextEpisodeCountdown = 0
+        preferences.continuousPlayback = false
+        let values = preferences.backupValues()
+        XCTAssertEqual(values["playbackMaxQuality"], .int(0))
+        XCTAssertEqual(values["maxConcurrentDownloads"], .int(1))
+        XCTAssertEqual(values["nextEpisodeCountdown"], .int(0))
+        XCTAssertEqual(values["continuousPlayback"], .bool(false))
+        XCTAssertNoThrow(try BackupPreferencePolicy.validated(values))
+    }
+
     @MainActor func testActualPreferencesRejectPatchBeforeAnyMutation() throws {
         let name = "cloudstream-backup-validation-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))
