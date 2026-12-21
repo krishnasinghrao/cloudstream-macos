@@ -165,7 +165,7 @@ The library database, cookies and web-view sessions, provider credentials and Ke
 
 Each returns a preview (`outcome: "dry_run"`, nothing changed) unless called with `dryRun: false`, whatever the settings. Then it applies at once when **Auto-approve reversible changes** is on, and otherwise only after the user clicks **Allow Once** in CloudStream. A title or page that changed or disappeared while the prompt was open is read again, and the call answers `not_found` instead of changing something else.
 
-Before the library, page, note and gallery tools added in 1.5.0 change anything, CloudStream writes a verified copy of the profile's library to its `IdentityRecovery` folder and keeps the newest ten of these copies (`recoverySnapshot: true` in the result). If the copy can't be written, nothing changes.
+Before the library, page, note and gallery tools added in 1.5.0 change anything (including `library_update_note` replacing a title's own note, and `library_delete` clearing history), CloudStream writes a verified copy of the profile's library to its `IdentityRecovery` folder and keeps the newest ten of these copies (`recoverySnapshot: true` in the result). If the copy can't be written, nothing changes.
 
 | Tool | Arguments |
 |---|---|
@@ -198,7 +198,7 @@ These always wait for the user to click **Confirm** in CloudStream; no argument 
 | `extension_install` | `repoUrl`, `internalName`, `fileHash?` | The download address and digest come from the repository's catalog, never from the caller; the engine checks consent, signing and the digest again |
 | `extension_uninstall` | `installationId` | |
 | `extension_update` | `installationId` | |
-| `library_delete` | `mode` (`remove_items` with `itemIds`, or `clear_history`) | `clear_history` cannot be undone |
+| `library_delete` | `mode` (`remove_items` with `itemIds`, or `clear_history`) | `clear_history` cannot be undone in the app; a recovery copy is written first |
 
 Planned later (ADR-0026): a sandboxed compatibility runner and Developer mode authoring tools.
 

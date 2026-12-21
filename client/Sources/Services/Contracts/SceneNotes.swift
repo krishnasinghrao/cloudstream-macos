@@ -75,13 +75,28 @@ enum SceneNotes {
     }
 
     /// Both sides' notes; where both have a note at the same place the newer one wins.
+    /// Incoming notes come from backup files, so each is held to the rules a
+    /// note made in the app follows: trimmed, not empty, bounded, and a
+    /// moment that is a finite, non-negative time.
     static func merged(_ local: [SceneNote], _ incoming: [SceneNote]) -> [SceneNote] {
         var byKey: [String: SceneNote] = [:]
-        for note in local + incoming {
+        for note in local + incoming.compactMap(normalized) {
             if let kept = byKey[note.key], kept.updatedAt >= note.updatedAt { continue }
             byKey[note.key] = note
         }
         return bounded(Array(byKey.values))
+    }
+
+    /// A note as the app would store it, or nil when it has no text.
+    static func normalized(_ note: SceneNote) -> SceneNote? {
+        let text = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        var result = note
+        result.text = String(text.prefix(maxTextLength))
+        result.timestampSeconds = roundedTimestamp(note.timestampSeconds)
+        result.season = note.season.flatMap { $0 >= 0 ? $0 : nil }
+        result.episode = note.episode.flatMap { $0 >= 0 ? $0 : nil }
+        return result
     }
 
     private static func bounded(_ notes: [SceneNote]) -> [SceneNote] {

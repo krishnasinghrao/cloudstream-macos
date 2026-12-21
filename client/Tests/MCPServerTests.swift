@@ -960,6 +960,21 @@ final class MCPBridgeToolTests: XCTestCase {
         }
     }
 
+    func testReplacingThePersonalNoteKeepsARecoveryCopyFirst() async throws {
+        let recorder = CurationRecorder()
+        let (bridge, store, token, _) = try curationHarness(recorder: recorder)
+        let itemId = try arrival(in: store)
+        for text in ["First thoughts", "Replaced"] {
+            let response = try await call(bridge, token: token, "library_update_note",
+                                          ["itemId": .string(itemId), "note": .string(text), "dryRun": .bool(false)])
+            XCTAssertTrue(response.ok, response.error ?? "")
+            XCTAssertEqual(data(response)["recoverySnapshot"]?.boolValue, true)
+        }
+        XCTAssertEqual(try store.item(id: itemId)?.userNote, "Replaced")
+        XCTAssertEqual(recorder.snapshots, ["library_update_note", "library_update_note"],
+                       "the note an AI replaces exists nowhere else, so each change keeps a copy first")
+    }
+
     func testSceneNotesSearchFiltersAndAnalytics() async throws {
         let recorder = CurationRecorder()
         let (bridge, store, token, _) = try curationHarness(recorder: recorder)
