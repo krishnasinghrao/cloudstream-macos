@@ -86,7 +86,7 @@ class OperationFailureTest {
             assertTrue(failure.getValue("retryable").jsonPrimitive.boolean)
             // The client decodes exactly these keys (see DownloadReliabilityTests).
             assertEquals(setOf("code", "stage", "requestId", "publicMessage", "retryable", "installationId", "providerId",
-                "redactedCause", "remoteStatus", "elapsedMs"), failure.keys)
+                "redactedCause", "remoteStatus", "elapsedMs", "redactedDetail"), failure.keys)
             assertEquals(setOf("error", "detail", "failure"), busy.json.jsonObject.keys)
             val terminal = routes.post("/links", """{"plugin":"Incompatible","data":"d"}""")
             assertEquals(422, terminal.status)

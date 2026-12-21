@@ -360,8 +360,8 @@ final class MCPSecurityTests: XCTestCase {
 private func curationDetails(url: String) -> DetailsDto {
     let name = String(url.split(separator: "/").last ?? "Untitled")
     if url.contains("/series/") {
-        let episodes = (1...2).flatMap { season in
-            (1...3).map { number in
+        let episodes = (1...2).flatMap { (season: Int) -> [EpisodeDto] in
+            (1...3).map { (number: Int) -> EpisodeDto in
                 EpisodeDto(data: "\(name)-s\(season)e\(number)", name: "Episode \(number)", season: season, episode: number,
                            posterUrl: nil, description: nil, score: nil, date: nil, runTimeMinutes: 50, audio: nil)
             }
