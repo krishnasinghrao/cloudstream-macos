@@ -50,8 +50,13 @@ enum SceneNotes {
     /// Season, episode, then moment; notes without one come first.
     static func sorted(_ notes: [SceneNote]) -> [SceneNote] {
         notes.sorted { a, b in
-            (a.season ?? -1, a.episode ?? -1, a.timestampSeconds ?? -1, a.updatedAt)
-                < (b.season ?? -1, b.episode ?? -1, b.timestampSeconds ?? -1, b.updatedAt)
+            let seasons: (Int, Int) = (a.season ?? -1, b.season ?? -1)
+            if seasons.0 != seasons.1 { return seasons.0 < seasons.1 }
+            let episodes: (Int, Int) = (a.episode ?? -1, b.episode ?? -1)
+            if episodes.0 != episodes.1 { return episodes.0 < episodes.1 }
+            let times: (Double, Double) = (a.timestampSeconds ?? -1, b.timestampSeconds ?? -1)
+            if times.0 != times.1 { return times.0 < times.1 }
+            return a.updatedAt < b.updatedAt
         }
     }
 

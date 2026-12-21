@@ -3753,7 +3753,11 @@ extension LibraryStore {
     private static func ordered(_ entries: [LibraryPageEntry]) -> [LibraryPageEntry] {
         let unplaced = entries.filter { $0.sortPosition == nil }
         let placed = entries.enumerated().filter { $0.element.sortPosition != nil }
-            .sorted { ($0.element.sortPosition ?? 0, $0.offset) < ($1.element.sortPosition ?? 0, $1.offset) }
+            .sorted { first, second in
+                let a = first.element.sortPosition ?? 0
+                let b = second.element.sortPosition ?? 0
+                return a != b ? a < b : first.offset < second.offset
+            }
             .map { $0.element }
         return unplaced + placed
     }
