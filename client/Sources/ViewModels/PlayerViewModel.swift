@@ -338,6 +338,8 @@ final class PlayerViewModel {
         let storeName: String
         /// The video view asked to write it; its replies end with it.
         let viewID: ObjectIdentifier
+        /// Told once the still is filed or lost (an MCP client waiting for it).
+        var completion: (@MainActor @Sendable (Result<GalleryStillSummary, any Error>) -> Void)? = nil
     }
 
     @ObservationIgnored private var pendingStills: [URL: PendingStill] = [:]
@@ -1538,16 +1540,20 @@ final class PlayerViewModel {
             guard reply.error == nil else {
                 LibraryStore.shared.galleryFiles.removeFiles(stillID: pending.id, storeName: pending.storeName)
                 showNotice("Couldn’t save the still.")
+                pending.completion?(.failure(LibraryStore.GalleryError.imageUnreadable))
                 return
             }
             Task { [weak self] in
                 do {
-                    _ = try await LibraryStore.shared.addGalleryStill(id: pending.id, capture: pending.capture,
-                                                                      owner: pending.owner, storeName: pending.storeName)
+                    let still = try await LibraryStore.shared.addGalleryStill(id: pending.id, capture: pending.capture,
+                                                                              owner: pending.owner, storeName: pending.storeName)
+                    pending.completion?(.success(still))
                     self?.stillSaved(pending.id)
                 } catch is CancellationError {
                     // The profile changed while the frame was written.
+                    pending.completion?(.failure(CancellationError()))
                 } catch {
+                    pending.completion?(.failure(error))
                     self?.showNotice("Couldn’t save the still.")
                 }
             }
@@ -3344,8 +3350,11 @@ final class PlayerViewModel {
 
     /// G: saves the frame on screen, without subtitles, to the gallery's
     /// Unsorted (ADR-0024). Playback carries on; the engine's reply files it.
-    func saveStill() {
-        guard let session, !AppLock.shared.isLocked else { return }
+    /// Returns false when no frame was asked for; otherwise `completion`, if
+    /// given, is told once whether the still was filed.
+    @discardableResult
+    func saveStill(completion: (@MainActor @Sendable (Result<GalleryStillSummary, any Error>) -> Void)? = nil) -> Bool {
+        guard let session, !AppLock.shared.isLocked else { return false }
         let store = LibraryStore.shared
         let storeName = store.galleryStoreName
         let owner: LibraryStore.ProfileOperationContext
@@ -3354,17 +3363,18 @@ final class PlayerViewModel {
             try store.galleryFiles.prepareFolder(storeName: storeName)
         } catch {
             showNotice("Couldn’t save the still.")
-            return
+            return false
         }
-        guard let videoView else { showNotice("Couldn’t save the still."); return }
+        guard let videoView else { showNotice("Couldn’t save the still."); return false }
         let id = UUID().uuidString
         let url = store.galleryFiles.imageURL(stillID: id, storeName: storeName)
         // A trailer keeps the title for its caption but has no moment to return to.
         let capture = GalleryCapture(details: session.details, episode: session.episode, positionSeconds: elapsed,
                                      resumable: session.persistsProgress)
         pendingStills[url] = PendingStill(id: id, capture: capture, owner: owner, storeName: storeName,
-                                          viewID: ObjectIdentifier(videoView))
+                                          viewID: ObjectIdentifier(videoView), completion: completion)
         videoView.takeStill(to: url)
+        return true
     }
 
     /// The video view closed before mpv answered these stills, and mpv's core
@@ -3378,13 +3388,16 @@ final class PlayerViewModel {
             pendingStills[url] = nil
             Task {
                 do {
-                    _ = try await LibraryStore.shared.addGalleryStill(id: pending.id, capture: pending.capture,
-                                                                      owner: pending.owner, storeName: pending.storeName)
+                    let still = try await LibraryStore.shared.addGalleryStill(id: pending.id, capture: pending.capture,
+                                                                              owner: pending.owner, storeName: pending.storeName)
+                    pending.completion?(.success(still))
                     DaemonLog.client("player.still_filed_after_close")
                     AppState.shared.presentNotice("Still saved to the Gallery")
                 } catch is CancellationError {
                     // The profile changed while the frame was written.
+                    pending.completion?(.failure(CancellationError()))
                 } catch {
+                    pending.completion?(.failure(error))
                     DaemonLog.client("player.still_lost", fields: ["reason": "player_closed"])
                     AppState.shared.presentNotice("The still wasn’t saved because the player closed before the frame was written.")
                 }

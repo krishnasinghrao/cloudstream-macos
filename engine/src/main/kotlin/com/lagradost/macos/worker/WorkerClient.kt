@@ -110,6 +110,11 @@ internal class WorkerClient(
      */
     private val keepStderrLines = verboseStderr
     private val stderrPump: Thread
+    /** The last stderr lines, redacted, in memory only: diagnostics for a failed stage (MCP `extensions_health`). */
+    private val stderrTail = ArrayDeque<String>()
+
+    /** The newest [STDERR_TAIL_LINES] stderr lines, oldest first, redacted like log lines. */
+    fun recentStderr(): List<String> = synchronized(stderrTail) { stderrTail.toList() }
 
     init {
         process = ProcessBuilder(command).directory(workingDirectory).apply {
@@ -427,6 +432,14 @@ internal class WorkerClient(
                 lines.forEach { line ->
                     // The sandbox denies CFPreferences reads by design; macOS logs each one.
                     if ("Couldn't read values in CFPrefsPlistSource" in line) return@forEach
+                    if (line.isNotBlank()) {
+                        com.lagradost.macos.OperationFailures.sanitizedLine(line.take(2_000), STDERR_TAIL_CHARS)?.let { kept ->
+                            synchronized(stderrTail) {
+                                stderrTail.addLast(kept)
+                                while (stderrTail.size > STDERR_TAIL_LINES) stderrTail.removeFirst()
+                            }
+                        }
+                    }
                     val now = System.currentTimeMillis()
                     if (now - window[0] > 60_000) { flushSuppressed(); window[0] = now; window[1] = 0 }
                     if (keepStderrLines && ++window[1] <= STDERR_LINES_PER_MINUTE) {
@@ -489,6 +502,8 @@ internal class WorkerClient(
         internal const val OUT_OF_MEMORY_EXIT = 3
         private const val STOP_WAIT_MS = 2_000L
         private const val STDERR_LINES_PER_MINUTE = 60L
+        private const val STDERR_TAIL_LINES = 20
+        private const val STDERR_TAIL_CHARS = 300
         private const val STDERR_DRAIN_MS = 1_000L
         private const val MAX_SOLVES = 4
         private const val MIN_SOLVE_BUDGET_MS = 2_000L

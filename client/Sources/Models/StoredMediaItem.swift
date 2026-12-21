@@ -64,6 +64,8 @@ final class StoredMediaItem {
     /// Personal note and 1–5 star rating (0 = unrated).
     var userNote: String?
     var userRating: Int = 0
+    /// Notes on single episodes or moments (`SceneNotes`, JSON); empty when none.
+    var sceneNotesData: String = ""
     /// Missing dates mean legacy/unknown order; migration never invents edits.
     var noteUpdatedAt: Date?
     var ratingUpdatedAt: Date?

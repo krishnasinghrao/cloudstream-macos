@@ -41,6 +41,7 @@ MCP is **disabled by default**. Once enabled by the user:
   - `library_summary`, `library_search`, `library_get_title`, `library_list_pages`, `library_list_unresolved`, `library_find_duplicates`, `gallery_list`
   - `extensions_list`, `extensions_health`, `extensions_worker_limits`, `repos_list`
   - `library_history`, `repo_catalog`, `player_status`
+  - `library_analytics` (1.5.0); `gallery_list` gives each image's local path; `extensions_health` gives a failed stage's redacted cause, message and the extension's last stderr lines (kept in the engine's memory only, never in its saved health file), and is labelled `extension_output`, untrusted
   - `extension_preflight` (static `.cs3` inspection; never executes extension code)
   - `search_providers`, `title_details`
 - **Tier 2 — Reversible writes** (dry-run/preview by default; applies only when `dryRun: false` and either the user enabled the **Auto-approve reversible changes** toggle in Settings or approves the native confirmation prompt):
@@ -49,6 +50,7 @@ MCP is **disabled by default**. Once enabled by the user:
   - `library_reassign_or_merge` (routes through `LibraryStore` native transaction and `IdentityRecovery` snapshot rules)
   - `extension_set_enabled` (warns when enabling would exceed the Mac's RAM-based worker pool cap from `WorkerPool.limitsFor`)
   - `player_control` (play/pause, seek, next/previous episode, close)
+  - Added in 1.5.0: `library_add` (deduplicates by provider address, reports same title and year), `library_page_create`, `library_page_rename`, `library_page_reorder` (order kept on the entries, `LibraryPageEntry.sortPosition`), episode entries in `library_page_add`/`library_page_remove`, scene notes in `library_update_note` (`StoredMediaItem.sceneNotesData`, carried by merges and backups), `player_open`, `gallery_update_still` and `gallery_capture_frame`. Each writes a verified `SQLiteRecoverySnapshot` of the profile's store to `IdentityRecovery` before changing it (reason `mcp-<tool>`, newest ten kept) and changes nothing if that copy fails.
 - **Tier 3 — High-trust actions** (**always** require an explicit native in-app user click confirmation sheet/alert; AI clients cannot self-approve via parameters or toggles):
   - `repo_add`, `repo_consent`, `repo_remove`, `repo_sync`
   - `extension_install`, `extension_uninstall`, `extension_update`

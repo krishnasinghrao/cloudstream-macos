@@ -84,6 +84,8 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var customPosterSourceURL: String? = nil
         var customPosterUpdatedAt: Date? = nil
         var customPosterImage: Data? = nil
+        /// Notes on single episodes or moments; older apps ignore them.
+        var sceneNotes: [SceneNote]? = nil
     }
 
     struct Episode: Codable, Sendable, Equatable {
@@ -106,6 +108,8 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var createdAt: Date
         var sortPosition: Double
         var entries: [PageEntry]
+        /// Older apps ignore it.
+        var pageDescription: String? = nil
     }
 
     struct PageEntry: Codable, Sendable, Equatable {
@@ -125,6 +129,8 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var episodeThumbnailURL: String?
         var audio: String?
         var addedAt: Date
+        /// Place on a page arranged by hand; older apps ignore it.
+        var sortPosition: Double? = nil
     }
 
     static let episodeKind = "episode"

@@ -26,6 +26,18 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   click Confirm in CloudStream. It works only on this Mac, only while
   CloudStream is open and unlocked, and only with the token you can rotate
   or revoke in Settings.
+- **More MCP tools for curating and studying films:** an assistant can add a
+  title it found on your providers to the library (without saving the same
+  address twice), make and rename pages, put single episodes on them and
+  arrange them in an order the app keeps, write notes on an episode or a
+  moment, open the player at an episode or time, file gallery stills on
+  boards with tags and a note, save the frame on screen, find titles by
+  their notes or years, and see library statistics. It also gets the local
+  path of each gallery image, and a failed extension stage now reports its
+  cause, a redacted message and the extension's last error lines. These
+  changes preview first like the others, and CloudStream keeps a recovery
+  copy of the library before applying them. Pages and episode notes made
+  this way are kept in backups.
 
 ### Fixed
 

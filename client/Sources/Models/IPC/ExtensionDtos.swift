@@ -263,6 +263,14 @@ struct OperationHealthDto: Codable, Sendable, Hashable {
     var code: String? = nil
     var message: String? = nil
     let at: Int64
+    /// For a failure: the error's class or the missing API, redacted by the engine.
+    var cause: String? = nil
+    /// For a failure: the error's message, redacted by the engine.
+    var detail: String? = nil
+    /// For a failure: the extension's last stderr lines, redacted; never saved to disk.
+    var stderrTail: [String]? = nil
+    var retryable: Bool? = nil
+    var remoteStatus: Int? = nil
 
     var stageLabel: String {
         switch stage {

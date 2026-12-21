@@ -19,18 +19,27 @@ enum MCPToolCatalog {
             tier: .readOnly, inputSchema: schema([:])),
         MCPToolDefinition(
             name: "library_search",
-            description: "Find titles in the active profile's library (collections and favorites) by title, provider or note.",
+            description: "Find titles in the active profile's library (collections and favorites) by title, provider or note, optionally within a range of release years.",
             tier: .readOnly, inputSchema: schema([
-                "query": prop("string", "Case-insensitive text matched against title, provider name and personal note."),
+                "query": prop("string", "Case-insensitive text matched against title, provider name and, unless includeNotes is false, the title's note and its episode and scene notes."),
+                "includeNotes": prop("boolean", "Also match notes (default true)."),
                 "watchType": enumProp(watchTypes, "Only titles with this watch status."),
                 "favoriteOnly": prop("boolean", "Only favorites."),
+                "yearFrom": intProp("Only titles released in or after this year.", minimum: 1_870, maximum: 2_200, defaultValue: nil),
+                "yearTo": intProp("Only titles released in or before this year.", minimum: 1_870, maximum: 2_200, defaultValue: nil),
                 "limit": intProp("Maximum titles to return.", minimum: 1, maximum: 200, defaultValue: 50),
             ])),
         MCPToolDefinition(
+            name: "library_analytics",
+            description: "Library statistics without listing every title: titles by decade, status and media type, watch time by media type, rating distribution, and page entries whose title is in no collection.",
+            tier: .readOnly, inputSchema: schema([:])),
+        MCPToolDefinition(
             name: "library_get_title",
-            description: "One library title with progress, rating, note, release year, episode counts and its merged provider sources.",
+            description: "One library title with progress, rating, note, episode and scene notes, release year, episode counts and its merged provider sources.",
             tier: .readOnly, inputSchema: schema([
                 "itemId": prop("string", "Library item ID from library_search, library_history or library_list_pages."),
+                "season": intProp("Only scene notes of this season.", minimum: 0, maximum: 10_000, defaultValue: nil),
+                "episode": intProp("Only scene notes of this episode.", minimum: 0, maximum: 100_000, defaultValue: nil),
             ], required: ["itemId"])),
         MCPToolDefinition(
             name: "library_history",
@@ -40,7 +49,7 @@ enum MCPToolCatalog {
             ])),
         MCPToolDefinition(
             name: "library_list_pages",
-            description: "List custom library pages, or the entries of one page.",
+            description: "List custom library pages, or the entries of one page in its saved order (position starts at 1).",
             tier: .readOnly, inputSchema: schema([
                 "pageId": prop("string", "Page ID to list its entries; omit to list all pages."),
             ])),
@@ -54,7 +63,7 @@ enum MCPToolCatalog {
             tier: .readOnly, inputSchema: schema([:])),
         MCPToolDefinition(
             name: "gallery_list",
-            description: "Gallery counts, boards and still metadata (never image bytes).",
+            description: "Gallery counts, boards and still metadata with the local path of each saved image (filePath) and its thumbnail; never image bytes.",
             tier: .readOnly, inputSchema: schema([
                 "boardId": prop("string", "Only stills on this board; omit for all stills."),
                 "limit": intProp("Maximum stills to return.", minimum: 1, maximum: 200, defaultValue: 50),
@@ -65,7 +74,7 @@ enum MCPToolCatalog {
             tier: .readOnly, inputSchema: schema([:])),
         MCPToolDefinition(
             name: "extensions_health",
-            description: "Engine health, isolation mode, restore phase and each provider's last stage outcomes.",
+            description: "Engine health, isolation mode, restore phase and each provider's last stage outcomes; a failed stage carries errorDetail (cause, redacted message and the extension's last stderr lines).",
             tier: .readOnly, inputSchema: schema([:])),
         MCPToolDefinition(
             name: "extensions_worker_limits",
@@ -140,28 +149,81 @@ enum MCPToolCatalog {
             ], required: ["itemId", "favorite"])),
         MCPToolDefinition(
             name: "library_update_note",
-            description: "Replace or clear a title's personal note. Previews unless dryRun is false.",
+            description: "Replace or clear a title's personal note, or with season, episode or timestampSeconds the note on that episode or moment. Previews unless dryRun is false.",
             tier: .reversibleWrite, inputSchema: schema([
                 "itemId": prop("string", "Library item ID."),
                 "note": prop("string", "New note (at most 4,000 characters); empty or omitted clears it."),
+                "season": intProp("Season of the episode the note is about.", minimum: 0, maximum: 10_000, defaultValue: nil),
+                "episode": intProp("Episode the note is about.", minimum: 0, maximum: 100_000, defaultValue: nil),
+                "timestampSeconds": prop("number", "Moment in the film or episode the note is about, in seconds."),
                 "dryRun": dryRunProp,
             ], required: ["itemId"])),
         MCPToolDefinition(
             name: "library_page_add",
-            description: "Add a title to a custom library page. Previews unless dryRun is false.",
+            description: "Add a title, or with episode one of its episodes, to a custom library page (the library keeps a recovery snapshot). Adding an episode asks the title's provider for its episode list. Previews unless dryRun is false.",
             tier: .reversibleWrite, inputSchema: schema([
                 "pageId": prop("string", "Page ID from library_list_pages."),
                 "itemId": prop("string", "Library item ID."),
+                "season": intProp("Season of the episode to add.", minimum: 0, maximum: 10_000, defaultValue: nil),
+                "episode": intProp("Episode to add instead of the whole title.", minimum: 0, maximum: 100_000, defaultValue: nil),
+                "dryRun": dryRunProp,
+            ], required: ["pageId", "itemId"]), openWorld: true),
+        MCPToolDefinition(
+            name: "library_page_remove",
+            description: "Take a title, or with episode one of its episodes, off a custom library page (the library keeps a recovery snapshot). Previews unless dryRun is false.",
+            tier: .reversibleWrite, inputSchema: schema([
+                "pageId": prop("string", "Page ID from library_list_pages."),
+                "itemId": prop("string", "Library item ID."),
+                "season": intProp("Season of the episode to remove.", minimum: 0, maximum: 10_000, defaultValue: nil),
+                "episode": intProp("Episode to remove instead of the whole title.", minimum: 0, maximum: 100_000, defaultValue: nil),
                 "dryRun": dryRunProp,
             ], required: ["pageId", "itemId"])),
         MCPToolDefinition(
-            name: "library_page_remove",
-            description: "Take a title off a custom library page. Previews unless dryRun is false.",
+            name: "library_add",
+            description: "Add a title found with search_providers or title_details to the library and return its itemId; a title already saved from the same provider address is returned instead of added again, and one that looks the same from another provider is reported. The library keeps a recovery snapshot. Previews unless dryRun is false.",
+            tier: .reversibleWrite, inputSchema: schema([
+                "providerId": prop("string", "Provider ID (or unambiguous name) from search_providers."),
+                "url": prop("string", "Title URL from search_providers."),
+                "watchType": enumProp(watchTypes + ["none"], "Collection to file it in (default plan_to_watch); none keeps it out of every collection."),
+                "pageIds": .object([
+                    "type": .string("array"),
+                    "items": .object(["type": .string("string")]),
+                    "maxItems": .int(20),
+                    "description": .string("Custom pages to put it on."),
+                ]),
+                "note": prop("string", "Personal note for the title (at most 4,000 characters)."),
+                "dryRun": dryRunProp,
+            ], required: ["providerId", "url"]), openWorld: true),
+        MCPToolDefinition(
+            name: "library_page_create",
+            description: "Make a custom library page and return its pageId (the library keeps a recovery snapshot). Previews unless dryRun is false.",
+            tier: .reversibleWrite, inputSchema: schema([
+                "name": prop("string", "Page name (at most 60 characters, unique ignoring case)."),
+                "description": prop("string", "What the page is for (at most 500 characters)."),
+                "dryRun": dryRunProp,
+            ], required: ["name"])),
+        MCPToolDefinition(
+            name: "library_page_rename",
+            description: "Rename a custom library page (the library keeps a recovery snapshot). Previews unless dryRun is false.",
             tier: .reversibleWrite, inputSchema: schema([
                 "pageId": prop("string", "Page ID from library_list_pages."),
-                "itemId": prop("string", "Library item ID."),
+                "name": prop("string", "New name (at most 60 characters, unique ignoring case)."),
                 "dryRun": dryRunProp,
-            ], required: ["pageId", "itemId"])),
+            ], required: ["pageId", "name"])),
+        MCPToolDefinition(
+            name: "library_page_reorder",
+            description: "Arrange a custom page: the listed entries come first in this order, the rest follow in their current order. The library keeps a recovery snapshot. Previews unless dryRun is false.",
+            tier: .reversibleWrite, inputSchema: schema([
+                "pageId": prop("string", "Page ID from library_list_pages."),
+                "orderedEntryIds": .object([
+                    "type": .string("array"),
+                    "items": .object(["type": .string("string")]),
+                    "minItems": .int(1),
+                    "maxItems": .int(MCPLimits.maxItemIDsPerCall),
+                    "description": .string("Entry IDs from library_list_pages; an itemId stands for that title's whole-title entry."),
+                ]),
+                "dryRun": dryRunProp,
+            ], required: ["pageId", "orderedEntryIds"])),
         MCPToolDefinition(
             name: "library_reassign_or_merge",
             description: "Merge duplicate titles into one, or point unresolved titles at an installed provider (the library keeps a recovery snapshot). Previews unless dryRun is false.",
@@ -185,6 +247,46 @@ enum MCPToolCatalog {
                 "enabled": prop("boolean", "Whether the extension should run."),
                 "dryRun": dryRunProp,
             ], required: ["installationId", "enabled"])),
+        MCPToolDefinition(
+            name: "player_open",
+            description: "Open the player for a library title and start playing: the episode given, else where it was left, else the first episode; resumes at positionSeconds or the saved position. Asks the title's provider for its details. Replaces what is playing. Previews unless dryRun is false.",
+            tier: .reversibleWrite, inputSchema: schema([
+                "itemId": prop("string", "Library item ID."),
+                "season": intProp("Season of the episode to play.", minimum: 0, maximum: 10_000, defaultValue: nil),
+                "episode": intProp("Episode to play.", minimum: 0, maximum: 100_000, defaultValue: nil),
+                "positionSeconds": prop("number", "Where to start, in seconds."),
+                "providerId": prop("string", "Play from this source of a merged title (a providerId from library_get_title sources)."),
+                "dryRun": dryRunProp,
+            ], required: ["itemId"]), openWorld: true),
+        MCPToolDefinition(
+            name: "gallery_update_still",
+            description: "File a gallery still on a board, replace its tags, or set its note (the library keeps a recovery snapshot). Previews unless dryRun is false.",
+            tier: .reversibleWrite, inputSchema: schema([
+                "stillId": prop("string", "Still ID from gallery_list."),
+                "boardId": prop("string", "Board to add the still to."),
+                "tags": .object([
+                    "type": .string("array"),
+                    "items": .object(["type": .string("string")]),
+                    "maxItems": .int(MCPLimits.maxTagsPerStill),
+                    "description": .string("Replacement tags, such as lighting, lens or blocking motifs; an empty array clears them."),
+                ]),
+                "note": prop("string", "Cinematography note (at most 4,000 characters); empty clears it."),
+                "dryRun": dryRunProp,
+            ], required: ["stillId"])),
+        MCPToolDefinition(
+            name: "gallery_capture_frame",
+            description: "Save the frame the open player shows to the gallery, optionally on a board with tags and a note, and return its stillId and filePath. Previews unless dryRun is false.",
+            tier: .reversibleWrite, inputSchema: schema([
+                "boardId": prop("string", "Board to file the still on."),
+                "tags": .object([
+                    "type": .string("array"),
+                    "items": .object(["type": .string("string")]),
+                    "maxItems": .int(MCPLimits.maxTagsPerStill),
+                    "description": .string("Tags for the still."),
+                ]),
+                "note": prop("string", "Cinematography note (at most 4,000 characters)."),
+                "dryRun": dryRunProp,
+            ])),
         MCPToolDefinition(
             name: "player_control",
             description: "Control the player that is already open. Previews unless dryRun is false.",

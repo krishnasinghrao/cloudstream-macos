@@ -4,6 +4,12 @@ import Foundation
 /// Shared page rules for persistence and portable backups, without SwiftData.
 enum LibraryPagePolicy {
     static let maxNameLength = 60
+    static let maxDescriptionLength = 500
+
+    /// Trimmed and bounded; empty when nothing usable is left.
+    static func normalizedDescription(_ raw: String) -> String {
+        String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxDescriptionLength))
+    }
 
     /// Trimmed, single-line and bounded; nil when nothing usable is left.
     static func normalizedName(_ raw: String) -> String? {

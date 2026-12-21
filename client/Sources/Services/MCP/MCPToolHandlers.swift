@@ -24,12 +24,12 @@ struct MCPDependencies: Sendable {
     let allProviders: @Sendable () async throws -> [ProviderInfoDto]
     let repos: @Sendable () async throws -> [RepositoryDto]
     let repoPlugins: @Sendable (_ repoUrl: String) async throws -> [RepoPluginDto]
-    let plugins: @Sendable () async throws -> [PluginDto]
+    var plugins: @Sendable () async throws -> [PluginDto]
     let health: @Sendable () async throws -> HealthDto
     let workerLimits: @Sendable () async throws -> WorkerLimitsDto
     let preflightExtension: @Sendable (_ path: String) async throws -> ExtensionPreflightDto
     let search: @Sendable (_ query: String, _ providers: [String]?, _ limit: Int) async throws -> [SearchResultDto]
-    let details: @Sendable (_ provider: String, _ url: String, _ refresh: Bool) async throws -> DetailsDto
+    var details: @Sendable (_ provider: String, _ url: String, _ refresh: Bool) async throws -> DetailsDto
     let setPluginEnabled: @Sendable (_ installationId: String, _ enabled: Bool) async throws -> PluginDto
     let syncRepo: @Sendable (_ repoUrl: String, _ installAll: Bool) async throws -> RepositoryDto
     let setRepoConsent: @Sendable (_ repoUrl: String, _ allow: Bool) async throws -> RepositoryDto
@@ -38,8 +38,19 @@ struct MCPDependencies: Sendable {
     let uninstallPlugin: @Sendable (_ installationId: String) async throws -> Void
     let updatePlugin: @Sendable (_ installationId: String) async throws -> PluginDto
     let refreshExtensions: @MainActor @Sendable () async -> Void
-    let playerStatus: @MainActor @Sendable () -> MCPJSONValue
+    var playerStatus: @MainActor @Sendable () -> MCPJSONValue
     let playerControl: @MainActor @Sendable (_ action: String, _ seconds: Double?) throws -> String
+    /// A verified copy of the library before an MCP change; nil uses the
+    /// store's own (`LibraryStore.createMCPRecoverySnapshot`). True when a copy was written.
+    var recoverySnapshot: (@MainActor @Sendable (_ reason: String) throws -> Bool)? = nil
+    /// Opens the player and starts playback; returns once it began opening.
+    var openPlayer: @MainActor @Sendable (_ details: DetailsDto, _ episode: EpisodeDto?, _ positionSeconds: Double?) throws -> Void = { _, _, _ in
+        throw MCPToolError.unavailable("The player can't be opened here.")
+    }
+    /// Saves the frame the open player shows to the gallery.
+    var captureFrame: @MainActor @Sendable () async throws -> GalleryStillSummary = {
+        throw MCPToolError.unavailable("No player is open.")
+    }
 
     static func live() -> MCPDependencies {
         MCPDependencies(
@@ -146,19 +157,57 @@ struct MCPDependencies: Sendable {
                 default:
                     throw MCPToolError.invalidArguments("Unsupported player action: \(action)")
                 }
+            },
+            openPlayer: { details, episode, position in
+                let appState = AppState.shared
+                guard !AppLock.shared.isLocked else { throw MCPToolError.unavailable("CloudStream is locked.") }
+                guard appState.isEngineBootstrapped else {
+                    throw MCPToolError.unavailable("The engine is still preparing providers. Try again when it is ready.")
+                }
+                // The player window opens now; links load behind its spinner.
+                let pending = appState.player.beginPending(title: details.name)
+                Task { @MainActor in
+                    defer { if let pending { appState.player.endPending(pending) } }
+                    if let pending, !appState.player.isPending(pending) { return }
+                    await appState.player.play(details: details, episode: episode, resumeAt: position,
+                                               preferences: UserPreferences.shared)
+                }
+            },
+            captureFrame: {
+                let box = MCPStillBox()
+                guard AppState.shared.player.saveStill(completion: { box.result = $0 }) else {
+                    throw MCPToolError.unavailable("No frame to save: the player isn't showing a video.")
+                }
+                let deadline = ContinuousClock.now + .seconds(20)
+                while box.result == nil {
+                    guard ContinuousClock.now < deadline else {
+                        throw MCPToolError.unavailable("The frame wasn't written in time; it may still appear in the Gallery.")
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                return try box.result!.get()
             }
         )
     }
 }
 
+/// Holds a still's filing result for a waiting MCP call.
+@MainActor
+private final class MCPStillBox {
+    var result: Result<GalleryStillSummary, any Error>?
+}
+
 enum MCPToolError: LocalizedError, Sendable {
     case invalidArguments(String)
     case notFound(String)
+    /// The app can't do it right now (locked, no player open, engine starting).
+    case unavailable(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidArguments(let message): return message
         case .notFound(let message): return message
+        case .unavailable(let message): return message
         }
     }
 }
@@ -213,6 +262,7 @@ struct MCPToolDispatcher: Sendable {
                     switch toolError {
                     case .invalidArguments: outcome = "invalid_arguments"
                     case .notFound: outcome = "not_found"
+                    case .unavailable: outcome = "unavailable"
                     }
                 }
                 return MCPToolCallResponse(
@@ -276,13 +326,28 @@ struct MCPToolDispatcher: Sendable {
                 }
                 return type
             }
-            let favoriteOnly = args["favoriteOnly"]?.boolValue ?? false
+            let favoriteOnly = try optionalBool("favoriteOnly", in: args) ?? false
+            let includeNotes = try optionalBool("includeNotes", in: args) ?? true
+            let yearFrom = try optionalInt("yearFrom", in: args, range: 1_870...2_200)
+            let yearTo = try optionalInt("yearTo", in: args, range: 1_870...2_200)
+            if let yearFrom, let yearTo, yearFrom > yearTo {
+                throw MCPToolError.invalidArguments("yearFrom must not be after yearTo.")
+            }
             let limit = boundedLimit(args, defaultValue: 50, maximum: 200)
             let filtered = try visibleLibraryItems(in: store).filter { item in
                 if favoriteOnly && !item.isFavorite { return false }
                 if let filterType, item.watchType != filterType { return false }
+                if yearFrom != nil || yearTo != nil {
+                    guard let year = item.releaseYear else { return false }
+                    if let yearFrom, year < yearFrom { return false }
+                    if let yearTo, year > yearTo { return false }
+                }
                 if !query.isEmpty {
-                    let haystack = [item.title, item.providerName, item.userNote ?? ""]
+                    var haystack = [item.title, item.providerName]
+                    if includeNotes {
+                        haystack.append(item.userNote ?? "")
+                        haystack += SceneNotes.decode(item.sceneNotesData).map(\.text)
+                    }
                     if !haystack.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
                         return false
                     }
@@ -295,6 +360,67 @@ struct MCPToolDispatcher: Sendable {
             ])
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: data))
 
+        case "library_analytics":
+            let store = deps.libraryStore()
+            let items = try visibleLibraryItems(in: store)
+            var decades: [String: Int] = [:]
+            var byType: [String: Int] = [:]
+            var byStatus: [String: Int] = [:]
+            var ratings = [Int](repeating: 0, count: 6)
+            for item in items {
+                decades[item.releaseYear.map { "\($0 / 10 * 10)s" } ?? "unknown", default: 0] += 1
+                byType[item.mediaType, default: 0] += 1
+                byStatus[watchTypeWire(item.watchType), default: 0] += 1
+                ratings[min(5, max(0, item.userRating))] += 1
+            }
+            var secondsByType: [String: Double] = [:]
+            var mediaTypes: [String: String] = [:]
+            for row in try store.watchHistory(limit: 20_000) {
+                let type: String
+                if let known = mediaTypes[row.itemID] {
+                    type = known
+                } else {
+                    type = try store.item(id: row.itemID)?.mediaType ?? "unknown"
+                    mediaTypes[row.itemID] = type
+                }
+                let seconds = row.watched ? max(row.durationSeconds, row.positionSeconds) : row.positionSeconds
+                if seconds.isFinite, seconds > 0 { secondsByType[type, default: 0] += seconds }
+            }
+            let visibleIDs = Set(items.map(\.id))
+            var unlinked: [MCPJSONValue] = []
+            var unlinkedCount = 0
+            for page in try store.pages() {
+                for entry in try store.pageEntries(pageID: page.id) where !visibleIDs.contains(entry.itemID) {
+                    let primary = try store.item(id: entry.itemID)?.mergedIntoID
+                    if let primary, visibleIDs.contains(primary) { continue }
+                    unlinkedCount += 1
+                    if unlinked.count < 50 {
+                        unlinked.append(.object([
+                            "pageId": .string(page.id),
+                            "pageName": .string(page.name),
+                            "entryId": .string(entry.id),
+                            "itemId": .string(entry.itemID),
+                            "title": .string(entry.title),
+                            "episodeLabel": .optionalString(entry.episodeLabel),
+                        ]))
+                    }
+                }
+            }
+            func counts(_ values: [String: Int]) -> MCPJSONValue {
+                .object(values.mapValues(MCPJSONValue.int))
+            }
+            let data: MCPJSONValue = .object([
+                "titleCount": .int(items.count),
+                "byDecade": counts(decades),
+                "byMediaType": counts(byType),
+                "byWatchType": counts(byStatus),
+                "ratingDistribution": .object(Dictionary(uniqueKeysWithValues: ratings.enumerated().map { (String($0.offset), MCPJSONValue.int($0.element)) })),
+                "watchSecondsByMediaType": .object(secondsByType.mapValues(MCPJSONValue.double)),
+                "unlinkedPageEntryCount": .int(unlinkedCount),
+                "unlinkedPageEntries": .array(unlinked),
+            ])
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: data))
+
         case "library_get_title":
             let itemId = try requiredString("itemId", in: args)
             let store = deps.libraryStore()
@@ -302,7 +428,12 @@ struct MCPToolDispatcher: Sendable {
                 throw MCPToolError.notFound("No library title has this itemId.")
             }
             let sources = try store.titleSources(itemID: item.id)
+            let noteSeason = try optionalInt("season", in: args, range: 0...10_000)
+            let noteEpisode = try optionalInt("episode", in: args, range: 0...100_000)
             var obj = itemDetailObject(item)
+            obj["sceneNotes"] = .array(SceneNotes.decode((sources.first ?? item).sceneNotesData).filter { note in
+                (noteSeason == nil || note.season == noteSeason) && (noteEpisode == nil || note.episode == noteEpisode)
+            }.map(serializeSceneNote))
             obj["sources"] = .array(sources.map { source in
                 .object([
                     "id": .string(source.id),
@@ -356,14 +487,18 @@ struct MCPToolDispatcher: Sendable {
                 let entries = try store.pageEntries(pageID: pageId)
                 let data: MCPJSONValue = .object([
                     "page": serializePage(page),
-                    "entries": .array(entries.map { entry in
+                    "entries": .array(entries.enumerated().map { index, entry in
                         .object([
                             "id": .string(entry.id),
+                            "position": .int(index + 1),
                             "itemId": .string(entry.itemID),
                             "title": .string(entry.title),
                             "providerName": .string(entry.providerName),
                             "mediaType": .string(entry.mediaType),
                             "isEpisode": .bool(entry.isEpisode),
+                            "season": .optionalInt(entry.season),
+                            "episode": .optionalInt(entry.episode),
+                            "episodeName": .optionalString(entry.episodeName),
                             "episodeLabel": .optionalString(entry.episodeLabel),
                         ])
                     }),
@@ -457,17 +592,8 @@ struct MCPToolDispatcher: Sendable {
                         "depth": .int(board.depth),
                     ])
                 }),
-                "stills": .array(stills.prefix(limit).map { still in
-                    .object([
-                        "id": .string(still.id),
-                        "title": .string(still.title),
-                        "year": .optionalInt(still.year),
-                        "mediaType": .string(still.mediaType),
-                        "pixelWidth": .int(still.pixelWidth),
-                        "pixelHeight": .int(still.pixelHeight),
-                        "positionSeconds": .double(still.positionSeconds),
-                        "tags": .array(still.tags.map(MCPJSONValue.string)),
-                    ])
+                "stills": .array(try stills.prefix(limit).map { still in
+                    serializeStill(still, boardIds: try store.galleryBoardIDs(containingStill: still.id), in: store)
                 }),
             ])
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: data))
@@ -493,6 +619,7 @@ struct MCPToolDispatcher: Sendable {
                         "ok": .bool(item.ok),
                         "code": .optionalString(item.code),
                         "message": .optionalString(item.message),
+                        "errorDetail": item.ok ? .null : errorDetail(item),
                     ])
                 }
             }
@@ -512,7 +639,8 @@ struct MCPToolDispatcher: Sendable {
                 "restorePhase": .optionalString(health.extensions?.phase),
                 "stageOutcomes": .array(stages),
             ])
-            return ok(def, MCPToolCallResponse.envelope(origin: .system, data: data))
+            // Provider names, failure details and stderr come from the extensions.
+            return ok(def, MCPToolCallResponse.envelope(origin: .extensionOutput, data: data))
 
         case "extensions_worker_limits":
             let limits = try await deps.workerLimits()
@@ -728,9 +856,38 @@ struct MCPToolDispatcher: Sendable {
         case "library_update_note":
             let itemId = try requiredString("itemId", in: args)
             let note = try optionalString("note", in: args, maxLength: 4_000, trim: false)
+            let season = try optionalInt("season", in: args, range: 0...10_000)
+            let episode = try optionalInt("episode", in: args, range: 0...100_000)
+            let timestamp = try optionalSeconds("timestampSeconds", in: args)
             let store = deps.libraryStore()
             guard let item = try findItem(id: itemId, in: store) else {
                 throw MCPToolError.notFound("Library title not found.")
+            }
+            if season != nil || episode != nil || timestamp != nil {
+                if season != nil && episode == nil {
+                    throw MCPToolError.invalidArguments("season needs an episode.")
+                }
+                let place = scenePlace(season: season, episode: episode, timestamp: timestamp)
+                let clearing = note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+                if let preview = await gateTier2(
+                    def: def, args: args, context: context,
+                    title: "Update a scene note?",
+                    detail: clearing
+                        ? "Clear the note on \(place) of \(quoted(item))."
+                        : "Set the note on \(place) of \(quoted(item)) (\(note?.count ?? 0) characters)."
+                ) { return preview }
+                let current = try refetch(item, in: store)
+                let snapshot = try recoverySnapshot(def, deps: deps)
+                try store.setSceneNote(details: detailsDto(for: current), season: season, episode: episode,
+                                       timestampSeconds: timestamp, note: note)
+                return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                    "itemId": .string(item.id),
+                    "season": .optionalInt(season),
+                    "episode": .optionalInt(episode),
+                    "timestampSeconds": .optionalDouble(SceneNotes.roundedTimestamp(timestamp)),
+                    "hasNote": .bool(!clearing),
+                    "recoverySnapshot": .bool(snapshot),
+                ])))
             }
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
@@ -748,39 +905,241 @@ struct MCPToolDispatcher: Sendable {
         case "library_page_add":
             let pageId = try requiredString("pageId", in: args)
             let itemId = try requiredString("itemId", in: args)
+            let season = try optionalInt("season", in: args, range: 0...10_000)
+            let episodeNumber = try optionalInt("episode", in: args, range: 0...100_000)
+            if season != nil && episodeNumber == nil { throw MCPToolError.invalidArguments("season needs an episode.") }
             let store = deps.libraryStore()
             guard let page = try store.page(id: pageId) else { throw MCPToolError.notFound("Library page not found.") }
             guard let item = try findItem(id: itemId, in: store) else { throw MCPToolError.notFound("Library title not found.") }
+            var episode: EpisodeDto?
+            if let episodeNumber {
+                guard item.mediaType != "Download" else {
+                    throw MCPToolError.invalidArguments("Downloaded files can't be added to pages. Add the title from its provider instead.")
+                }
+                let remote = try await deps.details(item.providerKey, item.providerURL, false)
+                episode = try matchEpisode(in: remote, season: season, episode: episodeNumber, audio: item.lastAudio)
+            }
+            let what = episode.map { "\(episodeLabel($0)) of \(quoted(item))" } ?? quoted(item)
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
-                title: "Add title to page?",
-                detail: "Add \(quoted(item)) to the page \(MCPConfirmationRequest.quoted(page.name))."
+                title: episode == nil ? "Add title to page?" : "Add episode to page?",
+                detail: "Add \(what) to the page \(MCPConfirmationRequest.quoted(page.name))."
             ) { return preview }
             guard try store.page(id: pageId) != nil else { throw MCPToolError.notFound("Library page not found.") }
-            try store.setPageMembership(pageID: pageId, details: detailsDto(for: try refetch(item, in: store)), episode: nil, isMember: true)
+            let current = try refetch(item, in: store)
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            try store.setPageMembership(pageID: pageId, details: detailsDto(for: current), episode: episode, isMember: true)
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "pageId": .string(pageId),
                 "itemId": .string(item.id),
+                "season": .optionalInt(episode?.season),
+                "episode": .optionalInt(episode?.episode),
                 "isMember": .bool(true),
+                "recoverySnapshot": .bool(snapshot),
             ])))
 
         case "library_page_remove":
             let pageId = try requiredString("pageId", in: args)
             let itemId = try requiredString("itemId", in: args)
+            let season = try optionalInt("season", in: args, range: 0...10_000)
+            let episodeNumber = try optionalInt("episode", in: args, range: 0...100_000)
+            if season != nil && episodeNumber == nil { throw MCPToolError.invalidArguments("season needs an episode.") }
             let store = deps.libraryStore()
             guard let page = try store.page(id: pageId) else { throw MCPToolError.notFound("Library page not found.") }
             guard let item = try findItem(id: itemId, in: store) else { throw MCPToolError.notFound("Library title not found.") }
+            var entry: LibraryPageEntry?
+            if let episodeNumber {
+                let ids = Set(try store.titleSources(itemID: item.id).map(\.id) + [item.id])
+                let matches = try store.pageEntries(pageID: pageId).filter {
+                    ids.contains($0.itemID) && $0.isEpisode && $0.episode == episodeNumber && (season == nil || $0.season == season)
+                }
+                guard !matches.isEmpty else { throw MCPToolError.notFound("This episode is not on the page.") }
+                guard matches.count == 1 else {
+                    throw MCPToolError.invalidArguments("More than one matching episode is on the page; give its season.")
+                }
+                entry = matches[0]
+            }
+            let what = entry.map { "\($0.episodeLabel ?? "an episode") of \(quoted(item))" } ?? quoted(item)
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
-                title: "Remove title from page?",
-                detail: "Remove \(quoted(item)) from the page \(MCPConfirmationRequest.quoted(page.name))."
+                title: entry == nil ? "Remove title from page?" : "Remove episode from page?",
+                detail: "Remove \(what) from the page \(MCPConfirmationRequest.quoted(page.name))."
             ) { return preview }
             guard try store.page(id: pageId) != nil else { throw MCPToolError.notFound("Library page not found.") }
-            try store.setPageMembership(pageID: pageId, details: detailsDto(for: try refetch(item, in: store)), episode: nil, isMember: false)
+            let current = try refetch(item, in: store)
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            if let entry {
+                try store.removePageEntry(id: entry.id)
+            } else {
+                try store.setPageMembership(pageID: pageId, details: detailsDto(for: current), episode: nil, isMember: false)
+            }
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "pageId": .string(pageId),
                 "itemId": .string(item.id),
+                "season": .optionalInt(entry?.season),
+                "episode": .optionalInt(entry?.episode),
                 "isMember": .bool(false),
+                "recoverySnapshot": .bool(snapshot),
+            ])))
+
+        case "library_add":
+            let providerId = try requiredString("providerId", in: args, maxLength: 200)
+            let url = try requiredString("url", in: args, maxLength: 4_096)
+            let rawStatus = try optionalString("watchType", in: args, maxLength: 32) ?? "plan_to_watch"
+            let watchType = rawStatus == "none" ? nil : parseWatchType(rawStatus)
+            if rawStatus != "none" && watchType == nil {
+                throw MCPToolError.invalidArguments("watchType must be one of: \((MCPToolCatalog.watchTypes + ["none"]).joined(separator: ", ")).")
+            }
+            let pageIds = try optionalStringArray("pageIds", in: args, maxCount: 20) ?? []
+            let note = try optionalString("note", in: args, maxLength: 4_000, trim: false)
+            let store = deps.libraryStore()
+            var pages: [LibraryPageSummary] = []
+            for pageId in pageIds where !pages.contains(where: { $0.id == pageId }) {
+                guard let page = try store.page(id: pageId) else { throw MCPToolError.notFound("Library page not found: \(String(pageId.prefix(80))).") }
+                pages.append(page)
+            }
+            let details = try await deps.details(providerId, url, false)
+            guard details.type != "Download", details.localDownloadID == nil else {
+                throw MCPToolError.invalidArguments("Only provider titles can be added.")
+            }
+            let existingID = try store.persistedItemID(for: details)
+            if let existing = try store.item(id: existingID) {
+                // Already saved from this provider address: never a second copy.
+                let primary = try store.item(id: existing.mergedIntoID ?? existing.id) ?? existing
+                return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                    "itemId": .string(primary.id),
+                    "created": .bool(false),
+                    "matchedBy": .string("provider_url"),
+                    "title": .string(primary.title),
+                    "watchType": .string(watchTypeWire(primary.watchType)),
+                    "note": .string("This title is already in the library; nothing changed. Use library_set_status, library_page_add or library_update_note to change it."),
+                ])))
+            }
+            let lookalikes = try sameTitleAndYear(as: details, in: store)
+            let warning = lookalikes.first.map {
+                "\(quoted($0)) looks like the same title; the library may join them as two sources of one title."
+            }
+            var lines = ["Add \(MCPConfirmationRequest.quoted(details.name))\(details.year.map { " (\($0))" } ?? "") from \(MCPConfirmationRequest.clean(details.provider, keepNewlines: false, limit: 40))"]
+            lines.append(watchType.map { "to \($0.label)" } ?? "without a collection")
+            if !pages.isEmpty { lines.append("on the page(s) \(pages.map { MCPConfirmationRequest.quoted($0.name) }.joined(separator: ", "))") }
+            if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lines.append("with a note (\(note.count) characters)") }
+            if let preview = await gateTier2(
+                def: def, args: args, context: context,
+                title: "Add a title to the library?",
+                detail: lines.joined(separator: " ") + ".",
+                warning: warning,
+                origin: .provider
+            ) { return preview }
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            let itemId = try store.addTitle(details: details, watchType: watchType)
+            for page in pages {
+                guard try store.page(id: page.id) != nil else { continue }
+                try store.setPageMembership(pageID: page.id, details: details, episode: nil, isMember: true)
+            }
+            if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try store.setUserNote(details: details, note: note)
+            }
+            let warnings = warning.map { [$0] } ?? []
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "itemId": .string(itemId),
+                "created": .bool(true),
+                "title": .string(details.name),
+                "watchType": .string(rawStatus),
+                "pageIds": .array(pages.map { .string($0.id) }),
+                "possibleDuplicates": .array(lookalikes.map(serializeItemSummary)),
+                "recoverySnapshot": .bool(snapshot),
+            ]), warnings: warnings), warnings: warnings)
+
+        case "library_page_create":
+            let rawName = try requiredString("name", in: args, maxLength: 200)
+            let description = try optionalString("description", in: args, maxLength: LibraryPagePolicy.maxDescriptionLength) ?? ""
+            let store = deps.libraryStore()
+            let name = try availablePageName(rawName, excluding: nil, in: store)
+            if let preview = await gateTier2(
+                def: def, args: args, context: context,
+                title: "Make a library page?",
+                detail: "Make the page \(MCPConfirmationRequest.quoted(name))."
+            ) { return preview }
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            let pageId = try store.createPage(named: name, description: description)
+            let page = try store.page(id: pageId)
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "pageId": .string(pageId),
+                "page": page.map(serializePage) ?? .null,
+                "recoverySnapshot": .bool(snapshot),
+            ])))
+
+        case "library_page_rename":
+            let pageId = try requiredString("pageId", in: args)
+            let rawName = try requiredString("name", in: args, maxLength: 200)
+            let store = deps.libraryStore()
+            guard let page = try store.page(id: pageId) else { throw MCPToolError.notFound("Library page not found.") }
+            let name = try availablePageName(rawName, excluding: pageId, in: store)
+            if let preview = await gateTier2(
+                def: def, args: args, context: context,
+                title: "Rename a library page?",
+                detail: "Rename the page \(MCPConfirmationRequest.quoted(page.name)) to \(MCPConfirmationRequest.quoted(name))."
+            ) { return preview }
+            guard try store.page(id: pageId) != nil else { throw MCPToolError.notFound("Library page not found.") }
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            try store.renamePage(id: pageId, to: name)
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "pageId": .string(pageId),
+                "name": .string(name),
+                "recoverySnapshot": .bool(snapshot),
+            ])))
+
+        case "library_page_reorder":
+            let pageId = try requiredString("pageId", in: args)
+            guard let requested = try optionalStringArray("orderedEntryIds", in: args, maxCount: MCPLimits.maxItemIDsPerCall),
+                  !requested.isEmpty else {
+                throw MCPToolError.invalidArguments("orderedEntryIds must be a non-empty array of at most \(MCPLimits.maxItemIDsPerCall) IDs.")
+            }
+            let store = deps.libraryStore()
+            guard let page = try store.page(id: pageId) else { throw MCPToolError.notFound("Library page not found.") }
+            let entries = try store.pageEntries(pageID: pageId)
+            var entryIDs: [String] = []
+            for raw in requested {
+                let id: String
+                if entries.contains(where: { $0.id == raw }) {
+                    id = raw
+                } else if let title = entries.first(where: { $0.itemID == raw && !$0.isEpisode }) {
+                    id = title.id
+                } else {
+                    throw MCPToolError.notFound("\(String(raw.prefix(80))) is not an entry of this page. Use library_list_pages with its pageId.")
+                }
+                guard !entryIDs.contains(id) else {
+                    throw MCPToolError.invalidArguments("An entry is listed more than once in orderedEntryIds.")
+                }
+                entryIDs.append(id)
+            }
+            let leading = entryIDs.prefix(5).compactMap { id in entries.first { $0.id == id } }.map { entry in
+                "• " + MCPConfirmationRequest.quoted(entry.title) + (entry.episodeLabel.map { " \($0)" } ?? "")
+            }.joined(separator: "\n")
+            if let preview = await gateTier2(
+                def: def, args: args, context: context,
+                title: "Rearrange a library page?",
+                detail: "Put \(entryIDs.count) entr\(entryIDs.count == 1 ? "y" : "ies") first on the page \(MCPConfirmationRequest.quoted(page.name)), starting with:\n\(leading)"
+            ) { return preview }
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            do {
+                try store.reorderPageEntries(pageID: pageId, orderedEntryIDs: entryIDs)
+            } catch LibraryStore.PageError.entryNotFound {
+                throw MCPToolError.notFound("The page changed while the confirmation was open; nothing changed.")
+            }
+            let ordered = try store.pageEntries(pageID: pageId)
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "pageId": .string(pageId),
+                "entries": .array(ordered.enumerated().map { index, entry in
+                    .object([
+                        "id": .string(entry.id),
+                        "position": .int(index + 1),
+                        "itemId": .string(entry.itemID),
+                        "title": .string(entry.title),
+                        "episodeLabel": .optionalString(entry.episodeLabel),
+                    ])
+                }),
+                "recoverySnapshot": .bool(snapshot),
             ])))
 
         case "library_reassign_or_merge":
@@ -849,7 +1208,8 @@ struct MCPToolDispatcher: Sendable {
                 def: def, args: args, context: context,
                 title: enabled ? "Enable an extension?" : "Disable an extension?",
                 detail: "\(enabled ? "Enable" : "Disable") \(MCPConfirmationRequest.quoted(target.name)).",
-                warning: warnings.first
+                warning: warnings.first,
+                origin: .catalog
             ) { return preview }
             let updated = try await deps.setPluginEnabled(installationId, enabled)
             await deps.refreshExtensions()
@@ -857,6 +1217,121 @@ struct MCPToolDispatcher: Sendable {
 
         case "player_status":
             return ok(def, MCPToolCallResponse.envelope(origin: .system, data: deps.playerStatus()))
+
+        case "player_open":
+            let itemId = try requiredString("itemId", in: args)
+            let season = try optionalInt("season", in: args, range: 0...10_000)
+            let episodeNumber = try optionalInt("episode", in: args, range: 0...100_000)
+            if season != nil && episodeNumber == nil { throw MCPToolError.invalidArguments("season needs an episode.") }
+            let position = try optionalSeconds("positionSeconds", in: args)
+            let sourceId = try optionalString("providerId", in: args, maxLength: 200)
+            let store = deps.libraryStore()
+            guard let item = try findItem(id: itemId, in: store) else { throw MCPToolError.notFound("Library title not found.") }
+            let sources = try store.titleSources(itemID: item.id)
+            let source: StoredMediaItem
+            if let sourceId {
+                guard let match = sources.first(where: { $0.providerID == sourceId || $0.providerName == sourceId }) else {
+                    throw MCPToolError.notFound("This title has no source from that provider. library_get_title lists its sources.")
+                }
+                source = match
+            } else {
+                source = item
+            }
+            guard source.mediaType != "Download" else {
+                throw MCPToolError.invalidArguments("Downloaded files play from Downloads in CloudStream.")
+            }
+            let details = try await deps.details(source.providerKey, source.providerURL, false)
+            guard details.type != "Download", details.localDownloadID == nil else {
+                throw MCPToolError.invalidArguments("The provider returned an unsupported title type.")
+            }
+            let episode: EpisodeDto?
+            var resumeAt = position
+            if let episodeNumber {
+                episode = try matchEpisode(in: details, season: season, episode: episodeNumber, audio: source.lastAudio)
+            } else if details.episodes.isEmpty {
+                episode = nil
+                if resumeAt == nil, source.progressSeconds > 5 { resumeAt = source.progressSeconds }
+            } else if let saved = try? LibraryStore.resumeEpisode(in: details, data: source.lastEpisodeData, season: source.lastSeason,
+                                                                  episode: source.lastEpisode, audio: source.lastAudio) {
+                episode = saved
+                if resumeAt == nil, source.progressSeconds > 5 { resumeAt = source.progressSeconds }
+            } else {
+                episode = details.episodes.first
+            }
+            if resumeAt == nil, let episode, episodeNumber != nil,
+               let progress = try store.episodeProgress(itemID: source.id)[episode.data], progress.isResumable {
+                resumeAt = progress.positionSeconds
+            }
+            let what = (episode.map { "\(episodeLabel($0)) of " } ?? "") + quoted(source)
+            if let preview = await gateTier2(
+                def: def, args: args, context: context,
+                title: "Open the player?",
+                detail: "Play \(what)\(resumeAt.map { " from \(WatchProgressPolicy.timestamp($0))" } ?? " from the start"). Whatever is playing now stops."
+            ) { return preview }
+            try deps.openPlayer(details, episode, resumeAt)
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "itemId": .string(item.id),
+                "title": .string(details.name),
+                "season": .optionalInt(episode?.season),
+                "episode": .optionalInt(episode?.episode),
+                "positionSeconds": .optionalDouble(resumeAt),
+                "message": .string("The player is opening; check player_status for playback."),
+            ])))
+
+        case "gallery_update_still":
+            let stillId = try requiredString("stillId", in: args)
+            let boardId = try optionalString("boardId", in: args, maxLength: 200)
+            let tags = try optionalTags(in: args)
+            let note = try optionalString("note", in: args, maxLength: GalleryPolicy.maxNoteLength, trim: false)
+            guard boardId != nil || tags != nil || note != nil else {
+                throw MCPToolError.invalidArguments("Give boardId, tags or note.")
+            }
+            let store = deps.libraryStore()
+            guard let still = try store.galleryStill(id: stillId) else { throw MCPToolError.notFound("Gallery still not found.") }
+            let board = try boardId.map { id -> GalleryBoardSummary in
+                guard let board = try store.galleryBoard(id: id) else { throw MCPToolError.notFound("Gallery board not found.") }
+                return board
+            }
+            if let preview = await gateTier2(
+                def: def, args: args, context: context,
+                title: "Update a gallery still?",
+                detail: stillChanges(title: still.title, board: board, tags: tags, note: note)
+            ) { return preview }
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            let updated = try applyStillChanges(stillId: stillId, board: board, tags: tags, note: note, in: store)
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "still": serializeStill(updated, boardIds: try store.galleryBoardIDs(containingStill: stillId), in: store),
+                "recoverySnapshot": .bool(snapshot),
+            ])))
+
+        case "gallery_capture_frame":
+            let boardId = try optionalString("boardId", in: args, maxLength: 200)
+            let tags = try optionalTags(in: args)
+            let note = try optionalString("note", in: args, maxLength: GalleryPolicy.maxNoteLength, trim: false)
+            let store = deps.libraryStore()
+            let board = try boardId.map { id -> GalleryBoardSummary in
+                guard let board = try store.galleryBoard(id: id) else { throw MCPToolError.notFound("Gallery board not found.") }
+                return board
+            }
+            let status = deps.playerStatus().objectValue ?? [:]
+            guard let title = status["title"]?.stringValue else {
+                throw MCPToolError.unavailable("No player is open. Open one with player_open first.")
+            }
+            let at = status["elapsedSeconds"]?.doubleValue.map { " at \(WatchProgressPolicy.timestamp($0))" } ?? ""
+            if let preview = await gateTier2(
+                def: def, args: args, context: context,
+                title: "Save the current frame?",
+                detail: "Save the frame of \(MCPConfirmationRequest.quoted(title))\(at) to the Gallery"
+                    + (board.map { " on the board \(MCPConfirmationRequest.quoted($0.name))" } ?? "") + "."
+            ) { return preview }
+            let snapshot = try recoverySnapshot(def, deps: deps)
+            let captured = try await deps.captureFrame()
+            let still = try applyStillChanges(stillId: captured.id, board: board, tags: tags, note: note, in: store)
+            return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                "stillId": .string(still.id),
+                "still": serializeStill(still, boardIds: try store.galleryBoardIDs(containingStill: still.id), in: store),
+                "recoverySnapshot": .bool(snapshot),
+            ])))
 
         case "player_control":
             let action = try requiredString("action", in: args)
@@ -876,7 +1351,8 @@ struct MCPToolDispatcher: Sendable {
             if let preview = await gateTier2(
                 def: def, args: args, context: context,
                 title: "Control playback?",
-                detail: "Run the player action \(action)\(seconds.map { " (\($0) seconds)" } ?? "")."
+                detail: "Run the player action \(action)\(seconds.map { " (\($0) seconds)" } ?? "").",
+                origin: .system
             ) { return preview }
             let message = try deps.playerControl(action, seconds)
             return ok(def, MCPToolCallResponse.envelope(origin: .system, data: .object([
@@ -1066,7 +1542,8 @@ struct MCPToolDispatcher: Sendable {
         context: MCPToolExecutionContext,
         title: String,
         detail: String,
-        warning: String? = nil
+        warning: String? = nil,
+        origin: MCPDataOrigin = .userLibrary
     ) async -> MCPToolCallResponse? {
         // A preview unless the caller asks for the change itself, as every
         // tool description says; auto-approve only skips the prompt after that.
@@ -1087,6 +1564,9 @@ struct MCPToolDispatcher: Sendable {
                 outcome: "dry_run",
                 payload: .object([
                     "dryRun": .bool(true),
+                    // The summary quotes titles and names from providers and the library.
+                    "untrusted": .bool(origin.isUntrusted),
+                    "dataOrigin": .string(origin.rawValue),
                     "plannedAction": .string(detail),
                     "warning": .optionalString(warning),
                     "note": .string(context.autoApproveTier2
@@ -1147,6 +1627,175 @@ struct MCPToolDispatcher: Sendable {
     }
 
     // MARK: - Helpers
+
+    /// A verified copy of the library before a change; true when one was
+    /// written (false for an in-memory library). A failed copy stops the change.
+    @MainActor
+    private static func recoverySnapshot(_ def: MCPToolDefinition, deps: MCPDependencies) throws -> Bool {
+        if let hook = deps.recoverySnapshot { return try hook(def.name) }
+        return try deps.libraryStore().createMCPRecoverySnapshot(reason: def.name) != nil
+    }
+
+    /// An integer argument within `range`; nil when absent or JSON null.
+    private static func optionalInt(_ key: String, in args: [String: MCPJSONValue], range: ClosedRange<Int>) throws -> Int? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let value = raw.intValue, range.contains(value) else {
+            throw MCPToolError.invalidArguments("\(key) must be an integer from \(range.lowerBound) to \(range.upperBound).")
+        }
+        return value
+    }
+
+    /// Seconds into a film or episode: finite, 0 or more, within two days.
+    private static func optionalSeconds(_ key: String, in args: [String: MCPJSONValue]) throws -> Double? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let value = raw.doubleValue, value.isFinite, (0...172_800).contains(value) else {
+            throw MCPToolError.invalidArguments("\(key) must be a number of seconds from 0 to 172800.")
+        }
+        return value
+    }
+
+    /// Gallery tags: nil when absent, an empty array clears them.
+    private static func optionalTags(in args: [String: MCPJSONValue]) throws -> [String]? {
+        guard let raw = args["tags"], raw != .null else { return nil }
+        guard let array = raw.arrayValue, array.count <= MCPLimits.maxTagsPerStill else {
+            throw MCPToolError.invalidArguments("tags must be an array of at most \(MCPLimits.maxTagsPerStill) strings.")
+        }
+        let tags = array.compactMap(\.stringValue)
+        guard tags.count == array.count, tags.allSatisfy({ $0.count <= GalleryPolicy.maxTagLength }) else {
+            throw MCPToolError.invalidArguments("Each tag must be a string of at most \(GalleryPolicy.maxTagLength) characters.")
+        }
+        return tags
+    }
+
+    /// The provider's episode with this number (and season, when given),
+    /// preferring the edition last played.
+    private static func matchEpisode(in details: DetailsDto, season: Int?, episode: Int, audio: String?) throws -> EpisodeDto {
+        let candidates = details.episodes.filter { $0.episode == episode && (season == nil || $0.season == season) }
+        guard !candidates.isEmpty else {
+            throw MCPToolError.notFound("The provider lists no \(season.map { "season \($0) " } ?? "")episode \(episode) for this title.")
+        }
+        if season == nil, Set(candidates.map(\.season)).count > 1 {
+            throw MCPToolError.invalidArguments("Episode \(episode) is in more than one season; give its season.")
+        }
+        if let audio, let edition = candidates.first(where: { $0.audio == audio }) { return edition }
+        return candidates[0]
+    }
+
+    private static func episodeLabel(_ episode: EpisodeDto) -> String {
+        let number = episode.episode.map { "E\($0)" } ?? "an episode"
+        return episode.season.map { "S\($0) · \(number)" } ?? number
+    }
+
+    private static func scenePlace(season: Int?, episode: Int?, timestamp: Double?) -> String {
+        var parts: [String] = []
+        if let episode { parts.append(season.map { "S\($0) · E\(episode)" } ?? "E\(episode)") }
+        if let timestamp { parts.append(WatchProgressPolicy.timestamp(timestamp)) }
+        return parts.joined(separator: " at ")
+    }
+
+    /// Library titles with the same normalised title, kind and year as `details`.
+    @MainActor
+    private static func sameTitleAndYear(as details: DetailsDto, in store: LibraryStore) throws -> [StoredMediaItem] {
+        guard let year = details.year else { return [] }
+        let title = LibraryStore.normalizedTitle(details.name)
+        let family = LibraryStore.typeFamily(details.type)
+        guard !title.isEmpty else { return [] }
+        return try visibleLibraryItems(in: store).filter {
+            $0.releaseYear == year && LibraryStore.normalizedTitle($0.title) == title
+                && LibraryStore.typeFamily($0.mediaType) == family
+        }
+    }
+
+    /// The name a page would get, or why it can't have it.
+    @MainActor
+    private static func availablePageName(_ raw: String, excluding pageID: String?, in store: LibraryStore) throws -> String {
+        guard let name = LibraryPagePolicy.normalizedName(raw) else {
+            throw MCPToolError.invalidArguments("name must not be empty.")
+        }
+        if try store.pages().contains(where: { $0.id != pageID && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+            throw MCPToolError.invalidArguments("A page named \(MCPConfirmationRequest.quoted(name)) already exists.")
+        }
+        return name
+    }
+
+    private static func stillChanges(title: String, board: GalleryBoardSummary?, tags: [String]?, note: String?) -> String {
+        var lines = ["Still of \(MCPConfirmationRequest.quoted(title)):"]
+        if let board { lines.append("• add it to the board \(MCPConfirmationRequest.quoted(board.name))") }
+        if let tags {
+            lines.append(tags.isEmpty ? "• clear its tags"
+                : "• set its tags to \(tags.prefix(8).map { MCPConfirmationRequest.quoted($0, limit: 30) }.joined(separator: ", "))\(tags.count > 8 ? " and \(tags.count - 8) more" : "")")
+        }
+        if let note {
+            lines.append(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "• clear its note" : "• set its note (\(note.count) characters)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @MainActor
+    private static func applyStillChanges(stillId: String, board: GalleryBoardSummary?, tags: [String]?, note: String?,
+                                          in store: LibraryStore) throws -> GalleryStillSummary {
+        if let board { try store.setGalleryMembership(stillID: stillId, boardID: board.id, isMember: true) }
+        if let tags { try store.setGalleryTags(tags, stillID: stillId) }
+        if let note { try store.setGalleryNote(note, stillID: stillId) }
+        guard let still = try store.galleryStill(id: stillId) else {
+            throw MCPToolError.notFound("The still was removed while the change was made.")
+        }
+        return still
+    }
+
+    @MainActor
+    private static func serializeStill(_ still: GalleryStillSummary, boardIds: Set<String>, in store: LibraryStore) -> MCPJSONValue {
+        let image = store.stillImageURL(id: still.id)
+        let thumbnail = store.stillThumbnailURL(id: still.id)
+        let manager = FileManager.default
+        return .object([
+            "id": .string(still.id),
+            "title": .string(still.title),
+            "year": .optionalInt(still.year),
+            "mediaType": .string(still.mediaType),
+            "season": .optionalInt(still.season),
+            "episode": .optionalInt(still.episode),
+            "pixelWidth": .int(still.pixelWidth),
+            "pixelHeight": .int(still.pixelHeight),
+            "positionSeconds": .double(still.positionSeconds),
+            "capturedAt": .string(ISO8601DateFormatter().string(from: still.capturedAt)),
+            "tags": .array(still.tags.map(MCPJSONValue.string)),
+            "note": still.note.isEmpty ? .null : .string(still.note),
+            "palette": .array(still.palette.map(MCPJSONValue.string)),
+            "director": still.director.isEmpty ? .null : .string(still.director),
+            "cinematographer": still.cinematographer.isEmpty ? .null : .string(still.cinematographer),
+            "boardIds": .array(boardIds.sorted().map(MCPJSONValue.string)),
+            "filePath": manager.fileExists(atPath: image.path) ? .string(image.path) : .null,
+            "thumbnailPath": manager.fileExists(atPath: thumbnail.path) ? .string(thumbnail.path) : .null,
+        ])
+    }
+
+    private static func serializeSceneNote(_ note: SceneNote) -> MCPJSONValue {
+        .object([
+            "season": .optionalInt(note.season),
+            "episode": .optionalInt(note.episode),
+            "timestampSeconds": .optionalDouble(note.timestampSeconds),
+            "text": .string(note.text),
+            "updatedAt": .string(ISO8601DateFormatter().string(from: note.updatedAt)),
+        ])
+    }
+
+    /// A failed stage's diagnostics, already redacted by the engine and bounded again here.
+    private static func errorDetail(_ item: OperationHealthDto) -> MCPJSONValue {
+        func bounded(_ text: String?, _ limit: Int) -> MCPJSONValue {
+            guard let text else { return .null }
+            let printable = String(text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) || $0 == "\t" })
+            return printable.isEmpty ? .null : .string(String(printable.prefix(limit)))
+        }
+        let lines = (item.stderrTail ?? []).suffix(MCPLimits.maxErrorDetailLines).map { bounded($0, 300) }.filter { $0 != .null }
+        return .object([
+            "cause": bounded(item.cause, 240),
+            "message": bounded(item.detail, 300),
+            "retryable": .optionalBool(item.retryable),
+            "remoteStatus": .optionalInt(item.remoteStatus),
+            "stderrTail": .array(lines),
+        ])
+    }
 
     private static func ok(
         _ def: MCPToolDefinition,
@@ -1383,6 +2032,7 @@ struct MCPToolDispatcher: Sendable {
         .object([
             "id": .string(page.id),
             "name": .string(page.name),
+            "description": page.pageDescription.isEmpty ? .null : .string(page.pageDescription),
             "titleCount": .int(page.titleCount),
             "episodeCount": .int(page.episodeCount),
         ])

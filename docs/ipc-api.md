@@ -72,7 +72,7 @@ Extension and repository routes return typed errors:
 
 `/home`, `/details`, `/links` and `/links/stream` report a failed provider
 operation with a typed record instead of a generic 502:
-`{"error", "detail", "failure": {code, stage, requestId, publicMessage, retryable, installationId?, providerId?, redactedCause?, remoteStatus?, elapsedMs}}`.
+`{"error", "detail", "failure": {code, stage, requestId, publicMessage, retryable, installationId?, providerId?, redactedCause?, remoteStatus?, elapsedMs, redactedDetail?}}`. `redactedDetail` is the error's own message for diagnostics, redacted like a log line (no credentials, URL queries or websites), on one line, at most 300 characters; missing-API failures leave it out.
 The record never contains URLs or provider data.
 
 | `failure.code` | HTTP | Meaning |
@@ -177,6 +177,7 @@ extension output goes to stderr, which the engine logs with a rate limit.
 ## Contract history
 
 - **v7** (ADR-0022, live playback): `refresh` and `budgetMs` on `/links` and `/links/stream`, through to the worker's `LinksRequest`; `/media/inspect`. Relay: an upstream request is owned through its whole body and cancelled when the reader disconnects, the session is revoked or the engine resets; the upstream inactivity limit is 15 s (was 30 s); a rolling HLS playlist or a DASH manifest with `timeShiftBufferDepth` keeps the current and previous generation of directory mappings and retires the others (finite and unknown manifests and active reads never); a registered root resource accepts the LL-HLS reload fields `_HLS_msn`, `_HLS_part` and `_HLS_skip` appended to its own query and nothing else. Links carry the provider session's cookies for the stream's own URL (never another host's) when the extension set none. The client requires `ipcVersion == 7`: an older engine would ignore `refresh` and answer from its cache.
+- **v7 additions** (MCP diagnostics, 1.5.0, additive, no version bump): `failure.redactedDetail`; an installed plugin's `health` entries for a failed stage carry `cause` (the failure's `redactedCause`), `detail` (its `redactedDetail`), `retryable`, `remoteStatus` and `stderrTail`, the extension worker's last 10 stderr lines redacted like log lines (each at most 300 characters). The stderr tail is kept in memory only and is not written to `operation-health.json`.
 - **v6 additions** (Security audit 2026-10, additive, no version bump): the engine is launched with port `0` and prints `CLOUDSTREAM-ENGINE-LISTENING {"port":N,"pid":P}` on its stdout once it listens; `/health` answers `X-CloudStream-Nonce` with `proof` (HMAC of the token); every response is `no-store`. Repository `tier` adds `"signed"` (signed by a key no policy pins; `"verified"` now means a policy-pinned key) and `consentRequired`; `/repos/consent` accepts signed repositories. Relay: up to 12 sessions; manifests with absolute DASH segment URLs or templates are rewritten instead of refused; `HEAD` on a manifest answers 200.
 
 - **v6** (Audit remediation), additive: `/media/relay`, `/media/relay/revoke` and `GET`/`HEAD /media/relay/{id}` — per-resource request headers for split streams (audit A35). A client whose engine lacks them treats such a stream as unsupported.
