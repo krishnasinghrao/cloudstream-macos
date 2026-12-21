@@ -499,6 +499,10 @@ object PluginBridge {
                                 egress = com.lagradost.macos.worker.WorkerEgressProxy.active.settings)), 60_000))
                     // The packaging log shows where a worker's start spends its time.
                     phases = init.phasesMs.entries.joinToString(" ") { (name, ms) -> "$name=${ms}ms" }
+                    // Building the HTTP clients takes well under a second; 8 s meant the sandbox hid
+                    // /dev/random and the JDK seeded SecureRandom from thread timing instead.
+                    val clientsMs = listOf("app", "insecureApp", "insecureTls", "clients").sumOf { init.phasesMs[it] ?: 0L }
+                    require(clientsMs < SLOW_CLIENT_SETUP_MS) { "The worker took $clientsMs ms to build its HTTP clients ($phases)" }
                     val provider = requireNotNull(init.providers.singleOrNull()?.name) { "Self-test extension registered ${init.providers.size} providers" }
                     require(init.compatibility?.missing.orEmpty().isEmpty()) { "Self-test extension needs missing host APIs: ${init.compatibility?.missing?.map { it.type }}" }
                     val search = json.decodeFromJsonElement(com.lagradost.macos.worker.SearchResponsePayload.serializer(), client.call(
@@ -522,6 +526,8 @@ object PluginBridge {
         } finally { client.kill("self-test finished") }
     }
 
+    /** Far above a normal start (tens of ms) and far below the thread-timing seed (about 8 s). */
+    private const val SLOW_CLIENT_SETUP_MS = 3_000L
     private val DEX_NAME = Regex("classes(\\d*)\\.dex")
     private const val MAX_ENTRY_BYTES = 32 * 1024 * 1024
     private const val MAX_ASSETS = 4_096

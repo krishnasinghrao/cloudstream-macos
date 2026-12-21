@@ -389,6 +389,18 @@ class WorkerIsolationTest {
         }
     }
 
+    @Test fun `the worker may resolve the folders above the system files it reads, so the JDK can use dev random`() {
+        val home = java.nio.file.Files.createTempDirectory("worker-profile").toFile()
+        val profile = WorkerLauncher(sandboxed = true).profile(home.canonicalPath, "/x.cs3")
+        val metadata = profile.lines().single { it.startsWith("(allow file-read-metadata ") }
+        for (folder in listOf("/dev", "/usr/share", "/System/Library", "/Library/Preferences")) {
+            assertTrue("(literal \"$folder\")" in metadata, "$folder is listed for path resolution")
+        }
+        assertTrue("(literal \"/dev/random\")" in profile && "(literal \"/dev/urandom\")" in profile)
+        assertFalse("(subpath \"/dev\")" in profile, "only the folder itself, not what is in it")
+        home.deleteRecursively()
+    }
+
     @Test fun `the worker profile narrows system sysctl, process and socket grants after importing system rules`() {
         val home = java.nio.file.Files.createTempDirectory("worker-profile").toFile()
         val profile = WorkerLauncher(sandboxed = true).profile(home.canonicalPath, "/x.cs3")
