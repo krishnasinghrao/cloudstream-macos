@@ -67,8 +67,15 @@ object NetworkSetup {
         // certificates; without this it verified too, and those providers
         // failed with a TLS error. Repository traffic and the DoH resolver
         // never use it: both are built from `verified`.
-        val (pristineVerified, insecure) = pristine ?: (app.baseClient to
-            insecureApp.baseClient.newBuilder().ignoreAllSSLErrors().build()).also { pristine = it }
+        val (pristineVerified, insecure) = pristine ?: run {
+            val verifiedBase = app.baseClient
+            step("app")
+            val insecureBuilder = insecureApp.baseClient.newBuilder()
+            step("insecureApp")
+            insecureBuilder.ignoreAllSSLErrors()
+            step("insecureTls")
+            (verifiedBase to insecureBuilder.build()).also { pristine = it }
+        }
         // Verified traffic also trusts the roots the Mac trusts (SystemTrust):
         // a keychain root of a TLS-inspecting proxy or antivirus. The insecure
         // client needs no anchors; it accepts any certificate by design.
