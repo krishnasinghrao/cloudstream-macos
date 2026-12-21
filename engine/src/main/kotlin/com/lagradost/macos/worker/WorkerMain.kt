@@ -225,6 +225,19 @@ internal object WorkerMain {
         // The roots the Mac trusts, from the one file the sandbox lets it read.
         com.lagradost.macos.SystemTrust.install(System.getProperty(com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY))
         phase("trust")
+        // TEMPORARY probe: which part of the first HTTP client's setup is slow in the sandbox.
+        java.security.Security.getProviders()
+        phase("probeProviders")
+        javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).init(null as java.security.KeyStore?)
+        phase("probeTrust")
+        java.security.SecureRandom().nextBytes(ByteArray(16))
+        phase("probeRandom")
+        javax.net.ssl.SSLContext.getInstance("TLS").init(null, null, null)
+        phase("probeTls")
+        javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, null, null) }.socketFactory.defaultCipherSuites
+        phase("probeSocketFactory")
+        okhttp3.OkHttpClient()
+        phase("probeOkHttp")
         // Each step of the client build is timed on its own, so a slow one shows by name in `worker.started`.
         NetworkSetup.apply(request.network, ::phase)
         phase("network")
