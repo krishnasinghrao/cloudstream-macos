@@ -280,6 +280,8 @@ actor MCPJSONRPCServer {
     private let backend: any MCPBackendClient
     private let fallbackTools: [MCPToolDefinition]
     private let writeLine: @Sendable (Data) -> Void
+    /// True for one-request-one-answer transports (Streamable HTTP): `tools/call` answers from `handleLine`.
+    private let inlineToolCalls: Bool
     private var inFlight: [String: Task<Void, Never>] = [:]
     private(set) var negotiatedProtocolVersion: String?
 
@@ -295,10 +297,12 @@ actor MCPJSONRPCServer {
     init(
         backend: any MCPBackendClient,
         fallbackTools: [MCPToolDefinition] = MCPToolCatalog.all,
+        inlineToolCalls: Bool = false,
         writeLine: @escaping @Sendable (Data) -> Void
     ) {
         self.backend = backend
         self.fallbackTools = fallbackTools
+        self.inlineToolCalls = inlineToolCalls
         self.writeLine = writeLine
     }
 
@@ -347,7 +351,36 @@ actor MCPJSONRPCServer {
         }
         let paramsObject = params?.objectValue ?? [:]
 
+        // MCP 2026-07-28 is stateless: each request names its version in
+        // `_meta` and there is no handshake. A request without it is served
+        // by the handshake-based revisions, so both kinds of client work.
+        let meta = paramsObject["_meta"]?.objectValue
+        let requestedModern = meta?[Self.protocolVersionMetaKey]?.stringValue
+        let modern = requestedModern.map { MCPLimits.modernProtocolVersions.contains($0) } ?? false
+        if let requestedModern, !modern, method != "server/discover" {
+            guard let id else { return nil }
+            return emitError(
+                id: id,
+                code: MCPJSONRPCErrorCode.unsupportedProtocolVersion,
+                message: "Unsupported protocol version",
+                data: .object([
+                    "supported": .array(MCPLimits.allProtocolVersions.map(MCPJSONValue.string)),
+                    "requested": .string(String(requestedModern.prefix(64))),
+                ])
+            )
+        }
+
         switch method {
+        case "server/discover":
+            guard let id else { return nil }
+            var result: [String: MCPJSONValue] = [
+                "supportedVersions": .array(MCPLimits.allProtocolVersions.map(MCPJSONValue.string)),
+                "capabilities": .object(["tools": .object(["listChanged": .bool(false)])]),
+                "instructions": .string(Self.instructions),
+            ]
+            Self.markComplete(&result, cacheable: true)
+            return emitResult(id: id, result: .object(result))
+
         case "initialize":
             guard let id else { return nil }
             let requested = paramsObject["protocolVersion"]?.stringValue
@@ -359,11 +392,7 @@ actor MCPJSONRPCServer {
                 "capabilities": .object([
                     "tools": .object(["listChanged": .bool(false)]),
                 ]),
-                "serverInfo": .object([
-                    "name": .string(MCPLimits.serverName),
-                    "title": .string("CloudStream"),
-                    "version": .string(MCPLimits.serverVersion),
-                ]),
+                "serverInfo": Self.serverInfo,
             ]
             if version != "2024-11-05" { result["instructions"] = .string(Self.instructions) }
             return emitResult(id: id, result: .object(result))
@@ -374,9 +403,20 @@ actor MCPJSONRPCServer {
             }
             return nil
 
-        case "ping":
+        case "ping", "logging/setLevel":
             guard let id else { return nil }
-            return emitResult(id: id, result: .object([:]))
+            return emitResult(id: id, result: Self.finish([:], modern: modern))
+
+        // Not offered, but some clients ask anyway; an empty list beats an error in their logs.
+        case "resources/list":
+            guard let id else { return nil }
+            return emitResult(id: id, result: Self.finish(["resources": .array([])], modern: modern, cacheable: true))
+        case "resources/templates/list":
+            guard let id else { return nil }
+            return emitResult(id: id, result: Self.finish(["resourceTemplates": .array([])], modern: modern, cacheable: true))
+        case "prompts/list":
+            guard let id else { return nil }
+            return emitResult(id: id, result: Self.finish(["prompts": .array([])], modern: modern, cacheable: true))
 
         case "tools/list":
             guard let id else { return nil }
@@ -388,7 +428,7 @@ actor MCPJSONRPCServer {
             } catch {
                 return emitError(id: id, code: MCPJSONRPCErrorCode.internalError, message: error.localizedDescription)
             }
-            return emitResult(id: id, result: .object(["tools": .array(tools.map { $0.mcpWireObject() })]))
+            return emitResult(id: id, result: Self.finish(["tools": .array(tools.map { $0.mcpWireObject() })], modern: modern, cacheable: true))
 
         case "tools/call":
             guard let id else { return nil }
@@ -399,14 +439,22 @@ actor MCPJSONRPCServer {
             if let rawArguments, rawArguments.objectValue == nil, rawArguments != .null {
                 return emitError(id: id, code: MCPJSONRPCErrorCode.invalidParams, message: "params.arguments must be an object.")
             }
+            let arguments = rawArguments?.objectValue
+            let backend = self.backend
+            if inlineToolCalls {
+                // One request, one answer (Streamable HTTP): the caller waits for the result.
+                guard let response = await Self.execute(backend: backend, id: id, name: name, arguments: arguments, modern: modern) else {
+                    return nil
+                }
+                writeLine(response)
+                return response
+            }
             let key = Self.idKey(id)
             guard inFlight[key] == nil else {
                 return emitError(id: id, code: MCPJSONRPCErrorCode.invalidRequest, message: "This request ID is already in use.")
             }
-            let arguments = rawArguments?.objectValue
-            let backend = self.backend
             inFlight[key] = Task {
-                let response = await Self.execute(backend: backend, id: id, name: name, arguments: arguments)
+                let response = await Self.execute(backend: backend, id: id, name: name, arguments: arguments, modern: modern)
                 await self.finish(key: key, response: response)
             }
             return nil
@@ -415,6 +463,38 @@ actor MCPJSONRPCServer {
             if method.hasPrefix("notifications/") { return nil }
             guard let id else { return nil }
             return emitError(id: id, code: MCPJSONRPCErrorCode.methodNotFound, message: "Method not found: \(String(method.prefix(64)))")
+        }
+    }
+
+    static let protocolVersionMetaKey = "io.modelcontextprotocol/protocolVersion"
+    static let serverInfoMetaKey = "io.modelcontextprotocol/serverInfo"
+
+    static var serverInfo: MCPJSONValue {
+        .object([
+            "name": .string(MCPLimits.serverName),
+            "title": .string("CloudStream"),
+            "version": .string(MCPLimits.serverVersion),
+        ])
+    }
+
+    /// A result for a 2026-07-28 request carries `resultType` and the server's
+    /// identity, and list results say how long they may be cached. Older
+    /// clients get the result as it was.
+    static func finish(_ result: [String: MCPJSONValue], modern: Bool, cacheable: Bool = false) -> MCPJSONValue {
+        guard modern else { return .object(result) }
+        var result = result
+        markComplete(&result, cacheable: cacheable)
+        return .object(result)
+    }
+
+    static func markComplete(_ result: inout [String: MCPJSONValue], cacheable: Bool) {
+        result["resultType"] = .string("complete")
+        var meta = result["_meta"]?.objectValue ?? [:]
+        meta[serverInfoMetaKey] = serverInfo
+        result["_meta"] = .object(meta)
+        if cacheable {
+            result["ttlMs"] = .int(MCPLimits.listCacheMilliseconds)
+            result["cacheScope"] = .string("private")
         }
     }
 
@@ -446,12 +526,13 @@ actor MCPJSONRPCServer {
         backend: any MCPBackendClient,
         id: MCPJSONValue,
         name: String,
-        arguments: [String: MCPJSONValue]?
+        arguments: [String: MCPJSONValue]?,
+        modern: Bool
     ) async -> Data? {
         do {
             let response = try await backend.callTool(name: name, arguments: arguments)
             if Task.isCancelled { return nil }
-            return encodeResult(id: id, result: response.toMCPContent())
+            return encodeResult(id: id, result: finish(response.toMCPContent().objectValue ?? [:], modern: modern))
         } catch is CancellationError {
             return nil
         } catch {
@@ -466,7 +547,7 @@ actor MCPJSONRPCServer {
                 payload: .object([:]),
                 error: error.localizedDescription
             )
-            return encodeResult(id: id, result: failure.toMCPContent())
+            return encodeResult(id: id, result: finish(failure.toMCPContent().objectValue ?? [:], modern: modern))
         }
     }
 
@@ -484,10 +565,10 @@ actor MCPJSONRPCServer {
     }
 
     @discardableResult
-    private func emitError(id: MCPJSONValue, code: Int, message: String) -> Data {
-        let data = Self.encodeError(id: id, code: code, message: message)
-        writeLine(data)
-        return data
+    private func emitError(id: MCPJSONValue, code: Int, message: String, data: MCPJSONValue? = nil) -> Data {
+        let encoded = Self.encodeError(id: id, code: code, message: message, data: data)
+        writeLine(encoded)
+        return encoded
     }
 
     private static let encodingFailure = Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"encoding failed"}}"#.utf8)
@@ -501,14 +582,16 @@ actor MCPJSONRPCServer {
         return (try? JSONEncoder().encode(payload)) ?? encodingFailure
     }
 
-    static func encodeError(id: MCPJSONValue, code: Int, message: String) -> Data {
+    static func encodeError(id: MCPJSONValue, code: Int, message: String, data: MCPJSONValue? = nil) -> Data {
+        var error: [String: MCPJSONValue] = [
+            "code": .int(code),
+            "message": .string(message),
+        ]
+        if let data { error["data"] = data }
         let payload: MCPJSONValue = .object([
             "jsonrpc": .string("2.0"),
             "id": id,
-            "error": .object([
-                "code": .int(code),
-                "message": .string(message),
-            ]),
+            "error": .object(error),
         ])
         return (try? JSONEncoder().encode(payload)) ?? encodingFailure
     }

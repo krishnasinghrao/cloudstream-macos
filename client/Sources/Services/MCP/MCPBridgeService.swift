@@ -21,6 +21,9 @@ final class MCPBridgeService {
 
     static let enabledKey = "mcp.enabled"
     static let autoApproveTier2Key = "mcp.autoApproveTier2"
+    /// The last port the bridge listened on. It is tried first, so a client
+    /// set up with the `POST /mcp` address keeps working after a restart.
+    static let portKey = "mcp.port"
 
     private let defaults: UserDefaults
     private let discoveryURL: URL
@@ -53,6 +56,8 @@ final class MCPBridgeService {
     }
 
     @ObservationIgnored private var listener: NWListener?
+    /// True while the listener is trying the remembered port; a failure then retries on any port.
+    @ObservationIgnored private var listenerUsesRememberedPort = false
     @ObservationIgnored nonisolated private let queue = DispatchQueue(label: "com.lagradost.cloudstreammac.mcp-bridge")
     @ObservationIgnored nonisolated private let connectionGate = MCPConnectionGate(limit: MCPLimits.maxBridgeConnections)
     @ObservationIgnored private var activeTokenOverride: String?
@@ -172,26 +177,23 @@ final class MCPBridgeService {
         rotateToken()
     }
 
+    /// The setup text for one MCP client, with this Mac's path, the current token and the HTTP address.
+    func setupSnippet(for client: MCPClientSetup, executablePath: String = MCPBridgeService.defaultExecutablePath()) -> String {
+        client.snippet(
+            executablePath: executablePath,
+            token: currentToken() ?? "<generate-a-token-first>",
+            httpURL: streamableHTTPURL()
+        )
+    }
+
     /// JSON for `mcpServers` in Claude Desktop, Cursor and similar clients.
     func configSnippet(executablePath: String = MCPBridgeService.defaultExecutablePath()) -> String {
-        let token = currentToken() ?? "<generate-a-token-first>"
-        let config: MCPJSONValue = .object([
-            "mcpServers": .object([
-                "cloudstream": .object([
-                    "command": .string(executablePath),
-                    "env": .object(["CLOUDSTREAM_MCP_TOKEN": .string(token)]),
-                ]),
-            ]),
-        ])
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(config)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        setupSnippet(for: .claudeDesktop, executablePath: executablePath)
     }
 
     /// A `claude mcp add` command line for Claude Code.
     func claudeCodeCommand(executablePath: String = MCPBridgeService.defaultExecutablePath()) -> String {
-        let token = currentToken() ?? "<generate-a-token-first>"
-        return "claude mcp add cloudstream --env CLOUDSTREAM_MCP_TOKEN=\(Self.shellQuoted(token)) -- \(Self.shellQuoted(executablePath))"
+        setupSnippet(for: .claudeCode, executablePath: executablePath)
     }
 
     nonisolated static func shellQuoted(_ value: String) -> String {
@@ -208,10 +210,17 @@ final class MCPBridgeService {
 
     func start() {
         guard listener == nil else { return }
+        let remembered = defaults.integer(forKey: Self.portKey)
+        startListener(port: (1_024...65_535).contains(remembered) ? NWEndpoint.Port(rawValue: UInt16(remembered)) : nil)
+    }
+
+    private func startListener(port requested: NWEndpoint.Port?) {
         do {
             let parameters = NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: requested ?? .any)
             parameters.acceptLocalOnly = true
+            parameters.allowLocalEndpointReuse = true
+            listenerUsesRememberedPort = requested != nil
             let nwListener = try NWListener(using: parameters)
             let identity = ObjectIdentifier(nwListener)
             nwListener.stateUpdateHandler = { [weak self, weak nwListener] state in
@@ -250,6 +259,8 @@ final class MCPBridgeService {
             port = boundPort
             isRunning = true
             lastError = nil
+            listenerUsesRememberedPort = false
+            defaults.set(boundPort, forKey: Self.portKey)
             let discovery = MCPBridgeDiscovery(
                 version: MCPBridgeDiscovery.currentVersion,
                 port: boundPort,
@@ -265,6 +276,13 @@ final class MCPBridgeService {
             // Tear down so the toggle, or the next launch, can start a fresh listener.
             current.cancel()
             listener = nil
+            if listenerUsesRememberedPort {
+                // Another program took the remembered port: any free one will do.
+                listenerUsesRememberedPort = false
+                DaemonLog.client("mcp.port_taken", fields: ["error": error.localizedDescription])
+                startListener(port: nil)
+                return
+            }
             isRunning = false
             port = nil
             lastError = error.localizedDescription
@@ -334,11 +352,117 @@ final class MCPBridgeService {
                 return .error(400, "Bad Request", "Malformed tool call payload.")
             }
             return await handleToolCall(call, clientId: clientId, token: providedToken)
+        case ("POST", Self.streamableHTTPPath):
+            return await handleStreamableHTTP(request, clientId: clientId, token: providedToken)
+        case (_, Self.streamableHTTPPath):
+            // No standalone event stream and no sessions to end: every message is its own POST.
+            return .error(405, "Method Not Allowed", "Send MCP messages with POST.")
         case (_, "/mcp/tools"), (_, "/mcp/call"):
             return .error(405, "Method Not Allowed", "Use GET /mcp/tools or POST /mcp/call.")
         default:
             return .error(404, "Not Found", "Unknown MCP bridge endpoint.")
         }
+    }
+
+    // MARK: - Streamable HTTP (`POST /mcp`)
+
+    /// The MCP endpoint for clients that connect by URL instead of starting
+    /// `cloudstream-mcp`. The same gates apply (loopback Host, no Origin, the
+    /// token, the lock), and calls go through the same tiers, previews and
+    /// prompts. Each POST carries one JSON-RPC message and gets one JSON
+    /// answer; there are no sessions and no standalone event stream.
+    static let streamableHTTPPath = "/mcp"
+
+    func streamableHTTPURL() -> String? {
+        port.map { "http://127.0.0.1:\($0)\(Self.streamableHTTPPath)" }
+    }
+
+    private func handleStreamableHTTP(_ request: HTTPRequest, clientId: String, token: String) async -> HTTPResponse {
+        guard let message = try? JSONDecoder().decode(MCPJSONValue.self, from: request.body),
+              let object = message.objectValue else {
+            return Self.rpcError(400, "Bad Request", code: MCPJSONRPCErrorCode.parseError,
+                                 message: "Send one JSON-RPC message as a JSON object; batches are not supported.")
+        }
+        let method = object["method"]?.stringValue
+        let params = object["params"]?.objectValue ?? [:]
+        let bodyVersion = params["_meta"]?.objectValue?[MCPJSONRPCServer.protocolVersionMetaKey]?.stringValue
+        let headerVersion = Self.headerValue("mcp-protocol-version", in: request.headers)
+        let modern = bodyVersion.map { MCPLimits.modernProtocolVersions.contains($0) } ?? false
+
+        if let headerVersion, !MCPLimits.allProtocolVersions.contains(headerVersion) {
+            return Self.rpcError(400, "Bad Request", id: object["id"], code: MCPJSONRPCErrorCode.unsupportedProtocolVersion,
+                                 message: "Unsupported protocol version",
+                                 data: .object([
+                                     "supported": .array(MCPLimits.allProtocolVersions.map(MCPJSONValue.string)),
+                                     "requested": .string(String(headerVersion.prefix(64))),
+                                 ]))
+        }
+        if let bodyVersion, let method {
+            // 2026-07-28 mirrors the version, method and tool name into headers; they must match the body.
+            var mismatch: String?
+            if headerVersion != bodyVersion {
+                mismatch = "MCP-Protocol-Version does not match the request's protocol version."
+            } else if Self.headerValue("mcp-method", in: request.headers) != method {
+                mismatch = "Mcp-Method does not match the request's method."
+            } else if ["tools/call", "prompts/get"].contains(method),
+                      Self.decodedHeader(Self.headerValue("mcp-name", in: request.headers)) != params["name"]?.stringValue {
+                mismatch = "Mcp-Name does not match the request's name."
+            }
+            if let mismatch, MCPLimits.modernProtocolVersions.contains(bodyVersion) {
+                return Self.rpcError(400, "Bad Request", id: object["id"], code: MCPJSONRPCErrorCode.headerMismatch, message: mismatch)
+            }
+        }
+
+        let tools = toolHandler.definitions
+        let backend = MCPInProcessBackend(
+            tools: tools,
+            call: { [weak self] name, arguments in
+                guard let self else { throw MCPBackendError.bridgeUnavailable }
+                let response = await self.handleToolCall(MCPToolCallRequest(name: name, arguments: arguments), clientId: clientId, token: token)
+                guard let decoded = try? JSONDecoder().decode(MCPToolCallResponse.self, from: response.body) else {
+                    throw MCPBackendError.badResponse
+                }
+                return decoded
+            }
+        )
+        let server = MCPJSONRPCServer(backend: backend, fallbackTools: tools, inlineToolCalls: true) { _ in }
+        guard let answer = await server.handleLine(request.body) else {
+            // A notification or a client's response: accepted, nothing to say.
+            return HTTPResponse(status: 202, reason: "Accepted", body: Data())
+        }
+        guard answer.count <= MCPLimits.maxBridgeResponseBytes else {
+            return Self.rpcError(200, "OK", id: object["id"], code: MCPJSONRPCErrorCode.internalError,
+                                 message: "The result was larger than 2 MiB; ask for fewer items with limit.")
+        }
+        // Modern clients tell protocol errors apart by status; older ones read the body.
+        let code = (try? JSONDecoder().decode(MCPJSONValue.self, from: answer))?.objectValue?["error"]?.objectValue?["code"]?.intValue
+        switch code {
+        case .some(MCPJSONRPCErrorCode.unsupportedProtocolVersion), .some(MCPJSONRPCErrorCode.headerMismatch):
+            return HTTPResponse(status: 400, reason: "Bad Request", body: answer)
+        case .some(MCPJSONRPCErrorCode.methodNotFound) where modern:
+            return HTTPResponse(status: 404, reason: "Not Found", body: answer)
+        default:
+            return HTTPResponse(status: 200, reason: "OK", body: answer)
+        }
+    }
+
+    /// `=?base64?…?=` header values (2026-07-28) decoded; others as sent.
+    nonisolated static func decodedHeader(_ value: String?) -> String? {
+        guard let value, value.hasPrefix("=?base64?"), value.hasSuffix("?="), value.count >= 11 else { return value }
+        let encoded = String(value.dropFirst(9).dropLast(2))
+        return Data(base64Encoded: encoded).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    private static func rpcError(
+        _ status: Int, _ reason: String, id: MCPJSONValue? = nil, code: Int, message: String, data: MCPJSONValue? = nil
+    ) -> HTTPResponse {
+        let validID: MCPJSONValue
+        switch id {
+        case .string?, .int?: validID = id ?? .null
+        default: validID = .null
+        }
+        return HTTPResponse(status: status, reason: reason,
+                            body: MCPJSONRPCServer.encodeError(id: validID, code: code, message: message, data: data))
     }
 
     private func handleToolCall(_ call: MCPToolCallRequest, clientId: String, token: String) async -> HTTPResponse {
@@ -611,5 +735,18 @@ final class MCPBridgeConnection: @unchecked Sendable {
         guard first else { return }
         connection.cancel()
         gate?.leave()
+    }
+}
+
+
+/// The app's own tools behind a JSON-RPC server, for `POST /mcp`.
+struct MCPInProcessBackend: MCPBackendClient {
+    let tools: [MCPToolDefinition]
+    let call: @Sendable (String, [String: MCPJSONValue]?) async throws -> MCPToolCallResponse
+
+    func listTools() async throws -> [MCPToolDefinition] { tools }
+
+    func callTool(name: String, arguments: [String: MCPJSONValue]?) async throws -> MCPToolCallResponse {
+        try await call(name, arguments)
     }
 }

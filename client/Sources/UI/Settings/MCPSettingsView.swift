@@ -7,8 +7,8 @@ import SwiftUI
 struct MCPSettingsSection: View {
     @State private var bridge = MCPBridgeService.shared
     @State private var showAuditLog = false
-    @State private var copiedConfig = false
-    @State private var copiedCommand = false
+    @State private var copiedSetup = false
+    @AppStorage("mcp.setupClient") private var client: MCPClientSetup = .claudeDesktop
     @State private var confirmRevoke = false
 
     var body: some View {
@@ -17,7 +17,7 @@ struct MCPSettingsSection: View {
                 get: { bridge.isEnabled },
                 set: { bridge.isEnabled = $0 }
             ))
-            .help("Lets AI assistants on this Mac (Claude Desktop, Claude Code, Cursor and other MCP clients) use CloudStream over 127.0.0.1 with a token you control. Off by default.")
+            .help("Lets AI apps on this Mac that speak MCP (Claude, Codex, Cursor, VS Code, Antigravity, LM Studio, Gemini CLI and others) use CloudStream over 127.0.0.1 with a token you control. Off by default.")
 
             if bridge.isEnabled {
                 LabeledContent("Status") {
@@ -63,31 +63,37 @@ struct MCPSettingsSection: View {
                         .foregroundStyle(.red)
                 }
 
-                LabeledContent("Claude Desktop, Cursor") {
-                    Button(copiedConfig ? "Copied" : "Copy Config JSON") {
-                        MCPClipboard.copySecret(bridge.configSnippet())
-                        copiedConfig = true
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(2))
-                            copiedConfig = false
-                        }
+                Picker("Set up", selection: $client) {
+                    ForEach(MCPClientSetup.allCases) { option in
+                        Text(option.displayName).tag(option)
                     }
-                    .disabled(bridge.tokenFingerprint == "none")
                 }
-                .help("Copies the mcpServers JSON with the path to cloudstream-mcp and your token. Keep it private: anyone with the token can use these tools while CloudStream runs.")
+                .help("Any app that speaks MCP works: pick yours for ready-made setup, or one of the Any other app choices.")
 
-                LabeledContent("Claude Code") {
-                    Button(copiedCommand ? "Copied" : "Copy Command") {
-                        MCPClipboard.copySecret(bridge.claudeCodeCommand())
-                        copiedCommand = true
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(2))
-                            copiedCommand = false
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(client.location)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(copiedSetup ? "Copied" : "Copy Setup") {
+                            MCPClipboard.copySecret(bridge.setupSnippet(for: client))
+                            copiedSetup = true
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(2))
+                                copiedSetup = false
+                            }
+                        }
+                        .disabled(bridge.tokenFingerprint == "none" || (client == .otherHTTP && bridge.streamableHTTPURL() == nil))
+                        if let url = bridge.streamableHTTPURL() {
+                            Text(url)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
                         }
                     }
-                    .disabled(bridge.tokenFingerprint == "none")
                 }
-                .help("Copies a claude mcp add command for Terminal.")
+                .help("The copy holds your token. Keep the file you paste it into private.")
 
                 LabeledContent("Audit Log") {
                     HStack(spacing: 8) {

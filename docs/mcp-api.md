@@ -8,9 +8,9 @@ CloudStream for macOS ships an **opt-in, off-by-default** local [Model Context P
 
 1. Open **CloudStream → Settings (`⌘,`) → Advanced → AI / MCP**.
 2. Turn on **Enable local MCP server**. CloudStream creates a client token and starts listening on `127.0.0.1`.
-3. Copy the client configuration: **Copy Config JSON** for Claude Desktop, Cursor and other clients that read `mcpServers`, or **Copy Command** for Claude Code.
+3. Pick your app under **Set up** and press **Copy Setup**. The text under the picker says where it goes.
 4. Optional: **Auto-approve reversible changes** lets tier 2 tools apply without asking each time. Tier 3 tools always ask.
-5. **Rotate** makes a new token (every client then needs the new configuration), **Revoke** stops all clients, and **Audit Log** lists recent calls.
+5. **Rotate** makes a new token (every client then needs the new setup), **Revoke** stops all clients, and **Audit Log** lists recent calls.
 
 The server works only while CloudStream is open and unlocked. While the app is closed, `tools/list` still answers from the catalog bundled with the executable, and each call explains how to start the app.
 
@@ -18,38 +18,54 @@ The server works only while CloudStream is open and unlocked. While the app is c
 
 ## Client configuration
 
-The executable lives at:
+Any MCP client works, in one of two ways:
 
-```text
-/Applications/CloudStream.app/Contents/MacOS/cloudstream-mcp
-```
+- **Command (stdio):** the app starts `/Applications/CloudStream.app/Contents/MacOS/cloudstream-mcp` and talks to it over standard input and output. Give it the token in the `CLOUDSTREAM_MCP_TOKEN` environment variable, or pass `--token-stdin` and write the token as the first line of standard input. Never put the token in arguments, where other processes can read them. `CLOUDSTREAM_MCP_PORT` overrides the port read from `~/.cloudstream-macos/mcp/bridge.json`.
+- **URL (Streamable HTTP):** the app connects to `http://127.0.0.1:<port>/mcp` with the header `Authorization: Bearer <token>`. Settings shows the address. The port stays the same across restarts unless another program takes it.
 
-Give it the token through the `CLOUDSTREAM_MCP_TOKEN` environment variable, or pass `--token-stdin` and write the token as the first line of standard input. Never put the token in arguments, where other processes can read it. `CLOUDSTREAM_MCP_PORT` overrides the port read from `~/.cloudstream-macos/mcp/bridge.json`.
+Settings writes the setup for these apps; the formats are:
 
-### Claude Desktop, Cursor and other `mcpServers` clients
+| App | Where it goes | Format |
+|---|---|---|
+| Claude Desktop | Settings → Developer → Edit Config (`claude_desktop_config.json`) | `mcpServers` JSON |
+| Claude Code | Terminal | `claude mcp add --scope user cloudstream --env CLOUDSTREAM_MCP_TOKEN='…' -- '<path>'` |
+| Codex (app, CLI, IDE) | `~/.codex/config.toml` | `[mcp_servers.cloudstream]` with `command`, `tool_timeout_sec = 240` and an `env` table |
+| Cursor | `~/.cursor/mcp.json` | `mcpServers` JSON |
+| VS Code (GitHub Copilot) | `~/.copilot/mcp-config.json` | `mcpServers` JSON with `"type": "stdio"` and `"tools": ["*"]` |
+| Antigravity | Plugins → Installed → MCP Servers → Copy Config File Path (`~/.gemini/config/mcp_config.json`) | `mcpServers` JSON |
+| LM Studio | Program tab → Install → Edit mcp.json | `mcpServers` JSON |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` | `mcpServers` JSON |
+| Gemini CLI | `~/.gemini/settings.json` | `mcpServers` JSON with `"timeout": 240000` |
+| Zed | `settings.json` | `context_servers` JSON |
+| Any other app | Its MCP settings | The `mcpServers` JSON, or the command and environment variable, or the URL and header |
+
+The `mcpServers` form for a command:
 
 ```json
 {
   "mcpServers": {
     "cloudstream": {
       "command": "/Applications/CloudStream.app/Contents/MacOS/cloudstream-mcp",
-      "env": {
-        "CLOUDSTREAM_MCP_TOKEN": "<token from Settings>"
-      }
+      "env": { "CLOUDSTREAM_MCP_TOKEN": "<token from Settings>" }
     }
   }
 }
 ```
 
-Claude Desktop reads `~/Library/Application Support/Claude/claude_desktop_config.json`; Cursor reads `~/.cursor/mcp.json` or a project's `.cursor/mcp.json`. Clients that need a transport name use `"type": "stdio"` or `"transport": "stdio"` beside `command`.
+And for a URL (Antigravity calls the field `serverUrl`; VS Code wants `"type": "http"` beside it):
 
-### Claude Code
-
-```sh
-claude mcp add cloudstream --env CLOUDSTREAM_MCP_TOKEN='<token from Settings>' -- '/Applications/CloudStream.app/Contents/MacOS/cloudstream-mcp'
+```json
+{
+  "mcpServers": {
+    "cloudstream": {
+      "url": "http://127.0.0.1:<port>/mcp",
+      "headers": { "Authorization": "Bearer <token from Settings>" }
+    }
+  }
+}
 ```
 
-These configurations hold the token in plain text, so keep the files private. The copy buttons mark the clipboard item as concealed, so clipboard managers that honour the marker skip it, and keep it off Universal Clipboard. Rotating the token in Settings cuts off every copy of the old one.
+A tier 3 call waits up to two minutes for your click, so give the app a tool timeout of at least 240 seconds where it has one (Codex's default is 60). These setups hold the token in plain text, so keep the files private. **Copy Setup** marks the clipboard item as concealed, so clipboard managers that honour the marker skip it, and keeps it off Universal Clipboard. Rotating the token cuts off every copy of the old one.
 
 ---
 
@@ -57,9 +73,9 @@ These configurations hold the token in plain text, so keep the files private. Th
 
 | Item | Value |
 |---|---|
-| Transport | stdio, newline-delimited JSON-RPC 2.0 (no batches) |
-| Protocol versions | `2025-06-18`, `2025-03-26`, `2024-11-05`; `initialize` answers with the client's version when listed, else the newest |
-| Methods | `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `notifications/cancelled` |
+| Transports | stdio (newline-delimited JSON-RPC 2.0) through `cloudstream-mcp`, and Streamable HTTP at `POST /mcp` on the bridge; no batches |
+| Protocol versions | `2026-07-28` (stateless: the version travels in each request's `_meta`, `server/discover` replaces the handshake, results carry `resultType`, and an unknown version gets error `-32022` with the supported list); and `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` through `initialize`, which answers with the client's version when listed, else the newest |
+| Methods | `server/discover`, `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`, `notifications/cancelled`; `resources/list`, `resources/templates/list` and `prompts/list` answer empty lists, and `logging/setLevel` is accepted |
 | Tool results | One `text` content item holding the JSON envelope below; `isError: true` when the tool failed or could not run |
 | Cancellation | A cancelled call is abandoned and gets no response |
 
@@ -92,8 +108,9 @@ The executable ignores the file when the process it names is no longer running.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/mcp/tools` | `GET` | Tool definitions, schemas and tiers |
-| `/mcp/call` | `POST` | One call: `{"name": "...", "arguments": {...}}` |
+| `/mcp` | `POST` | Streamable HTTP MCP endpoint: one JSON-RPC message per request, answered with one JSON object (`202` with no body for a notification). No sessions and no `GET` stream (`405`). For `2026-07-28` requests, `MCP-Protocol-Version`, `Mcp-Method` and (for `tools/call`) `Mcp-Name` must match the body, or the answer is `400` with error `-32020`; an unknown method is `404` |
+| `/mcp/tools` | `GET` | Tool definitions, schemas and tiers (used by `cloudstream-mcp`) |
+| `/mcp/call` | `POST` | One call: `{"name": "...", "arguments": {...}}` (used by `cloudstream-mcp`) |
 
 Every request must carry a loopback `Host` (`127.0.0.1`, `localhost` or `[::1]`, optional port), no `Origin` header (browsers always send one) and `Authorization: Bearer <token>`. Answers: `401` wrong or revoked token, `403` another host or any origin, `423` app locked, `503` server off, `405`/`404` other methods or paths, `411`/`413`/`431`/`501` for a missing length, an oversized body or headers, or a chunked body, and `408` when a request does not arrive within 10 seconds. Every response carries `Cache-Control: no-store`.
 
@@ -182,5 +199,6 @@ Planned later (ADR-0026): a sandboxed compatibility runner and Developer mode au
 - **"CloudStream isn't running, or its MCP server is off":** open CloudStream and turn on **Settings → Advanced → AI / MCP**.
 - **"CloudStream refused the MCP token":** the token was rotated or revoked; copy the client configuration again.
 - **"CloudStream is locked":** unlock the app, then try again.
-- **A call timed out:** a confirmation may still be open in CloudStream; it counts as Cancel after two minutes.
+- **A call timed out:** a confirmation may still be open in CloudStream; it counts as Cancel after two minutes. Raise the app's tool timeout to 240 seconds where it has one.
+- **An app set up with the URL stopped connecting:** another program took the port while CloudStream was closed, so CloudStream picked a new one. Copy the setup again, or use the command setup, which finds the port by itself.
 - **macOS blocks `cloudstream-mcp`:** open CloudStream itself once (Open Anyway in System Settings → Privacy & Security for community builds), then restart the MCP client.
