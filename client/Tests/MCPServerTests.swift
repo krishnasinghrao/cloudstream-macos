@@ -1313,6 +1313,44 @@ extension MCPBridgeToolTests {
         XCTAssertTrue(refusedCall?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue?.contains("refused the MCP token") == true)
     }
 
+    func testBundledHelperRunsTheCurationToolsEndToEnd() async throws {
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cloudstream-mcp")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            return XCTFail("The app bundle has no cloudstream-mcp at \(helper.path)")
+        }
+        let recorder = CurationRecorder()
+        let (bridge, store, token, _) = try curationHarness(recorder: recorder)
+        bridge.start()
+        defer { bridge.stop() }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while bridge.port == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let port = try XCTUnwrap(bridge.port)
+        func result(_ answer: [String: MCPJSONValue]?) throws -> [String: MCPJSONValue] {
+            let text = try XCTUnwrap(answer?["result"]?.objectValue?["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
+            XCTAssertEqual(answer?["result"]?.objectValue?["isError"]?.boolValue, false, text)
+            return try XCTUnwrap(JSONDecoder().decode(MCPJSONValue.self, from: Data(text.utf8)).objectValue?["data"]?.objectValue)
+        }
+        let first = try await runHelper(helper, token: token, port: port, frames: [
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"library_add","arguments":{"providerId":"inst1:TestProv","url":"https://example.invalid/films/Heat","dryRun":false}}}"#,
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"library_page_create","arguments":{"name":"Study","dryRun":false}}}"#,
+        ], expecting: 2)
+        let itemId = try XCTUnwrap(try result(first[1])["itemId"]?.stringValue)
+        let pageId = try XCTUnwrap(try result(first[2])["pageId"]?.stringValue)
+        _ = try await runHelper(helper, token: token, port: port, frames: [
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"library_page_add","arguments":{"pageId":"\#(pageId)","itemId":"\#(itemId)","dryRun":false}}}"#,
+        ], expecting: 1)
+        let listed = try await runHelper(helper, token: token, port: port, frames: [
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"library_list_pages","arguments":{"pageId":"\#(pageId)"}}}"#,
+        ], expecting: 1)
+        let entries = try result(listed[1])["entries"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        XCTAssertEqual(entries.map { $0["itemId"]?.stringValue }, [itemId])
+        XCTAssertEqual(entries.first?["position"]?.intValue, 1)
+        XCTAssertEqual(try store.pageEntries(pageID: pageId).count, 1)
+        XCTAssertEqual(recorder.snapshots, ["library_add", "library_page_create", "library_page_add"])
+    }
+
     /// Writes [frames] to the helper and collects its answers by integer id.
     private func runHelper(_ helper: URL, token: String, port: Int, frames: [String], expecting count: Int) async throws -> [Int: [String: MCPJSONValue]] {
         let process = Process()
