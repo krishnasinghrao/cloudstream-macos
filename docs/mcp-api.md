@@ -46,7 +46,6 @@ The `mcpServers` form for a command:
   "mcpServers": {
     "cloudstream": {
       "command": "/Applications/CloudStream.app/Contents/MacOS/cloudstream-mcp",
-      "args": [],
       "env": { "CLOUDSTREAM_MCP_TOKEN": "<token from Settings>" }
     }
   }

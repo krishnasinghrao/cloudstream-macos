@@ -74,7 +74,7 @@ enum MCPClientSetup: String, CaseIterable, Identifiable, Sendable {
     /// The text to copy: a configuration, a command, or a URL and header.
     func snippet(executablePath: String, token: String, httpURL: String?) -> String {
         let env: MCPJSONValue = .object([Self.tokenVariable: .string(token)])
-        let stdio: [String: MCPJSONValue] = ["command": .string(executablePath), "args": .array([]), "env": env]
+        let stdio: [String: MCPJSONValue] = ["command": .string(executablePath), "env": env]
         switch self {
         case .claudeDesktop, .cursor, .antigravity, .lmStudio, .windsurf:
             return Self.json(["mcpServers": .object([Self.serverName: .object(stdio)])])
