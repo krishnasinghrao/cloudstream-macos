@@ -491,11 +491,14 @@ object PluginBridge {
             solve = { null }, onExit = { _, expected, reason -> exited.complete(if (expected) "" else reason) })
         try {
             return kotlinx.coroutines.runBlocking {
+                var phases = ""
                 with(com.lagradost.macos.worker.FrameCodec) {
                     val init = json.decodeFromJsonElement(com.lagradost.macos.worker.InitResult.serializer(), client.call(
                         com.lagradost.macos.worker.Op.INIT, json.encodeToJsonElement(com.lagradost.macos.worker.InitRequest.serializer(),
                             com.lagradost.macos.worker.InitRequest(record, artifact.canonicalPath, false, DaemonState.NetworkSettings(),
                                 egress = com.lagradost.macos.worker.WorkerEgressProxy.active.settings)), 60_000))
+                    // The packaging log shows where a worker's start spends its time.
+                    phases = init.phasesMs.entries.joinToString(" ") { (name, ms) -> "$name=${ms}ms" }
                     val provider = requireNotNull(init.providers.singleOrNull()?.name) { "Self-test extension registered ${init.providers.size} providers" }
                     require(init.compatibility?.missing.orEmpty().isEmpty()) { "Self-test extension needs missing host APIs: ${init.compatibility?.missing?.map { it.type }}" }
                     val search = json.decodeFromJsonElement(com.lagradost.macos.worker.SearchResponsePayload.serializer(), client.call(
@@ -514,7 +517,7 @@ object PluginBridge {
                 client.stop()
                 val reason = exited.get(30, java.util.concurrent.TimeUnit.SECONDS)
                 require(reason.isEmpty()) { "Worker did not shut down cleanly: $reason" }
-                "worker ok: search, details and links through the protocol (sandboxed=${launcher.sandboxed})"
+                "worker ok: search, details and links through the protocol (sandboxed=${launcher.sandboxed}; start: $phases)"
             }
         } finally { client.kill("self-test finished") }
     }

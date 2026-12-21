@@ -54,11 +54,12 @@ object NetworkSetup {
     /**
      * Normalises [settings] (unknown resolver → system, cache clamped) and
      * rebuilds both clients. Throws [IllegalArgumentException] for a custom
-     * resolver without a valid https URL.
+     * resolver without a valid https URL. [step] is told when each part of
+     * the build is done (`clients`, `cache`, `dns`), so a worker can time them.
      */
     @Synchronized
     @OptIn(UnsafeSSL::class) // the engine owns the insecure client and applies the same DNS/cache/retry stack to it
-    fun apply(settings: NetworkSettings): NetworkSettings {
+    fun apply(settings: NetworkSettings, step: (String) -> Unit = {}): NetworkSettings {
         val normalized = normalize(settings)
         // Android parity (upstream #2655, stable since 4.8.0): `app` verifies
         // certificates and `insecureApp` does not. Extensions opt into the
@@ -74,12 +75,14 @@ object NetworkSetup {
         val verified = SystemTrust.current?.let { trust ->
             pristineVerified.newBuilder().sslSocketFactory(trust.sslContext.socketFactory, trust.trustManager).build()
         } ?: pristineVerified
+        step("clients")
 
         val cacheBytes = normalized.httpCacheMb * MB
         if (cache?.maxSize() != cacheBytes) {
             runCatching { cache?.close() }
             cache = if (cacheBytes > 0) Cache(cacheDir.apply { mkdirs() }, cacheBytes) else null
         }
+        step("cache")
 
         // The resolver's own queries go over the pristine client: no cache, no
         // interceptors, and no recursion through the DoH resolver itself.
@@ -88,6 +91,7 @@ object NetworkSetup {
             normalized.customDohUrl,
             verified,
         )
+        step("dns")
 
         app.baseClient = rebuild(verified, dns, normalized)
         insecureApp.baseClient = rebuild(insecure, dns, normalized)
