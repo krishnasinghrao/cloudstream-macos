@@ -54,6 +54,8 @@ class OperationHealthTest {
         assertFalse(byStage.getValue("search").ok)
         assertEquals("unsupported_capability", byStage.getValue("search").code)
         assertEquals("${record.id}:FixtureProvider", byStage.getValue("search").providerId)
+        assertNotNull(byStage.getValue("search").cause, "a failure says what failed")
+        assertNull(byStage.getValue("home").cause)
         assertEquals("search", used.health.first().stage, "newest first")
 
         // Outcomes belong to one version: another generation starts unknown.
@@ -62,7 +64,8 @@ class OperationHealthTest {
         // A restart keeps what is known about the installed version...
         OperationHealth.save()
         OperationHealth.reloadForTest()
-        assertEquals(used.health, RepositoryService.installedPlugin(record.id)!!.health)
+        // Extension stderr is kept in memory only.
+        assertEquals(used.health.map { it.copy(stderrTail = emptyList()) }, RepositoryService.installedPlugin(record.id)!!.health)
         // ...and drops outcomes of a version that is no longer the installed one.
         val current = DaemonState.snapshot().installations.getValue(record.id)
         DaemonState.update { it.copy(installations = it.installations + (record.id to current.copy(generation = "replaced-generation"))) }

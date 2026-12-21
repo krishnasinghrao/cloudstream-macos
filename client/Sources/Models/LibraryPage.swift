@@ -11,6 +11,8 @@ final class LibraryPage {
     var createdAt: Date
     /// Place in the sidebar; lower comes first.
     var sortPosition: Double
+    /// What the page is for, in the person's words; empty when none.
+    var pageDescription: String = ""
 
     init(id: String = UUID().uuidString, name: String, createdAt: Date = Date(), sortPosition: Double) {
         self.id = id
@@ -54,6 +56,9 @@ final class LibraryPageEntry {
     /// Edition (sub/dub) of the episode.
     var audio: String?
     var addedAt: Date
+    /// Place on the page once it was arranged by hand; lower comes first.
+    /// nil entries (added since) come first, newest first.
+    var sortPosition: Double? = nil
 
     init(pageID: String, itemID: String, details: DetailsDto, episode: EpisodeDto?, addedAt: Date = Date()) {
         self.id = Self.key(pageID: pageID, itemID: itemID, episodeData: episode?.data)
@@ -104,6 +109,7 @@ struct LibraryPageSummary: Identifiable, Hashable, Sendable {
     let name: String
     let titleCount: Int
     let episodeCount: Int
+    var pageDescription: String = ""
 
     var count: Int { titleCount + episodeCount }
 }

@@ -86,7 +86,7 @@ class OperationFailureTest {
             assertTrue(failure.getValue("retryable").jsonPrimitive.boolean)
             // The client decodes exactly these keys (see DownloadReliabilityTests).
             assertEquals(setOf("code", "stage", "requestId", "publicMessage", "retryable", "installationId", "providerId",
-                "redactedCause", "remoteStatus", "elapsedMs"), failure.keys)
+                "redactedCause", "remoteStatus", "elapsedMs", "redactedDetail"), failure.keys)
             assertEquals(setOf("error", "detail", "failure"), busy.json.jsonObject.keys)
             val terminal = routes.post("/links", """{"plugin":"Incompatible","data":"d"}""")
             assertEquals(422, terminal.status)
@@ -164,6 +164,24 @@ class OperationFailureTest {
             "The extension ran out of memory.", com.lagradost.macos.worker.WorkerFailure.OUT_OF_MEMORY)
         assertEquals("worker_out_of_memory", failure(oom).code)
         assertTrue(failure(oom).retryable)
+    }
+
+    @Test fun `a failure keeps its message for diagnostics with secrets and websites removed`() {
+        val thrown = IllegalStateException("wrapper", RuntimeException(
+            "Parse failed for https://site.invalid/watch/1?token=abc123 api_key=hunter2\nline two\u0007"))
+        val failure = OperationFailures.capture(null, "load", thrown).failure
+        val detail = assertNotNull(failure.redactedDetail)
+        assertTrue(detail.startsWith("wrapper"), detail)
+        val inner = assertNotNull(OperationFailures.redactedDetail(listOf(thrown.cause!!)))
+        assertFalse(inner.contains("site.invalid"), inner)
+        assertFalse(inner.contains("abc123"), inner)
+        assertFalse(inner.contains("hunter2"), inner)
+        assertFalse(inner.contains('\n') || inner.contains('\u0007'), inner)
+        assertTrue(inner.contains("line two"), inner)
+        assertTrue(OperationFailures.redactedDetail(listOf(RuntimeException("x".repeat(5_000))))!!.length <= 300)
+        assertNull(OperationFailures.redactedDetail(listOf(RuntimeException())))
+        // A missing host API names only its symbol, never the message around it.
+        assertNull(OperationFailures.capture(null, "load", NoSuchMethodError("a.B.c secret")).failure.redactedDetail)
     }
 
     @Test fun `missing local files are a storage failure, not the network`() {

@@ -210,6 +210,14 @@ data class OperationHealthDto(
     val code: String? = null,
     val message: String? = null,
     val at: Long,
+    /** For a failure: the error's class or the missing API ([OperationFailureDto.redactedCause]). */
+    val cause: String? = null,
+    /** For a failure: the error's redacted message ([OperationFailureDto.redactedDetail]). */
+    val detail: String? = null,
+    /** For a failure: the extension's last stderr lines, redacted. Kept in memory only, never saved. */
+    val stderrTail: List<String> = emptyList(),
+    val retryable: Boolean? = null,
+    val remoteStatus: Int? = null,
 )
 
 /** RT-05: host APIs an extension references that this engine does not provide. */

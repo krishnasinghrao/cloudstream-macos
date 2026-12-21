@@ -15,4 +15,6 @@ data class OperationFailureDto(
     val redactedCause: String? = null,
     val remoteStatus: Int? = null,
     val elapsedMs: Long = 0,
+    /** The error's own message, redacted ([OperationFailures.redactedDetail]); for diagnostics, never shown as is. */
+    val redactedDetail: String? = null,
 )

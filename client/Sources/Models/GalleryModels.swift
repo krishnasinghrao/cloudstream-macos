@@ -68,6 +68,8 @@ final class GalleryStill {
     var cinematographer: String = ""
     /// When TMDB was last asked for the credits; nil when never.
     var creditsCheckedAt: Date?
+    /// The person's own note on the frame (lighting, lens, blocking); empty when none.
+    var note: String = ""
 
     init(id: String = UUID().uuidString, capture: GalleryCapture, pixelWidth: Int, pixelHeight: Int,
          palette: [UInt32] = [], barsTrimmed: Bool = false, capturedAt: Date = Date()) {
@@ -209,6 +211,8 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
     let director: String
     let cinematographer: String
     let creditsChecked: Bool
+    /// Empty when none.
+    var note: String = ""
 
     init(_ still: GalleryStill) {
         id = still.id
@@ -235,6 +239,7 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
         director = still.director
         cinematographer = still.cinematographer
         creditsChecked = still.creditsCheckedAt != nil
+        note = still.note
     }
 
     /// "Directed by Denis Villeneuve · Shot by Bradford Young"; nil when
@@ -337,6 +342,8 @@ struct GalleryBoardSummary: Identifiable, Hashable, Sendable {
 /// Shared gallery rules, without SwiftData.
 enum GalleryPolicy {
     static let maxNameLength = LibraryPagePolicy.maxNameLength
+    /// Longest note a still keeps, in characters.
+    static let maxNoteLength = 4_000
     /// Deepest a board may sit, counting the top level as 1. Deep enough for
     /// any filing; a bound keeps every path walk finite.
     static let maxDepth = 12

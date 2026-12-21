@@ -1690,6 +1690,7 @@ final class LibraryStore {
 
     private func retainsIndependentUserData(_ item: StoredMediaItem, in context: ModelContext) throws -> Bool {
         if item.watchType != nil || item.isFavorite || item.userNote != nil || item.userRating > 0 || item.mediaType == "Download"
+            || !item.sceneNotesData.isEmpty
             || item.noteUpdatedAt != nil || item.ratingUpdatedAt != nil || item.favoriteUpdatedAt != nil || item.watchTypeUpdatedAt != nil { return true }
         let id = item.id
         return try context.fetchCount(FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == id })) > 0
@@ -2838,6 +2839,39 @@ final class LibraryStore {
         }
     }
 
+    /// Sets or clears (empty `note`) the note on one episode or moment of the title.
+    func setSceneNote(details: DetailsDto, season: Int?, episode: Int?, timestampSeconds: Double?, note: String?) throws {
+        try withMutation(shared: false) { context in
+            let item = try titleEntry(ensureItem(for: details, in: context), in: context)
+            let notes = SceneNotes.setting(SceneNotes.decode(item.sceneNotesData), season: season, episode: episode,
+                                           timestampSeconds: timestampSeconds, text: note)
+            let data = SceneNotes.encode(notes)
+            guard data != item.sceneNotesData else { return }
+            item.sceneNotesData = data
+            try save(context: context)
+        }
+    }
+
+    /// Files a provider title in the library and returns its item ID: with
+    /// `watchType`, in that collection; with nil, as a title that can sit on
+    /// pages and hold notes without being in a collection. A title already
+    /// here keeps its status when `watchType` is nil.
+    @discardableResult
+    func addTitle(details: DetailsDto, watchType: WatchType?) throws -> String {
+        guard details.type != "Download", details.localDownloadID == nil else { throw PageError.localTitle }
+        if let watchType {
+            try upsertLibraryEntry(details: details, watchType: watchType)
+            let id = try persistedItemID(for: details)
+            // A strong match may have folded it into a title already here.
+            return try item(id: id)?.mergedIntoID ?? id
+        }
+        return try withMutation(shared: false) { context in
+            let item = try ensureItem(for: details, in: context)
+            if context.hasChanges { try save(context: context) }
+            return try titleEntry(item, in: context).id
+        }
+    }
+
     func setUserRating(details: DetailsDto, rating: Int) throws {
         try withMutation(shared: false) { context in
             let item = try titleEntry(ensureItem(for: details, in: context), in: context)
@@ -2939,6 +2973,7 @@ final class LibraryStore {
                     customPoster: CustomPosterReference.id(from: item.customPosterRef).map(CustomPosterReference.make),
                     customPosterSourceURL: item.customPosterSourceURL,
                     customPosterUpdatedAt: item.customPosterRef == nil ? nil : item.customPosterUpdatedAt,
+                    sceneNotes: item.sceneNotesData.isEmpty ? nil : SceneNotes.decode(item.sceneNotesData),
                 )
             }
         let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !isLocal($0.itemID) }.map { row in
@@ -2971,8 +3006,8 @@ final class LibraryStore {
                         providerName: entry.providerName, providerID: entry.providerID, providerURL: entry.providerURL,
                         mediaType: entry.mediaType, episodeData: entry.episodeData, season: entry.season, episode: entry.episode,
                         episodeName: entry.episodeName, episodeThumbnailURL: entry.episodeThumbnailURL, audio: entry.audio,
-                        addedAt: entry.addedAt)
-                })
+                        addedAt: entry.addedAt, sortPosition: entry.sortPosition)
+                }, pageDescription: page.pageDescription.isEmpty ? nil : page.pageDescription)
         }
     }
 
@@ -3182,6 +3217,9 @@ final class LibraryStore {
                     item.userNote = entry.userNote
                     item.noteUpdatedAt = noteDate
                 }
+                if let incoming = entry.sceneNotes, !incoming.isEmpty {
+                    item.sceneNotesData = SceneNotes.encode(SceneNotes.merged(SceneNotes.decode(item.sceneNotesData), incoming))
+                }
                 if Self.shouldMerge(entry.userRating ?? 0, over: item.userRating, updatedAt: ratingDate, localUpdatedAt: item.ratingUpdatedAt, report: &report) {
                     item.userRating = entry.userRating ?? 0
                     item.ratingUpdatedAt = ratingDate
@@ -3268,6 +3306,7 @@ final class LibraryStore {
                     item.customPosterUpdatedAt = entry.customPosterUpdatedAt
                 }
                 item.userNote = entry.userNote
+                item.sceneNotesData = SceneNotes.encode(SceneNotes.merged([], entry.sceneNotes ?? []))
                 item.userRating = min(5, max(0, entry.userRating ?? 0))
                 if snapshot.formatVersion >= 2 {
                     item.noteUpdatedAt = entry.noteUpdatedAt
@@ -3496,6 +3535,7 @@ extension LibraryStore {
         source.userRating = old.userRating
         source.ratingUpdatedAt = old.ratingUpdatedAt
         source.userNote = old.userNote
+        source.sceneNotesData = old.sceneNotesData
         source.noteUpdatedAt = old.noteUpdatedAt
         source.sortPosition = old.sortPosition
         source.favoriteSortPosition = old.favoriteSortPosition
@@ -3532,6 +3572,10 @@ extension LibraryStore {
         case (let mine?, let theirs?) where mine != theirs: primary.userNote = mine + "\n\n" + theirs
         default: break
         }
+        if !source.sceneNotesData.isEmpty {
+            primary.sceneNotesData = SceneNotes.encode(SceneNotes.merged(SceneNotes.decode(primary.sceneNotesData),
+                                                                         SceneNotes.decode(source.sceneNotesData)))
+        }
         primary.createdAt = min(primary.createdAt, source.createdAt)
         primary.releaseYear = primary.releaseYear ?? source.releaseYear
         absorbFacts(of: source, into: primary)
@@ -3564,6 +3608,7 @@ extension LibraryStore {
         item.isFavorite = false
         item.userRating = 0
         item.userNote = nil
+        item.sceneNotesData = ""
         item.sortPosition = nil
         item.favoriteSortPosition = nil
     }
@@ -3626,9 +3671,13 @@ extension LibraryStore {
             let page: LibraryPage
             if let existing = byID[incoming.id] ?? byName[incoming.name.lowercased()] {
                 page = existing
+                if page.pageDescription.isEmpty, let description = incoming.pageDescription {
+                    page.pageDescription = LibraryPagePolicy.normalizedDescription(description)
+                }
             } else {
                 position += 1
                 page = LibraryPage(id: incoming.id, name: incoming.name, createdAt: incoming.createdAt, sortPosition: position)
+                page.pageDescription = LibraryPagePolicy.normalizedDescription(incoming.pageDescription ?? "")
                 context.insert(page)
                 byID[page.id] = page
                 byName[page.name.lowercased()] = page
@@ -3647,6 +3696,7 @@ extension LibraryStore {
                                posterUrl: entry.episodeThumbnailURL, description: nil, score: nil, date: nil,
                                runTimeMinutes: nil, audio: entry.audio)
                 }, addedAt: entry.addedAt)
+                row.sortPosition = entry.sortPosition.flatMap { $0.isFinite ? $0 : nil }
                 context.insert(row)
             }
         }
@@ -3657,6 +3707,8 @@ extension LibraryStore {
         case duplicateName(String)
         case pageNotFound
         case localTitle
+        case entryNotFound
+        case duplicateEntry
 
         var errorDescription: String? {
             switch self {
@@ -3664,6 +3716,8 @@ extension LibraryStore {
             case .duplicateName(let name): return "You already have a page named “\(name)”."
             case .pageNotFound: return "That page no longer exists."
             case .localTitle: return "Downloaded files can't be added to pages. Add the title from its provider instead."
+            case .entryNotFound: return "That entry is not on this page."
+            case .duplicateEntry: return "An entry is listed more than once."
             }
         }
     }
@@ -3683,24 +3737,75 @@ extension LibraryStore {
         return try pageRow(id: id, in: context).map { try summary(of: $0, in: context) }
     }
 
-    /// A page's entries, most recently added first.
+    /// A page's entries in its order: entries added since it was arranged
+    /// by hand first, newest first, then the arranged ones in their order.
     func pageEntries(pageID: String) throws -> [LibraryPageEntry] {
         let context = context
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
-        return try context.fetch(FetchDescriptor<LibraryPageEntry>(
+        return Self.ordered(try context.fetch(FetchDescriptor<LibraryPageEntry>(
             predicate: #Predicate { $0.pageID == pageID },
             sortBy: [SortDescriptor(\.addedAt, order: .reverse), SortDescriptor(\.id)],
-        ))
+        )))
+    }
+
+    /// Stable: unplaced entries keep their newest-first order ahead of the placed ones.
+    private static func ordered(_ entries: [LibraryPageEntry]) -> [LibraryPageEntry] {
+        let unplaced = entries.filter { $0.sortPosition == nil }
+        let placed = entries.enumerated().filter { $0.element.sortPosition != nil }
+            .sorted { first, second in
+                let a = first.element.sortPosition ?? 0
+                let b = second.element.sortPosition ?? 0
+                return a != b ? a < b : first.offset < second.offset
+            }
+            .map { $0.element }
+        return unplaced + placed
+    }
+
+    /// Arranges a page by hand: `orderedEntryIDs` first, in that order, then
+    /// the page's other entries in their current order. Every ID must be an
+    /// entry of the page.
+    func reorderPageEntries(pageID: String, orderedEntryIDs: [String]) throws {
+        try withMutation(shared: false) { context in
+            guard try pageRow(id: pageID, in: context) != nil else { throw PageError.pageNotFound }
+            let current = Self.ordered(try context.fetch(FetchDescriptor<LibraryPageEntry>(
+                predicate: #Predicate { $0.pageID == pageID },
+                sortBy: [SortDescriptor(\.addedAt, order: .reverse), SortDescriptor(\.id)],
+            )))
+            let byID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
+            var seen = Set<String>()
+            for id in orderedEntryIDs {
+                guard byID[id] != nil else { throw PageError.entryNotFound }
+                guard seen.insert(id).inserted else { throw PageError.duplicateEntry }
+            }
+            let arranged = orderedEntryIDs.compactMap { byID[$0] } + current.filter { !seen.contains($0.id) }
+            for (index, entry) in arranged.enumerated() where entry.sortPosition != Double(index + 1) {
+                entry.sortPosition = Double(index + 1)
+            }
+            guard context.hasChanges else { return }
+            try save(context: context)
+        }
+    }
+
+    /// Sets what the page is for; empty clears it.
+    func setPageDescription(id: String, to rawDescription: String) throws {
+        try withMutation(shared: false) { context in
+            guard let page = try pageRow(id: id, in: context) else { throw PageError.pageNotFound }
+            let description = LibraryPagePolicy.normalizedDescription(rawDescription)
+            guard description != page.pageDescription else { return }
+            page.pageDescription = description
+            try save(context: context)
+        }
     }
 
     /// Creates a page at the end of the sidebar and returns its ID.
     @discardableResult
-    func createPage(named rawName: String) throws -> String {
+    func createPage(named rawName: String, description: String = "") throws -> String {
         try withMutation(shared: false) { context in
             let name = try uniqueName(rawName, excluding: nil, in: context)
             let last = try context.fetch(Self.pageOrder).last?.sortPosition ?? 0
             let page = LibraryPage(name: name, sortPosition: last + 1)
+            page.pageDescription = LibraryPagePolicy.normalizedDescription(description)
             context.insert(page)
             try save(context: context)
             return page.id
@@ -3848,7 +3953,8 @@ extension LibraryStore {
         let id = page.id
         let titles = try context.fetchCount(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.pageID == id && $0.episodeData == nil }))
         let all = try context.fetchCount(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.pageID == id }))
-        return LibraryPageSummary(id: id, name: page.name, titleCount: titles, episodeCount: all - titles)
+        return LibraryPageSummary(id: id, name: page.name, titleCount: titles, episodeCount: all - titles,
+                                  pageDescription: page.pageDescription)
     }
 
     /// Page names are unique, ignoring case, so the sidebar and menus are unambiguous.
@@ -4197,6 +4303,17 @@ extension LibraryStore {
             let list = GalleryPolicy.tagList(tags)
             guard list != still.tagList else { return }
             still.tagList = list
+            try save(context: context)
+        }
+    }
+
+    /// Sets a still's note; empty clears it.
+    func setGalleryNote(_ note: String, stillID: String) throws {
+        try withMutation(shared: false) { context in
+            guard let still = try stillRow(id: stillID, in: context) else { throw GalleryError.stillNotFound }
+            let cleaned = String(note.trimmingCharacters(in: .whitespacesAndNewlines).prefix(GalleryPolicy.maxNoteLength))
+            guard cleaned != still.note else { return }
+            still.note = cleaned
             try save(context: context)
         }
     }
@@ -5025,4 +5142,33 @@ extension LibraryStore {
         }) ?? false
         if !saved { files.remove(id: id, storeName: storeName) }
     }
+}
+
+// MARK: - Recovery copies before AI-client changes (ADR-0026)
+
+extension LibraryStore {
+    /// How many recovery copies made before MCP changes are kept per folder.
+    static let mcpRecoverySnapshotLimit = 10
+
+    /// Writes a verified copy of the active profile's store to its
+    /// IdentityRecovery folder before an MCP client changes the library,
+    /// keeping the newest `mcpRecoverySnapshotLimit` of them. Returns nil for
+    /// an in-memory store, which has nothing on disk to copy.
+    @discardableResult
+    func createMCPRecoverySnapshot(reason: String) throws -> URL? {
+        guard !inMemory else { return nil }
+        guard let owner = profileContainer ?? container, let configuration = owner.configurations.first else {
+            throw ImportError.storeUnavailable
+        }
+        try flushPendingProgress()
+        let directory = configuration.url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true)
+        let tag = reason.filter { $0.isLetter || $0.isNumber || $0 == "_" }.prefix(48)
+        let snapshot = try SQLiteRecoverySnapshot.create(source: configuration.url, directory: directory,
+                                                         reason: Self.mcpRecoveryReasonPrefix + tag)
+        SQLiteRecoverySnapshot.prune(directory: directory, sourceStore: configuration.url.lastPathComponent,
+                                     reasonPrefix: Self.mcpRecoveryReasonPrefix, keep: Self.mcpRecoverySnapshotLimit)
+        return snapshot
+    }
+
+    nonisolated static let mcpRecoveryReasonPrefix = "mcp-"
 }

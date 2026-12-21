@@ -134,12 +134,14 @@ enum MCPDataOrigin: String, Codable, Sendable {
     case provider = "provider"
     case catalog = "catalog"
     case extensionArtifact = "extension_artifact"
+    /// What installed extensions reported: provider names, failures and their stderr.
+    case extensionOutput = "extension_output"
 
     /// Library titles, plots and page names were scraped from provider sites or
     /// typed by people, so only engine and app facts count as trusted.
     var isUntrusted: Bool {
         switch self {
-        case .provider, .catalog, .extensionArtifact, .userLibrary: return true
+        case .provider, .catalog, .extensionArtifact, .extensionOutput, .userLibrary: return true
         case .system: return false
         }
     }
@@ -378,6 +380,10 @@ enum MCPLimits {
     static let bridgeReceiveTimeoutSeconds: TimeInterval = 10
     static let maxAuditEntries = 500
     static let maxItemIDsPerCall = 200
+    /// `GalleryPolicy.maxTagsPerStill`; the CLI target has no gallery code.
+    static let maxTagsPerStill = 30
+    /// Extension stderr lines a failed stage carries in `extensions_health`.
+    static let maxErrorDetailLines = 10
     static let maxStringArgumentBytes = 16 * 1024
     /// Read-only calls; provider search waits on every enabled provider.
     static let defaultTimeoutSeconds: TimeInterval = 45
@@ -387,7 +393,7 @@ enum MCPLimits {
     /// Calls that may wait on a confirmation get the prompt time plus the work itself.
     static let confirmableCallTimeoutSeconds: TimeInterval = confirmationTimeoutSeconds + 90
     static let serverName = "cloudstream-mcp"
-    static let serverVersion = "1.1.0"
+    static let serverVersion = "1.2.0"
     /// Handshake-based ("legacy") revisions, newest first. `initialize`
     /// answers with the client's version when it is listed here, otherwise
     /// with the newest one.

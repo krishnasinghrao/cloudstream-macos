@@ -18,7 +18,7 @@ case "$suite" in
         sources+=(
             Models/WatchType.swift Models/LibraryViewOptions.swift Models/SubtitleStyle.swift
             Models/GalleryViewOptions.swift
-            Services/Contracts/LibraryPagePolicy.swift
+            Services/Contracts/LibraryPagePolicy.swift Services/Contracts/SceneNotes.swift
             Services/UserPreferences.swift Services/Playback/LinkRanker.swift
             Services/Backup/BackupDocument.swift Services/Backup/BackupPreferencePolicy.swift
             Services/Backup/BackupFilePolicy.swift

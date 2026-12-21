@@ -92,7 +92,7 @@ Tool annotations carry `readOnlyHint` (tier 1), `destructiveHint` (tier 3), `ope
 }
 ```
 
-`dataOrigin` is `system` (engine or app facts, trusted), `user_library`, `provider`, `catalog` or `extension_artifact` (all untrusted, because library titles were scraped from provider sites). A failed call's text is `{"error", "outcome", "tier", "details"}`, where `outcome` is one of `invalid_arguments`, `not_found`, `denied`, `rate_limited`, `error`, `unavailable` or `response_too_large`.
+`dataOrigin` is `system` (engine or app facts, trusted), `user_library`, `provider`, `catalog`, `extension_artifact` or `extension_output` (all untrusted, because library titles were scraped from provider sites and extensions write their own names, errors and output). A tier 2 preview carries `untrusted` and `dataOrigin` beside `plannedAction` too, because the summary quotes titles and names. A failed call's text is `{"error", "outcome", "tier", "details"}`, where `outcome` is one of `invalid_arguments`, `not_found`, `denied`, `rate_limited`, `error`, `unavailable` or `response_too_large`.
 
 ---
 
@@ -143,15 +143,16 @@ The library database, cookies and web-view sessions, provider credentials and Ke
 | Tool | Arguments | Result |
 |---|---|---|
 | `library_summary` | none | Counts per watch status, favorites, pages, unresolved groups, gallery and watch totals |
-| `library_search` | `query?`, `watchType?`, `favoriteOnly?`, `limit?` (≤ 200) | Library titles matching title, provider or note |
-| `library_get_title` | `itemId` | One title with progress, rating, note and merged sources |
+| `library_search` | `query?`, `includeNotes?` (default true), `watchType?`, `favoriteOnly?`, `yearFrom?`, `yearTo?`, `limit?` (≤ 200) | Library titles matching title, provider or, with `includeNotes`, the title's note and its episode and scene notes |
+| `library_analytics` | none | Titles by decade, status and media type, watch time by media type, rating distribution, and page entries whose title is in no collection |
+| `library_get_title` | `itemId`, `season?`, `episode?` | One title with progress, rating, note, scene notes (filtered by `season`/`episode`) and merged sources |
 | `library_history` | `limit?` (≤ 200) | Recently played episodes and movies, newest first |
-| `library_list_pages` | `pageId?` | Custom pages, or one page's entries |
+| `library_list_pages` | `pageId?` | Custom pages with their descriptions, or one page's entries in its saved order with `position` (from 1), `season` and `episode` |
 | `library_list_unresolved` | none | Titles whose provider is missing or no longer installed |
 | `library_find_duplicates` | none | Likely duplicates across providers |
-| `gallery_list` | `boardId?`, `limit?` | Gallery counts, boards and still metadata (no image bytes) |
+| `gallery_list` | `boardId?`, `limit?` | Gallery counts, boards and still metadata with tags, note, boards and the local `filePath` and `thumbnailPath` of each image (no image bytes); a client that can read files can look at the frames |
 | `extensions_list` | none | Installed extensions with state, tier, version, providers, compatibility |
-| `extensions_health` | none | Engine health, isolation, restore phase, provider stage outcomes |
+| `extensions_health` | none | Engine health, isolation, restore phase, provider stage outcomes; a failed stage carries `errorDetail`: `cause` (error class or missing API), `message` (redacted, ≤ 300 characters), `retryable`, `remoteStatus` and `stderrTail` (the extension's last 10 stderr lines, redacted, ≤ 300 characters each, kept in memory only) |
 | `extensions_worker_limits` | none | Memory-based worker budget and usage |
 | `repos_list` | none | Repositories with tier, consent, status and key fingerprint |
 | `repo_catalog` | `repoUrl` | What a repository offers and whether installing is allowed |
@@ -164,13 +165,22 @@ The library database, cookies and web-view sessions, provider credentials and Ke
 
 Each returns a preview (`outcome: "dry_run"`, nothing changed) unless called with `dryRun: false`, whatever the settings. Then it applies at once when **Auto-approve reversible changes** is on, and otherwise only after the user clicks **Allow Once** in CloudStream. A title or page that changed or disappeared while the prompt was open is read again, and the call answers `not_found` instead of changing something else.
 
+Before the library, page, note and gallery tools added in 1.5.0 change anything, CloudStream writes a verified copy of the profile's library to its `IdentityRecovery` folder and keeps the newest ten of these copies (`recoverySnapshot: true` in the result). If the copy can't be written, nothing changes.
+
 | Tool | Arguments |
 |---|---|
 | `library_set_status` | `itemId`, `watchType` (`watching`, `plan_to_watch`, `completed`, `on_hold`, `dropped`, `none`) |
 | `library_set_rating` | `itemId`, `rating` (0–5, 0 clears) |
 | `library_set_favorite` | `itemId`, `favorite` |
-| `library_update_note` | `itemId`, `note?` (≤ 4,000 characters; empty clears) |
-| `library_page_add` / `library_page_remove` | `pageId`, `itemId` |
+| `library_add` | `providerId`, `url` (from `search_providers`), `watchType?` (default `plan_to_watch`; `none` keeps it out of every collection), `pageIds?`, `note?`. Returns `itemId`. A title already saved from the same provider address is returned with `created: false` and left as it is; one with the same title and year from another provider is reported in the preview and in `possibleDuplicates`, and the library may join the two as sources of one title |
+| `library_page_create` | `name` (≤ 60 characters, unique ignoring case), `description?` (≤ 500). Returns `pageId` |
+| `library_page_rename` | `pageId`, `name` |
+| `library_page_reorder` | `pageId`, `orderedEntryIds` (entry IDs from `library_list_pages`; an `itemId` stands for that title's whole-title entry). Listed entries come first in that order, the rest follow in their current order; the app shows the same order. Entries added later come first |
+| `library_update_note` | `itemId`, `note?` (≤ 4,000 characters; empty clears), and for a scene note `season?`, `episode?`, `timestampSeconds?` (one note per episode and moment, kept to a tenth of a second; `season` needs `episode`) |
+| `library_page_add` / `library_page_remove` | `pageId`, `itemId`, and for one episode `season?`, `episode?` (adding asks the provider for the episode list) |
+| `player_open` | `itemId`, `season?`, `episode?`, `positionSeconds?`, `providerId?` (a source of a merged title). Plays the episode given, else where the title was left, else the first episode; resumes at `positionSeconds` or the saved position. Downloaded files play from Downloads |
+| `gallery_update_still` | `stillId`, `boardId?` (adds it to that board), `tags?` (replaces them; ≤ 30), `note?` (≤ 4,000; empty clears) |
+| `gallery_capture_frame` | `boardId?`, `tags?`, `note?`. Saves the frame the open player shows and returns `stillId` and the still with its `filePath` |
 | `library_reassign_or_merge` | `action` (`merge`, `reassign`), `itemIds`, `providerId` for `reassign` |
 | `extension_set_enabled` | `installationId`, `enabled`; warns past the worker budget |
 | `player_control` | `action` (`toggle_play_pause`, `seek_by`, `seek_to`, `next_episode`, `previous_episode`, `close`), `seconds?` |

@@ -138,6 +138,26 @@ enum SQLiteRecoverySnapshot {
         return destination
     }
 
+    /// Removes all but the newest `keep` copies of `sourceStore` whose reason
+    /// starts with `reasonPrefix`. Other copies (the schema and identity
+    /// migration ones) are never touched; a folder that can't be read is left.
+    static func prune(directory: URL, sourceStore: String, reasonPrefix: String, keep: Int) {
+        guard let generations = try? FileManager.default.contentsOfDirectory(at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return }
+        var matching: [(URL, Date)] = []
+        for generation in generations where UUID(uuidString: generation.lastPathComponent) != nil {
+            guard let values = try? generation.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  values.isDirectory == true, values.isSymbolicLink != true,
+                  let manifest = try? readManifest(generation.appendingPathComponent("recovery.store")),
+                  manifest.reason.hasPrefix(reasonPrefix), manifest.sourceStore == sourceStore else { continue }
+            matching.append((generation, manifest.createdAt))
+        }
+        guard matching.count > keep else { return }
+        for (generation, _) in matching.sorted(by: { $0.1 > $1.1 }).dropFirst(max(0, keep)) {
+            try? FileManager.default.removeItem(at: generation)
+        }
+    }
+
     static func verify(_ snapshot: URL) throws {
         let manifest = try readManifest(snapshot)
         guard manifest.version == 1, try SHA256.hexDigest(ofFileAt: snapshot) == manifest.snapshotSHA256 else {
