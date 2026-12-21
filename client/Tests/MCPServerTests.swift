@@ -722,7 +722,7 @@ final class MCPBridgeToolTests: XCTestCase {
         XCTAssertEqual(server?["env"]?.objectValue?["CLOUDSTREAM_MCP_TOKEN"]?.stringValue, token)
 
         let command = bridge.claudeCodeCommand(executablePath: "/tmp/it's/cloudstream-mcp")
-        XCTAssertTrue(command.hasPrefix("claude mcp add cloudstream --env CLOUDSTREAM_MCP_TOKEN='\(token)' -- "))
+        XCTAssertTrue(command.hasPrefix("claude mcp add --scope user cloudstream --env CLOUDSTREAM_MCP_TOKEN='\(token)' -- "))
         XCTAssertTrue(command.hasSuffix("'/tmp/it'\\''s/cloudstream-mcp'"))
     }
 }
@@ -829,7 +829,9 @@ extension MCPBridgeToolTests {
             #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"library_summary","arguments":{}}}"#,
             #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"library_delete","arguments":{"mode":"clear_history"}}}"#,
             #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"no_such_tool"}}"#,
-        ], expecting: 5)
+            #"{"jsonrpc":"2.0","id":6,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+            #"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+        ], expecting: 7)
 
         XCTAssertEqual(answers[1]?["result"]?.objectValue?["protocolVersion"]?.stringValue, "2025-06-18")
         XCTAssertEqual(answers[2]?["result"]?.objectValue?["tools"]?.arrayValue?.count, MCPToolCatalog.all.count)
@@ -841,6 +843,25 @@ extension MCPBridgeToolTests {
         XCTAssertEqual(state.prompts.count, 1)
         XCTAssertEqual(answers[5]?["result"]?.objectValue?["isError"]?.boolValue, true)
         XCTAssertTrue(bridge.auditLog.entries.contains { $0.tool == "library_summary" && $0.outcome == "ok" })
+        XCTAssertTrue(answers[6]?["result"]?.objectValue?["supportedVersions"]?.arrayValue?.contains(.string("2026-07-28")) == true,
+                      "a client on the stateless revision finds the server without a handshake")
+        XCTAssertEqual(answers[7]?["result"]?.objectValue?["resultType"]?.stringValue, "complete")
+
+        // The same bridge answers MCP over HTTP for apps that connect by URL.
+        let url = try XCTUnwrap(bridge.streamableHTTPURL().flatMap(URL.init(string:)))
+        XCTAssertEqual(url.port, port)
+        var post = URLRequest(url: url)
+        post.httpMethod = "POST"
+        post.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        post.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        post.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        post.httpBody = Data(#"{"jsonrpc":"2.0","id":"h1","method":"tools/call","params":{"name":"library_summary","arguments":{}}}"#.utf8)
+        let session = URLSession(configuration: .ephemeral)
+        let (body, response) = try await session.data(for: post)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let http = try XCTUnwrap(JSONDecoder().decode(MCPJSONValue.self, from: body).objectValue)
+        XCTAssertEqual(http["id"], .string("h1"))
+        XCTAssertEqual(http["result"]?.objectValue?["isError"]?.boolValue, false)
 
         let refused = try await runHelper(helper, token: String(repeating: "0", count: 64), port: port, frames: [
             #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
@@ -900,4 +921,181 @@ private final class HelperProcessBox: @unchecked Sendable {
     private let process: Process
     init(_ process: Process) { self.process = process }
     func terminateIfRunning() { if process.isRunning { process.terminate() } }
+}
+
+
+// MARK: - Any MCP client: stateless revision, HTTP endpoint, setup for each app
+
+final class MCPAnyClientProtocolTests: XCTestCase {
+    private let modernMeta = #""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}"#
+
+    func testStatelessClientsNeedNoHandshake() async throws {
+        let tool = MCPToolDefinition(name: "library_summary", description: "Summary", tier: .readOnly,
+                                     inputSchema: .object(["type": .string("object")]))
+        let lines = LineCollector()
+        let server = MCPJSONRPCServer(backend: FakeBackend(tools: [tool])) { lines.append($0) }
+
+        let discover = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{\#(modernMeta)}}"#.utf8)))
+        let found = discover["result"]?.objectValue
+        XCTAssertEqual(found?["resultType"]?.stringValue, "complete")
+        XCTAssertEqual(found?["supportedVersions"]?.arrayValue?.compactMap(\.stringValue), MCPLimits.allProtocolVersions)
+        XCTAssertNotNil(found?["capabilities"]?.objectValue?["tools"])
+        XCTAssertNotNil(found?["ttlMs"]?.intValue)
+        XCTAssertEqual(found?["_meta"]?.objectValue?["io.modelcontextprotocol/serverInfo"]?.objectValue?["name"]?.stringValue, MCPLimits.serverName)
+
+        let list = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{\#(modernMeta)}}"#.utf8)))
+        XCTAssertEqual(list["result"]?.objectValue?["tools"]?.arrayValue?.count, 1)
+        XCTAssertEqual(list["result"]?.objectValue?["resultType"]?.stringValue, "complete")
+        XCTAssertEqual(list["result"]?.objectValue?["cacheScope"]?.stringValue, "private")
+
+        _ = await server.handleLine(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"library_summary",\#(modernMeta)}}"#.utf8))
+        await server.waitForInFlight()
+        XCTAssertEqual(lines.response(id: .int(2))?["result"]?.objectValue?["resultType"]?.stringValue, "complete")
+
+        let future = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01"}}}"#.utf8)))
+        XCTAssertEqual(errorCode(future), MCPJSONRPCErrorCode.unsupportedProtocolVersion)
+        XCTAssertTrue(future["error"]?.objectValue?["data"]?.objectValue?["supported"]?.arrayValue?.contains(.string("2025-06-18")) == true)
+
+        let legacy = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#.utf8)))
+        XCTAssertNil(legacy["result"]?.objectValue?["resultType"], "handshake-era clients get results as before")
+    }
+
+    func testHandshakeClientsOnEveryRevisionAndEmptyListsForUnofferedFeatures() async throws {
+        let server = MCPJSONRPCServer(backend: FakeBackend()) { _ in }
+        for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+            let reply = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"\#(version)"}}"#.utf8)))
+            XCTAssertEqual(reply["result"]?.objectValue?["protocolVersion"]?.stringValue, version)
+        }
+        for (method, key) in [("resources/list", "resources"), ("resources/templates/list", "resourceTemplates"), ("prompts/list", "prompts")] {
+            let reply = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":9,"method":"\#(method)"}"#.utf8)))
+            XCTAssertEqual(reply["result"]?.objectValue?[key]?.arrayValue?.count, 0, method)
+        }
+        let level = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":10,"method":"logging/setLevel","params":{"level":"info"}}"#.utf8)))
+        XCTAssertNotNil(level["result"])
+    }
+}
+
+final class MCPClientSetupTests: XCTestCase {
+    private let path = "/Applications/Cloud \"Stream\".app/Contents/MacOS/cloudstream-mcp"
+    private let token = String(repeating: "ab", count: 32)
+
+    func testEveryClientGetsItsOwnFormatWithPathAndToken() throws {
+        for client in MCPClientSetup.allCases {
+            let text = client.snippet(executablePath: path, token: token, httpURL: "http://127.0.0.1:4567/mcp")
+            XCTAssertTrue(text.contains(token), client.displayName)
+            XCTAssertFalse(client.location.isEmpty, client.displayName)
+            switch client {
+            case .claudeCode, .codex:
+                continue
+            case .otherHTTP:
+                XCTAssertTrue(text.contains("http://127.0.0.1:4567/mcp"))
+                XCTAssertFalse(text.contains("cloudstream-mcp"))
+            default:
+                // The JSON part parses, and the command is the exact path.
+                let json = text.components(separatedBy: "\n\n").first ?? text
+                let parsed = try XCTUnwrap(JSONDecoder().decode(MCPJSONValue.self, from: Data(json.utf8)).objectValue, client.displayName)
+                let key = client == .zed ? "context_servers" : "mcpServers"
+                let server = parsed[key]?.objectValue?["cloudstream"]?.objectValue
+                XCTAssertEqual(server?["command"]?.stringValue, path, client.displayName)
+                XCTAssertEqual(server?["env"]?.objectValue?["CLOUDSTREAM_MCP_TOKEN"]?.stringValue, token, client.displayName)
+            }
+        }
+        let vsCode = try XCTUnwrap(JSONDecoder().decode(MCPJSONValue.self, from: Data(MCPClientSetup.vsCode.snippet(executablePath: path, token: token, httpURL: nil).utf8)).objectValue)
+        XCTAssertEqual(vsCode["mcpServers"]?.objectValue?["cloudstream"]?.objectValue?["type"]?.stringValue, "stdio")
+    }
+
+    func testCodexGetsValidTOMLWithALongEnoughToolTimeout() {
+        let toml = MCPClientSetup.codex.snippet(executablePath: path, token: token, httpURL: nil)
+        XCTAssertTrue(toml.contains("[mcp_servers.cloudstream]"))
+        XCTAssertTrue(toml.contains(#"command = "/Applications/Cloud \"Stream\".app/Contents/MacOS/cloudstream-mcp""#), toml)
+        XCTAssertTrue(toml.contains("tool_timeout_sec = \(MCPClientSetup.toolTimeoutSeconds)"))
+        XCTAssertGreaterThan(MCPClientSetup.toolTimeoutSeconds, Int(MCPLimits.confirmableCallTimeoutSeconds))
+        XCTAssertTrue(toml.contains("[mcp_servers.cloudstream.env]\nCLOUDSTREAM_MCP_TOKEN = \"\(token)\""))
+        XCTAssertEqual(MCPClientSetup.tomlString("a\\b\n\u{1}"), #""a\\b\n\u0001""#)
+    }
+}
+
+extension MCPBridgeToolTests {
+    private func mcpPOST(
+        _ bridge: MCPBridgeService, token: String, _ body: String, headers extra: [String: String] = [:]
+    ) async -> (status: Int, json: [String: MCPJSONValue]?) {
+        var headers = ["host": "127.0.0.1:1234", "authorization": "Bearer \(token)", "content-type": "application/json"]
+        headers.merge(extra) { _, new in new }
+        let response = await bridge.handleHTTPRequest(.init(method: "POST", path: "/mcp", headers: headers, body: Data(body.utf8)))
+        let json = response.body.isEmpty ? nil : (try? JSONDecoder().decode(MCPJSONValue.self, from: response.body))?.objectValue
+        return (response.status, json)
+    }
+
+    func testStreamableHTTPEndpointServesBothRevisionsBehindTheSameGates() async throws {
+        let (bridge, store, token, state) = try makeHarness()
+        _ = try arrival(in: store)
+
+        let initialize = await mcpPOST(bridge, token: token, #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+        XCTAssertEqual(initialize.status, 200)
+        XCTAssertEqual(initialize.json?["result"]?.objectValue?["protocolVersion"]?.stringValue, "2025-06-18")
+
+        let note = await mcpPOST(bridge, token: token, #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        XCTAssertEqual(note.status, 202)
+        XCTAssertNil(note.json)
+
+        let legacyCall = await mcpPOST(bridge, token: token, #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"library_summary"}}"#)
+        XCTAssertEqual(legacyCall.status, 200)
+        XCTAssertEqual(legacyCall.json?["result"]?.objectValue?["isError"]?.boolValue, false)
+
+        let meta = #""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}"#
+        let modernHeaders = ["mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "library_summary"]
+        let modernCall = await mcpPOST(bridge, token: token,
+                                       #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"library_summary",\#(meta)}}"#,
+                                       headers: modernHeaders)
+        XCTAssertEqual(modernCall.status, 200)
+        XCTAssertEqual(modernCall.json?["result"]?.objectValue?["resultType"]?.stringValue, "complete")
+
+        var encodedName = modernHeaders
+        encodedName["mcp-name"] = "=?base64?\(Data("library_summary".utf8).base64EncodedString())?="
+        let encoded = await mcpPOST(bridge, token: token,
+                                    #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"library_summary",\#(meta)}}"#,
+                                    headers: encodedName)
+        XCTAssertEqual(encoded.status, 200, "an encoded Mcp-Name is decoded before it is compared")
+
+        var wrongName = modernHeaders
+        wrongName["mcp-name"] = "library_delete"
+        let mismatch = await mcpPOST(bridge, token: token,
+                                     #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"library_summary",\#(meta)}}"#,
+                                     headers: wrongName)
+        XCTAssertEqual(mismatch.status, 400)
+        XCTAssertEqual(mismatch.json?["error"]?.objectValue?["code"]?.intValue, MCPJSONRPCErrorCode.headerMismatch)
+
+        let unknown = await mcpPOST(bridge, token: token, #"{"jsonrpc":"2.0","id":6,"method":"no/such","params":{\#(meta)}}"#,
+                                    headers: ["mcp-protocol-version": "2026-07-28", "mcp-method": "no/such"])
+        XCTAssertEqual(unknown.status, 404)
+
+        let future = await mcpPOST(bridge, token: token, #"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#,
+                                   headers: ["mcp-protocol-version": "2099-01-01"])
+        XCTAssertEqual(future.status, 400)
+        XCTAssertEqual(future.json?["error"]?.objectValue?["code"]?.intValue, MCPJSONRPCErrorCode.unsupportedProtocolVersion)
+
+        let batch = await mcpPOST(bridge, token: token, "[]")
+        XCTAssertEqual(batch.status, 400)
+
+        // Previews, prompts and the high-trust tier apply over HTTP exactly as over stdio.
+        let deletion = await mcpPOST(bridge, token: token, #"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"library_delete","arguments":{"mode":"clear_history"}}}"#)
+        XCTAssertEqual(deletion.json?["result"]?.objectValue?["isError"]?.boolValue, true)
+        XCTAssertEqual(state.prompts.count, 1)
+
+        let get = await bridge.handleHTTPRequest(.init(method: "GET", path: "/mcp",
+                                                       headers: ["host": "127.0.0.1:1234", "authorization": "Bearer \(token)"], body: Data()))
+        XCTAssertEqual(get.status, 405)
+        let noToken = await mcpPOST(bridge, token: "wrong", #"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#)
+        XCTAssertEqual(noToken.status, 401)
+        let browser = await mcpPOST(bridge, token: token, #"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#, headers: ["origin": "https://evil.example"])
+        XCTAssertEqual(browser.status, 403)
+    }
+
+    func testSetupSnippetsUseTheBridgesAddressAndToken() throws {
+        let (bridge, _, token, _) = try makeHarness()
+        XCTAssertNil(bridge.streamableHTTPURL(), "no address before the server listens")
+        let http = bridge.setupSnippet(for: .otherHTTP)
+        XCTAssertTrue(http.contains("Bearer \(token)"))
+        XCTAssertTrue(bridge.setupSnippet(for: .codex, executablePath: "/x/cloudstream-mcp").contains(#"command = "/x/cloudstream-mcp""#))
+    }
 }

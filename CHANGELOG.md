@@ -11,8 +11,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 - **AI assistants through MCP** ([ADR-0026](docs/adr/0026-local-mcp-server.md),
   [setup and tools](docs/mcp-api.md)): turn on **Settings → Advanced → AI /
-  MCP** (off by default) and copy the configuration into Claude Desktop,
-  Claude Code, Cursor or another MCP client. The assistant can then look
+  MCP** (off by default), pick your AI app and copy its ready-made setup:
+  Claude Desktop, Claude Code, Codex, Cursor, VS Code, Antigravity, LM
+  Studio, Windsurf, Gemini CLI and Zed are listed, and any other app that
+  speaks MCP can start the bundled `cloudstream-mcp` or connect to a local
+  address. Apps on the newest MCP version, which skips the handshake, work
+  too. The assistant can then look
   through your library, history, pages, gallery, extensions and
   repositories, search your providers, check a `.cs3` file's compatibility
   without running it, and control the player. Changes to your library or

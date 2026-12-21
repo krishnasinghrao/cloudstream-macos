@@ -363,6 +363,10 @@ enum MCPJSONRPCErrorCode {
     static let invalidParams = -32602
     static let internalError = -32603
     static let requestCancelled = -32800
+    /// MCP 2026-07-28: HTTP headers that disagree with the body, or are missing.
+    static let headerMismatch = -32020
+    /// MCP 2026-07-28: the request names a protocol version this server does not speak.
+    static let unsupportedProtocolVersion = -32022
 }
 
 enum MCPLimits {
@@ -384,8 +388,16 @@ enum MCPLimits {
     static let confirmableCallTimeoutSeconds: TimeInterval = confirmationTimeoutSeconds + 90
     static let serverName = "cloudstream-mcp"
     static let serverVersion = "1.1.0"
-    /// Newest first. `initialize` answers with the client's version when it is
-    /// listed here, otherwise with the newest one.
-    static let supportedProtocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
+    /// Handshake-based ("legacy") revisions, newest first. `initialize`
+    /// answers with the client's version when it is listed here, otherwise
+    /// with the newest one.
+    static let supportedProtocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     static var protocolVersion: String { supportedProtocolVersions[0] }
+    /// Stateless ("modern") revisions: each request names its version in
+    /// `_meta`, and `server/discover` replaces the handshake.
+    static let modernProtocolVersions = ["2026-07-28"]
+    /// Every revision this server speaks, newest first.
+    static var allProtocolVersions: [String] { modernProtocolVersions + supportedProtocolVersions }
+    /// How long a client may cache `tools/list` and `server/discover` (the catalog changes only with the app).
+    static let listCacheMilliseconds = 3_600_000
 }
