@@ -49,8 +49,9 @@ final class SearchSuggestionService {
 
             var request = URLRequest(url: url)
             request.timeoutInterval = 5
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let http = response as? HTTPURLResponse, http.statusCode == 200
+            // The same routes as every TMDB request, so a network that blocks
+            // TMDB's name doesn't leave suggestions empty (TMDbTransport).
+            guard let (data, status) = try? await TMDbTransport.shared.fetch(request), status == 200
             else { return [] }
 
             guard !Task.isCancelled else { return [] }
