@@ -91,6 +91,8 @@ struct ChangePosterSheet: View {
     @State private var source: Source = .tmdb
     @State private var tmdbOptions: [TMDbPosterOption] = []
     @State private var tmdbState: LoadState = .idle
+    /// Raised by Try Again; each value asks TMDb once.
+    @State private var tmdbAttempt = 0
     @State private var language: LanguageFilter = .all
     @State private var link = ""
     @State private var candidate: PosterCandidate?
@@ -101,7 +103,9 @@ struct ChangePosterSheet: View {
     @State private var dropTargeted = false
 
     enum LoadState: Equatable {
-        case idle, loading, loaded, unavailable(String)
+        case idle, loading, loaded
+        /// `canRetry`: a later try may succeed (no answer, or TMDb busy).
+        case unavailable(String, canRetry: Bool = false)
     }
 
     enum LanguageFilter: Hashable {
@@ -155,7 +159,7 @@ struct ChangePosterSheet: View {
             guard candidate == nil, !loadingChoice, let url = urls.first else { return false }
             return acceptDrop(url)
         } isTargeted: { dropTargeted = $0 }
-        .task { await loadTMDb() }
+        .task(id: tmdbAttempt) { await loadTMDb() }
     }
 
     private var header: some View {
@@ -228,8 +232,19 @@ struct ChangePosterSheet: View {
         switch tmdbState {
         case .idle, .loading:
             ProgressView("Looking on TMDb…").frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .unavailable(let message):
-            ContentUnavailableView("No TMDb Posters", systemImage: "photo.on.rectangle", description: Text(message))
+        case let .unavailable(message, canRetry):
+            ContentUnavailableView {
+                Label("No TMDb Posters", systemImage: "photo.on.rectangle")
+            } description: {
+                Text(message)
+            } actions: {
+                if canRetry {
+                    Button("Try Again") {
+                        tmdbState = .idle
+                        tmdbAttempt += 1
+                    }
+                }
+            }
         case .loaded:
             VStack(alignment: .leading, spacing: 8) {
                 let languages = TMDbPosterOption.languages(in: tmdbOptions)
@@ -333,9 +348,25 @@ struct ChangePosterSheet: View {
             tmdbState = options.isEmpty
                 ? .unavailable("TMDb has no posters it can match to this title for certain.") : .loaded
         } catch is CancellationError {
+            // The next appearance or Try Again asks again.
             tmdbState = .idle
         } catch {
-            tmdbState = .unavailable("TMDb couldn’t be reached. Check your connection and try again later.")
+            tmdbState = Self.tmdbFailureState(error)
+        }
+    }
+
+    /// What the TMDb tab says when the posters couldn't be listed.
+    static func tmdbFailureState(_ error: Error) -> LoadState {
+        switch error as? TMDbLookupError {
+        case .unreachable?:
+            .unavailable("TMDb didn’t answer. Some internet providers block TMDb; another network or a VPN usually helps. "
+                         + "You can also use another source, a file or a link.", canRetry: true)
+        case .rateLimited?:
+            .unavailable("TMDb is busy. Try again in a minute.", canRetry: true)
+        case .unauthorized?:
+            .unavailable("TMDb refused this build’s key. Use another source, a file or a link.")
+        default:
+            .unavailable("TMDb couldn’t be reached. Check your connection and try again later.", canRetry: true)
         }
     }
 

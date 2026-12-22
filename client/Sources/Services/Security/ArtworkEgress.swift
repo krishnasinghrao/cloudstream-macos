@@ -49,16 +49,17 @@ final class ArtworkEgress {
         cached = nil
     }
 
-    /// The session for one load, waiting up to `waitLimit` for the proxy.
-    /// Throws `BoundedHTTPResource.Failure.egressUnavailable` when there is
-    /// none, and `CancellationError` when the caller stops waiting.
-    func session() async throws -> URLSession {
+    /// The session for one load, waiting up to `waitLimit` (or `limit`, when
+    /// shorter) for the proxy. Throws
+    /// `BoundedHTTPResource.Failure.egressUnavailable` when there is none,
+    /// and `CancellationError` when the caller stops waiting.
+    func session(waitingAtMost limit: Duration? = nil) async throws -> URLSession {
         if let sessionOverride { return sessionOverride }
         // Unit-test fixtures stand in for remote hosts on loopback, which the
         // proxy (rightly) refuses; production never sets this.
         if LocalDestination.testingAllowsLoopback.load(ordering: .relaxed) { return BoundedHTTPResource.session }
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: waitLimit)
+        let deadline = clock.now.advanced(by: min(waitLimit, limit ?? waitLimit))
         while true {
             try Task.checkCancellation()
             if let session = await proxiedSession() { return session }

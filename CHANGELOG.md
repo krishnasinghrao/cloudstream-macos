@@ -7,6 +7,18 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Fixed
+
+- **TMDB on networks that block it**: some internet providers block TMDB,
+  and every TMDB feature (Change Poster's TMDb tab, release dates, runtimes
+  and posters filled in the background, search suggestions and gallery
+  credits) then waited until it timed out. TMDB requests now also go through
+  the engine's own DNS lookup (your DNS-over-HTTPS setting), next to macOS's
+  own networking, and use whichever answers. When neither does, the TMDb tab
+  says so with a **Try Again** button instead of loading for a long time,
+  background lookups pause for 15 minutes instead of waiting out a timeout
+  per title, and the diagnostics log records why.
+
 ## 1.5.0
 
 ### Added

@@ -41,7 +41,9 @@ enum TMDbLookupError: Error, Equatable {
     case unauthorized
     /// Too many requests; try again later.
     case rateLimited
-    /// Network failure, server error or an unreadable answer.
+    /// No answer at all: no connection, or a network that blocks TMDB.
+    case unreachable
+    /// A server error or an unreadable answer.
     case unavailable
 }
 
@@ -72,12 +74,13 @@ struct TMDbMetadataClient: Sendable {
     /// An unexpanded `$(TMDB_API_KEY)` counts as no key.
     var isEnabled: Bool { !apiKey.isEmpty && !apiKey.contains("$(") }
 
+    /// Through the engine's resolver or macOS's own networking, whichever
+    /// answers (`TMDbTransport`).
     static let urlSessionFetch: Fetch = { url in
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 12
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        return try await TMDbTransport.shared.fetch(request)
     }
 
     /// nil when TMDB has no certain match.
@@ -171,7 +174,8 @@ struct TMDbMetadataClient: Sendable {
         do { (data, status) = try await fetch(url) } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw TMDbLookupError.unavailable
+            try Task.checkCancellation()
+            throw TMDbLookupError.unreachable
         }
         switch status {
         case 200: break
