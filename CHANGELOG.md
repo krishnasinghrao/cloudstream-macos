@@ -7,6 +7,66 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.5.0
+
+### Added
+
+- **AI assistants through MCP** ([ADR-0026](docs/adr/0026-local-mcp-server.md),
+  [setup and tools](docs/mcp-api.md)): turn on **Settings → Advanced → AI /
+  MCP** (off by default), pick your AI app and copy its ready-made setup:
+  Claude Desktop, Claude Code, Codex, Cursor, VS Code, Antigravity, LM
+  Studio, Windsurf, Gemini CLI and Zed are listed, and any other app that
+  speaks MCP can start the bundled `cloudstream-mcp` or connect to a local
+  address. Apps on the newest MCP version, which skips the handshake, work
+  too. The assistant can then look
+  through your library, history, pages, gallery, extensions and
+  repositories, search your providers, check a `.cs3` file's compatibility
+  without running it, and control the player. Changes to your library or
+  extensions show a preview first and apply only once you allow them, unless
+  you turn on auto-approve; adding or removing repositories, installing or
+  removing extensions and deleting library data always wait for you to
+  click Confirm in CloudStream. It works only on this Mac, only while
+  CloudStream is open and unlocked, and only with the token you can rotate
+  or revoke in Settings.
+- **More MCP tools for curating and studying films:** an assistant can add a
+  title it found on your providers to the library (without saving the same
+  address twice), make and rename pages, put single episodes on them and
+  arrange them in an order the app keeps, write notes on an episode or a
+  moment, open the player at an episode or time, file gallery stills on
+  boards with tags and a note, save the frame on screen, find titles by
+  their notes or years, and see library statistics. It also gets the local
+  path of each gallery image, and a failed extension stage now reports its
+  cause, a redacted message and the extension's last error lines. These
+  changes preview first like the others, and CloudStream keeps a recovery
+  copy of the library before applying them, and before an assistant
+  replaces a title's note or clears your watch history. Pages and episode
+  notes made this way are kept in backups.
+
+### Fixed
+
+- **Extensions start about 8 seconds sooner.** Every extension process
+  spent 8 seconds setting up encryption before it could answer, because
+  its sandbox hid the system folder that holds the random number source.
+  Searches across several extensions, the first play of a title and
+  extensions that restart after being idle all wait less.
+- **Backups:** automatic and manual backups no longer fail with "The backup
+  file is damaged: Invalid preference 'playbackMaxQuality'". A setting at 0
+  or 1, such as Maximum quality at Best available or one download at a
+  time, was saved as on or off, and the backup then refused its own file.
+- **Library:** choosing a provider for a title it already has saved, for
+  example after removing one of two copies of the same extension, now
+  merges the two into one title instead of failing with "conflicting
+  provider identities". Status, favourite, rating, notes, history,
+  playback settings and pages are kept, and the other titles in the group
+  move over too.
+- **Library:** a library database that another app or a restore left
+  without its `-wal` and `-shm` files opens again. It used to fail at
+  launch with "SQLite 14".
+- **Extensions:** Eclipsia, EclipsiaAnime, NetMirror, UHDmovies, StreamPlay
+  and other extensions that stopped on missing Android types (`Typeface`,
+  `ViewGroup`, `TextView`, `PackageManager`) get further. Extensions that
+  draw their own Android screens may still stop on other missing types.
+
 ## 1.4.0
 
 ### Added

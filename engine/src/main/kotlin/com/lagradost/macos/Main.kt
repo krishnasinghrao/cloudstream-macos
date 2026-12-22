@@ -69,6 +69,10 @@ fun main(args: Array<String>) {
         com.lagradost.macos.worker.WorkerMain.run()
         return
     }
+    if (args.firstOrNull() == "--preflight") {
+        // One `.cs3` static check in its own JVM (PreflightProcess); never the control plane.
+        kotlin.system.exitProcess(PreflightProcess.childMain())
+    }
     if (args.firstOrNull() == "--self-test") {
         // Packaging gate: exercises the extension translation path on this runtime.
         val result = runCatching { PluginBridge.selfTest() }

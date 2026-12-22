@@ -15,6 +15,8 @@ open class View(private val context: Context?) {
     private var clickListener: OnClickListener? = null
     private var longClickListener: OnLongClickListener? = null
     private var focusListener: OnFocusChangeListener? = null
+    private var layoutParams: ViewGroup.LayoutParams? = null
+    private val padding = IntArray(4)
 
     open fun getContext(): Context? = context
     open fun getVisibility(): Int = visibility
@@ -28,6 +30,18 @@ open class View(private val context: Context?) {
     /** Calls the click listener, as Android does; false when there is none. */
     open fun performClick(): Boolean = clickListener?.let { it.onClick(this); true } ?: false
     open fun performLongClick(): Boolean = longClickListener?.onLongClick(this) ?: false
+    open fun getLayoutParams(): ViewGroup.LayoutParams? = layoutParams
+    /** Android refuses null layout parameters. */
+    open fun setLayoutParams(params: ViewGroup.LayoutParams?) {
+        layoutParams = requireNotNull(params) { "Layout parameters cannot be null" }
+    }
+    open fun setPadding(left: Int, top: Int, right: Int, bottom: Int) {
+        padding[0] = left; padding[1] = top; padding[2] = right; padding[3] = bottom
+    }
+    open fun getPaddingLeft(): Int = padding[0]
+    open fun getPaddingTop(): Int = padding[1]
+    open fun getPaddingRight(): Int = padding[2]
+    open fun getPaddingBottom(): Int = padding[3]
 
     fun interface OnClickListener {
         fun onClick(v: View?)

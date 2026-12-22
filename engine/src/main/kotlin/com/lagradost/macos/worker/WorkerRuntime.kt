@@ -64,6 +64,8 @@ internal class WorkerHandle(
     private val callers = java.util.concurrent.atomic.AtomicInteger()
     val awaitingOrActiveCalls: Int get() = callers.get()
     @Volatile private var client: WorkerClient? = null
+    /** The stderr tail of the last worker that exited, so a crash can still be diagnosed. */
+    @Volatile private var exitedStderr: List<String> = emptyList()
     @Volatile var retired = false
         private set
     @Volatile var initResult: InitResult? = null
@@ -74,6 +76,9 @@ internal class WorkerHandle(
     val activeCalls: Int get() = client?.activeCalls ?: 0
     val lastUsed: Long get() = client?.lastUsed ?: 0L
     val pid: Long? get() = client?.takeIf { it.alive }?.pid
+
+    /** The running worker's last stderr lines, else those of the last one that exited; redacted. */
+    fun recentStderr(): List<String> = client?.recentStderr()?.takeIf { it.isNotEmpty() } ?: exitedStderr
 
     /** Starts are shared and run outside any caller's scope, so a caller's own
      * deadline never cancels (and kills) a worker that is still loading. */
@@ -123,6 +128,7 @@ internal class WorkerHandle(
                 onExit = { exited, expected, reason ->
                     // Its WebViews end with the process that drove them.
                     com.lagradost.macos.WebViewSessionBridge.release(record.id)
+                    exitedStderr = exited.recentStderr()
                     synchronized(lifecycleLock) { if (client === exited) client = null }
                     WorkerPool.release(slot)
                     if (exited.outOfMemory) WorkerPool.raiseHeap(record.id)
@@ -309,6 +315,19 @@ internal object WorkerPool {
             else -> 8 to 4
         }
     }
+
+    /** Current worker-pool budget and usage for diagnostics and MCP clients. */
+    fun limitsSnapshot(): com.lagradost.macos.models.WorkerLimitsDto =
+        com.lagradost.macos.models.WorkerLimitsDto(
+            maxRunning = maxRunning,
+            overflow = overflow,
+            runningWorkers = runningCount(),
+            keepWarm = keepWarm,
+            physicalMemoryBytes = physicalMemoryBytes,
+            maxIdleResidentBytes = maxIdleResidentBytes,
+            idleStopMs = idleStopMs,
+            warmIdleStopMs = warmIdleStopMs,
+        )
     /**
      * How long a start may wait for a busy worker to finish before capacity is
      * refused. Kept near the shortest normal operation budget, so search and

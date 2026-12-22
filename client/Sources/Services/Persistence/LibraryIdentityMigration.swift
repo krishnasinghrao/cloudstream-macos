@@ -16,6 +16,13 @@ enum LibraryIdentityMigration {
         let newID: String
         let providerID: String
     }
+    /// An explicitly reassigned title whose new identity the library already
+    /// holds. It folds into that title instead of failing the choice (#66).
+    struct Merge: Sendable, Equatable {
+        let oldID: String
+        let intoID: String
+        let providerID: String
+    }
     struct Download: Sendable { let id: UUID; let path: String }
     struct LocalChange: Sendable, Equatable {
         let oldID: String
@@ -25,6 +32,7 @@ enum LibraryIdentityMigration {
     struct Report: Sendable {
         var localChanges: [LocalChange] = []
         var changes: [Change] = []
+        var merges: [Merge] = []
         var unresolved: [String: String] = [:]
         var conflicts: [String] = []
         var recoverySnapshot: URL?
@@ -40,7 +48,7 @@ enum LibraryIdentityMigration {
 
     static func plan(items: [Item], providers: [Provider], assignments: [String: Provider] = [:], downloads: [Download] = []) -> Report {
         var report = Report()
-        var owners: [String: String] = [:]
+        var resolved: [(item: Item, providerID: String, newID: String)] = []
         for item in items.sorted(by: { $0.id < $1.id }) where !item.isDownload {
             let providerID: String
             if let selected = assignments[item.id] { providerID = selected.id }
@@ -53,12 +61,27 @@ enum LibraryIdentityMigration {
                 }
                 providerID = candidate
             }
-            let newID = LibraryIdentity.remote(providerID: providerID, url: item.url)
+            resolved.append((item: item, providerID: providerID, newID: LibraryIdentity.remote(providerID: providerID, url: item.url)))
+        }
+        // An identity belongs first to the title that already holds it and
+        // keeps it. During an explicit choice every other title keeps its own.
+        var owners: [String: String] = [:]
+        if !assignments.isEmpty {
+            for item in items where assignments[item.id] == nil { owners[item.id] = item.id }
+        }
+        for target in resolved where target.newID == target.item.id { owners[target.newID] = target.item.id }
+        for (item, providerID, newID) in resolved {
+            if !assignments.isEmpty, assignments[item.id] == nil { continue }
             if let owner = owners[newID], owner != item.id {
+                // The user chose this provider for the title, so the copy saved
+                // twice becomes one title; automatic passes never merge.
+                if assignments[item.id] != nil {
+                    report.merges.append(.init(oldID: item.id, intoID: newID, providerID: providerID))
+                    continue
+                }
                 report.conflicts.append("Two stored titles resolve to the same provider identity.")
             } else { owners[newID] = item.id }
-            if (assignments.isEmpty || assignments[item.id] != nil),
-               newID != item.id || item.providerID != providerID {
+            if newID != item.id || item.providerID != providerID {
                 report.changes.append(.init(oldID: item.id, newID: newID, providerID: providerID))
             }
         }

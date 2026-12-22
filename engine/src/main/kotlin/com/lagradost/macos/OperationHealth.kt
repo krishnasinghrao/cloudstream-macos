@@ -17,6 +17,7 @@ import com.lagradost.macos.worker.RemoteProvider
  */
 internal object OperationHealth {
     private const val MAX_ENTRIES = 4_096
+    private const val STDERR_TAIL_LINES = 10
 
     @kotlinx.serialization.Serializable
     private data class Key(val installationId: String, val generation: String, val providerId: String, val stage: String)
@@ -65,6 +66,10 @@ internal object OperationHealth {
         val outcome = OperationHealthDto(
             provider = provider.name.take(200), providerId = providerId, stage = stage, ok = failure == null,
             code = failure?.code, message = failure?.publicMessage, at = nextAt(),
+            cause = failure?.redactedCause?.take(240), detail = failure?.redactedDetail?.take(300),
+            stderrTail = if (failure == null) emptyList()
+                else (provider as? RemoteProvider)?.handle?.recentStderr().orEmpty().takeLast(STDERR_TAIL_LINES),
+            retryable = failure?.retryable, remoteStatus = failure?.remoteStatus,
         )
         ensureLoaded()
         synchronized(outcomes) {
@@ -101,7 +106,8 @@ internal object OperationHealth {
             savePending.set(false)
             scheduledSave?.cancel(false)
             scheduledSave = null
-            outcomes.entries.map { Saved(it.key, it.value) }
+            // Extension output stays in memory: it is diagnostics for now, not history.
+            outcomes.entries.map { Saved(it.key, it.value.copy(stderrTail = emptyList())) }
         }
         runCatching {
             AtomicFiles.write(file.toPath(), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Saved.serializer()), snapshot).toByteArray())

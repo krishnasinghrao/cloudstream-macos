@@ -20,9 +20,19 @@ internal class WorkerLauncher(
     private val egressPort: () -> Int = { WorkerEgressProxy.active.port },
     /** The engine's exported keychain roots (SystemTrust), the one file outside its home a worker reads besides code. */
     private val trustAnchors: () -> File? = { com.lagradost.macos.SystemTrust.anchorsFile },
+    /** False for a process that needs no network at all (the `.cs3` preflight): the profile then allows none. */
+    private val network: Boolean = true,
 ) {
     /** [heapMb] overrides the launcher's cap for one start (an extension that ran out of memory, W2). */
-    fun command(workerHome: File, artifact: File, heapMb: Int = this.heapMb): List<String> {
+    fun command(workerHome: File, artifact: File, heapMb: Int = this.heapMb): List<String> =
+        command(workerHome, artifact, heapMb, entry = "--worker", runsExtensionCode = true)
+
+    /**
+     * [entry] picks the process's mode. Only a process that [runsExtensionCode]
+     * is refused when managed policy requires the sandbox and it is missing;
+     * the preflight only parses bytes, as the engine itself would.
+     */
+    internal fun command(workerHome: File, artifact: File, heapMb: Int, entry: String, runsExtensionCode: Boolean): List<String> {
         val home = canonical(workerHome.path)
         val jvm = buildList {
             add(canonical(java))
@@ -73,10 +83,10 @@ internal class WorkerLauncher(
             // [workingDirectory]).
             add(classpathEntries().joinToString(File.pathSeparator) { if (File(it).isAbsolute) canonical(it) else it })
             add("com.lagradost.macos.MainKt")
-            add("--worker")
+            add(entry)
         }
         if (!sandboxed) {
-            if (com.lagradost.macos.DaemonRuntime.policy.requireSandbox) {
+            if (runsExtensionCode && com.lagradost.macos.DaemonRuntime.policy.requireSandbox) {
                 throw SecurityException("Sandbox is required by policy but macOS sandbox-exec is not available")
             }
             com.lagradost.macos.DaemonLog.warn("worker.unsandboxed", mapOf("home" to home, "artifact" to artifact.name))
@@ -164,15 +174,23 @@ internal class WorkerLauncher(
             // loopback port; no other TCP or UDP destination, LAN included.
             appendLine("(allow system-socket)")
             appendLine("(deny network-outbound (remote tcp \"*:*\") (remote udp \"*:*\"))")
-            appendLine("(allow network-outbound (remote tcp \"localhost:${egressPort()}\"))")
+            if (network) appendLine("(allow network-outbound (remote tcp \"localhost:${egressPort()}\"))")
             appendLine("(deny network-outbound (remote unix-socket))")
             appendLine("(allow network-outbound (remote unix-socket (path-literal \"$MDNS_RESPONDER\")))")
         }
     }
 
-    /** Every ancestor directory of [paths] (path resolution stats each one), plus the symlinked system roots. */
+    /**
+     * Every ancestor directory of [paths] (path resolution stats each one),
+     * plus the symlinked system roots and the folders above the system files
+     * the profile lets every worker read. Without `/dev` the JDK can't use
+     * /dev/random: `NativePRNG` is then unavailable, and the first
+     * `SecureRandom` (every HTTPS client, `UUID.randomUUID`) seeded itself
+     * from thread timing, which took 8 s of every worker start.
+     */
     private fun metadataPaths(paths: List<String>): List<String> {
         val result = sortedSetOf("/", "/private", "/var", "/tmp", "/etc", "/private/var", "/private/tmp")
+        result += SYSTEM_READ_PARENTS
         for (path in paths) {
             var parent = File(path).parentFile
             while (parent != null) { result += parent.path; parent = parent.parentFile }
@@ -189,6 +207,9 @@ internal class WorkerLauncher(
 
     companion object {
         const val SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+        /** The folders above the system files every worker reads (random devices, time zones, trust settings). */
+        internal val SYSTEM_READ_PARENTS = listOf("/dev", "/usr", "/usr/share", "/System", "/System/Library", "/Library",
+            "/Library/Preferences", "/private/var/db", "/private/var/run")
         /** Name resolution goes through this Unix socket; it is the only one a worker may connect to. */
         const val MDNS_RESPONDER = "/private/var/run/mDNSResponder"
         /** sysctl names the JVM reads at startup (CPU count, page and cache sizes, memory, OS version). */

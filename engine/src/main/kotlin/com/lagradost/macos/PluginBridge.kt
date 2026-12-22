@@ -41,7 +41,7 @@ interface UnsupportedFeatureSink {
  */
 object PluginBridge {
     /** Bump whenever dex2jar options, the translator or the android.* stub ABI change. */
-    const val TRANSLATION_PROFILE = "d2j-2.4/reuse-topo-sync-nodebug/stubs-6/host-abi-2/repro-1/guard-2"
+    const val TRANSLATION_PROFILE = "d2j-2.4/reuse-topo-sync-nodebug/stubs-7/host-abi-2/repro-1/guard-2"
     private const val RETIRE_DRAIN_MS = 30_000L
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -491,11 +491,18 @@ object PluginBridge {
             solve = { null }, onExit = { _, expected, reason -> exited.complete(if (expected) "" else reason) })
         try {
             return kotlinx.coroutines.runBlocking {
+                var phases = ""
                 with(com.lagradost.macos.worker.FrameCodec) {
                     val init = json.decodeFromJsonElement(com.lagradost.macos.worker.InitResult.serializer(), client.call(
                         com.lagradost.macos.worker.Op.INIT, json.encodeToJsonElement(com.lagradost.macos.worker.InitRequest.serializer(),
                             com.lagradost.macos.worker.InitRequest(record, artifact.canonicalPath, false, DaemonState.NetworkSettings(),
                                 egress = com.lagradost.macos.worker.WorkerEgressProxy.active.settings)), 60_000))
+                    // The packaging log shows where a worker's start spends its time.
+                    phases = init.phasesMs.entries.joinToString(" ") { (name, ms) -> "$name=${ms}ms" }
+                    // Building the HTTP clients takes well under a second; 8 s meant the sandbox hid
+                    // /dev/random and the JDK seeded SecureRandom from thread timing instead.
+                    val clientsMs = listOf("app", "insecureApp", "insecureTls", "clients").sumOf { init.phasesMs[it] ?: 0L }
+                    require(clientsMs < SLOW_CLIENT_SETUP_MS) { "The worker took $clientsMs ms to build its HTTP clients ($phases)" }
                     val provider = requireNotNull(init.providers.singleOrNull()?.name) { "Self-test extension registered ${init.providers.size} providers" }
                     require(init.compatibility?.missing.orEmpty().isEmpty()) { "Self-test extension needs missing host APIs: ${init.compatibility?.missing?.map { it.type }}" }
                     val search = json.decodeFromJsonElement(com.lagradost.macos.worker.SearchResponsePayload.serializer(), client.call(
@@ -514,11 +521,13 @@ object PluginBridge {
                 client.stop()
                 val reason = exited.get(30, java.util.concurrent.TimeUnit.SECONDS)
                 require(reason.isEmpty()) { "Worker did not shut down cleanly: $reason" }
-                "worker ok: search, details and links through the protocol (sandboxed=${launcher.sandboxed})"
+                "worker ok: search, details and links through the protocol (sandboxed=${launcher.sandboxed}; start: $phases)"
             }
         } finally { client.kill("self-test finished") }
     }
 
+    /** Far above a normal start (tens of ms) and far below the thread-timing seed (about 8 s). */
+    private const val SLOW_CLIENT_SETUP_MS = 3_000L
     private val DEX_NAME = Regex("classes(\\d*)\\.dex")
     private const val MAX_ENTRY_BYTES = 32 * 1024 * 1024
     private const val MAX_ASSETS = 4_096

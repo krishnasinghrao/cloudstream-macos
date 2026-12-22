@@ -121,4 +121,87 @@ class AndroidStubConformanceTest {
         assertFalse(policy.repositoryAllowed("https://b.invalid/repo.json"))
         assertFailsWith<PolicyException> { policy.requireRepository("https://b.invalid/repo.json", userInitiated = true) }
     }
+
+    /** #69: UI and package types that popular extensions reach while loading or searching. */
+    @Test fun `typefaces keep family and style like Android`() {
+        assertEquals(android.graphics.Typeface.NORMAL, android.graphics.Typeface.DEFAULT.getStyle())
+        assertTrue(android.graphics.Typeface.DEFAULT_BOLD.isBold())
+        val boldItalic = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD_ITALIC)
+        assertTrue(boldItalic.isBold() && boldItalic.isItalic())
+        assertEquals(android.graphics.Typeface.create("serif", android.graphics.Typeface.BOLD_ITALIC), boldItalic)
+        assertSame(android.graphics.Typeface.DEFAULT_BOLD, android.graphics.Typeface.defaultFromStyle(android.graphics.Typeface.BOLD))
+        assertTrue(android.graphics.Typeface.create(null as android.graphics.Typeface?, 700, true).let { it.isBold() && it.isItalic() })
+        assertEquals(android.graphics.Typeface.NORMAL, android.graphics.Typeface.createFromAsset(null, "fonts/missing.ttf").getStyle())
+        // Static fields, as extensions read them, by JVM descriptor.
+        val field = android.graphics.Typeface::class.java.getField("MONOSPACE")
+        assertTrue(java.lang.reflect.Modifier.isStatic(field.modifiers) && java.lang.reflect.Modifier.isFinal(field.modifiers))
+    }
+
+    @Test fun `view groups keep their children in order and refuse what Android refuses`() {
+        val group = object : android.view.ViewGroup(null) {
+            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {}
+        }
+        val first = android.widget.TextView(null)
+        val second = android.view.View(null)
+        group.addView(first)
+        group.addView(second, 0, android.view.ViewGroup.MarginLayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(1, 2, 3, 4) })
+        assertEquals(2, group.getChildCount())
+        assertSame(second, group.getChildAt(0))
+        assertNull(group.getChildAt(5))
+        assertEquals(1, group.indexOfChild(first))
+        val params = second.getLayoutParams() as android.view.ViewGroup.MarginLayoutParams
+        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, params.width)
+        assertEquals(4, android.view.ViewGroup.MarginLayoutParams(params).bottomMargin)
+        assertFailsWith<IllegalArgumentException> { group.addView(null) }
+        assertFailsWith<IllegalStateException> { group.addView(first) }
+        assertFailsWith<IndexOutOfBoundsException> { group.addView(android.view.View(null), 9) }
+        val appended = android.view.View(null)
+        group.addView(appended, -5)
+        assertSame(appended, group.getChildAt(2), "any negative index appends, as on Android")
+        group.removeView(appended)
+        assertFailsWith<IllegalArgumentException> { first.setLayoutParams(null) }
+        group.removeView(second)
+        assertSame(first, group.getChildAt(0))
+        group.removeAllViews()
+        assertEquals(0, group.getChildCount())
+    }
+
+    @Test fun `text views keep what they are given`() {
+        val text = android.widget.TextView(Context(File(CloudDirs.extensionDataDir, "text-view")))
+        assertEquals("", text.getText().toString())
+        text.setText("Server")
+        text.setHint(null as CharSequence?)
+        text.setTypeface(null, android.graphics.Typeface.BOLD)
+        text.setTextSize(18f)
+        text.setSingleLine()
+        text.setPadding(1, 2, 3, 4)
+        assertEquals("Server", text.getText().toString())
+        assertNull(text.getHint())
+        assertTrue(text.getTypeface().isBold())
+        assertEquals(18f, text.getTextSize())
+        assertEquals(1, text.getMaxLines())
+        assertEquals(4, text.getPaddingBottom())
+        text.setText(null as CharSequence?)
+        assertEquals("", text.getText().toString())
+    }
+
+    @Test fun `package manager knows only the host package`() {
+        val context = Context(File(CloudDirs.extensionDataDir, "package-manager"))
+        val packages = context.getPackageManager()
+        val own = packages.getPackageInfo(context.getPackageName(), 0)
+        assertEquals(context.getPackageName(), own.packageName)
+        assertFalse(own.versionName.isNullOrBlank())
+        assertEquals(context.getApplicationInfo().dataDir, own.applicationInfo?.dataDir)
+        assertEquals(context.getApplicationInfo().dataDir, packages.getApplicationInfo(context.getPackageName(), 0).dataDir)
+        assertFailsWith<android.content.pm.PackageManager.NameNotFoundException> { packages.getPackageInfo("org.videolan.vlc", 0) }
+        assertFailsWith<android.content.pm.PackageManager.NameNotFoundException> { packages.getApplicationInfo("org.videolan.vlc", 0) }
+        // Android's checked exception type, so `catch (NameNotFoundException e)` and `catch (AndroidException e)` both work.
+        assertTrue(android.util.AndroidException::class.java.isAssignableFrom(android.content.pm.PackageManager.NameNotFoundException::class.java))
+        assertNull(packages.getLaunchIntentForPackage("org.videolan.vlc"))
+        assertFalse(packages.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
+        assertEquals(listOf(context.getPackageName()), packages.getInstalledPackages(0).map { it.packageName })
+        assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, packages.checkPermission("android.permission.INTERNET", "org.videolan.vlc"))
+        assertEquals(context.getPackageName(), android.content.ContextWrapper(context).getPackageManager().getPackageInfo(context.getPackageName(), 0).packageName)
+    }
 }

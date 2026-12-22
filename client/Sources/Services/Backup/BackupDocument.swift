@@ -84,6 +84,8 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var customPosterSourceURL: String? = nil
         var customPosterUpdatedAt: Date? = nil
         var customPosterImage: Data? = nil
+        /// Notes on single episodes or moments; older apps ignore them.
+        var sceneNotes: [SceneNote]? = nil
     }
 
     struct Episode: Codable, Sendable, Equatable {
@@ -106,6 +108,8 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var createdAt: Date
         var sortPosition: Double
         var entries: [PageEntry]
+        /// Older apps ignore it.
+        var pageDescription: String? = nil
     }
 
     struct PageEntry: Codable, Sendable, Equatable {
@@ -125,6 +129,8 @@ struct BackupDocument: Codable, Sendable, Equatable {
         var episodeThumbnailURL: String?
         var audio: String?
         var addedAt: Date
+        /// Place on a page arranged by hand; older apps ignore it.
+        var sortPosition: Double? = nil
     }
 
     static let episodeKind = "episode"
@@ -410,13 +416,17 @@ enum BackupValue: Codable, Sendable, Equatable {
         }
     }
 
+    /// A value read from `UserDefaults`. Numbers come back as `NSNumber`,
+    /// which Swift also casts to `Bool` when it is 0 or 1, so the number's
+    /// own type decides: an integer preference set to 0 (Best available,
+    /// for example) stays an integer, or the backup that holds it is refused.
     init?(any value: Any) {
         switch value {
-        case let value as Bool where type(of: value) == Bool.self: self = .bool(value)
         case let value as NSNumber:
             if CFGetTypeID(value) == CFBooleanGetTypeID() { self = .bool(value.boolValue) }
             else if CFNumberIsFloatType(value) { self = .double(value.doubleValue) }
             else { self = .int(value.intValue) }
+        case let value as Bool: self = .bool(value)
         case let value as String: self = .string(value)
         case let value as [String]: self = .strings(value)
         default: return nil
