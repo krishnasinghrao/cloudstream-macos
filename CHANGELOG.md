@@ -7,6 +7,14 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Added
+
+- **Show posters only** (**Settings → Library → Title Cards**, off by
+  default): title cards on Home, in the Library, on pages, in Search and on
+  title pages show just the artwork, without the title, episode, year or
+  other text under it. Point at a poster to see its title; VoiceOver still
+  reads it. Backups carry the setting.
+
 ## 1.5.0
 
 ### Added

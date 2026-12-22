@@ -16,7 +16,7 @@ enum BackupPreferencePolicy {
         var result: [String: Kind] = [:]
         for key in ["continuousPlayback", "videoFillsScreen", "autoAddDownloadsToLibrary",
                     "autoUpdateLibraryStatus", "rememberPlaybackPerTitle", "learnSourceRanking", "showScrubPreviews", "autoSelectSubtitles",
-                    "subtitleBold", "showDiscoverOnHome", "checkForNewEpisodes", "notifyNewEpisodes",
+                    "subtitleBold", "showDiscoverOnHome", "showPostersOnly", "checkForNewEpisodes", "notifyNewEpisodes",
                     "autoBackupEnabled", "indexInSpotlight", "showMenuBarExtra", "showDockBadge"] {
             result[key] = .bool
         }

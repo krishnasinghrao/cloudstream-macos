@@ -75,6 +75,31 @@ final class BackupValidationTests: XCTestCase {
         XCTAssertNoThrow(try BackupPreferencePolicy.validated(values))
     }
 
+    /// Settings ▸ Library ▸ Show posters only: off until the user turns it
+    /// on, kept across launches, and carried by backups.
+    @MainActor func testPostersOnlyIsOffByDefaultPersistsAndRestores() throws {
+        let name = "cloudstream-posters-only-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = UserPreferences(defaults: defaults)
+        XCTAssertFalse(preferences.showPostersOnly)
+        XCTAssertNil(preferences.backupValues()["showPostersOnly"])
+
+        preferences.showPostersOnly = true
+        XCTAssertTrue(UserPreferences(defaults: defaults).showPostersOnly)
+        let values = preferences.backupValues()
+        XCTAssertEqual(values["showPostersOnly"], .bool(true))
+        XCTAssertNoThrow(try BackupPreferencePolicy.validated(values))
+
+        let otherName = "cloudstream-posters-only-restore-\(UUID().uuidString)"
+        let otherDefaults = try XCTUnwrap(AppEnvironment.scratchDefaults(otherName))
+        defer { otherDefaults.removePersistentDomain(forName: otherName) }
+        let restored = UserPreferences(defaults: otherDefaults)
+        try restored.applyBackupValues(values)
+        XCTAssertTrue(restored.showPostersOnly)
+        XCTAssertThrowsError(try restored.applyBackupValues(["showPostersOnly": .string("yes")]))
+    }
+
     @MainActor func testActualPreferencesRejectPatchBeforeAnyMutation() throws {
         let name = "cloudstream-backup-validation-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))

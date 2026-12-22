@@ -336,6 +336,13 @@ final class UserPreferences {
         didSet { defaults.set(discoverProvider, forKey: "discoverProvider") }
     }
 
+    /// Title cards show the artwork alone, without the title and the line
+    /// under it (Settings ▸ Library). The title stays in the tooltip and
+    /// the accessibility label.
+    var showPostersOnly: Bool {
+        didSet { defaults.set(showPostersOnly, forKey: "showPostersOnly") }
+    }
+
     /// Home sections the user hid.
     var showDiscoverOnHome: Bool {
         didSet { defaults.set(showDiscoverOnHome, forKey: "showDiscoverOnHome") }
@@ -433,6 +440,7 @@ final class UserPreferences {
             ?? Self.defaultArtworkCacheLimitBytes
         self.notifyNewEpisodes = defaults.object(forKey: "notifyNewEpisodes") as? Bool ?? true
         self.showDiscoverOnHome = defaults.object(forKey: "showDiscoverOnHome") as? Bool ?? true
+        self.showPostersOnly = defaults.bool(forKey: "showPostersOnly")
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
         let legacyLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
         self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages") ?? [legacyLanguage]
@@ -555,6 +563,7 @@ final class UserPreferences {
         if let v = int("subtitlePosition") { subtitlePosition = min(150, max(0, v)) }
         if let v = string("discoverProvider") { discoverProvider = v }
         if let v = bool("showDiscoverOnHome") { showDiscoverOnHome = v }
+        if let v = bool("showPostersOnly") { showPostersOnly = v }
         if let v = bool("checkForNewEpisodes") { checkForNewEpisodes = v }
         if let v = bool("notifyNewEpisodes") { notifyNewEpisodes = v }
         if let v = bool("autoBackupEnabled") { autoBackupEnabled = v }
