@@ -40,6 +40,10 @@ final class LibraryMetadataHydrator {
     static let idleInterval: Duration = .seconds(10 * 60)
     /// Back-off after TMDB says too many requests.
     static let tmdbRateLimitPause: TimeInterval = 60
+    /// TMDB didn't answer at all (no connection, or a network that blocks
+    /// it): every title would wait out the same timeout, so TMDB rests and
+    /// no title is counted as failed.
+    static let tmdbUnreachablePause: TimeInterval = 15 * 60
     /// How often facts learned during a run are shown, at most.
     static let publishInterval: Duration = .seconds(10)
 
@@ -253,6 +257,9 @@ final class LibraryMetadataHydrator {
                     DaemonLog.client("library.tmdb_key_refused")
                 } catch TMDbLookupError.rateLimited {
                     self.tmdbPausedUntil = self.now().addingTimeInterval(Self.tmdbRateLimitPause)
+                    tmdbOn = false
+                } catch TMDbLookupError.unreachable {
+                    self.tmdbPausedUntil = self.now().addingTimeInterval(Self.tmdbUnreachablePause)
                     tmdbOn = false
                 } catch {
                     guard current() else { break }
