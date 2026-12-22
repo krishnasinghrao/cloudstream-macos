@@ -87,16 +87,18 @@ struct PosterCard: View {
                 )
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: hovering)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(1)
-
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.subheadline)
+            if showsCaption {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.semibold))
                         .lineLimit(1)
-                        .foregroundStyle(.secondary)
+
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -109,7 +111,8 @@ struct PosterCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityHint(subtitle ?? "")
-        // Titles are clamped to one line; the full text is a hover away.
+        // Titles are clamped to one line, or hidden with Show posters only;
+        // the full text is a hover away either way.
         .help(subtitle.map { $0.isEmpty ? title : "\(title) — \($0)" } ?? title)
         .onHover { hovering in
             self.hovering = hovering
@@ -117,6 +120,9 @@ struct PosterCard: View {
         }
         .onDisappear { hoverIntent.end() }
     }
+
+    /// Settings ▸ Library ▸ Show posters only hides the text under the artwork.
+    private var showsCaption: Bool { !UserPreferences.shared.showPostersOnly }
 }
 
 /// Waits for the pointer to rest before acting, so sweeping across a shelf
@@ -232,15 +238,17 @@ struct EpisodeCard: View {
                 )
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: hovering)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(isWatched ? .secondary : .primary)
-                    .lineLimit(1)
-                Text(showTitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if !UserPreferences.shared.showPostersOnly {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(isWatched ? .secondary : .primary)
+                        .lineLimit(1)
+                    Text(showTitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .contentShape(.rect(cornerRadius: 10, style: .continuous))

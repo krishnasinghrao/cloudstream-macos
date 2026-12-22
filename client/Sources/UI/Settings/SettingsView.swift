@@ -287,6 +287,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section {
+                Toggle("Show posters only", isOn: $preferences.showPostersOnly)
+            } header: {
+                Text("Title Cards")
+            } footer: {
+                Text("Hides the title, episode, year and other text under posters on Home, in the Library, on pages, in Search and on title pages. Point at a poster to see its title.")
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Home") {
                 Toggle("Show provider homepage (Discover)", isOn: $preferences.showDiscoverOnHome)
             }

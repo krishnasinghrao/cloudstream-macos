@@ -241,7 +241,7 @@ struct PageEntryCard: View {
             if entry.isEpisode { LibraryStore.shared.playPageEpisode(entry, appState: appState) } else { openTitle() }
         } label: {
             if entry.isEpisode {
-                EpisodeCard(title: [entry.episodeLabel, entry.episodeName].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Episode",
+                EpisodeCard(title: episodeTitle,
                             showTitle: entry.title,
                             thumbnailURL: entry.episodeThumbnailURL ?? entry.bannerURL ?? entry.posterURL,
                             isDub: entry.audio == "dub", progress: progress)
@@ -252,7 +252,7 @@ struct PageEntryCard: View {
             }
         }
         .buttonStyle(.plain)
-        .help(entry.isEpisode ? "Play this episode" : "Open \(entry.title)")
+        .help(helpText)
         .contextMenu {
             let details = LibraryStore.shared.detailsPreview(for: entry)
             if entry.isEpisode {
@@ -269,6 +269,17 @@ struct PageEntryCard: View {
                 LibraryStore.shared.perform { try LibraryStore.shared.removePageEntry(id: entry.id) }
             }
         }
+    }
+
+    private var episodeTitle: String {
+        [entry.episodeLabel, entry.episodeName].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Episode"
+    }
+
+    /// With Show posters only the card has no text, so the tooltip names
+    /// the episode and its show.
+    private var helpText: String {
+        guard entry.isEpisode else { return "Open \(entry.title)" }
+        return UserPreferences.shared.showPostersOnly ? "Play \(episodeTitle) — \(entry.title)" : "Play this episode"
     }
 
     private func openTitle() {
