@@ -129,14 +129,23 @@ struct RootView: View {
                         .transition(bannerTransition)
                 }
                 if let notice = appState.transientNotice {
-                    Label(notice, systemImage: "checkmark.circle.fill")
-                        .font(.callout)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                        .transition(bannerTransition)
-                        .accessibilityAddTraits(.isStaticText)
+                    HStack(spacing: 12) {
+                        Label(notice, systemImage: "checkmark.circle.fill")
+                            .accessibilityAddTraits(.isStaticText)
+                        if let undo = appState.noticeUndo {
+                            Button("Undo") {
+                                undo()
+                                appState.dismissNotice()
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                    .transition(bannerTransition)
                 }
             }
             .padding(.top, 10)
@@ -327,6 +336,8 @@ struct DetailsDestinationView: View {
                 // Only a current page counts as having seen its episodes.
                 if savedAt == nil {
                     LibraryStore.shared.perform { try LibraryStore.shared.acknowledgeEpisodes(details: loaded) }
+                    // For suggestions only: a failure is no reason to interrupt.
+                    if appState.preferences.showSuggestions { try? LibraryStore.shared.recordOpen(details: loaded) }
                 }
             case .failure(let error):
                 if details != nil, savedAt != nil {

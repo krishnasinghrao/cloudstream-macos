@@ -581,16 +581,24 @@ final class AppState {
 
     /// Short confirmation (backup written, restore done). Auto-dismisses.
     var transientNotice: String?
+    /// Takes back what the shown confirmation is about, when that is possible.
+    private(set) var noticeUndo: (() -> Void)?
     private var noticeDismissTask: Task<Void, Never>?
 
-    func presentNotice(_ message: String) {
+    func presentNotice(_ message: String, undo: (() -> Void)? = nil) {
         transientNotice = message
+        noticeUndo = undo
         noticeDismissTask?.cancel()
         noticeDismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(undo == nil ? 4 : 8))
             guard !Task.isCancelled else { return }
-            self?.transientNotice = nil
+            self?.dismissNotice()
         }
+    }
+
+    func dismissNotice() {
+        transientNotice = nil
+        noticeUndo = nil
     }
 
     // MARK: - Anti-bot solve polling (plan WS-1.3)

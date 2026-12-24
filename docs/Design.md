@@ -78,35 +78,15 @@ Built as a native SwiftUI `NavigationSplitView` sidebar (`List(selection:)` + `.
 
 ### 4.1 Home Screen (`Home`)
 
-Directly mirroring the Apple TV Home experience (Screenshot 2):
+Few rows, each with a purpose ([ADR-0027](adr/0027-on-device-recommendations.md)). In order:
 
-#### Section 1: "Continue Watching >" (16:9 Landscape Shelf)
-* **Header:** `"Continue Watching"` in `SF Pro Display 19pt Bold` with trailing chevron `>` (clicking navigates to full watch history).
-* **Card Dimensions:** `280pt` width × `158pt` height (16:9 widescreen aspect ratio).
-* **Corner Geometry:** `12pt` continuous squircle (`.rect(cornerRadius: 12, style: .continuous)`).
-* **Visual Layers:**
-  1. **High-Res Backdrop:** Scraped episode/movie backdrop artwork (`.aspectRatio(16/9, contentMode: .fill)`).
-  2. **Top-Right Provider Tag:** Translucent badge displaying source provider logo or name (e.g., `Sample`).
-  3. **Bottom Shading Vignette:** Linear dark gradient (`.clear` to `Color.black.opacity(0.85)`).
-  4. **Progress Bar:**
-     - Capsule track height: `3pt`.
-     - Inactive background: `Color.white.opacity(0.3)`.
-     - Active progress fill: Pure white `#FFFFFF`.
-  5. **Metadata Row:**
-     - Play Glyph: `play.fill` (`10pt`).
-     - Time Remaining / Episode Code: `"2h 26m"` or `"S1, E2 • 26m"` in `11pt Medium` white.
-     - Ellipsis Button: `ellipsis` triggering context menu:
-       - *Resume Playback*
-       - *Play from Beginning*
-       - *Mark as Watched*
-       - *Download Episode*
-       - *Remove from Continue Watching*
-* **Hover Interaction:** Scales up `1.04x` with `.spring(response: 0.28, dampingFraction: 0.75)` and soft drop shadow.
+1. **Hero:** up to five suggestions from the user's library, one at a time, in an inset card (420 pt high, 14 pt continuous corners, the standard card border) with the title page's own parts: backdrop or lone poster, logo or title, facts, two lines of plot, the white Play pill and translucent More Info and More pills. The reason stands above the title. White text sits on a black shade, so it reads in light and dark appearance. It turns by itself once through, every 9 s, and never while pointed at, in the background, off screen, with VoiceOver or Reduce Motion. Arrows and dots turn it by hand.
+2. **Continue Watching:** posters with progress; hidden when nothing is in progress and there are suggestions.
+3. **Suggestion rows:** at most three (Picked for You and two themes). The same `PosterCard` shelf as every other row (168 pt posters, `.title3` semibold heading, 28 pt margins). The reason is the subtitle where the heading doesn't already say it.
+4. **Library row:** a watch status, Favorites or a page, chosen from the menu in its heading.
+5. **Discover:** the selected provider's homepage; two shelves and **Show All** when there are suggestions, whole otherwise.
 
-#### Section 2: Dynamic Provider Shelves (2:3 Portrait Shelves)
-* **Data Source:** Dynamically generated from the selected provider's `MainAPI.getMainPage()` (e.g. *Popular Movies >*, *Trending Series >*, *Latest Releases >*).
-* **Card Dimensions:** `170pt` width × `255pt` height (2:3 aspect ratio).
-* **Content:** Edge-to-edge poster artwork, show title in `13pt Bold`, genre/year in `11pt tvTextSecondary`.
+A library with nothing in it shows one hint in place of 2 to 4. The arrangement holds for the day.
 
 ---
 

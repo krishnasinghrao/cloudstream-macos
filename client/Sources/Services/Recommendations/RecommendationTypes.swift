@@ -68,6 +68,8 @@ struct RecommendationTitle: Sendable, Equatable, Identifiable {
     var hasResumePoint = false
     var positionLabel: String?
     var newEpisodes = 0
+    /// Every episode its provider lists has been watched.
+    var isCaughtUp = false
     var pages: [Page] = []
     var hasNote = false
     var stills = 0
@@ -88,8 +90,9 @@ struct RecommendationTitle: Sendable, Equatable, Identifiable {
     var isFilm: Bool { TitleKey.family(of: mediaType) == "movie" }
     var key: TitleKey { TitleKey(name: name, mediaType: mediaType, year: year) }
 
-    /// Nothing left to watch: a film seen or a show filed as Completed.
-    var isFinished: Bool { status == .completed || (isFilm && filmWatched) }
+    /// Nothing left to watch: a film seen, a show filed as Completed or
+    /// watched to its last episode.
+    var isFinished: Bool { status == .completed || (isFilm ? filmWatched : isCaughtUp) }
 }
 
 /// Tells one title from another across providers: the same normalised name
@@ -114,6 +117,8 @@ struct TitleKey: Hashable, Sendable {
 
     var storage: String { "\(text)|\(year.map(String.init) ?? "")" }
     var isUsable: Bool { !text.hasPrefix("|") }
+    /// The normalised name alone.
+    var name: String { String(text.prefix { $0 != "|" }) }
 
     func matches(_ other: TitleKey) -> Bool {
         guard text == other.text, isUsable else { return false }

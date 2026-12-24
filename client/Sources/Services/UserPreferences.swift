@@ -360,6 +360,12 @@ final class UserPreferences {
         didSet { defaults.set(showDiscoverOnHome, forKey: "showDiscoverOnHome") }
     }
 
+    /// Suggestions from the user's own library on Home and title pages
+    /// (ADR-0027). Off also stops remembering which title pages were opened.
+    var showSuggestions: Bool {
+        didSet { defaults.set(showSuggestions, forKey: "showSuggestions") }
+    }
+
     /// Periodically check Watching series for new episodes (Phase 6).
     var checkForNewEpisodes: Bool {
         didSet { defaults.set(checkForNewEpisodes, forKey: "checkForNewEpisodes") }
@@ -452,6 +458,7 @@ final class UserPreferences {
             ?? Self.defaultArtworkCacheLimitBytes
         self.notifyNewEpisodes = defaults.object(forKey: "notifyNewEpisodes") as? Bool ?? true
         self.showDiscoverOnHome = defaults.object(forKey: "showDiscoverOnHome") as? Bool ?? true
+        self.showSuggestions = defaults.object(forKey: "showSuggestions") as? Bool ?? true
         self.showPostersOnly = defaults.bool(forKey: "showPostersOnly")
         self.posterSize = (defaults.object(forKey: "posterSize") as? Int)
             .flatMap { Self.posterSizeRange.contains($0) ? $0 : nil } ?? Self.standardPosterSize
@@ -586,6 +593,7 @@ final class UserPreferences {
         if let v = int("subtitlePosition") { subtitlePosition = min(150, max(0, v)) }
         if let v = string("discoverProvider") { discoverProvider = v }
         if let v = bool("showDiscoverOnHome") { showDiscoverOnHome = v }
+        if let v = bool("showSuggestions") { showSuggestions = v }
         if let v = bool("showPostersOnly") { showPostersOnly = v }
         if let v = int("posterSize"), Self.posterSizeRange.contains(v) { posterSize = v }
         if let v = bool("checkForNewEpisodes") { checkForNewEpisodes = v }

@@ -421,11 +421,18 @@ struct RecommendationEngine: Sendable {
     }
 
     /// One entry of a title page's More Like This.
-    enum RelatedEntry: Equatable {
+    enum RelatedEntry: Sendable, Equatable, Identifiable {
         /// The provider's own suggestion, by its place in the provider's list.
         case provider(Int)
         /// A title of the user's; `providerIndex` when the provider lists it too.
         case own(HomePick, providerIndex: Int?)
+
+        var id: String {
+            switch self {
+            case .provider(let position): "provider|\(position)"
+            case .own(let pick, _): pick.id
+            }
+        }
     }
 
     /// The provider's list and ours as one row. Titles both have come first,

@@ -1,36 +1,73 @@
 import SwiftUI
 
-/// Home: Continue Watching rail plus a library row the user picks: a watch
-/// status, Favorites or one of their pages, in the same order as its own
-/// Library screen.
+/// Home (ADR-0027): a hero of suggestions from the user's own library,
+/// Continue Watching, a few rows of suggestions, a library row the user picks
+/// (a watch status, Favorites or one of their pages, in the same order as its
+/// own Library screen), then the provider's homepage.
 struct HomeView: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    var service: RecommendationService = .shared
 
     /// Reading the store version registers observation: any library mutation
     /// invalidates this body. No `.id()` identity nukes.
     private var storeVersion: UInt64 { LibraryStore.shared.version }
 
     var body: some View {
+        let _ = storeVersion
+        let store = LibraryStore.shared
+        let plan = appState.preferences.showSuggestions ? service.plan : HomePlan()
+        let inProgress = store.readForDisplay(or: [], { try store.continueWatching })
+        // A brand new library gets one hint instead of a row of empty boxes.
+        let isNew = inProgress.isEmpty && store.readForDisplay(or: false, { try store.isEmptyLibrary() })
+
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 32) {
-                continueWatchingSection
-                if appState.preferences.showDiscoverOnHome {
-                    DiscoverSection()
+                if !plan.hero.isEmpty {
+                    HomeHero(picks: plan.hero, onShown: service.noteShown)
                 }
-                customCollectionSection
+                if isNew {
+                    welcome
+                } else if !inProgress.isEmpty || plan.isEmpty {
+                    continueWatchingSection(inProgress)
+                }
+                ForEach(plan.rows) { row in
+                    SuggestionRow(row: row, onShown: service.noteShown)
+                }
+                if !isNew {
+                    customCollectionSection
+                }
+                if appState.preferences.showDiscoverOnHome {
+                    // Beside suggestions the provider's page starts short, so
+                    // the user's own titles are not buried again.
+                    DiscoverSection(startsShort: !plan.isEmpty)
+                }
             }
             .padding(.vertical, 24)
         }
+        .task(id: service.trigger(appState: appState)) { await service.refresh(service.trigger(appState: appState)) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            service.dayChanged()
+        }
+    }
+
+    private var welcome: some View {
+        ContentUnavailableView {
+            Label("Your Home grows with you", systemImage: "sparkles.tv")
+        } description: {
+            Text("Save titles or start watching something. CloudStream then brings back what you meant to watch, and what fits your taste, right here.")
+        } actions: {
+            Button("Search for a Title") { windowSession.navigateTo(.search) }
+        }
+        .frame(height: 220)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 28)
     }
 
     // MARK: - Continue Watching
 
-    private var continueWatchingSection: some View {
-        let _ = storeVersion
-        let items = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.continueWatching })
-
-        return VStack(alignment: .leading, spacing: 12) {
+    private func continueWatchingSection(_ items: [StoredMediaItem]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Continue Watching")
                     .font(.title3.weight(.semibold))
@@ -203,6 +240,10 @@ struct DiscoverSection: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     @Environment(\.openSettings) private var openSettings
+    /// Shows the first shelves and a button for the rest.
+    var startsShort = false
+    @State private var showsAll = false
+    static let shortCount = 2
     private var store: DiscoverStore { DiscoverStore.shared }
     private var provider: String { store.effectiveProvider(appState.preferences) }
 
@@ -302,10 +343,18 @@ struct DiscoverSection: View {
     private var shelves: some View {
         LazyVStack(alignment: .leading, spacing: 28) {
             status
-            ForEach(store.rows) { row in
+            let isShort = startsShort && !showsAll && store.rows.count > Self.shortCount
+            ForEach(isShort ? Array(store.rows.prefix(Self.shortCount)) : store.rows) { row in
                 shelf(row)
             }
-            ForEach(store.failedSections, id: \.self) { name in
+            if isShort {
+                HStack {
+                    Spacer()
+                    Button("Show All \(store.rows.count) Shelves") { showsAll = true }
+                    Spacer()
+                }
+            }
+            ForEach(isShort ? [] : store.failedSections, id: \.self) { name in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(name)
                         .font(.headline)
@@ -318,7 +367,7 @@ struct DiscoverSection: View {
                 }
                 .padding(.horizontal, 28)
             }
-            if store.hasNextPage {
+            if store.hasNextPage, !isShort {
                 HStack {
                     Spacer()
                     Button(store.isLoadingMore ? "Loading…" : "Load More") { store.loadMore() }

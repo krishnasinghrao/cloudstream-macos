@@ -43,6 +43,11 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Library "Date Added" differs from "Recent Activity" for old entries; "Release Date" orders titles of one year by day, then name, and keeps titles with no date or year last in both directions; Pages offer the same sort.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
+- [ ] Home's hero: Play starts the title (or resumes it at the place the button names), More Info opens its page, the dots and arrows turn it, it stops turning while pointed at and after one round, and its text reads well in light and dark appearance.
+- [ ] A suggestion's reason is true. Not Interested removes it at once; Undo brings it back; Settings ▸ Library ▸ Home ▸ Reset allows all of them again.
+- [ ] Rating or marking a title on Home does not reshuffle the hero or the rows; a watched title leaves them.
+- [ ] Settings ▸ Library ▸ Suggest titles from my library off: no hero, no suggestion rows, and More Like This is the provider's list alone.
+- [ ] More Like This on a title whose provider lists nothing shows the user's own similar titles, or no row at all.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
 - [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).

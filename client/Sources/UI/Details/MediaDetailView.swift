@@ -128,9 +128,7 @@ struct MediaDetailView: View {
                         .padding(.top, 24)
                 }
 
-                if let recommendations = details.recommendations, !recommendations.isEmpty {
-                    recommendationsSection(recommendations)
-                }
+                MoreLikeThisSection(details: details)
             }
             .padding(.bottom, 60)
         }
@@ -960,41 +958,6 @@ struct MediaDetailView: View {
         .padding(.top, 24)
     }
 
-    // MARK: - More Like This
-
-    private func recommendationsSection(_ items: [SearchResultDto]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Divider()
-                .padding(.top, 8)
-            Text("More Like This")
-                .font(.title3.weight(.semibold))
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(items) { item in
-                        Button {
-                            windowSession.openDetails(item)
-                        } label: {
-                            PosterCard(
-                                title: item.name,
-                                subtitle: [item.year.map(String.init), MediaTypeDisplay.name(for: item.type)].compactMap { $0 }.first,
-                                posterURL: LibraryStore.shared.displayPosterURL(for: item),
-                                posterHeaders: item.posterHeaders,
-                                layout: .shelf(posterWidth: 150),
-                                onRest: { await appState.prefetchDetails(for: .result(item)) },
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help(item.name)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-            .scrollIndicators(.hidden)
-        }
-        .padding(.horizontal, 36)
-        .padding(.top, 24)
-    }
-
     // MARK: - Episodes Section
 
     private var episodeSection: some View {
@@ -1274,7 +1237,7 @@ enum HeroTitlePresentation: Equatable {
     }
 }
 
-private struct HeroTitle: View {
+struct HeroTitle: View {
     let name: String
     let logoURL: String?
     var headers: [String: String]? = nil
@@ -1334,7 +1297,7 @@ private struct HeroTitle: View {
 /// The hero's action capsules: one prominent white Play pill, the rest
 /// translucent. Hover and press feedback match the rest of the app, and
 /// the press never animates scale under Reduce Motion.
-private struct HeroPillButtonStyle: ButtonStyle {
+struct HeroPillButtonStyle: ButtonStyle {
     var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {

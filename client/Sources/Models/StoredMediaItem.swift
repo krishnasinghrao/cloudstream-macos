@@ -48,6 +48,8 @@ final class StoredMediaItem {
     /// not), and the backoff after failed attempts. Local only, not backed up.
     var providerMetadataAt: Date?
     var tmdbCheckedAt: Date?
+    /// When the provider's details were last read for `TitleFacts` (ADR-0027).
+    var factsAt: Date?
     var metadataFailures: Int = 0
     var metadataRetryAt: Date?
     /// Place in the user's hand-arranged order ("Custom Order" sort) of the

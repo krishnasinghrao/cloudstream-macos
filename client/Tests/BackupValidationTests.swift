@@ -253,6 +253,23 @@ final class BackupValidationTests: XCTestCase {
         XCTAssertThrowsError(try restored.applyBackupValues(["showPostersOnly": .string("yes")]))
     }
 
+    /// Settings ▸ Library ▸ Suggest titles from my library: on until turned
+    /// off, kept across launches, and carried by backups.
+    @MainActor func testSuggestionsAreOnByDefaultPersistAndRestore() throws {
+        let name = "cloudstream-suggestions-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = UserPreferences(defaults: defaults)
+        XCTAssertTrue(preferences.showSuggestions)
+        preferences.showSuggestions = false
+        XCTAssertFalse(UserPreferences(defaults: defaults).showSuggestions)
+        let values = preferences.backupValues()
+        XCTAssertEqual(values["showSuggestions"], .bool(false))
+        preferences.showSuggestions = true
+        try preferences.applyBackupValues(values)
+        XCTAssertFalse(preferences.showSuggestions)
+    }
+
     /// Settings ▸ Library ▸ Poster size: standard until the user changes it,
     /// kept across launches and backups, and never outside its range.
     @MainActor func testPosterSizeIsStandardByDefaultPersistsAndRestores() throws {
