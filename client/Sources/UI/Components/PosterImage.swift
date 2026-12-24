@@ -12,15 +12,22 @@ import Synchronization
 enum ArtworkRendition: Hashable, Sendable, CaseIterable {
     /// Cards, shelves, rows: sharp up to ~320 pt on a 2× display.
     case thumbnail
+    /// Cards the user made bigger than the standard size: as sharp at the
+    /// largest poster size as `thumbnail` is at the standard one.
+    case large
     /// Hero backdrops and anything shown near window size.
     case full
 
     var maxDimension: Int {
         switch self {
         case .thumbnail: return 640
+        case .large: return 1024
         case .full: return BoundedImageDecoder.maxRenditionDimension
         }
     }
+
+    /// What a card shows at the user's poster size.
+    static func card(scale: CGFloat) -> Self { scale > 1 ? .large : .thumbnail }
 }
 
 struct PosterImage: View {
@@ -248,7 +255,8 @@ final class ImageCache {
     /// Cache identity: the URL plus the request headers that select what the
     /// host returns, so one credential's artwork is never served for another.
     /// Memory identity: one entry per rendition of a file. On disk the
-    /// original serves `.full`; cards read a small thumbnail file beside it.
+    /// original serves `.full` and `.large`; standard cards read a small
+    /// thumbnail file beside it.
     nonisolated static func memoryKey(for urlString: String, headers: [String: String]?, rendition: ArtworkRendition) -> String {
         let key = cacheKey(for: urlString, headers: headers)
         return rendition == .full ? key : key + "\n@\(rendition.maxDimension)"
@@ -272,6 +280,17 @@ final class ImageCache {
     func synchronousMemoryImage(for urlString: String, headers: [String: String]? = nil,
                                 rendition: ArtworkRendition = .full) -> NSImage? {
         memory.object(forKey: Self.memoryKey(for: urlString, headers: headers, rendition: rendition))
+    }
+
+    /// The same artwork decoded at another size, for the moment until the
+    /// requested one is ready: changing the poster size keeps every card's
+    /// picture instead of flashing placeholders.
+    func standIn(for request: ArtworkRequest) -> ArtworkAsset? {
+        for rendition in ArtworkRendition.allCases where rendition != request.rendition {
+            if let image = synchronousMemoryImage(for: request.url, headers: request.headers, rendition: rendition),
+               let asset = ArtworkAsset(image: image) { return asset }
+        }
+        return nil
     }
 
     /// Lightweight layout metadata survives bitmap eviction. No disk reads,
@@ -362,7 +381,7 @@ final class ImageCache {
         }
 
         let diskURL = diskURL(for: Self.cacheKey(for: urlString, headers: headers))
-        // Cards read their own small file; the original is for `.full`.
+        // Standard cards read their own small file; the rest use the original.
         let thumbnailURL = rendition == .thumbnail
             ? diskURL.deletingPathExtension().appendingPathExtension(Self.thumbnailExtension) : nil
         let memoryCache = memory

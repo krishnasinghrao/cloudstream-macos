@@ -315,7 +315,7 @@ struct LibraryView: View {
                 subtitle: item.cardSubtitle,
                 posterURL: LibraryStore.shared.displayPosterURL(for: item) ?? item.bannerURL,
             )
-            .frame(width: 170)
+            .frame(width: 170 * appState.preferences.posterScale)
         }
         .onDrop(of: [.text], delegate: CardReorderDelegate(
             targetID: item.id,

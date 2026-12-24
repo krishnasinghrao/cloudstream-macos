@@ -55,6 +55,10 @@ struct HomeView: View {
                                 onPlay: {
                                     LibraryStore.shared.startResume(item: item, appState: appState)
                                 },
+                                onShowDetails: {
+                                    windowSession.openLibraryItem(id: item.id, provider: item.providerName,
+                                                                  providerID: item.providerID, url: item.providerURL)
+                                },
                                 onMarkWatched: {
                                     LibraryStore.shared.perform { try LibraryStore.shared.markWatched(itemID: item.id) }
                                 },
@@ -157,7 +161,7 @@ struct HomeView: View {
             case .page(_, let entries):
                 shelfRow {
                     ForEach(entries.titles, id: \.id) { PageEntryCard(entry: $0, progress: nil, layout: .shelf(posterWidth: 168)) }
-                    ForEach(entries.episodes, id: \.id) { PageEntryCard(entry: $0, progress: entries.progress[$0.id]).frame(width: 280) }
+                    ForEach(entries.episodes, id: \.id) { PageEntryCard(entry: $0, progress: entries.progress[$0.id]).frame(width: 280 * preferences.posterScale) }
                 }
             }
         }
@@ -391,8 +395,9 @@ struct DiscoverSection: View {
 
     /// The same artwork requests the shelf's cards make.
     static func prefetchRequests(_ items: [SearchResultDto]) -> [ArtworkRequest] {
-        items.prefix(ImageCache.shelfPrefetchCount).compactMap {
-            ArtworkRequest(url: LibraryStore.shared.displayPosterURL(for: $0), headers: $0.posterHeaders)
+        let rendition = ArtworkRendition.card(scale: UserPreferences.shared.posterScale)
+        return items.prefix(ImageCache.shelfPrefetchCount).compactMap {
+            ArtworkRequest(url: LibraryStore.shared.displayPosterURL(for: $0), headers: $0.posterHeaders, rendition: rendition)
         }
     }
 }
@@ -434,6 +439,7 @@ struct SkeletonShelves: View {
     static let maximumPulses = 40
 
     var body: some View {
+        let scale = UserPreferences.shared.posterScale
         VStack(alignment: .leading, spacing: 28) {
             ForEach(0..<2, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 10) {
@@ -442,9 +448,13 @@ struct SkeletonShelves: View {
                         ForEach(0..<6, id: \.self) { _ in
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(Color.cardSurface)
-                                .frame(width: 150, height: 225)
+                                .frame(width: 150 * scale, height: 225 * scale)
                         }
                     }
+                    // Placeholders past the window's edge are cut off, not
+                    // allowed to widen the page.
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
                 }
             }
         }

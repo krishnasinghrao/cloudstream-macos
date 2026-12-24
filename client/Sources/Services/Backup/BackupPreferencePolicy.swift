@@ -4,6 +4,8 @@ import Foundation
 /// keys (including paths/secrets) never travel into application preferences.
 enum BackupPreferencePolicy {
     static let downloadConcurrencyRange = 1...8
+    /// Poster card size in percent of the standard size.
+    static let posterSizeRange = 60...160
 
     private enum Kind: Sendable {
         case bool, string, strings
@@ -29,6 +31,7 @@ enum BackupPreferencePolicy {
         }
         result["maxConcurrentDownloads"] = .integer(downloadConcurrencyRange)
         result["maxDownloadsPerProvider"] = .integer(downloadConcurrencyRange)
+        result["posterSize"] = .integer(posterSizeRange)
         result["preferredQuality"] = .integer(0...Int.max)
         result["playbackMaxQuality"] = .integer(0...Int.max)
         result["nextEpisodeCountdown"] = .integer(0...120)

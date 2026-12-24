@@ -75,6 +75,8 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Gallery lays titles out in justified rows: every card in a row shares one height, full rows reach both edges with consistent gaps, and the last row is not stretched. A 16:9 card is as tall as the posters beside it and keeps its shape. Image completion resizes its own row without moving cards into other rows; resizing the window regroups rows in sort order.
 - [ ] Sorting, search, filters, selection, context menus, and navigation work in all modes. Custom-order dragging in By Artwork stays within the same artwork section.
 - [ ] A large collection stays lazy; switching display mode does not refetch or sort the underlying library, or download the entire collection's artwork.
+- [ ] Settings ▸ Library ▸ Poster size: dragging the slider resizes the cards at once on Home (Continue Watching, Discover, the library row), in Grid, By Artwork and Gallery, on pages (titles and episodes), in Search and in More Like This, with no placeholders flashing. Cards in a row stay equally tall, at 60% and at 160%, with Show posters only on and off. Reset returns to 100%; the size survives a relaunch.
+- [ ] Continue Watching ▸ right-click ▸ More Info opens that title's page and starts nothing; Back returns to Home. A file played from Downloads has no More Info.
 - [ ] Clear Image Cache removes the geometry index as well as image files; no delayed metadata write restores cleared entries.
 
 ## Downloads

@@ -292,6 +292,27 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(try names(), ["artwork-layout.json", "c.img"])
     }
 
+    /// Bigger poster cards decode a larger copy of the same file, and show
+    /// the copy already in memory until it is ready.
+    @MainActor
+    func testBiggerCardsDecodeALargerCopyAndKeepThePictureMeanwhile() async throws {
+        server.set("/tall.png", .init(body: try png(width: 1000, height: 1500), contentType: "image/png"))
+        let cache = ImageCache(directory: directory)
+        let url = server.url("/tall.png")
+        let small = try XCTUnwrap(ArtworkRequest(url: url, rendition: .card(scale: 1)))
+        let large = try XCTUnwrap(ArtworkRequest(url: url, rendition: .card(scale: 1.6)))
+        XCTAssertNotEqual(small, large)
+        XCTAssertNil(cache.standIn(for: large))
+
+        _ = await cache.image(for: url, rendition: small.rendition)
+        XCTAssertEqual(cache.standIn(for: large)?.geometry.height, 640, "the standard card's picture stands in")
+        XCTAssertNil(cache.standIn(for: small), "nothing else is in memory yet")
+        let decoded = await cache.image(for: url, rendition: large.rendition)
+        XCTAssertEqual(try XCTUnwrap(decoded).size.height, 1024)
+        XCTAssertEqual(cache.standIn(for: small)?.geometry.height, 1024)
+        XCTAssertEqual(server.requests.filter { $0.hasPrefix("GET /tall.png") }.count, 1, "the larger copy comes from the disk cache")
+    }
+
     /// A shelf's next cards are loaded ahead into memory, the way the cards ask for them.
     @MainActor
     func testPrefetchLoadsAShelfAheadAndNeverTwice() async throws {

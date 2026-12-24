@@ -64,6 +64,30 @@ final class LibraryArtworkLayoutTests: XCTestCase {
         XCTAssertEqual(Layout.targetHeight(width: 5000), 320)
     }
 
+    @MainActor
+    func testPosterSizeScalesGridColumnsAndRegroupsGalleryRows() {
+        XCTAssertEqual(LibraryArtworkCategory.portrait.columnWidths(scale: 1), 160...200)
+        XCTAssertEqual(LibraryArtworkCategory.unclassified.columnWidths(scale: 1), 160...200)
+        XCTAssertEqual(LibraryArtworkCategory.landscape.columnWidths(scale: 1).lowerBound, 240)
+        XCTAssertEqual(LibraryArtworkCategory.landscape.columnWidths(scale: 1).upperBound, 336, accuracy: 0.001)
+        XCTAssertEqual(LibraryArtworkCategory.portrait.columnWidths(scale: 1.5), 240...300)
+
+        let entries = (0..<30).map { LibraryArtworkItem(id: String($0), url: nil) }
+        let catalog = LibraryArtworkCatalog()
+        let gallery = LibraryGalleryArrangement()
+        let standard = gallery.update(entries, width: 1000, catalog: catalog)
+        let bigger = gallery.update(entries, width: 1000, scale: 1.6, catalog: catalog)
+        let smaller = gallery.update(entries, width: 1000, scale: 0.6, catalog: catalog)
+        XCTAssertGreaterThan(bigger.count, standard.count, "bigger posters need more rows")
+        XCTAssertLessThan(smaller.count, standard.count)
+        XCTAssertGreaterThan(bigger[0].height, standard[0].height)
+        XCTAssertLessThan(smaller[0].height, standard[0].height)
+        for rows in [standard, bigger, smaller] {
+            XCTAssertEqual(rows.flatMap { $0.slots.map(\.id) }, entries.map(\.id), "every title once, in order")
+        }
+        XCTAssertEqual(gallery.update(entries, width: 1000, catalog: catalog), standard, "back to the standard size")
+    }
+
     func testANarrowWindowGivesWideArtworkARowOfItsOwn() {
         typealias Layout = LibraryGalleryLayout
         let ratios: [String: CGFloat] = ["wide": 2.2, "poster": 2 / 3]

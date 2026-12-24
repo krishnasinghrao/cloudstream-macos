@@ -31,9 +31,10 @@ struct PosterCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let request = ArtworkRequest(url: posterURL, headers: posterHeaders)
+        let scale = UserPreferences.shared.posterScale
+        let request = ArtworkRequest(url: posterURL, headers: posterHeaders, rendition: .card(scale: scale))
         let phase = artworkLoader.phase(for: request, cache: imageCache)
-        let asset = phase.asset
+        let asset = phase.asset ?? request.flatMap { imageCache.standIn(for: $0) }
         let failed: Bool = if case .failure = phase { true } else { false }
         let geometry = asset?.geometry ?? geometryHint ?? request.flatMap { imageCache.geometry(for: $0) }
         let ratio = shape.ratio(for: geometry, placeholder: layout.placeholderRatio)
@@ -104,7 +105,7 @@ struct PosterCard: View {
                 }
             }
         }
-        .frame(width: layout.width(for: geometry), alignment: .topLeading)
+        .frame(width: layout.width(for: geometry, scale: scale), alignment: .topLeading)
         .task(id: request) { await artworkLoader.load(request, cache: imageCache) }
         .onChange(of: CardGeometryUpdate(request: request, geometry: asset?.geometry), initial: true) { _, update in
             if let geometry = update.geometry { onGeometry?(geometry) }
@@ -187,7 +188,7 @@ struct EpisodeCard: View {
     private var isWatched: Bool { progress?.watched == true }
 
     var body: some View {
-        let request = ArtworkRequest(url: thumbnailURL)
+        let request = ArtworkRequest(url: thumbnailURL, rendition: .card(scale: UserPreferences.shared.posterScale))
         let phase = artworkLoader.phase(for: request)
         let failed: Bool = if case .failure = phase { true } else { false }
 
@@ -195,7 +196,7 @@ struct EpisodeCard: View {
             // Ratio placeholder, as in PosterCard: the box comes from the proposal, not the bitmap.
             Color.clear
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay { ArtworkSurface(asset: phase.asset, placeholderIcon: "tv") }
+                .overlay { ArtworkSurface(asset: phase.asset ?? request.flatMap { ImageCache.shared.standIn(for: $0) }, placeholderIcon: "tv") }
                 .overlay(alignment: .bottom) {
                     if let fraction = progress?.fraction, !isWatched {
                         GeometryReader { proxy in
@@ -275,6 +276,7 @@ struct EpisodeCard: View {
 struct ContinueWatchingCard: View {
     let item: StoredMediaItem
     var onPlay: () -> Void
+    var onShowDetails: () -> Void
     var onMarkWatched: () -> Void
     var onRemove: () -> Void
 
@@ -295,6 +297,13 @@ struct ContinueWatchingCard: View {
                 onPlay()
             } label: {
                 Label("Resume Playback", systemImage: "play.fill")
+            }
+            if item.hasDetailsPage {
+                Button {
+                    onShowDetails()
+                } label: {
+                    Label("More Info", systemImage: "info.circle")
+                }
             }
             Button {
                 onMarkWatched()

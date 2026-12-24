@@ -155,6 +155,7 @@ struct LibraryPageView: View {
 
     @ViewBuilder
     private func sections(_ content: Content) -> some View {
+        let scale = appState.preferences.posterScale
         if !content.titles.isEmpty {
             section("Titles") {
                 LibraryArtworkCollection(entries: cache.artwork, mode: options.displayMode) { entry, geometry, catalog in
@@ -167,7 +168,7 @@ struct LibraryPageView: View {
         }
         if !content.episodes.isEmpty {
             section("Episodes") {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240, maximum: 320), spacing: 20)], spacing: 24) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240 * scale, maximum: 320 * scale), spacing: 20)], spacing: 24) {
                     ForEach(content.episodes, id: \.id) { entry in
                         PageEntryCard(entry: entry, progress: content.progress[entry.id])
                     }
