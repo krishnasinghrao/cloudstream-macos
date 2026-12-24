@@ -38,6 +38,13 @@ internal object FrameCodec {
      * episodes) has about 300,000.
      */
     const val MAX_FRAME_VALUES = 500_000
+    /**
+     * A challenge, extraction or page request may be this large; an honest one
+     * (an address, a few patterns, a script) is far below. The engine holds up
+     * to [WorkerClient.MAX_WORKER_REQUESTS] of them while they wait their turn.
+     */
+    const val MAX_REQUEST_BYTES = 256 * 1024
+    private val REQUESTS = setOf(Op.SOLVE, Op.EXTRACT, Op.MEDIA)
     /** Frames up to this size are decoded uncounted: they can't hold enough values to matter. */
     private const val COUNTED_FROM_BYTES = 1024 * 1024
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
@@ -45,9 +52,13 @@ internal object FrameCodec {
     fun encode(frame: Frame): ByteArray {
         val bytes = json.encodeToString(Frame.serializer(), frame).toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_FRAME_BYTES) { "Frame exceeds ${MAX_FRAME_BYTES} bytes" }
+        requireRequestSize(frame, bytes.size)
         requireDecodable(bytes)
         return bytes
     }
+
+    private fun requireRequestSize(frame: Frame, size: Int) =
+        require(size <= MAX_REQUEST_BYTES || frame.type !in REQUESTS) { "Request exceeds $MAX_REQUEST_BYTES bytes" }
 
     private fun requireDecodable(bytes: ByteArray) {
         if (bytes.size > COUNTED_FROM_BYTES) require(valueCount(bytes) <= MAX_FRAME_VALUES) { "Frame holds more than $MAX_FRAME_VALUES values" }
@@ -102,6 +113,7 @@ internal object FrameCodec {
         requireDecodable(bytes)
         return json.decodeFromString(Frame.serializer(), bytes.toString(Charsets.UTF_8)).also {
             require(it.protocolVersion == 2) { "Incompatible worker protocol" }
+            requireRequestSize(it, size)
         }
     }
 

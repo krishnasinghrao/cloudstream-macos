@@ -681,7 +681,10 @@ internal class InstallationManager(
      * The worker of the current generation registered other providers than its
      * receipt lists (a changed setting, a remote list). Starts the same
      * artifact without expectations and publishes what it registers as a new
-     * generation; the old one serves until then, and on any failure.
+     * generation; the old one serves until then, and on any failure. It also
+     * stays when nothing registers (every source turned off, a remote list out
+     * of reach): without a provider, no call would ever start the extension
+     * again to find that its sources are back.
      * Asynchronous: the start that noticed may still hold this installation's lock.
      */
     fun relearnProviders(id: String, generation: String) {
@@ -696,6 +699,11 @@ internal class InstallationManager(
                     val candidate = old.copy(generation = UUID.randomUUID().toString(), providerDescriptors = emptyList(),
                         extractorDescriptors = emptyList(), providerNames = emptyList(), extractorCount = 0)
                     val prepared = prepareOffCaller(candidate, ArtifactStore.source(old.artifactHash), reuseTranslation = true)
+                    if (prepared.providerNames.isEmpty() && old.providerNames.isNotEmpty()) {
+                        runCatching { runtime.discard(prepared) }
+                        DaemonLog.warn("installation.relearn_empty", mapOf("installation" to id, "before" to old.providerNames.size))
+                        return@withOperation
+                    }
                     val complete = candidate.copy(providerNames = prepared.providerNames, extractorCount = prepared.extractorCount,
                         jarHashes = prepared.jarHashes, providerDescriptors = prepared.providerDescriptors,
                         compatibility = prepared.compatibility ?: candidate.compatibility, extractorDescriptors = prepared.extractorDescriptors)

@@ -176,22 +176,35 @@ final class DownloadService {
     private func removeOrphanedPartials() {
         guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return }
         let directories = Set([UserPreferences.shared.downloadDirectory] + records.map { $0.destinationURL.deletingLastPathComponent() })
-        let live = Set(queue.map { $0.partURL.standardizedFileURL.path })
         // An ffmpeg that outlived a crash of the app still writes one of the
         // queue's files; it is stopped before those files are looked at.
         let unfinished = Set(queue.map { $0.partURL.path })
         let ffmpeg = unfinished.isEmpty || AppEnvironment.isUnitTestHost ? nil : Self.ffmpegBinaryPath()
         Task.detached(priority: .utility) {
             if let ffmpeg { await OrphanedTransfers.reap(ffmpegPath: ffmpeg, parts: unfinished) }
-            let removed = Self.orphanedPartials(in: Array(directories), live: live)
-            for url in removed {
-                try? FileManager.default.removeItem(at: url)
-                try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: url))
+            let removed = await Self.sweepOrphanedPartials(in: Array(directories)) {
+                Set(DownloadService.shared.queue.map { $0.partURL.standardizedFileURL.path })
             }
-            if !removed.isEmpty {
-                DaemonLog.client("download.orphans_removed", fields: ["count": "\(removed.count)"])
+            if removed > 0 {
+                DaemonLog.client("download.orphans_removed", fields: ["count": "\(removed)"])
             }
         }
+    }
+
+    /// Deletes the orphaned `.part` files in `directories`; returns how many.
+    /// The queue's own files (`live`) are asked for after the folders were
+    /// read: a download that starts meanwhile is then either not in the
+    /// listing or in the queue.
+    nonisolated static func sweepOrphanedPartials(in directories: [URL], live: @MainActor @Sendable () -> Set<String>) async -> Int {
+        let found = orphanedPartials(in: directories, live: [])
+        guard !found.isEmpty else { return 0 }
+        let inUse = await live()
+        let removed = found.filter { !inUse.contains($0.standardizedFileURL.path) }
+        for url in removed {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: url))
+        }
+        return removed.count
     }
 
     /// `.part` files in `directories` (non-recursive) that have a valid
@@ -327,12 +340,14 @@ final class DownloadService {
     @discardableResult
     func enqueue(_ request: Request, reportDuplicates: Bool = true) -> EnqueueResult {
         // An earlier try that failed or was cancelled still holds the title's
-        // name: continue it, or drop it before a name is chosen.
+        // name: continue it, or drop it before a name is chosen. Only the same
+        // request goes on: an item keeps its extension and its profile.
         if activeItem(forProvider: request.provider, episodeData: request.episodeData) == nil,
            completedRecord(provider: request.provider, episodeData: request.episodeData) == nil,
            let earlier = queue.last(where: { $0.provider == request.provider && $0.episodeData == request.episodeData
                && $0.state.isFinished && $0.state != .completed }) {
-            if earlier.preferredSource == request.preferredSource,
+            if earlier.providerID == request.providerID, earlier.originProfileID == originProfile(),
+               earlier.preferredSource == request.preferredSource,
                Self.pathKey(earlier.destinationURL.deletingLastPathComponent()) == Self.pathKey(request.directory) {
                 retry(earlier)
                 return earlier.state == .failed || earlier.state == .cancelled ? .persistenceFailed : .enqueued
@@ -363,6 +378,7 @@ final class DownloadService {
     /// and one save per episode froze the app for a very long season.
     @discardableResult
     func enqueueBatch(_ requests: [Request]) -> (enqueued: Int, skipped: Int) {
+        guard dropCancelledTries(of: requests) else { return (0, requests.count) }
         var reserved: Set<String>
         do { reserved = try reservedBasePaths() }
         catch {
@@ -442,6 +458,29 @@ final class DownloadService {
             )
         }
         return (enqueued, skipped)
+    }
+
+    /// A cancelled download has no partial file to continue, so a batch takes
+    /// it off the list, all with one save, and queues it as a new one.
+    /// Returns false when that couldn't be saved.
+    private func dropCancelledTries(of requests: [Request]) -> Bool {
+        var tries: [String: [QueueItem]] = [:]
+        for item in queue { tries[Self.key(provider: item.provider, episodeData: item.episodeData), default: []].append(item) }
+        var dropped: [QueueItem] = []
+        for request in requests {
+            // Removed from the lookup: one episode can be asked for twice.
+            guard let items = tries.removeValue(forKey: Self.key(provider: request.provider, episodeData: request.episodeData)),
+                  // While its process is still exiting, its name stays taken.
+                  items.allSatisfy({ $0.state == .cancelled && teardowns[$0.id] == nil }),
+                  completedRecord(provider: request.provider, episodeData: request.episodeData) == nil else { continue }
+            dropped += items
+        }
+        guard !dropped.isEmpty else { return true }
+        let ids = Set(dropped.map(\.id))
+        guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecords(ids: Array(ids)) }) else { return false }
+        for item in dropped { discardPartialFiles(for: item) }
+        queue.removeAll { ids.contains($0.id) }
+        return true
     }
 
     /// Compatibility entry point taking an explicit destination. A
@@ -1634,9 +1673,16 @@ final class DownloadService {
         if DownloadPolicy.isTruncated(written: outcome.lastOutTimeSeconds, expected: outcome.inputDurationSeconds) {
             return .failed(.truncated)
         }
+        var missing = outcome.missingSegments
+        if hlsInputs.contains(true) {
+            // Reads the file, so off the main thread; the item may be cancelled meanwhile.
+            let inFile = await Task.detached(priority: .utility) { DownloadPolicy.missingPieces(inMP4: partURL) }.value
+            guard isCurrent(item, token), item.state == .downloading else { return .stopped }
+            missing = max(missing, inFile)
+        }
         item.destinationURL = item.baseURL.appendingPathExtension(item.useMatroska ? "mkv" : "mp4")
         item.bytesWritten = size
-        return outcome.missingSegments > 0 ? .incomplete(partURL, missing: outcome.missingSegments) : .completed(partURL)
+        return missing > 0 ? .incomplete(partURL, missing: missing) : .completed(partURL)
     }
 
     /// Header names that are credentials: such a link is only downloaded through the relay.

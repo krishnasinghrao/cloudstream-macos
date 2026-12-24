@@ -160,4 +160,28 @@ final class OrphanedPartialTests: XCTestCase {
                                                       live: [live.standardizedFileURL.path])
         XCTAssertEqual(result.map(\.lastPathComponent), ["Old.part"])
     }
+
+    func testADownloadStartedDuringTheSweepKeepsItsPartialFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sweep-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sidecar = try JSONEncoder().encode(DirectFileJob.ResumeMetadata(mirrorKey: "m"))
+        let old = directory.appendingPathComponent("Old.part")
+        let queued = directory.appendingPathComponent("Queued.part")
+        let started = directory.appendingPathComponent("Started.part")
+        for url in [old, queued] {
+            try Data("x".utf8).write(to: url)
+            try sidecar.write(to: DirectFileJob.metadataURL(forPart: url))
+        }
+        let removed = await DownloadService.sweepOrphanedPartials(in: [directory]) {
+            // Its file appears after the folder was read.
+            try? Data("x".utf8).write(to: started)
+            try? sidecar.write(to: DirectFileJob.metadataURL(forPart: started))
+            return [queued.standardizedFileURL.path]
+        }
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: queued.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
+    }
 }

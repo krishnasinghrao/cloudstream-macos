@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -140,6 +141,33 @@ class WorkerCredentialTest {
         }
     }
 
+    @Test fun `a request that joins a start late still waits for the settings changed since`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-settings-").toFile()
+        val script = File(home, "worker.py").apply { writeText(RECORDING_WORKER) }
+        val record = DaemonState.InstalledExtension("f".repeat(64), "https://fixture.invalid/repo", "settings-fixture",
+            "a".repeat(64), "generation-f", "b".repeat(64), 1, RepositoryService.SitePlugin(name = "settings-fixture"))
+        val handle = WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, homePreparation = { home },
+            workerCommand = { _, _ -> listOf("/usr/bin/python3", script.path, home.path) })
+        val network = NetworkSetup.current
+        val hold = File(home, "hold-settings").apply { writeText("held") }
+        try {
+            val start = async { handle.ensure() }
+            withTimeout(10_000) { while (!File(home, "init-seen").exists()) delay(10) }
+            NetworkSetup.apply(network.copy(httpCacheMb = if (network.httpCacheMb == 60) 61 else 60))
+            File(home, "allow-init").writeText("ready")
+            withTimeout(10_000) { while (!File(home, "settings").exists()) delay(10) }
+            assertTrue(handle.running, "it is published, and has not taken the change yet")
+            assertNull(withTimeoutOrNull(300) { handle.ensure() }, "a request now would run with the old settings")
+            assertTrue(hold.delete())
+            assertSame(withTimeout(10_000) { start.await() }, handle.ensure())
+        } finally {
+            handle.retire()
+            WorkerPool.resetForTest() // Waits for its exit before its home goes.
+            NetworkSetup.apply(network)
+            home.deleteRecursively()
+        }
+    }
+
     private companion object {
         val RECORDING_WORKER = """
             import json, os, struct, sys, time
@@ -157,6 +185,7 @@ class WorkerCredentialTest {
                     payload = {'providers': [{'name': 'Fixture', 'mainUrl': 'https://example.com'}], 'extractorCount': 0, 'jarHashes': []}
                 else:
                     with open(os.path.join(home, 'settings'), 'a') as file: file.write(json.dumps(frame) + chr(10))
+                    while os.path.exists(os.path.join(home, 'hold-settings')): time.sleep(0.01)
                 data = json.dumps({'id': frame['id'], 'type': 'result', 'payload': payload, 'protocolVersion': 2}).encode()
                 sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
                 sys.stdout.buffer.flush()

@@ -31,7 +31,8 @@ with a per-worker profile:
 
 The control plane no longer runs inside `sandbox-exec` itself.
 
-**Protocol.** Length-prefixed JSON frames (4-byte big-endian length, ≤ 8 MiB)
+**Protocol.** Length-prefixed JSON frames (4-byte big-endian length, ≤ 8 MiB;
+`solve`, `extract` and `resolve_media` requests ≤ 256 KiB)
 on the worker's stdin/stdout, multiplexed by request ID: `init`, `search`,
 `home`, `details`, `links` (streamed `event` frames, then `result`), `extract`,
 `verify`, `configure`, `cancel`, `shutdown`; worker-initiated `solve` for
@@ -59,7 +60,9 @@ audit-logged, user can Retry). A load that never finishes counts as one.
 startup registers stubs without starting any JVM; a worker starts on its first
 call and stops after 10 minutes idle. A start that registers other providers
 than the receipt lists (some extensions read their sites from a list that
-changes) has the same artifact learned again as a new generation. At most 8
+changes) has the same artifact learned again as a new generation. When nothing
+registers any more, the generation known before stays, so that the extension
+is still called, started again and its sources found once they are back. At most 8
 workers run at once; the least recently used idle worker is stopped to make
 room. Updates start the new generation's worker; the old worker drains
 (≤ 30 s) and stops.

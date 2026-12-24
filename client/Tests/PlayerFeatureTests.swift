@@ -2341,6 +2341,34 @@ final class PlayerIntentTests: XCTestCase {
         XCTAssertEqual(asked, ["https://trailers.example/t", "https://trailers.example/t"])
     }
 
+    func testATrailerPlaysWithoutTheLinksThePolicyRefuses() async {
+        let film = series()
+        let (vm, _) = start(film, persists: false)
+        defer { vm.close() }
+        let refused = StreamLinkDto(url: "file:///etc/hosts", name: "refused", source: "t", quality: 1080, type: "video")
+        var links = [refused, link("trailer")]
+        var asked = 0
+        vm.extractTrailer = { _, _ in
+            asked += 1
+            return LinksResponseDto(provider: "t", links: links, subtitles: [
+                SubtitleDto(url: "file:///etc/hosts", language: "en", label: nil, mimeType: nil),
+                SubtitleDto(url: "https://trailers.example/en.vtt", language: "en", label: nil, mimeType: nil),
+            ])
+        }
+        let trailer = TrailerDto(url: "https://trailers.example/t", referer: nil, raw: false, headers: [:])
+        await vm.playTrailer(trailer, for: film)
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertEqual(vm.activeLink?.name, "trailer")
+        XCTAssertEqual(vm.session?.links.count, 1)
+
+        // Nothing usable: Try Again asks for the trailer, not for the film.
+        links = [refused]
+        await vm.playTrailer(trailer, for: film)
+        XCTAssertEqual(vm.phase, .failed)
+        vm.retryPlayback()
+        await settle { asked == 3 && vm.phase == .failed }
+    }
+
     // MARK: A pause survives automatic switches
 
     func testAFailedSourceIsReplacedWithoutEndingThePause() {
@@ -2389,6 +2417,27 @@ final class PlayerIntentTests: XCTestCase {
         vm.engineReconnected()
         await settle { (vm.loadRequest?.id ?? 0) > before }
         XCTAssertFalse(vm.isPlaying)
+    }
+
+    func testAPauseWhileTheNextTitleIsFoundIsKeptForIt() async {
+        for presses in 1...2 {
+            let (vm, fake) = start(series(), persists: false)
+            defer { vm.close() }
+            vm.handlePlaybackRestart()
+            var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+            vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+            vm.playNextEpisode()
+            await settle { feed != nil }
+            XCTAssertEqual(vm.phase, .resolving)
+            for _ in 1...presses {
+                vm.togglePlayPause()
+                XCTAssertEqual(fake.playing, false, "the episode being left stays silent")
+            }
+            feed?.yield(LinksStreamEventDto(type: "link", link: link("next"), subtitle: nil, error: nil))
+            await settle { vm.session?.episode == self.episode(2) }
+            XCTAssertEqual(vm.isPlaying, presses == 2)
+            XCTAssertEqual(fake.playing, presses == 2)
+        }
     }
 
     func testTheSleepTimerAlsoPausesASessionStillBeingFound() async {

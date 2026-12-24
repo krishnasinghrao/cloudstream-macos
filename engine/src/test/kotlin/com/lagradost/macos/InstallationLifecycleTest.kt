@@ -322,6 +322,22 @@ class InstallationLifecycleTest {
         assertTrue(AuditLog.recent().any { "extension.providers_relearned" in it })
     }
 
+    @Test fun `an extension that registers nothing any more keeps the providers it had`() = runBlocking<Unit> {
+        publish(v1, 1)
+        val manager = manager()
+        runtime.providers = listOf("A")
+        val record = manager.install(repo.url, "Ext")
+        val prepared = CompletableDeferred<Unit>()
+        runtime.onPrepare = { prepared.complete(Unit) }
+        runtime.providers = emptyList()
+        manager.relearnProviders(id, record.generation)
+        withTimeout(5_000) { prepared.await() }
+        assertTrue(manager.setEnabled(id, true), "waits for the relearning to end")
+        assertEquals(record, DaemonState.snapshot().installations[id])
+        assertEquals(record.generation, runtime.generation(id), "it is still called, so it can be started again")
+        assertEquals(1, runtime.discards, "the start that found nothing is not left running")
+    }
+
     @Test fun `operations on one extension are serialized and uninstall is never lost`() = runBlocking<Unit> {
         publish(v1, 1)
         val entered = CompletableDeferred<Unit>()

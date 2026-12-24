@@ -427,7 +427,7 @@ class WorkerAdmissionTest {
 
     private fun register(index: Int, vararg names: String) = File(home(index), "providers").writeText(names.joinToString(" "))
 
-    @Test fun `a start with other providers than known serves them and has them learned again once`() = runBlocking<Unit> {
+    @Test fun `a start with other providers than known serves them and asks for them to be learned again`() = runBlocking<Unit> {
         val changed = CopyOnWriteArrayList<Pair<String, String>>()
         val previous = WorkerPool.onProvidersChanged
         WorkerPool.onProvidersChanged = { id, generation -> changed += id to generation }
@@ -444,15 +444,39 @@ class WorkerAdmissionTest {
             assertEquals(listOf("First", "Third"), handle.initResult?.providers?.map { it.name })
             assertEquals(listOf(handle.installationId to "generation-1"), changed.toList())
 
+            handle.ensure()
+            assertEquals(1, changed.size, "reported once for a start")
             handle.stop()
             handle.ensure()
-            assertEquals(1, changed.size, "reported once, not at every start")
+            assertEquals(2, changed.size, "the app still calls the old ones: the first report came to nothing")
+            handle.stop()
+            register(1, "First", "Second")
+            handle.ensure()
+            assertEquals(2, changed.size, "these are the ones it was given")
 
             // Learning them again: nothing is expected of the generation made for it.
             allow(2)
             register(2, "First")
             handle(2).ensure()
-            assertEquals(1, changed.size)
+            assertEquals(2, changed.size)
+        } finally { WorkerPool.onProvidersChanged = previous }
+    }
+
+    @Test fun `providers that return after a start with none are noticed`() = runBlocking<Unit> {
+        val changed = AtomicInteger()
+        val previous = WorkerPool.onProvidersChanged
+        WorkerPool.onProvidersChanged = { _, _ -> changed.incrementAndGet() }
+        try {
+            allow(1)
+            register(1)
+            val handle = handle(1, providers = listOf("First"))
+            handle.ensure()
+            assertEquals(emptyList(), handle.initResult?.providers)
+            val before = changed.get()
+            handle.stop()
+            register(1, "First", "Second")
+            handle.ensure()
+            assertEquals(before + 1, changed.get())
         } finally { WorkerPool.onProvidersChanged = previous }
     }
 

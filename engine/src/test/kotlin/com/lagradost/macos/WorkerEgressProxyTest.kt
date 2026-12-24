@@ -241,6 +241,22 @@ class WorkerEgressProxyTest {
         }
     }
 
+    @Test fun `a worker that gave up on an origin that never answers gets its connection back`() {
+        val silent = origin { Thread.sleep(30_000) }
+        // Far from the limit of a tunnel in use: only the shorter one can free it in time.
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, idleTimeoutMs = 60_000, replyIdleTimeoutMs = 200, perWorkerLimit = 1)
+        try {
+            val worker = proxy.issue("patient")
+            val waiting = tunnel(worker, silent.localPort)
+            Thread.sleep(500)
+            assertFailsWith<IOException>("a tunnel still open keeps the longer limit") { tunnel(worker, silent.localPort).close() }
+            waiting.close()
+            tunnelWhenAdmitted(worker, silent.localPort).close()
+        } finally {
+            proxy.close(); silent.close()
+        }
+    }
+
     @Test fun `one worker at its limit leaves the proxy to the others, and its connections end with it`() {
         val silent = origin { Thread.sleep(30_000) }
         val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, perWorkerLimit = 2)
