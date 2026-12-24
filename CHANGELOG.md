@@ -16,10 +16,13 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   Watching, and up to three rows after it bring back what got buried: Picked
   for You, a page that is still waiting, shows you left behind, a genre you
   like and more, chosen fresh each day. They come from your library, history,
-  ratings, pages, notes, downloads and the title pages you opened. Everything
-  is worked out on your Mac and nothing is sent anywhere. Right-click a title
-  and choose **Not Interested** to stop seeing it. **Settings → Library →
-  Home** turns suggestions off or resets them.
+  ratings, pages, notes, downloads and the title pages you opened. They are
+  worked out on your Mac, without any recommendation service. Right-click a
+  title and choose **Not Interested** to stop seeing it. **Settings → Library
+  → Home** turns suggestions off or resets them.
+- **More title logos**: Home's hero and title pages also show a title's logo
+  from TMDB when its provider lists none or its logo doesn't load. Until one
+  is there, or when there is none, the name shows as text.
 - **Your titles in More Like This**: title pages mix titles from your own
   library into the provider's list, and show yours when the provider has none.
 - **Show posters only** (**Settings → Library → Title Cards**, off by

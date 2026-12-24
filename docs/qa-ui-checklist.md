@@ -45,6 +45,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
 - [ ] Home's hero: Play starts the title (or resumes it at the place the button names), More Info opens its page, the dots and arrows turn it, it stops turning while pointed at and after one round, and its text reads well in light and dark appearance.
 - [ ] Home's hero runs edge to edge behind the toolbar and fades into the page, in light and dark appearance. The whole backdrop shows in a normal window; in a very wide one it keeps its shape on the right. Scrolling the rows under the toolbar brings its background and title back, and in full screen the hero starts below it.
+- [ ] Titles whose provider lists no logo show TMDB's in the hero and on their page (text first, then the logo fades in; at once the next time). On a network that blocks TMDB the name stays as text and nothing waits.
 - [ ] A suggestion's reason is true. Not Interested removes it at once; Undo brings it back; Settings ▸ Library ▸ Home ▸ Reset allows all of them again.
 - [ ] Rating or marking a title on Home does not reshuffle the hero or the rows; a watched title leaves them.
 - [ ] Settings ▸ Library ▸ Suggest titles from my library off: no hero, no suggestion rows, and More Like This is the provider's list alone.

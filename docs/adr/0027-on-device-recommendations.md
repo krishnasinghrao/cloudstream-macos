@@ -71,6 +71,13 @@ liked Arrival", "You left off at S2 · E4", "Saved 8 months ago").
   provider's to one of the user's. Dropped and turned-down titles are left
   out, finished ones go last. Without a provider list the user's own stand
   alone when there are at least three.
+- **Logos**: the hero and title pages show the provider's logo artwork. Most
+  providers list none, so `TitleLogos` then asks TMDB, by the same certain
+  match and over the same routes as release dates, for that one title when it
+  is shown (the next pick a little ahead). The answer is kept in `TitleFacts`,
+  "none" for 30 days. This fetches a picture; it has no part in what is
+  suggested. The name shows as text until a logo is there, and stays when TMDB
+  has none in English, the user's languages or without a language.
 
 Nowhere else. A small library is helped out by saved provider homepages.
 

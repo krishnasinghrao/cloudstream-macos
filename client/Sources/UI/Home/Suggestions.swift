@@ -257,9 +257,11 @@ struct HomeHero: View {
     private func prefetchNext() async {
         guard picks.count > 1 else { return }
         let next = picks[(index + 1) % picks.count].title
-        let requests = [ArtworkRequest(url: next.backdropURL ?? next.posterURL, headers: next.posterHeaders, rendition: .full),
-                        ArtworkRequest(url: next.logoURL, headers: next.posterHeaders)].compactMap { $0 }
-        await ImageCache.shared.prefetch(requests)
+        let backdrop = ArtworkRequest(url: next.backdropURL ?? next.posterURL, headers: next.posterHeaders, rendition: .full)
+        await ImageCache.shared.prefetch([backdrop].compactMap { $0 })
+        var logo = TitleLogos.request(next.logoURL, headers: next.posterHeaders)
+        if logo == nil { logo = await TitleLogos.shared.find(for: next.logoTitle) }
+        await ImageCache.shared.prefetch([logo].compactMap { $0 })
     }
 
     /// The bottom edge dissolves, so the page's own colour shows through in
@@ -298,7 +300,7 @@ struct HomeHero: View {
                     .lineLimit(1)
                     .shadow(color: .black.opacity(0.5), radius: 4)
             }
-            HeroTitle(name: pick.title.name, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders, keepsHeight: false)
+            HeroTitle(title: pick.title.logoTitle, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders, keepsHeight: false)
             facts(pick)
             if let plot = pick.title.plot, !plot.isEmpty {
                 Text(plot)

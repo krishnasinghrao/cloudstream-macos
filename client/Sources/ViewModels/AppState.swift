@@ -736,7 +736,7 @@ final class AppState {
         hoverPrefetches.insert(coordinate)
         defer { hoverPrefetches.remove(coordinate) }
         guard case .success(let details) = await loadDetails(for: coordinate, background: true),
-              let logo = ArtworkRequest(url: details.logoUrl, headers: details.posterHeaders) else { return }
+              let logo = TitleLogos.request(details.logoUrl, headers: details.posterHeaders) else { return }
         await ImageCache.shared.prefetch([logo])
     }
 }

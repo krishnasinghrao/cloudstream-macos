@@ -9,6 +9,9 @@ struct TMDbFacts: Equatable, Sendable {
     /// TMDB's main poster, as a file path; fills a title the provider gave
     /// no poster (ADR-0025).
     var posterPath: String? = nil
+    /// The title's best liked logo in a language that was asked for, as a
+    /// file path; only when logos were asked for (`TitleLogos`).
+    var logoPath: String? = nil
 }
 
 /// One saved title as the TMDB lookup sees it.
@@ -84,25 +87,35 @@ struct TMDbMetadataClient: Sendable {
     }
 
     /// nil when TMDB has no certain match.
-    func lookup(_ query: TMDbTitleQuery) async throws -> TMDbFacts? {
+    /// - Parameter logoLanguages: also asks for the title's logos, in the
+    ///   same request; the earlier language is preferred.
+    func lookup(_ query: TMDbTitleQuery, logoLanguages: [String] = []) async throws -> TMDbFacts? {
         guard isEnabled else { return nil }
-        if let id = query.tmdbID, let facts = try await details(kind: query.kind, id: id, expectedYear: query.year) {
+        if let id = query.tmdbID, let facts = try await details(kind: query.kind, id: id, expectedYear: query.year, logoLanguages: logoLanguages) {
             return facts
         }
         if let imdb = query.imdbID, let id = try await find(imdb: imdb, kind: query.kind),
-           let facts = try await details(kind: query.kind, id: id, expectedYear: query.year) {
+           let facts = try await details(kind: query.kind, id: id, expectedYear: query.year, logoLanguages: logoLanguages) {
             return facts
         }
         guard let id = try await search(query) else { return nil }
-        return try await details(kind: query.kind, id: id, expectedYear: query.year)
+        return try await details(kind: query.kind, id: id, expectedYear: query.year, logoLanguages: logoLanguages)
+    }
+
+    /// The title's logo; nil without a certain match or a logo in `languages`.
+    func logoPath(_ query: TMDbTitleQuery, languages: [String]) async throws -> String? {
+        try await lookup(query, logoLanguages: languages)?.logoPath
     }
 
     // MARK: Requests
 
-    private func details(kind: TMDbTitleQuery.Kind, id: Int, expectedYear: Int?) async throws -> TMDbFacts? {
+    private func details(kind: TMDbTitleQuery.Kind, id: Int, expectedYear: Int?, logoLanguages: [String]) async throws -> TMDbFacts? {
         let path = kind == .movie ? "movie/\(id)" : "tv/\(id)"
-        var extra: [URLQueryItem] = []
-        if kind == .tv { extra.append(URLQueryItem(name: "append_to_response", value: "external_ids")) }
+        let appended = (kind == .tv ? ["external_ids"] : []) + (logoLanguages.isEmpty ? [] : ["images"])
+        var extra = appended.isEmpty ? [] : [URLQueryItem(name: "append_to_response", value: appended.joined(separator: ","))]
+        if !logoLanguages.isEmpty {
+            extra.append(URLQueryItem(name: "include_image_language", value: (logoLanguages + ["null"]).joined(separator: ",")))
+        }
         guard let json = try await get(path, extra) else { return nil }
         let date: Date?
         let runtime: Int?
@@ -121,7 +134,15 @@ struct TMDbMetadataClient: Sendable {
         // keep its IDs out and its date off the library.
         if let expectedYear, let date, abs(TitleMetadata.year(of: date) - expectedYear) > 1 { return nil }
         let poster = (json["poster_path"] as? String).flatMap { TMDbPosterOption.isPlainPath($0) ? $0 : nil }
-        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb, posterPath: poster)
+        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb, posterPath: poster,
+                         logoPath: (json["images"] as? [String: Any]).flatMap { Self.logoPath(fromImages: $0, languages: logoLanguages) })
+    }
+
+    /// By language in the order given, one with no language last; the most
+    /// liked of the first that has any.
+    static func logoPath(fromImages json: [String: Any], languages: [String]) -> String? {
+        let logos = TMDbPosterOption.options(fromImages: json, key: "logos")
+        return (languages.map(Optional.some) + [nil]).lazy.compactMap { language in logos.first { $0.language == language } }.first?.path
     }
 
     private func find(imdb: String, kind: TMDbTitleQuery.Kind) async throws -> Int? {

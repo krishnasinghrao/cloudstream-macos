@@ -89,6 +89,7 @@ struct RecommendationTitle: Sendable, Equatable, Identifiable {
 
     var isFilm: Bool { TitleKey.family(of: mediaType) == "movie" }
     var key: TitleKey { TitleKey(name: name, mediaType: mediaType, year: year) }
+    var logoTitle: TitleLogos.Title { TitleLogos.Title(id: id, name: name, mediaType: mediaType, year: year) }
 
     /// Nothing left to watch: a film seen, a show filed as Completed or
     /// watched to its last episode.

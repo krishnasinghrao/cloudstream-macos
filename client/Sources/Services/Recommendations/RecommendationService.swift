@@ -29,6 +29,7 @@ final class RecommendationService {
     /// What the current answer was worked out from.
     struct Stamp: Equatable {
         let library: UInt64
+        let facts: UInt64
         let profile: UInt64
         let installed: Set<String>?
         let homepage: Date?
@@ -92,6 +93,7 @@ final class RecommendationService {
     /// Changes whenever a screen that shows suggestions should ask again.
     struct Trigger: Hashable {
         let library: UInt64
+        let facts: UInt64
         let profile: UInt64
         let revision: UInt64
         let installed: Set<String>?
@@ -100,7 +102,7 @@ final class RecommendationService {
     }
 
     func trigger(appState: AppState) -> Trigger {
-        Trigger(library: library.version, profile: library.profileGeneration, revision: revision,
+        Trigger(library: library.version, facts: library.factsVersion, profile: library.profileGeneration, revision: revision,
                 installed: appState.installedProviderKeys,
                 homepage: appState.preferences.showDiscoverOnHome ? DiscoverStore.shared.updatedAt : nil,
                 enabled: appState.preferences.showSuggestions)
@@ -127,7 +129,7 @@ final class RecommendationService {
             await running.value
             if Task.isCancelled { return }
         }
-        let wanted = Stamp(library: library.version, profile: library.profileGeneration,
+        let wanted = Stamp(library: library.version, facts: library.factsVersion, profile: library.profileGeneration,
                            installed: installedProviders(trigger.installed), homepage: trigger.homepage,
                            day: RecommendationEngine.day(of: now(), calendar: calendar))
         guard wanted != stamp || computedRevision != revision else { return }

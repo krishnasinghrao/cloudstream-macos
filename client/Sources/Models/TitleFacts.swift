@@ -20,6 +20,10 @@ final class TitleFacts {
     var contentRating: String?
     var backdropURL: String?
     var logoURL: String?
+    /// The logo TMDB has, as a file path (`TitleLogos`); empty when it had
+    /// none at `tmdbLogoAt`, nil when it was not asked.
+    var tmdbLogoPath: String?
+    var tmdbLogoAt: Date?
     /// The provider's word: "Ongoing" or "Completed".
     var showStatus: String?
     /// `TitleKey.storage` of each title the provider lists as similar.

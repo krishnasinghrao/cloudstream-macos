@@ -69,7 +69,10 @@ struct HomeView: View {
         // background and title come back once the rows pass under it.
         .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
         .toolbar(removing: clearToolbar ? .title : nil)
-        .task(id: service.trigger(appState: appState)) { await service.refresh(service.trigger(appState: appState)) }
+        .task(id: service.trigger(appState: appState)) {
+            await service.refresh(service.trigger(appState: appState))
+            LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             service.dayChanged()
         }

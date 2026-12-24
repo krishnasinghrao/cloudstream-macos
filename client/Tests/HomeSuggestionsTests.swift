@@ -236,7 +236,7 @@ final class HomeSuggestionsTests: XCTestCase {
     }
 
     private func trigger(_ store: LibraryStore, _ service: RecommendationService, installed: Set<String>? = nil) -> RecommendationService.Trigger {
-        .init(library: store.version, profile: store.profileGeneration, revision: service.revision, installed: installed,
+        .init(library: store.version, facts: store.factsVersion, profile: store.profileGeneration, revision: service.revision, installed: installed,
               homepage: nil, enabled: true)
     }
 

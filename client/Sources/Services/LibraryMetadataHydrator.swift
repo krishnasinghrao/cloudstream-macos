@@ -64,6 +64,9 @@ final class LibraryMetadataHydrator {
     private(set) var tmdbDisabled = false
     private var tmdbPausedUntil: Date?
     private var priority: [String] = []
+    /// What Home's hero shows: filled first, so that its picks have their
+    /// backdrop, plot and logo soon.
+    var suggested: [String] = []
     var isRunning: Bool { run != nil }
 
     init(library: LibraryStore = .shared,
@@ -128,6 +131,7 @@ final class LibraryMetadataHydrator {
     func resetAttempts() {
         unavailableProviders.removeAll()
         priority.removeAll()
+        suggested.removeAll()
     }
 
     private func pause(_ duration: Duration) async {
@@ -167,7 +171,7 @@ final class LibraryMetadataHydrator {
         let due: [LibraryStore.MetadataCandidate]
         do {
             owner = try library.captureProfileOperation()
-            due = try library.titlesNeedingMetadata(includeTMDb: useTMDb, priority: priority, now: now())
+            due = try library.titlesNeedingMetadata(includeTMDb: useTMDb, priority: suggested + priority, now: now())
         } catch { return 0 }
         guard !due.isEmpty else { return 0 }
         let engine = engineGeneration()
@@ -184,13 +188,15 @@ final class LibraryMetadataHydrator {
             // every few seconds while a large library filled in.
             var unpublished = false
             var lastPublished = ContinuousClock.now
-            @MainActor func learned(_ changed: Bool) {
-                guard changed else { return }
-                unpublished = true
-                guard ContinuousClock.now - lastPublished >= Self.publishInterval else { return }
-                self.library.publishBackgroundChanges()
+            @MainActor func publish() {
+                if unpublished { self.library.publishBackgroundChanges() }
+                self.library.publishBackgroundFacts()
                 unpublished = false
                 lastPublished = ContinuousClock.now
+            }
+            @MainActor func learned(_ changed: Bool) {
+                unpublished = unpublished || changed
+                if ContinuousClock.now - lastPublished >= Self.publishInterval { publish() }
             }
             /// Spaces requests out; false when the run should end.
             func spaced(_ duration: Duration) async -> Bool {
@@ -267,7 +273,7 @@ final class LibraryMetadataHydrator {
                     try? self.library.recordMetadataFailure(itemID: item.id)
                 }
             }
-            if unpublished { self.library.publishBackgroundChanges() }
+            publish()
             if worked > 0 {
                 DaemonLog.client("library.metadata_run", fields: [
                     "titles": String(worked), "provider_facts": String(providerFacts),

@@ -134,6 +134,12 @@ final class LibraryStore {
     /// Bumped on every persisted mutation; the observation hook for views.
     private(set) var version: UInt64 = 0
 
+    /// Bumped when the background fill learned facts that only suggestions
+    /// use (`TitleFacts`): Home shows a pick's backdrop, plot and logo then,
+    /// and no other screen reads the library again.
+    private(set) var factsVersion: UInt64 = 0
+    @ObservationIgnored private var hasNewFacts = false
+
     /// Bumped only when the gallery's stills, boards or filings change, or
     /// the store behind them does: the Gallery screen redraws on this, not
     /// on every library change (review 2026-12, L-8).
@@ -2909,8 +2915,10 @@ final class LibraryStore {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: itemID, in: context) else { return false }
             let learned = absorbMetadata(item, from: details)
+            let newFacts = context.hasChanges
             markProviderMetadata(item)
             try save(context: context, notify: notify && learned)
+            hasNewFacts = hasNewFacts || newFacts
             return learned
         }
     }
@@ -2919,6 +2927,13 @@ final class LibraryStore {
     /// at once.
     func publishBackgroundChanges() {
         version += 1
+    }
+
+    /// The same for facts only suggestions use.
+    func publishBackgroundFacts() {
+        guard hasNewFacts else { return }
+        hasNewFacts = false
+        factsVersion += 1
     }
 
     /// Records a TMDB answer for the captured row: its release date, runtime
@@ -5551,6 +5566,32 @@ extension LibraryStore {
         try withMutation(shared: false) { context in
             for row in try context.fetch(FetchDescriptor<TitleSignal>()) { context.delete(row) }
             try save(context: context)
+        }
+    }
+
+    /// What TMDB answered about the title's logo, and when (`TitleLogos`).
+    func tmdbLogo(itemID: String) throws -> (path: String, checkedAt: Date)? {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let row = try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })).first
+        guard let row, let path = row.tmdbLogoPath, let date = row.tmdbLogoAt else { return nil }
+        return (path, date)
+    }
+
+    /// Keeps it with a title that is saved or was opened; for any other
+    /// there is nothing to keep it with.
+    func recordTMDbLogo(_ path: String, itemID: String) throws {
+        try withMutation(shared: false) { context in
+            var row = try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })).first
+            if row == nil, try mutationItem(id: itemID, in: context) != nil {
+                let new = TitleFacts(itemID: itemID)
+                context.insert(new)
+                row = new
+            }
+            guard let row else { return }
+            row.tmdbLogoPath = path
+            row.tmdbLogoAt = mutationClock()
+            try save(context: context, notify: false)
         }
     }
 

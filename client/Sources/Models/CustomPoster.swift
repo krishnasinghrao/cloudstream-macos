@@ -132,10 +132,10 @@ struct TMDbPosterOption: Equatable, Sendable, Identifiable, Hashable {
     var previewURL: String { "https://image.tmdb.org/t/p/w342" + path }
     var originalURL: String { "https://image.tmdb.org/t/p/original" + path }
 
-    /// The posters of a `/images` answer, most liked first. Entries without a
+    /// The posters (or `logos`) of a `/images` answer, most liked first. Entries without a
     /// plain file path are skipped.
-    static func options(fromImages json: [String: Any]) -> [TMDbPosterOption] {
-        let posters = json["posters"] as? [[String: Any]] ?? []
+    static func options(fromImages json: [String: Any], key: String = "posters") -> [TMDbPosterOption] {
+        let posters = json[key] as? [[String: Any]] ?? []
         var seen = Set<String>()
         let options: [TMDbPosterOption] = posters.compactMap { poster in
             guard let path = poster["file_path"] as? String, isPlainPath(path), seen.insert(path).inserted else { return nil }

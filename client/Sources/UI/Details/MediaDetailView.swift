@@ -463,6 +463,11 @@ struct MediaDetailView: View {
         let reloadToken: Int
     }
 
+    private var logoTitle: TitleLogos.Title {
+        TitleLogos.Title(id: (try? LibraryStore.shared.persistedItemID(for: details)) ?? details.id, name: details.name,
+                         mediaType: details.type, year: details.year, externalIDs: TitleMetadata.externalIDs(from: details.syncIds))
+    }
+
     private var heroSection: some View {
         let shapeRequest = posterShapeRequest
         let posterShape = shapeRequest.flatMap {
@@ -492,8 +497,8 @@ struct MediaDetailView: View {
 
             // Content inside the hero pinned to the bottom: Title, Metadata, Action Buttons
             VStack(alignment: .leading, spacing: 10) {
-                // 1. Title: the provider's logo artwork when it has one, else text
-                HeroTitle(name: details.name, logoURL: details.logoUrl, headers: details.posterHeaders)
+                // 1. Title: logo artwork when there is any, else text
+                HeroTitle(title: logoTitle, logoURL: details.logoUrl, headers: details.posterHeaders)
 
                 // 2. Metadata Badges Row (Left badges, Right provider pill)
                 metadataBadges
@@ -1238,7 +1243,9 @@ enum HeroTitlePresentation: Equatable {
 }
 
 struct HeroTitle: View {
-    let name: String
+    let title: TitleLogos.Title
+    /// The provider's logo; TMDB's stands in when there is none or it fails
+    /// (`TitleLogos`).
     let logoURL: String?
     var headers: [String: String]? = nil
     /// Keeps a logo's full height for a text title too, so a page doesn't
@@ -1247,12 +1254,16 @@ struct HeroTitle: View {
     @State private var loader = ArtworkLoader()
     /// The logo failed or is taking too long; the text is shown instead.
     @State private var fellBack = false
+    /// TMDB's logo, once the provider's has failed or it was looked up.
+    @State private var standIn: (source: Source, request: ArtworkRequest)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let patience: Duration = .seconds(2.5)
 
     var body: some View {
-        let request = ArtworkRequest(url: logoURL, headers: headers)
+        let own = TitleLogos.request(logoURL, headers: headers)
+        let source = Source(id: title.id, own: own)
+        let request = (standIn?.source == source ? standIn?.request : nil) ?? own ?? TitleLogos.shared.found(for: title)
         let phase = loader.phase(for: request)
         let failed: Bool = if case .failure = phase { true } else { false }
         let presentation = HeroTitlePresentation.of(hasLogoRequest: request != nil, logoLoaded: phase.asset != nil,
@@ -1267,7 +1278,7 @@ struct HeroTitle: View {
                     .frame(maxWidth: 380, maxHeight: 100, alignment: .bottomLeading)
                     .transition(.opacity)
             } else {
-                Text(name)
+                Text(title.name)
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
                     .lineLimit(3)
@@ -1279,20 +1290,33 @@ struct HeroTitle: View {
         .fixedSize(horizontal: false, vertical: !keepsHeight)
         .shadow(color: .black.opacity(0.6), radius: 8, y: 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
+        .accessibilityLabel(title.name)
         .accessibilityAddTraits(.isHeader)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: asset != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: waitingForLogo)
-        .task(id: request) {
-            fellBack = false
-            await loader.load(request, urgent: true)
-        }
-        .task(id: request) {
-            guard request != nil else { return }
+        .task(id: source) { await load(source) }
+        .task(id: source) {
             try? await Task.sleep(for: Self.patience)
-            guard !Task.isCancelled, loader.phase(for: request).asset == nil else { return }
-            fellBack = true
+            if !Task.isCancelled { fellBack = true }
         }
+    }
+
+    /// What this title's logo is loaded for.
+    private struct Source: Equatable {
+        let id: String
+        let own: ArtworkRequest?
+    }
+
+    private func load(_ source: Source) async {
+        fellBack = false
+        let first = source.own ?? TitleLogos.shared.found(for: title)
+        await loader.load(first, urgent: true)
+        guard !Task.isCancelled, loader.phase(for: first).asset == nil else { return }
+        // The name stays as text until the other logo is there.
+        fellBack = true
+        guard let found = await TitleLogos.shared.find(for: title), found != first, !Task.isCancelled else { return }
+        standIn = (source, found)
+        await loader.load(found, urgent: true)
     }
 }
 
