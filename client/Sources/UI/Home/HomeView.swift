@@ -69,7 +69,6 @@ struct HomeView: View {
         // background and title come back once the rows pass under it. An
         // empty title keeps its place, so the search field doesn't move.
         .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
-        .toolbarColorScheme(clearToolbar ? .dark : nil, for: .windowToolbar)
         .navigationTitle(clearToolbar ? "" : "Home")
         .task(id: service.trigger(appState: appState)) {
             await service.refresh(service.trigger(appState: appState))

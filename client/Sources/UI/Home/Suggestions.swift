@@ -159,6 +159,7 @@ final class HomePageSize {
 struct HomeHero: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.appearsActive) private var appearsActive
@@ -283,11 +284,14 @@ struct HomeHero: View {
     }
 
     /// White text stays readable on any artwork, in light and dark
-    /// appearance; the top is dimmed a little for the toolbar.
+    /// appearance. Behind the toolbar the artwork takes on the appearance's
+    /// own tone, as the search field's text is dark in light appearance.
     private var shade: some View {
         ZStack {
-            LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .clear, location: 0.16)],
-                           startPoint: .top, endPoint: .bottom)
+            let tone: Color = colorScheme == .dark ? .black.opacity(0.35) : .white.opacity(0.75)
+            LinearGradient(colors: [tone, tone.opacity(0.6), tone.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 104)
+                .frame(maxHeight: .infinity, alignment: .top)
             LinearGradient(stops: [.init(color: .black.opacity(0.62), location: 0), .init(color: .black.opacity(0.3), location: 0.35),
                                    .init(color: .clear, location: 0.65)], startPoint: .leading, endPoint: .trailing)
             LinearGradient(stops: [.init(color: .clear, location: 0.4), .init(color: .black.opacity(0.5), location: 0.8)],
