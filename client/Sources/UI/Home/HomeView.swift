@@ -46,7 +46,7 @@ struct HomeView: View {
                 if appState.preferences.showDiscoverOnHome {
                     // Beside suggestions the provider's page starts short, so
                     // the user's own titles are not buried again.
-                    DiscoverSection(startsShort: !plan.isEmpty)
+                    DiscoverSection(startsShort: !plan.isEmpty && !isNew)
                 }
             }
             .padding(.vertical, 24)
