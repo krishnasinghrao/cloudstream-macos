@@ -271,6 +271,18 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertEqual(service.plan.hero.map(\.id), first.hero.map(\.id), "a reset starts from the same library")
     }
 
+    /// Two screens, or a change while the first answer is worked out.
+    func testRefreshesAtTheSameTimeTakeTurns() async throws {
+        let store = makeStore()
+        try fill(store)
+        let service = try makeService(store)
+        let wanted = trigger(store, service)
+        let refreshes = (0..<4).map { _ in Task { await service.refresh(wanted) } }
+        for refresh in refreshes { await refresh.value }
+        XCTAssertTrue(service.isReady)
+        XCTAssertEqual(service.computations, 1, "the others found the answer there")
+    }
+
     func testAnotherProfilesSuggestionsAreNeverShown() async throws {
         let store = makeStore()
         try fill(store)

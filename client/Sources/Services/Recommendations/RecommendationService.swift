@@ -131,10 +131,13 @@ final class RecommendationService {
                            installed: installedProviders(trigger.installed), homepage: trigger.homepage,
                            day: RecommendationEngine.day(of: now(), calendar: calendar))
         guard wanted != stamp || computedRevision != revision else { return }
-        let task = Task { await compute(wanted, revision: revision) }
+        // Ends its own turn: whoever waits for it must find the place free.
+        let task = Task {
+            await compute(wanted, revision: revision)
+            work = nil
+        }
         work = task
         await task.value
-        work = nil
         makeVectors()
     }
 
