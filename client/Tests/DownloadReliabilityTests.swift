@@ -209,7 +209,7 @@ final class DownloadPolicyTests: XCTestCase {
     private func mp4(picture: [(count: UInt32, duration: UInt32)], sound: [(count: UInt32, duration: UInt32)]) -> Data {
         func number(_ value: UInt32) -> [UInt8] { withUnsafeBytes(of: value.bigEndian) { Array($0) } }
         func box(_ name: String, _ parts: [UInt8]...) -> [UInt8] {
-            let body = parts.flatMap { $0 }
+            let body: [UInt8] = parts.flatMap { $0 }
             return number(UInt32(body.count + 8)) + Array(name.utf8) + body
         }
         func track(_ kind: String, unitsPerSecond: UInt32, times: [(count: UInt32, duration: UInt32)]) -> [UInt8] {
@@ -225,7 +225,8 @@ final class DownloadPolicyTests: XCTestCase {
         let header = box("moov", box("mvhd", [UInt8](repeating: 0, count: 100)),
                          track("vide", unitsPerSecond: 90_000, times: picture), track("soun", unitsPerSecond: 44_100, times: sound))
         var file = Data(box("ftyp", Array("isom".utf8), number(512)))
-        for part in media + [header] { file.append(contentsOf: part) }
+        // ffmpeg writes this empty box before the media.
+        for part in [box("free")] + media + [header] { file.append(contentsOf: part) }
         return file
     }
 
@@ -2045,6 +2046,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
         XCTAssertEqual(item.missingParts, 1)
         XCTAssertEqual(item.speedLabel, "1 short part is missing; the source no longer has it")
+        XCTAssertEqual(DownloadPolicy.missingPieces(inMP4: item.destinationURL), 1, "the hole shows in a file ffmpeg wrote, too")
         XCTAssertTrue(FileManager.default.fileExists(atPath: item.destinationURL.path))
         XCTAssertEqual(requests(for: "/dead.mp4"), 1, "the other source was tried before the hole was accepted")
     }

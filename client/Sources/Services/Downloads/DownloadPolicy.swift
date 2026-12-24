@@ -535,7 +535,8 @@ enum DownloadPolicy {
             let box = MP4Boxes(bytes: [UInt8](start))
             var size = box.number(at: 0) ?? 0
             if size == 1 { size = box.number(at: 8, count: 8) ?? 0 }
-            guard size > 8 else { return nil }
+            // 8 is an empty box: ffmpeg writes one ("free") before the media.
+            guard size >= 8 else { return nil }
             if box.isNamed("moov", at: 0) {
                 // Hours of video need a few megabytes.
                 guard size <= 64 * 1_048_576, (try? file.seek(toOffset: offset + 8)) != nil,

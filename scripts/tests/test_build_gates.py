@@ -80,6 +80,11 @@ class WorkflowTests(unittest.TestCase):
         for task in (":library:test", ":library:checkKotlinAbi", ":engine:test"):
             self.assertIn(task, runs.split())
 
+    def test_the_extension_sandbox_is_tested_on_a_mac(self):
+        client = self.workflow("ci.yml").split("\n  client:\n", 1)[1].split("\n  live-repositories:\n", 1)[0]
+        self.assertIn("runs-on: macos-", client)
+        self.assertIn("run: ./gradlew :engine:test --tests '*WorkerIsolationTest*'", client)
+
     def test_packaging_runs_for_every_file_the_package_is_made_with(self):
         listed = re.search(r"\n    paths:\n((?:      - .*\n)+)", self.workflow("package.yml")).group(1)
         patterns = [line.strip()[2:] for line in listed.splitlines()]
