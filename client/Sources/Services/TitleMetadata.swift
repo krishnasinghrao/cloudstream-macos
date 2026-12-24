@@ -6,7 +6,7 @@ import Foundation
 enum TitleMetadata {
     // MARK: External IDs
 
-    struct ExternalIDs: Equatable, Sendable {
+    struct ExternalIDs: Hashable, Sendable {
         var imdb: String?
         var tmdb: Int?
     }

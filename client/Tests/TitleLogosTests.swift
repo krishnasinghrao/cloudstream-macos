@@ -84,6 +84,24 @@ final class TitleLogosTests: XCTestCase {
         XCTAssertEqual(store.version, version, "no screen reads the library again for a logo")
     }
 
+    /// A title saved from a card has no year yet, so its name may match two.
+    func testATitleIsAskedAboutAgainOnceItsYearIsKnown() async throws {
+        let store = makeStore()
+        let bare = DetailsDto(provider: "P", providerId: "p1", url: "https://a.test/Arrival", name: "Arrival", type: "Movie",
+                              posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil, durationMinutes: nil,
+                              score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
+        try store.upsertLibraryEntry(details: bare, watchType: .planToWatch)
+        let id = try XCTUnwrap(try store.items(withWatchType: .planToWatch).first).id
+        let two = #"{"results":[{"id":1,"title":"Arrival","release_date":"1996-05-31"},{"id":329865,"title":"Arrival","release_date":"2016-11-10"}]}"#
+        let logos = makeLogos(store, TMDbStub(["/3/search/movie": two, "/3/movie/329865": Self.logos]).fetch)
+        let unsure = await logos.find(for: .init(id: id, name: "Arrival", mediaType: "Movie", year: nil))
+        XCTAssertNil(unsure)
+        try store.absorbMetadata(details: details("Arrival"), itemID: id, notify: false)
+        XCTAssertNil(try store.tmdbLogo(itemID: id))
+        let sure = await logos.find(for: .init(id: id, name: "Arrival", mediaType: "Movie", year: 2016))
+        XCTAssertNotNil(sure)
+    }
+
     func testANetworkThatBlocksTMDbIsAskedOnceAndLearnsNothing() async throws {
         let store = makeStore()
         let stub = TMDbStub(["/3/search/movie": Self.search, "/3/movie/329865": Self.logos])

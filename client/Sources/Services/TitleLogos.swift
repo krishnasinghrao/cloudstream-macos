@@ -14,7 +14,7 @@ final class TitleLogos {
     static let shared = TitleLogos()
 
     /// A title as a screen shows it.
-    struct Title: Equatable, Sendable {
+    struct Title: Hashable, Sendable {
         /// `StoredMediaItem.id`, or the identity key of a title never saved.
         let id: String
         let name: String
@@ -32,9 +32,10 @@ final class TitleLogos {
     private let tmdb: TMDbMetadataClient
     private let languages: [String]
     private let now: () -> Date
-    /// Answers read or found since launch, as TMDB file paths.
-    private var known: [String: String] = [:]
-    private var lookups: [String: Task<String?, Never>] = [:]
+    /// Answers read or found since launch, as TMDB file paths. A title whose
+    /// year or IDs were learned since is another question.
+    private var known: [Title: String] = [:]
+    private var lookups: [Title: Task<String?, Never>] = [:]
     /// TMDB refused, or can't be reached; the hero doesn't try each title.
     private var pausedUntil = Date.distantPast
 
@@ -67,29 +68,29 @@ final class TitleLogos {
     }
 
     /// The logo found earlier, at once.
-    func found(for title: Title) -> ArtworkRequest? { answer(for: title.id).flatMap(Self.request(path:)) }
+    func found(for title: Title) -> ArtworkRequest? { answer(for: title).flatMap(Self.request(path:)) }
 
-    private func answer(for id: String) -> String? {
-        if let path = known[id] { return path }
-        guard let stored = try? library.tmdbLogo(itemID: id),
+    private func answer(for title: Title) -> String? {
+        if let path = known[title] { return path }
+        guard let stored = try? library.tmdbLogo(itemID: title.id),
               stored.path != Self.noLogo || now().timeIntervalSince(stored.checkedAt) < Self.recheckInterval else { return nil }
-        known[id] = stored.path
+        known[title] = stored.path
         return stored.path
     }
 
     /// The logo, asked of TMDB when it was not before. nil when there is
     /// none, or no answer now; the next time the title shows asks again.
     func find(for title: Title) async -> ArtworkRequest? {
-        if let path = answer(for: title.id) { return Self.request(path: path) }
+        if let path = answer(for: title) { return Self.request(path: path) }
         // Two screens can show one title; a lookup outlives the view that
         // began it, so leaving a page early doesn't waste it.
-        if let running = lookups[title.id] { return await running.value.flatMap(Self.request(path:)) }
+        if let running = lookups[title] { return await running.value.flatMap(Self.request(path:)) }
         let lookup = Task {
             let path = await ask(title)
-            lookups[title.id] = nil
+            lookups[title] = nil
             return path
         }
-        lookups[title.id] = lookup
+        lookups[title] = lookup
         return await lookup.value.flatMap(Self.request(path:))
     }
 
@@ -102,7 +103,7 @@ final class TitleLogos {
         do {
             let path = try await tmdb.logoPath(query, languages: languages) ?? Self.noLogo
             guard library.owns(owner) else { return nil }
-            known[title.id] = path
+            known[title] = path
             try? library.recordTMDbLogo(path, itemID: title.id)
             return path
         } catch TMDbLookupError.unauthorized {

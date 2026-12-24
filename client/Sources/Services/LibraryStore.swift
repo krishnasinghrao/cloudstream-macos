@@ -835,6 +835,8 @@ final class LibraryStore {
             item.factsAt = mutationClock()
         }
         // New facts can turn an earlier "no match" on TMDB into a match.
+        if identityChanged, let context = item.modelContext, let row = try? facts(itemID: item.id, in: context),
+           row.tmdbLogoPath == TitleLogos.noLogo { row.tmdbLogoPath = nil }
         if identityChanged, item.tmdbCheckedAt != nil, item.releaseDate == nil || item.runtimeMinutes == nil {
             item.tmdbCheckedAt = nil
         }
@@ -5569,12 +5571,15 @@ extension LibraryStore {
         }
     }
 
+    fileprivate func facts(itemID: String, in context: ModelContext) throws -> TitleFacts? {
+        try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })).first
+    }
+
     /// What TMDB answered about the title's logo, and when (`TitleLogos`).
     func tmdbLogo(itemID: String) throws -> (path: String, checkedAt: Date)? {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
-        let row = try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })).first
-        guard let row, let path = row.tmdbLogoPath, let date = row.tmdbLogoAt else { return nil }
+        guard let row = try facts(itemID: itemID, in: context), let path = row.tmdbLogoPath, let date = row.tmdbLogoAt else { return nil }
         return (path, date)
     }
 
@@ -5582,7 +5587,7 @@ extension LibraryStore {
     /// there is nothing to keep it with.
     func recordTMDbLogo(_ path: String, itemID: String) throws {
         try withMutation(shared: false) { context in
-            var row = try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })).first
+            var row = try facts(itemID: itemID, in: context)
             if row == nil, try mutationItem(id: itemID, in: context) != nil {
                 let new = TitleFacts(itemID: itemID)
                 context.insert(new)
