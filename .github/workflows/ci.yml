@@ -3,7 +3,7 @@ on: { workflow_dispatch: }
 permissions: { contents: read }
 jobs:
   sb:
-    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-26] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-14, macos-27] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
