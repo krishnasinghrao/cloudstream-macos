@@ -466,6 +466,13 @@ private enum HomePreview {
         .init(name: "Dust and Thunder", type: "Movie", year: 2015, genres: ["Adventure", "Western"], plot: "A mapmaker and an outlaw race a storm across three territories.", status: .planToWatch, daysAgo: 260),
         .init(name: "After the Relay", type: "Movie", year: 2024, genres: ["Science Fiction", "Drama"], plot: "When the signal between planets fails, one operator learns why.", status: .planToWatch, daysAgo: 45),
         .init(name: "Tin Sky", type: "Movie", year: 2012, genres: ["Science Fiction", "Family"], plot: "A boy repairs a fallen satellite and it follows him home.", status: .planToWatch, daysAgo: 620),
+        .init(name: "Ghosts of Ganymede", type: "Movie", year: 2023, genres: ["Science Fiction", "Horror"], plot: "A salvage crew boards a silent ship above Ganymede and finds its table still set.", status: .planToWatch, daysAgo: 130),
+        .init(name: "The Cartographers", type: "TvSeries", year: 2024, genres: ["Science Fiction", "Adventure"], plot: "The first map of a new planet keeps changing overnight.", status: .planToWatch, daysAgo: 240),
+        .init(name: "Slow Light", type: "Movie", year: 2016, genres: ["Science Fiction", "Drama"], plot: "Astronauts returning from deep space are met by their grandchildren.", status: .planToWatch, daysAgo: 350),
+        .init(name: "Two Tickets North", type: "Movie", year: 2018, genres: ["Romance", "Drama"], plot: "Strangers trade train seats and spend a winter finding each other again.", status: .planToWatch, page: "Friday Night", daysAgo: 170),
+        .init(name: "The Understudy", type: "Movie", year: 2021, genres: ["Comedy", "Drama"], plot: "An actor who knows every part is finally asked to play himself.", status: .planToWatch, page: "Friday Night", daysAgo: 75),
+        .init(name: "Lanternfish", type: "Movie", year: 2020, genres: ["Documentary", "Nature"], plot: "A year in the deep with the smallest lights in the ocean.", status: .planToWatch, page: "Friday Night", daysAgo: 110),
+        .init(name: "Seven Bridges", type: "TvSeries", year: 2019, genres: ["Crime", "Mystery"], plot: "Every bridge in the city hides one half of the same letter.", status: .planToWatch, page: "Friday Night", daysAgo: 220),
         .init(name: "The Lost Season", type: "TvSeries", year: 2021, genres: ["Drama", "Mystery"], plot: "A theatre troupe rehearses a play whose last act nobody wrote.", status: nil, daysAgo: 2, progress: 0.45),
         .init(name: "Blue Harvest Road", type: "Movie", year: 2019, genres: ["Drama"], plot: "Two sisters drive their father's truck across the country to sell it.", status: nil, daysAgo: 4, progress: 0.3),
         .init(name: "Midnight Bakers", type: "TvSeries", year: 2022, genres: ["Comedy", "Romance"], plot: "Three friends open a bakery that only sells after midnight.", status: nil, daysAgo: 6, progress: 0.7),
@@ -494,11 +501,11 @@ private enum HomePreview {
             if sample.progress > 0 {
                 try store.recordProgress(details: details, episode: nil, progressSeconds: 6000 * sample.progress, totalDurationSeconds: 6000)
             }
-            for (url, size) in [(poster, NSSize(width: 600, height: 900)), (wide, NSSize(width: 1600, height: 900))] {
-                let image = artwork(sample.name, index: index, size: size)
-                for rendition in ArtworkRendition.allCases {
-                    ImageCache.shared.memory.set(image, forKey: ImageCache.memoryKey(for: url, headers: nil, rendition: rendition))
-                }
+            // Only what Home asks for, well within the cache's budget.
+            for (url, size, rendition) in [(poster, NSSize(width: 400, height: 600), ArtworkRendition.card(scale: UserPreferences.shared.posterScale)),
+                                           (wide, NSSize(width: 1280, height: 720), .full)] {
+                ImageCache.shared.memory.set(artwork(sample.name, index: index, size: size),
+                                             forKey: ImageCache.memoryKey(for: url, headers: nil, rendition: rendition))
             }
         }
     }
@@ -529,8 +536,8 @@ private enum HomePreview {
             if size.height > size.width {
                 let style = NSMutableParagraphStyle()
                 style.alignment = .center
-                name.uppercased().draw(in: NSRect(x: 40, y: 60, width: rect.width - 80, height: 220), withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 62, weight: .heavy), .foregroundColor: NSColor.white, .paragraphStyle: style,
+                name.uppercased().draw(in: NSRect(x: 24, y: 40, width: rect.width - 48, height: 150), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 42, weight: .heavy), .foregroundColor: NSColor.white, .paragraphStyle: style,
                 ])
             }
             return true

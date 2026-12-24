@@ -1241,6 +1241,9 @@ struct HeroTitle: View {
     let name: String
     let logoURL: String?
     var headers: [String: String]? = nil
+    /// Keeps a logo's full height for a text title too, so a page doesn't
+    /// move when the logo arrives.
+    var keepsHeight = true
     @State private var loader = ArtworkLoader()
     /// The logo failed or is taking too long; the text is shown instead.
     @State private var fellBack = false
@@ -1272,7 +1275,8 @@ struct HeroTitle: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100, alignment: .bottomLeading)
+        .frame(maxWidth: .infinity, minHeight: keepsHeight ? 100 : nil, maxHeight: 100, alignment: .bottomLeading)
+        .fixedSize(horizontal: false, vertical: !keepsHeight)
         .shadow(color: .black.opacity(0.6), radius: 8, y: 2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)

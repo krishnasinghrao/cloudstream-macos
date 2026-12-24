@@ -253,7 +253,7 @@ struct HomeHero: View {
                     .lineLimit(1)
                     .shadow(color: .black.opacity(0.5), radius: 4)
             }
-            HeroTitle(name: pick.title.name, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders)
+            HeroTitle(name: pick.title.name, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders, keepsHeight: false)
             facts(pick)
             if let plot = pick.title.plot, !plot.isEmpty {
                 Text(plot)
