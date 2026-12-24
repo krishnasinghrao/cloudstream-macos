@@ -55,7 +55,8 @@ enum DeepLinkRouter {
         }
     }
 
-    /// Shareable link for a title (used by Handoff and "Copy Link").
+    /// The link that `route` opens as this title. Nothing in the app hands
+    /// one out yet; the tests use it to check that both directions agree.
     static func titleURL(provider: String, providerID: String? = nil, url: String) -> URL? {
         var components = URLComponents()
         components.scheme = "cloudstreamapp"

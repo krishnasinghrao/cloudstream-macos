@@ -32,7 +32,9 @@ struct PosterCard: View {
 
     var body: some View {
         let request = ArtworkRequest(url: posterURL, headers: posterHeaders)
-        let asset = artworkLoader.phase(for: request, cache: imageCache).asset
+        let phase = artworkLoader.phase(for: request, cache: imageCache)
+        let asset = phase.asset
+        let failed: Bool = if case .failure = phase { true } else { false }
         let geometry = asset?.geometry ?? geometryHint ?? request.flatMap { imageCache.geometry(for: $0) }
         let ratio = shape.ratio(for: geometry, placeholder: layout.placeholderRatio)
 
@@ -87,7 +89,7 @@ struct PosterCard: View {
                 )
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: hovering)
 
-            if showsCaption {
+            if Self.showsCaption(postersOnly: UserPreferences.shared.showPostersOnly, hasURL: request != nil, finishedWithoutImage: failed) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.body.weight(.semibold))
@@ -121,8 +123,11 @@ struct PosterCard: View {
         .onDisappear { hoverIntent.end() }
     }
 
-    /// Settings ▸ Library ▸ Show posters only hides the text under the artwork.
-    private var showsCaption: Bool { !UserPreferences.shared.showPostersOnly }
+    /// Settings ▸ Library ▸ Show posters only hides the text under the
+    /// artwork; a card that has no artwork keeps it, or nothing would name it.
+    static func showsCaption(postersOnly: Bool, hasURL: Bool, finishedWithoutImage: Bool) -> Bool {
+        !postersOnly || !hasURL || finishedWithoutImage
+    }
 }
 
 /// Waits for the pointer to rest before acting, so sweeping across a shelf
@@ -175,17 +180,22 @@ struct EpisodeCard: View {
     var isDub = false
     var progress: EpisodeProgressSnapshot? = nil
 
+    @State private var artworkLoader = ArtworkLoader()
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isWatched: Bool { progress?.watched == true }
 
     var body: some View {
+        let request = ArtworkRequest(url: thumbnailURL)
+        let phase = artworkLoader.phase(for: request)
+        let failed: Bool = if case .failure = phase { true } else { false }
+
         VStack(alignment: .leading, spacing: 8) {
             // Ratio placeholder, as in PosterCard: the box comes from the proposal, not the bitmap.
             Color.clear
                 .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay { PosterImage(url: thumbnailURL, placeholderIcon: "tv", contentMode: .fit) }
+                .overlay { ArtworkSurface(asset: phase.asset, placeholderIcon: "tv") }
                 .overlay(alignment: .bottom) {
                     if let fraction = progress?.fraction, !isWatched {
                         GeometryReader { proxy in
@@ -238,7 +248,7 @@ struct EpisodeCard: View {
                 )
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: hovering)
 
-            if !UserPreferences.shared.showPostersOnly {
+            if PosterCard.showsCaption(postersOnly: UserPreferences.shared.showPostersOnly, hasURL: request != nil, finishedWithoutImage: failed) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.body.weight(.semibold))
@@ -251,6 +261,7 @@ struct EpisodeCard: View {
                 }
             }
         }
+        .task(id: request) { await artworkLoader.load(request) }
         .contentShape(.rect(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(showTitle)")

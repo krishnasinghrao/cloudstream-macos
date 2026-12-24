@@ -289,7 +289,16 @@ final class WindowSession {
         detailPath.append(.libraryItem(id: id, provider: provider, providerID: providerID, url: url))
     }
 
-    func cancelSearch() {
+    /// - Parameter interrupted: the engine went away. A search it cut off
+    ///   keeps what it found and says so, or the page would claim that
+    ///   nothing matched.
+    func cancelSearch(interrupted: Bool = false) {
+        if interrupted, isSearching {
+            // Still waiting for the typing to end: the results shown belong to the previous words.
+            if runningSearchQuery == nil { searchResults = [] }
+            else if searchFlush != nil { searchResults = searchBuffer }
+            searchError = "CloudStream's engine restarted."
+        }
         searchTask?.cancel()
         searchTask = nil
         searchFlush?.cancel()

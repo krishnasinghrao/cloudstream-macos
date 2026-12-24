@@ -160,26 +160,29 @@ enum NextEpisodeResolver {
             return Pick(episode: last, resumeAt: snapshot.positionSeconds)
         }
 
+        // From here on the show itself: specials are never started unasked.
+        let regular = PlaybackSequence.regularEpisodes(episodes)
+
         // 2. The episode after the furthest watched one.
-        if let furthestWatched = episodes.lastIndex(where: { progress[$0.data]?.watched == true }) {
-            let next = episodes.index(after: furthestWatched)
-            if episodes.indices.contains(next) {
-                let episode = episodes[next]
+        if let furthestWatched = regular.lastIndex(where: { progress[$0.data]?.watched == true }) {
+            let next = regular.index(after: furthestWatched)
+            if regular.indices.contains(next) {
+                let episode = regular[next]
                 let resume = progress[episode.data].flatMap { $0.isResumable ? $0.positionSeconds : nil }
                 return Pick(episode: episode, resumeAt: resume)
             }
             // Everything watched: offer a rewatch from the start.
-            return Pick(episode: episodes[0], resumeAt: nil)
+            return Pick(episode: regular[0], resumeAt: nil)
         }
 
         // 3. Any partially watched episode (most recent first).
-        if let partial = episodes
+        if let partial = regular
             .compactMap({ episode in progress[episode.data].map { (episode, $0) } })
             .filter({ $0.1.isResumable })
             .max(by: { $0.1.updatedAt < $1.1.updatedAt }) {
             return Pick(episode: partial.0, resumeAt: partial.1.positionSeconds)
         }
 
-        return Pick(episode: episodes[0], resumeAt: nil)
+        return Pick(episode: regular[0], resumeAt: nil)
     }
 }

@@ -96,8 +96,8 @@ struct HomeView: View {
         let content: ShelfContent
         if case .page(let id) = preferences.homeShelf, let page = pages.first(where: { $0.id == id }) {
             shelf = .page(id: id)
-            content = .page(page, LibraryPageView.content(store.readForDisplay(or: [], { try store.pageEntries(pageID: id) }),
-                query: "", options: preferences.libraryViewOptions["page:\(id)"] ?? LibraryViewOptions()))
+            content = .page(page, LibraryPageView.load(pageID: id, query: "",
+                options: preferences.libraryViewOptions["page:\(id)"] ?? LibraryViewOptions(), store: store))
         } else {
             // A deleted page (or one of another profile) shows the default row.
             let collection: LibraryCollection = if case .collection(let chosen) = preferences.homeShelf { chosen } else { HomeShelf.defaultCollection }
@@ -200,9 +200,9 @@ struct DiscoverSection: View {
     @Environment(WindowSession.self) private var windowSession
     @Environment(\.openSettings) private var openSettings
     private var store: DiscoverStore { DiscoverStore.shared }
+    private var provider: String { store.effectiveProvider(appState.preferences) }
 
     var body: some View {
-        @Bindable var preferences = appState.preferences
         let homepages = store.homepageProviders
 
         VStack(alignment: .leading, spacing: 20) {
@@ -211,7 +211,7 @@ struct DiscoverSection: View {
                     .font(.title3.weight(.semibold))
 
                 if !homepages.isEmpty {
-                    Picker("Provider", selection: $preferences.discoverProvider) {
+                    Picker("Provider", selection: Binding(get: { provider }, set: { appState.preferences.discoverProvider = $0 })) {
                         ForEach(homepages) { provider in
                             Text(provider.needsVPN ? "\(provider.name) (VPN)" : provider.name).tag(provider.id)
                         }
@@ -235,12 +235,12 @@ struct DiscoverSection: View {
                 }
 
                 Button {
-                    store.load(provider: preferences.discoverProvider, force: true, configuration: appState.providerDataGeneration)
+                    reload()
                 } label: {
                     Label("Reload", systemImage: "arrow.clockwise")
                 }
                 .labelStyle(.iconOnly)
-                .disabled(store.state == .loading || preferences.discoverProvider.isEmpty)
+                .disabled(store.state == .loading || provider.isEmpty)
                 .help("Reload homepage")
             }
             .padding(.horizontal, 28)
@@ -252,14 +252,14 @@ struct DiscoverSection: View {
         .task(id: appState.isEngineBootstrapped) {
             guard appState.isEngineBootstrapped else { return }
             await store.refreshProviders(preferences: appState.preferences)
-            store.load(provider: appState.preferences.discoverProvider, configuration: appState.providerDataGeneration)
+            store.load(provider: provider, configuration: appState.providerDataGeneration)
         }
-        .onChange(of: appState.preferences.discoverProvider) { _, provider in
+        .onChange(of: appState.preferences.discoverProvider) { _, _ in
             store.load(provider: provider, configuration: appState.providerDataGeneration)
         }
         .onChange(of: appState.extensions.providerGeneration) { _, _ in
             guard appState.isEngineBootstrapped else { return }
-            store.load(provider: appState.preferences.discoverProvider, configuration: appState.providerDataGeneration)
+            store.load(provider: provider, configuration: appState.providerDataGeneration)
         }
     }
 
@@ -280,13 +280,11 @@ struct DiscoverSection: View {
             SkeletonShelves()
         } else if store.rows.isEmpty, case .failed(let message) = store.state {
             ContentUnavailableView {
-                Label("Couldn't load \(store.displayName(for: appState.preferences.discoverProvider))", systemImage: "wifi.exclamationmark")
+                Label("Couldn't load \(store.displayName(for: provider))", systemImage: "wifi.exclamationmark")
             } description: {
                 Text(message)
             } actions: {
-                Button("Retry") {
-                    store.load(provider: appState.preferences.discoverProvider, force: true, configuration: appState.providerDataGeneration)
-                }
+                Button("Retry") { reload() }
                 Button("Network Settings…") { openSettings() }
             }
             .frame(height: 220)
@@ -329,17 +327,15 @@ struct DiscoverSection: View {
 
     @ViewBuilder
     private var status: some View {
-        if let updated = store.updatedAt {
-            let age = updated.formatted(.relative(presentation: .named))
+        if let status = DiscoverStore.statusText(state: store.state, updatedAt: store.updatedAt, hasRows: !store.rows.isEmpty) {
             HStack(spacing: 10) {
-                if case .failed(let message) = store.state {
-                    Label("Couldn't refresh. Showing the page from \(age).", systemImage: "exclamationmark.triangle")
-                        .help(message)
+                if status.retry {
+                    let reason: String = if case .failed(let message) = store.state { message } else { "" }
+                    Label(status.text, systemImage: "exclamationmark.triangle")
+                        .help(reason)
                     Button("Retry") { reload() }
-                } else if store.state == .loading {
-                    Text("Refreshing… Updated \(age).")
                 } else {
-                    Text("Updated \(age).")
+                    Text(status.text)
                 }
             }
             .font(.callout)
@@ -349,7 +345,7 @@ struct DiscoverSection: View {
     }
 
     private func reload() {
-        store.load(provider: appState.preferences.discoverProvider, force: true, configuration: appState.providerDataGeneration)
+        store.load(provider: provider, force: true, configuration: appState.providerDataGeneration)
     }
 
     private func shelf(_ row: HomePageListDto) -> some View {

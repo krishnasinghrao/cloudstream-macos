@@ -207,7 +207,7 @@ struct SettingsView: View {
             } header: {
                 Text("Backup")
             } footer: {
-                Text("Backups contain your library, watch history, per-show settings, preferences and extension list — never passwords or downloaded files. Import also accepts backups from CloudStream for Android. The last \(BackupService.retainedAutoBackups) automatic backups of each profile are kept.")
+                Text("Backups contain your library, watch history, per-show settings, preferences and extension list — never passwords, downloaded files or Gallery stills. Import also accepts backups from CloudStream for Android. The last \(BackupService.retainedAutoBackups) automatic backups of each profile are kept.")
                     .foregroundStyle(.secondary)
             }
 
@@ -247,7 +247,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("Delete CloudStream Settings Button")
                 }
             } footer: {
-                Text("Removes your library, history, profiles, extensions, settings, caches and logs from this Mac, then moves CloudStream to the Trash. You’re asked to back up first. Downloaded videos are kept unless you choose otherwise.")
+                Text("Removes your library, history, Gallery, profiles, extensions, settings, caches and logs from this Mac, then moves CloudStream to the Trash. You’re asked to back up first. Downloaded videos are kept unless you choose otherwise.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -361,6 +361,9 @@ struct SettingsView: View {
                     in: UserPreferences.downloadConcurrencyRange,
                 )
                 .help("Limits parallel downloads from one provider so its hosts don't rate-limit you")
+                // A raised limit starts waiting downloads now, not when one ends.
+                .onChange(of: preferences.maxConcurrentDownloads) { DownloadService.shared.drainQueue() }
+                .onChange(of: preferences.maxDownloadsPerProvider) { DownloadService.shared.drainQueue() }
                 Picker("Download quality", selection: $preferences.preferredQuality) {
                     Text("Best available").tag(0)
                     Text("2160p").tag(2160)

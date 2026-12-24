@@ -77,6 +77,38 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(ProviderStatDto(provider: "x", success: 0, failure: 0, lastError: nil, lastLatencyMs: 0).successRate)
     }
 
+    @MainActor
+    func testDisablingFailingProvidersNamesTheOnesThatStayed() {
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 1, failed: []), "Disabled 1 provider")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 3, failed: []), "Disabled 3 providers")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 3, failed: ["A", "B"]),
+                       "Disabled 3 of 5 providers. The others couldn't be changed: A, B.")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 1, failed: ["A"]),
+                       "Disabled 1 of 2 providers. The other couldn't be changed: A.")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 0, failed: ["A", "B"]), "Couldn't disable A, B.")
+    }
+
+    @MainActor
+    func testDeletingCloudStreamSaysTheGalleryIsNotBackedUp() {
+        XCTAssertNil(DeleteCloudStreamView.galleryNote(count: 0))
+        XCTAssertEqual(DeleteCloudStreamView.galleryNote(count: 1), "1 still in the Gallery is not part of a backup.")
+        XCTAssertEqual(DeleteCloudStreamView.galleryNote(count: 12), "12 stills in the Gallery are not part of a backup.")
+    }
+
+    func testGalleryStillsAreCountedInEveryProfileFolder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-count-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(DeleteCloudStreamView.stillCount(in: root), 0, "no gallery yet")
+        let files = GalleryFiles(root: root)
+        for store in ["Main", "Kids"] {
+            try files.prepareFolder(storeName: store)
+            let id = UUID().uuidString
+            try Data("x".utf8).write(to: files.imageURL(stillID: id, storeName: store))
+            try Data("x".utf8).write(to: files.thumbnailURL(stillID: id, storeName: store))
+        }
+        XCTAssertEqual(DeleteCloudStreamView.stillCount(in: root), 2, "cards' small copies are not stills")
+    }
+
     func testClientLogLinesAreValidEscapedJSON() throws {
         let line = ClientLogFile.line(event: "e\"vil", fields: ["msg": "a \"quoted\"\nline"])
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: String])

@@ -423,6 +423,39 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertTrue(PlaybackSequence(details: sequenceDetails([one]), containing: nil).episodes.isEmpty)
     }
 
+    func testSpecialsComeAfterTheSeasonsAndAreNotPlayedNext() {
+        let special1 = sequenceEpisode(1, season: 0), special2 = sequenceEpisode(2, season: 0)
+        let extra = sequenceEpisode(1, season: nil), one = sequenceEpisode(1), two = sequenceEpisode(1, season: 2)
+        let sequence = PlaybackSequence(episodes: [extra, special2, two, special1, one], edition: nil)
+        XCTAssertEqual(sequence.episodes, [one, two, special1, special2, extra])
+        XCTAssertEqual(PlaybackSequence.regularEpisodes([extra, special2, two, special1, one]), [two, one], "the given order is kept")
+        XCTAssertEqual(sequence.next(after: one), two)
+        XCTAssertNil(sequence.next(after: two), "the last regular episode does not lead into the specials")
+        XCTAssertEqual(sequence.next(after: special1), special2)
+        XCTAssertEqual(sequence.next(after: special2), extra)
+        XCTAssertEqual(sequence.peers(of: two), [one, two], "marking earlier episodes leaves specials alone")
+        XCTAssertEqual(sequence.peers(of: special2), [special1, special2, extra])
+
+        // Without numbered seasons only a marked special is one.
+        XCTAssertEqual(PlaybackSequence(episodes: [special1, extra], edition: nil).episodes, [extra, special1])
+        XCTAssertEqual(PlaybackSequence.regularEpisodes([special1, extra]), [extra])
+        XCTAssertEqual(PlaybackSequence.regularEpisodes([special1, special2]), [special1, special2], "a title of specials only plays them")
+    }
+
+    func testPlayStartsWithTheShowUnlessASpecialIsInProgress() {
+        func history(_ episode: EpisodeDto, position: Double = 1440, watched: Bool = true) -> EpisodeProgressSnapshot {
+            EpisodeProgressSnapshot(episodeData: episode.data, positionSeconds: position, durationSeconds: 1440, watched: watched, updatedAt: Date())
+        }
+        let special = sequenceEpisode(1, season: 0), one = sequenceEpisode(1), two = sequenceEpisode(2)
+        let episodes = PlaybackSequence(episodes: [special, one, two], edition: nil).episodes
+        XCTAssertEqual(NextEpisodeResolver.pick(episodes: episodes, progress: [:], lastEpisodeData: nil), .init(episode: one, resumeAt: nil))
+        let finished = [one.data: history(one), two.data: history(two)]
+        XCTAssertEqual(NextEpisodeResolver.pick(episodes: episodes, progress: finished, lastEpisodeData: two.data),
+                       .init(episode: one, resumeAt: nil), "a finished show offers a rewatch, not a special")
+        XCTAssertEqual(NextEpisodeResolver.pick(episodes: episodes, progress: [special.data: history(special, position: 300, watched: false)],
+                                                lastEpisodeData: special.data), .init(episode: special, resumeAt: 300))
+    }
+
     @MainActor
     func testPlayerNeighboursUseTheSessionSequence() {
         let e2sub = sequenceEpisode(2, audio: "sub"), e1dub = sequenceEpisode(1, audio: "dub")

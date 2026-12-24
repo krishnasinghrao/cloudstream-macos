@@ -4,10 +4,10 @@ import XCTest
 /// ADR-0021: pages the user makes, holding whole titles and single episodes.
 @MainActor
 final class LibraryPagesTests: XCTestCase {
-    private func show(_ name: String = "Community", provider: String = "P") -> DetailsDto {
+    private func show(_ name: String = "Community", provider: String = "P", year: Int? = nil) -> DetailsDto {
         DetailsDto(provider: provider, providerId: provider + "-id", url: "https://\(provider).invalid/\(name)", name: name,
             type: "TvSeries", posterUrl: "https://img.invalid/\(name).jpg", backgroundPosterUrl: nil, logoUrl: nil, plot: nil,
-            year: nil, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false,
+            year: year, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false,
             episodes: [], movieData: nil)
     }
 
@@ -97,21 +97,88 @@ final class LibraryPagesTests: XCTestCase {
         try store.setPageMembership(pageID: page, details: show("Beta"), isMember: true)
         let entries = try store.pageEntries(pageID: page)
 
-        let newest = LibraryPageView.content(entries, query: "", options: LibraryViewOptions())
+        let newest = LibraryPageView.content(entries, query: "", options: LibraryViewOptions(), releaseKeys: [:])
         XCTAssertEqual(newest.titles.map(\.title), ["Beta", "Zeta"], "most recently added first")
         XCTAssertEqual(newest.episodes.map(\.episode), [1, 2])
 
         var byName = LibraryViewOptions()
         byName.sort = .alphabetical
-        XCTAssertEqual(LibraryPageView.content(entries, query: "", options: byName).titles.map(\.title), ["Beta", "Zeta"])
-        XCTAssertEqual(LibraryPageView.content(entries, query: "", options: byName).episodes.map(\.episode), [1, 2],
+        XCTAssertEqual(LibraryPageView.content(entries, query: "", options: byName, releaseKeys: [:]).titles.map(\.title), ["Beta", "Zeta"])
+        XCTAssertEqual(LibraryPageView.content(entries, query: "", options: byName, releaseKeys: [:]).episodes.map(\.episode), [1, 2],
                        "episodes of one show by season and number")
         byName.reversed = true
-        XCTAssertEqual(LibraryPageView.content(entries, query: "", options: byName).titles.map(\.title), ["Zeta", "Beta"])
+        XCTAssertEqual(LibraryPageView.content(entries, query: "", options: byName, releaseKeys: [:]).titles.map(\.title), ["Zeta", "Beta"])
 
-        let filtered = LibraryPageView.content(entries, query: "episode 2", options: LibraryViewOptions())
+        let filtered = LibraryPageView.content(entries, query: "episode 2", options: LibraryViewOptions(), releaseKeys: [:])
         XCTAssertTrue(filtered.titles.isEmpty)
         XCTAssertEqual(filtered.episodes.map(\.episode), [2], "the filter matches episode names too")
+    }
+
+    func testAnArrangedPageShowsItsOrderUntilASortIsPicked() throws {
+        let store = LibraryStore(inMemory: true)
+        let page = try store.createPage(named: "Marathon")
+        for name in ["Alpha", "Beta", "Gamma"] { try store.setPageMembership(pageID: page, details: show(name), isMember: true) }
+        func titles(_ options: LibraryViewOptions = LibraryViewOptions()) -> [String] {
+            LibraryPageView.load(pageID: page, query: "", options: options, store: store).titles.map(\.title)
+        }
+        XCTAssertEqual(titles(), ["Gamma", "Beta", "Alpha"], "a page nobody arranged shows the newest first")
+
+        let ids = Dictionary(uniqueKeysWithValues: try store.pageEntries(pageID: page).map { ($0.title, $0.id) })
+        try store.reorderPageEntries(pageID: page, orderedEntryIDs: ["Beta", "Gamma", "Alpha"].compactMap { ids[$0] })
+        XCTAssertEqual(titles(), ["Beta", "Gamma", "Alpha"])
+        XCTAssertEqual(LibraryPageView.load(pageID: page, query: "", options: LibraryViewOptions(), store: store).sort, .custom,
+                       "the sort menu ticks the order shown")
+        var picked = LibraryViewOptions()
+        picked.sort = .alphabetical
+        XCTAssertEqual(titles(picked), ["Alpha", "Beta", "Gamma"])
+        picked.sort = .dateAdded
+        XCTAssertEqual(titles(picked), ["Gamma", "Beta", "Alpha"], "a picked sort wins over the arrangement")
+    }
+
+    func testAPageSortedByReleaseDateLoadsItsDates() throws {
+        let store = LibraryStore(inMemory: true)
+        let page = try store.createPage(named: "By Date")
+        for (name, year) in [("Alpha", 1999), ("Beta", 2020), ("Gamma", 2010)] {
+            let details = show(name, year: year)
+            try store.upsertLibraryEntry(details: details, watchType: .completed)
+            try store.setPageMembership(pageID: page, details: details, isMember: true)
+        }
+        var options = LibraryViewOptions()
+        options.sort = .releaseYear
+        XCTAssertEqual(LibraryPageView.load(pageID: page, query: "", options: options, store: store).titles.map(\.title),
+                       ["Beta", "Gamma", "Alpha"])
+    }
+
+    func testTheTitlePageKeepsCopiesOfItsLibraryEntries() throws {
+        let store = LibraryStore(inMemory: true)
+        let details = show(), first = episode(1)
+        try store.recordProgress(details: details, episode: first, progressSeconds: 300, totalDurationSeconds: 1320)
+        let state = MediaDetailView.SourceState(try XCTUnwrap(store.item(id: details.id)))
+        try store.clearWatchHistory(details: details)
+        XCTAssertNil(try store.item(id: details.id), "a title with nothing but history goes with it")
+
+        XCTAssertEqual(state.id, details.id)
+        XCTAssertEqual(state.providerName, details.provider)
+        XCTAssertEqual(state.providerID, details.providerId)
+        XCTAssertEqual(state.providerURL, details.url)
+        XCTAssertFalse(state.isMergedSecondary)
+        XCTAssertEqual(state.userRating, 0)
+        XCTAssertNil(state.userNote)
+        XCTAssertEqual(state.lastEpisodeData, first.data)
+        XCTAssertEqual(state.progressSeconds, 300)
+        XCTAssertEqual(state.totalDurationSeconds, 1320)
+    }
+
+    func testACardWithoutArtworkKeepsItsCaption() {
+        func shows(_ postersOnly: Bool, _ hasURL: Bool, _ finishedWithoutImage: Bool) -> Bool {
+            PosterCard.showsCaption(postersOnly: postersOnly, hasURL: hasURL, finishedWithoutImage: finishedWithoutImage)
+        }
+        XCTAssertFalse(shows(true, true, false), "artwork shown or still loading")
+        XCTAssertTrue(shows(true, false, false), "a title without a poster")
+        XCTAssertTrue(shows(true, true, true), "a poster that didn't load")
+        for hasURL in [true, false] {
+            for finished in [true, false] { XCTAssertTrue(shows(false, hasURL, finished)) }
+        }
     }
 
     func testBackupsKeepPagesAndRestoreMerges() throws {

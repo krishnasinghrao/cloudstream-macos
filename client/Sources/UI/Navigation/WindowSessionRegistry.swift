@@ -84,9 +84,10 @@ final class WindowSessionRegistry {
         if activeID == id { activeID = nil }
     }
 
+    /// The engine is gone: every running search ends and offers Retry.
     func cancelAllSearches() {
-        pending.cancelSearch()
-        entries.values.compactMap(\.session).forEach { $0.cancelSearch() }
+        pending.cancelSearch(interrupted: true)
+        entries.values.compactMap(\.session).forEach { $0.cancelSearch(interrupted: true) }
     }
 
     func invalidateProfileNavigation() {

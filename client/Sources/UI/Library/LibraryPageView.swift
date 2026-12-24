@@ -41,6 +41,8 @@ struct LibraryPageView: View {
         var titles: [LibraryPageEntry] = []
         var episodes: [LibraryPageEntry] = []
         var progress: [String: EpisodeProgressSnapshot] = [:]
+        /// The order shown, which the sort menu ticks.
+        var sort: LibrarySortOrder = .dateAdded
 
         var isEmpty: Bool { titles.isEmpty && episodes.isEmpty }
     }
@@ -56,11 +58,7 @@ struct LibraryPageView: View {
         let _ = cache.update(.init(profileID: ProfileStore.shared.activeID, version: LibraryStore.shared.version, pageID: pageID, options: options.orderingAndFilters, query: query)) {
             let store = LibraryStore.shared
             let page = store.readForDisplay(or: nil, { try store.page(id: pageID) })
-            let entries = store.readForDisplay(or: [], { try store.pageEntries(pageID: pageID) })
-            let releaseKeys = options.sort == .releaseYear
-                ? store.readForDisplay(or: [:], { try store.releaseKeys(itemIDs: Set(entries.map(\.itemID))) })
-                : [:]
-            return (page, Self.content(entries, query: query, options: options, releaseKeys: releaseKeys))
+            return (page, Self.load(pageID: pageID, query: query, options: options, store: store))
         }
         let content = cache.content
 
@@ -116,12 +114,20 @@ struct LibraryPageView: View {
         }
     }
 
-    /// The orders a page offers; any other remembered order shows as Date Added.
-    static let sortOrders: [LibrarySortOrder] = [.dateAdded, .releaseYear, .alphabetical]
+    /// The orders a page offers.
+    static let sortOrders: [LibrarySortOrder] = [.custom, .dateAdded, .releaseYear, .alphabetical]
+
+    /// The order a page shows. Its options start with an order pages don't
+    /// offer, which means that none was picked: an arranged page then keeps
+    /// its arrangement, and any other one shows the newest entries first.
+    static func effectiveSort(_ options: LibraryViewOptions, entries: [LibraryPageEntry]) -> LibrarySortOrder {
+        if sortOrders.contains(options.sort) { return options.sort }
+        return entries.contains { $0.sortPosition != nil } ? .custom : .dateAdded
+    }
 
     private var sortMenu: some View {
         let order = Binding(
-            get: { Self.sortOrders.contains(options.sort) ? options.sort : .dateAdded },
+            get: { cache.content.sort },
             set: { update(\.sort, $0) },
         )
         return Menu {
@@ -185,16 +191,27 @@ struct LibraryPageView: View {
 
     // MARK: - Pure helpers (unit-tested)
 
-    /// Filters by title or episode name and sorts: newest first by default,
-    /// by name (episodes by show, then season and number), or by release
-    /// date (`releaseKeys` by title ID; episodes by their show's date).
+    /// Reads a page the way its screen and the Home row both show it.
+    static func load(pageID: String, query: String, options: LibraryViewOptions, store: LibraryStore) -> Content {
+        let entries = store.readForDisplay(or: [], { try store.pageEntries(pageID: pageID) })
+        let releaseKeys = effectiveSort(options, entries: entries) == .releaseYear
+            ? store.readForDisplay(or: [:], { try store.releaseKeys(itemIDs: Set(entries.map(\.itemID))) })
+            : [:]
+        return content(entries, query: query, options: options, releaseKeys: releaseKeys, store: store)
+    }
+
+    /// Filters by title or episode name and sorts (`effectiveSort`): in the
+    /// given order, newest first, by name (episodes by show, then season and
+    /// number), or by release date (`releaseKeys` by title ID; episodes by
+    /// their show's date).
     static func content(_ entries: [LibraryPageEntry], query rawQuery: String, options: LibraryViewOptions,
-                        releaseKeys: [String: Date] = [:]) -> Content {
+                        releaseKeys: [String: Date], store: LibraryStore = .shared) -> Content {
+        let sort = effectiveSort(options, entries: entries)
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let matching = query.isEmpty ? entries : entries.filter {
             $0.title.localizedStandardContains(query) || ($0.episodeName?.localizedStandardContains(query) ?? false)
         }
-        let byName = options.sort == .alphabetical
+        let byName = sort == .alphabetical
         func ordered(_ lhs: LibraryPageEntry, _ rhs: LibraryPageEntry) -> Bool {
             if byName {
                 switch lhs.title.localizedStandardCompare(rhs.title) {
@@ -209,19 +226,25 @@ struct LibraryPageView: View {
             }
             return lhs.id < rhs.id
         }
-        let sorted = options.sort == .releaseYear
-            ? TitleMetadata.sortedByRelease(matching, reversed: options.reversed, key: { releaseKeys[$0.itemID] }, title: \.title) {
+        let sorted: [LibraryPageEntry]
+        switch sort {
+        case .custom:
+            sorted = matching
+        case .releaseYear:
+            sorted = TitleMetadata.sortedByRelease(matching, reversed: options.reversed, key: { releaseKeys[$0.itemID] }, title: \.title) {
                 let left = ($0.season ?? 0, $0.episode ?? 0), right = ($1.season ?? 0, $1.episode ?? 0)
                 return left != right ? left < right : $0.id < $1.id
             }
-            : matching.sorted(by: ordered)
+        default:
+            sorted = matching.sorted(by: ordered)
+        }
         let episodes = sorted.filter(\.isEpisode)
         var progress: [String: EpisodeProgressSnapshot] = [:]
         for (itemID, group) in Dictionary(grouping: episodes, by: \.itemID) {
-            let history = LibraryStore.shared.readForDisplay(or: [:], { try LibraryStore.shared.episodeProgress(itemID: itemID) })
+            let history = store.readForDisplay(or: [:], { try store.episodeProgress(itemID: itemID) })
             for entry in group { if let data = entry.episodeData { progress[entry.id] = history[data] } }
         }
-        return Content(titles: sorted.filter { !$0.isEpisode }, episodes: episodes, progress: progress)
+        return Content(titles: sorted.filter { !$0.isEpisode }, episodes: episodes, progress: progress, sort: sort)
     }
 }
 
