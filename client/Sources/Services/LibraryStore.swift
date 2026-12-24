@@ -825,7 +825,9 @@ final class LibraryStore {
         }
         // For recommendations only (ADR-0027): no screen shows them, so they
         // are saved without counting as a change.
-        if let context = item.modelContext { recordFacts(details, itemID: item.id, in: context) }
+        if let context = item.modelContext, recordFacts(details, itemID: item.id, in: context), item.factsAt == nil {
+            item.factsAt = mutationClock()
+        }
         // New facts can turn an earlier "no match" on TMDB into a match.
         if identityChanged, item.tmdbCheckedAt != nil, item.releaseDate == nil || item.runtimeMinutes == nil {
             item.tmdbCheckedAt = nil
@@ -2805,8 +2807,8 @@ final class LibraryStore {
     }
 
     /// Titles whose provider facts or TMDB lookup are still to come and whose
-    /// retry time has passed: everything in the library or favorites, and
-    /// titles on a page. `priority` IDs come first in that order, then the
+    /// retry time has passed: everything in the library or favorites, titles
+    /// on a page, and, for `TitleFacts` alone, titles that were played. `priority` IDs come first in that order, then the
     /// most recently used.
     func titlesNeedingMetadata(includeTMDb: Bool, priority: [String] = [], now: Date? = nil) throws -> [MetadataCandidate] {
         guard let context else { throw ImportError.storeUnavailable }
@@ -2857,8 +2859,10 @@ final class LibraryStore {
             fetched += unchecked.filter { !known.contains($0.id) }
             fetched.sort { $0.lastUpdated > $1.lastUpdated }
         }
+        func isKept(_ row: StoredMediaItem) -> Bool { row.watchTypeRaw != -1 || row.isFavorite || onPages.contains(row.id) }
         let rows = fetched.filter { row in
-            (row.watchTypeRaw != -1 || row.isFavorite || onPages.contains(row.id))
+            // What was watched without being saved says as much about taste.
+            (isKept(row) || (row.factsAt == nil && row.progressUpdatedAt != nil))
                 && row.mediaType != "Download" && LibraryIdentity.downloadID(from: row.id) == nil
                 && (row.metadataRetryAt.map { $0 <= now } ?? true)
         }
@@ -2875,7 +2879,7 @@ final class LibraryStore {
                     url: row.providerURL,
                     needsProvider: row.providerMetadataAt == nil || row.factsAt == nil
                         || ((row.posterURL ?? "").isEmpty && (row.providerMetadataAt ?? .distantPast) < posterRecheck),
-                    needsTMDb: includeTMDb && row.tmdbCheckedAt == nil, failures: row.metadataFailures
+                    needsTMDb: includeTMDb && row.tmdbCheckedAt == nil && isKept(row), failures: row.metadataFailures
                 )
             }
     }
@@ -5414,11 +5418,12 @@ extension LibraryStore {
     /// Opening a page again within this time is the same visit.
     static let visitGap: TimeInterval = 30 * 60
 
-    /// Keeps what the page says about the title; a preview changes nothing.
-    /// The caller saves.
-    fileprivate func recordFacts(_ details: DetailsDto, itemID: String, in context: ModelContext) {
+    /// Keeps what the page says about the title; false for a preview, which
+    /// says nothing. The caller saves.
+    @discardableResult
+    fileprivate func recordFacts(_ details: DetailsDto, itemID: String, in context: ModelContext) -> Bool {
         guard let facts = ProviderFacts(details),
-              let stored = try? context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })) else { return }
+              let stored = try? context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })) else { return false }
         if let row = stored.first {
             facts.apply(to: row, at: mutationClock())
         } else {
@@ -5426,6 +5431,7 @@ extension LibraryStore {
             facts.apply(to: row, at: mutationClock())
             context.insert(row)
         }
+        return true
     }
 
     private func signal(_ itemID: String, in context: ModelContext) throws -> TitleSignal {

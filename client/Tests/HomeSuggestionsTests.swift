@@ -88,6 +88,14 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: false).map(\.title), ["Old"])
     }
 
+    func testATitlePlayedButNeverSavedIsLearnedFromToo() throws {
+        let store = makeStore()
+        try store.recordProgress(details: preview(details("Played")), episode: nil, progressSeconds: 900, totalDurationSeconds: 6000)
+        XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: true).map { [$0.needsProvider, $0.needsTMDb] }, [[true, false]])
+        try store.recordProgress(details: details("Played"), episode: nil, progressSeconds: 1000, totalDurationSeconds: 6000)
+        XCTAssertTrue(try store.titlesNeedingMetadata(includeTMDb: true).isEmpty, "the page it was played from said what it is")
+    }
+
     func testANewPlotIsReadAgain() throws {
         let store = makeStore()
         try store.upsertLibraryEntry(details: details("A"), watchType: .planToWatch)
