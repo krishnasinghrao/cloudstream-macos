@@ -15,6 +15,28 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   other text under it. Point at a poster to see its title; VoiceOver still
   reads it. Backups carry the setting.
 
+### Changed
+
+- **Specials come last.** Play starts a show at its first regular episode, a
+  finished show no longer runs on into its specials, and the season menu lists
+  Specials, so they can be picked, marked and downloaded.
+- **Completed means finished.** A show moves to Completed when you watch its
+  last regular episode, not while it is still airing and not while you rewatch
+  it.
+- **Episodes continue where you left them** when you change episodes inside
+  the player or open a downloaded video, following the saved-position setting.
+- **Library pages show their custom order** when they were arranged; Custom
+  Order is in the sort menu.
+- **Delete CloudStream names the Gallery**, says that backups don't hold it and
+  offers to export it first.
+- **The idle lock works in the background**, without waiting for you to come
+  back; a playing video holds it off. Deleting a locked profile asks for its
+  owner first.
+- **AI assistants (MCP)**: CloudStream asks you before an assistant opens an
+  address that CloudStream didn't give it, even with auto-approve on.
+- **An extension that hangs while loading** is set aside after repeated tries,
+  like one that keeps crashing.
+
 ### Fixed
 
 - **TMDB on networks that block it**: some internet providers block TMDB,
@@ -26,6 +48,57 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   says so with a **Try Again** button instead of loading for a long time,
   background lookups pause for 15 minutes instead of waiting out a timeout
   per title, and the diagnostics log records why.
+- **Library and backups**: opening a title from an older backup could stop
+  every later change from saving until a relaunch. One odd value from a provider or
+  an old setting no longer blocks every backup, and a backup too large to
+  restore leaves out the largest chosen posters and says so. Separate from This
+  Title lasts, chosen posters survive clearing the history or playing another
+  source, and a profile that was never opened causes no backup warning.
+- **Downloads**: a video whose source left out parts was saved as Completed.
+  Missing parts are now asked for again, then other sources are tried; if none has
+  the last few, the download says so. A dropped connection continues on the
+  same source, retries use fresh links, big files no longer fail at the very end
+  on slow disks, and downloads wait instead of failing when the engine or the
+  network is down. Deleting a video no longer deletes another video's
+  subtitles, queueing a very long season no longer freezes the app, and live
+  channels no longer offer a download that can't finish.
+- **Player**: after a playback error nothing keeps playing behind the message
+  and the Mac can sleep. A paused video stays paused when CloudStream switches
+  source or restarts its engine. Try Again repeats what failed, the saved intro
+  of a show appears on its next episodes, autoplay no longer takes the keyboard
+  from the main window, and a trailer pauses the video that was playing.
+- **Extensions**: one repository that timed out stopped automatic updates and
+  revocations for all of them. Extensions start faster after an update, get
+  changed sign-ins, addresses and DNS at once, keep working when their
+  publisher starts publishing checksums or when they change their list of
+  sources, and install without holding up playback. Repositories found through
+  a web page are still refreshed after the page is removed, and skipped ones
+  are listed with the reason.
+- **Streams and titles that couldn't open**: addresses with a plus sign, very
+  long addresses, playlists with spaces or other odd characters, and player
+  scripts that hide their text in codes.
+- **Gallery**: exports carry the notes on stills, more than 2,000 stills are
+  imported whole, and a damaged export can't crash the Gallery.
+- **AI assistants (MCP)**: a request can't be approved after the assistant gave
+  up, the app locked or the profile changed, and an open question no longer
+  freezes the rest of the app. Changes to a title with several sources reach
+  the title itself, notes are added instead of replaced, and searches say which
+  providers failed.
+- An update is checked once more right before it is installed.
+- A search cut off by an engine restart offers Retry, Discover keeps the
+  provider you chose in Safe Mode, and Show posters only keeps the title under
+  cards without artwork.
+
+### Security
+
+- An extension could make CloudStream delete files outside the extension's own
+  folder, or be given access to them, by leaving links there.
+- Extensions, and the pages they open, can no longer reach your own network
+  through public IPv6 addresses or WebRTC, stall or crash the engine with a
+  crafted pattern or an oversized answer, use up every network connection, or
+  receive other extensions' video links.
+- Stream addresses are no longer written to the macOS system log, and TMDB
+  searches are no longer kept in a cache on disk.
 
 ## 1.5.0
 
