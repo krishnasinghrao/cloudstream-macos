@@ -88,7 +88,7 @@ Few rows, each with a purpose ([ADR-0027](adr/0027-on-device-recommendations.md)
 
 A library with nothing in it shows one hint in place of 2 to 4. The arrangement holds for the day.
 
-**Artwork heroes in light and dark** (`ArtworkHero`, Home and title pages): white text on shaded artwork in both. In dark appearance the artwork dissolves into the page. In light it is shaded the same way and ends in a clean edge, because a fade into a white page leaves white text on white. In full screen, and before macOS 26 in light appearance, the toolbar keeps its background and the hero starts below it.
+**Artwork heroes in light and dark** (`ArtworkHero`, Home and title pages): white text on shaded artwork in both. In dark appearance the artwork dissolves into the page. In light it is shaded the same way and ends in a clean edge, because a fade into a white page leaves white text on white. In full screen, and before macOS 26 in light appearance, the toolbar keeps its background and the hero starts below it. The same holds while the window shows its tab bar, and the screen then has a title too, because the tab takes its name from it.
 
 ---
 
