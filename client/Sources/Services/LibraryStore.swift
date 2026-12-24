@@ -825,7 +825,7 @@ final class LibraryStore {
         }
         // For recommendations only (ADR-0027): no screen shows them, so they
         // are saved without counting as a change.
-        if let context = item.modelContext, recordFacts(details, itemID: item.id, in: context), item.factsAt == nil {
+        if let context = item.modelContext, recordFacts(details, itemID: item.id, in: context) != nil, item.factsAt == nil {
             item.factsAt = mutationClock()
         }
         // New facts can turn an earlier "no match" on TMDB into a match.
@@ -2745,9 +2745,11 @@ final class LibraryStore {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: try resolvedItemID(for: details, in: context), in: context) else { return }
             let bound = bindLegacyOwner(item, to: details)
+            let learned = recordFacts(details, itemID: item.id, in: context) == true
             var changed = absorbMetadata(item, from: details) || bound
-            if item.providerMetadataAt == nil || item.factsAt == nil { markProviderMetadata(item) }
-            guard details.isSeries || context.hasChanges else { return }
+            let firstLoad = item.providerMetadataAt == nil || item.factsAt == nil
+            if firstLoad { markProviderMetadata(item) }
+            guard details.isSeries || changed || firstLoad || learned else { return }
             if details.isSeries {
                 let count = Self.episodeCount(details)
                 changed = changed || item.knownEpisodeCount != count || item.newEpisodeCount != 0
@@ -5420,19 +5422,16 @@ extension LibraryStore {
     /// Opening a page again within this time is the same visit.
     static let visitGap: TimeInterval = 30 * 60
 
-    /// Keeps what the page says about the title; false for a preview, which
-    /// says nothing. The caller saves.
+    /// Keeps what the page says about the title, for the caller to save.
+    /// Returns whether that was news; nil for a preview, which says nothing.
     @discardableResult
-    fileprivate func recordFacts(_ details: DetailsDto, itemID: String, in context: ModelContext) -> Bool {
+    fileprivate func recordFacts(_ details: DetailsDto, itemID: String, in context: ModelContext) -> Bool? {
         guard let facts = ProviderFacts(details),
-              let stored = try? context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })) else { return false }
-        if let row = stored.first {
-            facts.apply(to: row, at: mutationClock())
-        } else {
-            let row = TitleFacts(itemID: itemID)
-            facts.apply(to: row, at: mutationClock())
-            context.insert(row)
-        }
+              let stored = try? context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == itemID })) else { return nil }
+        if let row = stored.first { return facts.apply(to: row, at: mutationClock()) }
+        let row = TitleFacts(itemID: itemID)
+        facts.apply(to: row, at: mutationClock())
+        context.insert(row)
         return true
     }
 
