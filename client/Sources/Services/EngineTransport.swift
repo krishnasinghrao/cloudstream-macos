@@ -38,11 +38,14 @@ enum EngineTransport {
         return configuration
     }
 
-    private static let purgeMarker = "engineHTTPCachePurged-v1"
+    /// v2: also the TMDB answers earlier builds kept there (their addresses
+    /// name what the user has in the library).
+    private static let purgeMarker = "engineHTTPCachePurged-v2"
 
-    /// One-time removal of engine responses earlier builds left in the app's
-    /// shared HTTP cache (audit M3). The app keeps no other data there that a
-    /// purge could lose; it is only a cache. Returns whether it purged now.
+    /// One-time removal of what earlier builds left in the app's shared HTTP
+    /// cache (audit M3): engine responses and TMDB answers. The app keeps no
+    /// other data there that a purge could lose; it is only a cache. Returns
+    /// whether it purged now.
     @discardableResult
     static func purgeLegacyResponseCache(defaults: UserDefaults = AppEnvironment.defaults,
                                          cache: URLCache = .shared) -> Bool {

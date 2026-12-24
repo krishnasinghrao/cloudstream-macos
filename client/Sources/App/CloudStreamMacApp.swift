@@ -540,7 +540,7 @@ private enum DownloadFinalizationProcessProbe {
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) } catch { exit(67) }
         service.isEngineReady = { true }
         service.engineWait = nil
-        service.linkResolver = { provider, _ in
+        service.linkResolver = { provider, _, _ in
             LinksResponseDto(provider: provider, links: [StreamLinkDto(url: address, name: "fixture", source: "fixture", quality: 720, type: "VIDEO")], subtitles: [])
         }
         service.finalizationFault = { boundary in

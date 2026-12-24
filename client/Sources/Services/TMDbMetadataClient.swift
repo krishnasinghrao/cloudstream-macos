@@ -165,9 +165,7 @@ struct TMDbMetadataClient: Sendable {
     /// The decoded object, or nil for 404.
     private func get(_ path: String, _ items: [URLQueryItem]) async throws -> [String: Any]? {
         guard var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)") else { return nil }
-        components.queryItems = [URLQueryItem(name: "api_key", value: apiKey)] + items
-        // URLComponents leaves "+" literal, which servers decode as a space.
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacing("+", with: "%2B")
+        components.setQueryItems([URLQueryItem(name: "api_key", value: apiKey)] + items)
         guard let url = components.url else { return nil }
         let data: Data
         let status: Int

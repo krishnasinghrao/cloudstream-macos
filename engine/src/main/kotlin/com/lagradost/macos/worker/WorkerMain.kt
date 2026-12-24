@@ -104,17 +104,20 @@ internal object WorkerMain {
             Op.INIT -> handle(frame) { reply(frame.id, InitResult.serializer(), init(decode(frame.payload))) }
             Op.SEARCH -> handle(frame) {
                 val request = decode<SearchRequest>(frame.payload)
-                val result = ProviderExecutor.searchOne(provider(request.provider), request.query)
+                // The engine remembers searches itself, and asks again only when it wants a new answer.
+                val result = ProviderExecutor.searchOne(provider(request.provider), request.query, fresh = true)
                 val failure = result.failure?.let { unresolved(frame.id, it) }
                 reply(frame.id, SearchResponsePayload.serializer(),
-                    SearchResponsePayload(if (result.error == null) result.results else null, failure?.publicMessage ?: result.error, failure))
+                    SearchResponsePayload(if (result.error == null) result.results.take(RemoteProvider.MAX_RESULTS) else null, failure?.publicMessage ?: result.error, failure))
             }
             Op.HOME -> handle(frame) {
                 val request = decode<HomeRequest>(frame.payload)
                 val home = ProviderExecutor.loadHome(provider(request.provider), request.page) { shelf ->
-                    send(Frame(frame.id, Op.EVENT, FrameCodec.json.encodeToJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(), shelf)))
+                    send(Frame(frame.id, Op.EVENT, FrameCodec.json.encodeToJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(),
+                        shelf.copy(lists = RemoteProvider.keptShelves(shelf.lists)))))
                 }
-                reply(frame.id, com.lagradost.macos.models.HomePageDto.serializer(), home.copy(failures = home.failures.map { unresolved(frame.id, it) }))
+                reply(frame.id, com.lagradost.macos.models.HomePageDto.serializer(),
+                    home.copy(lists = RemoteProvider.keptShelves(home.lists), failures = home.failures.map { unresolved(frame.id, it) }))
             }
             Op.DETAILS -> handle(frame) {
                 val request = decode<DetailsRequest>(frame.payload)
@@ -147,6 +150,8 @@ internal object WorkerMain {
             Op.CONFIGURE -> handle(frame) {
                 val request = decode<ConfigureRequest>(frame.payload)
                 configure(provider(request.provider), ProviderConfig(request.url, request.credentials), request.clearCredentials)
+                // What the old login, address or connection found is not kept.
+                ProviderExecutor.invalidateCaches()
                 reply(frame.id, Boolean.serializer(), true)
             }
             Op.PREFS_GET -> handle(frame) {
@@ -166,10 +171,12 @@ internal object WorkerMain {
             // user chose (PERF-04, D8; Android parity).
             Op.NETWORK -> handle(frame) {
                 NetworkSetup.apply(decode<com.lagradost.macos.DaemonState.NetworkSettings>(frame.payload))
+                ProviderExecutor.invalidateCaches()
                 reply(frame.id, Boolean.serializer(), true)
             }
             Op.HTTP_CACHE_CLEAR -> handle(frame) {
                 NetworkSetup.clearCache()
+                ProviderExecutor.invalidateCaches()
                 reply(frame.id, Long.serializer(), NetworkSetup.cacheLimitBytes())
             }
             Op.CANCEL -> calls.remove(decode<CancelRequest>(frame.payload).target)?.cancel()
@@ -182,9 +189,15 @@ internal object WorkerMain {
         }
     }
 
-    /** Runs [block] as a cancellable call; failures become `error` frames. */
+    /**
+     * Runs [block] as a cancellable call; failures become `error` frames.
+     * Every call is answered, also one cancelled before a thread took it up:
+     * the engine kills a worker that leaves a call unanswered.
+     */
     private fun handle(frame: Frame, block: suspend () -> Unit) {
+        val began = java.util.concurrent.atomic.AtomicBoolean()
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            began.set(true)
             // Bodies left open when no operation is running are reclaimed (Remediation 5.1).
             try { com.lagradost.macos.network.ResponseTracker.operation { block() } } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
@@ -196,6 +209,13 @@ internal object WorkerMain {
         }
         watches[frame.id] = EgressWatch()
         calls[frame.id] = job
+        job.invokeOnCompletion {
+            if (!began.get()) {
+                calls.remove(frame.id)
+                watches.remove(frame.id)
+                runCatching { fail(frame, kotlinx.coroutines.CancellationException("Cancelled before it began")) }
+            }
+        }
         job.start()
     }
 
@@ -305,13 +325,14 @@ internal object WorkerMain {
     private suspend fun requestExtract(url: String, referer: String?,
         onSubtitle: (com.lagradost.cloudstream3.SubtitleFile) -> Unit,
         onLink: (com.lagradost.cloudstream3.utils.ExtractorLink) -> Unit): Boolean {
-        if (installationId.isEmpty()) return false
+        // An address the engine would route nowhere, such as a whole page passed by mistake, is not sent.
+        if (installationId.isEmpty() || url.length > com.lagradost.macos.ExtractorRouter.MAX_URL_LENGTH) return false
         val route = kotlinx.coroutines.currentCoroutineContext()[com.lagradost.macos.ExtractorRoute]
             ?: com.lagradost.macos.ExtractorRoute.within(com.lagradost.macos.OperationBudget.DEFAULT_MS, setOf(installationId))
         val remaining = route.remainingMs()
         if (route.hops >= com.lagradost.macos.ExtractorRouter.MAX_HOPS || remaining < com.lagradost.macos.ExtractorRouter.MIN_BUDGET_MS) return false
         val payload = FrameCodec.json.encodeToJsonElement(ExtractRequest.serializer(),
-            ExtractRequest(url, referer, route.visited.toList(), route.hops, remaining))
+            ExtractRequest(url, referer?.take(com.lagradost.macos.ExtractorRouter.MAX_URL_LENGTH), route.visited.toList(), route.hops, remaining))
         val answer = request(Op.EXTRACT, payload, remaining + com.lagradost.macos.OperationBudget.WORKER_MARGIN_MS)
             ?.takeIf { it.type == Op.RESULT } ?: return false
         val response = runCatching { decode<com.lagradost.macos.models.LinksResponseDto>(answer.payload) }.getOrNull() ?: return false

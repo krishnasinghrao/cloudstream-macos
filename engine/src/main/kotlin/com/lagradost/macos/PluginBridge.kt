@@ -550,8 +550,9 @@ object ExtensionStorage {
         if (RepositoryService.normalizedHash(installationId) != installationId) return
         val dir = File(CloudDirs.extensionDataDir, installationId)
         android.content.FileSharedPreferences.evictUnder(dir)
-        dir.deleteRecursively()
+        // The extension wrote in both folders: a link it left there must not lead the deletion out of them.
+        SafeFiles.deleteTree(dir)
         // Worker home: its Context storage, translation cache and temp (ADR-0016).
-        File(CloudDirs.home, "workers/$installationId").deleteRecursively()
+        SafeFiles.deleteTree(File(CloudDirs.home, "workers/$installationId"))
     }
 }

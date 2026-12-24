@@ -195,10 +195,19 @@ enum UpdateInstaller {
         let copy = try await run("/usr/bin/ditto", [source.path, staged.path])
         guard copy.status == 0 else { throw InstallError.copyFailed }
         // What gets installed is the copy: check it again.
-        try verifyBundle(staged, bundleIdentifier: request.bundleIdentifier, release: request.release.version,
-                         current: request.currentVersion)
-        try verifySignature(of: staged, requirement: requirement)
+        try verifyStaged(staged, bundleIdentifier: request.bundleIdentifier, release: request.release.version,
+                         current: request.currentVersion, teamIdentifier: request.teamIdentifier)
         return staged
+    }
+
+    /// Whether the staged app is whole and the one the release announced.
+    /// Checked after the copy, and again right before it replaces the
+    /// installed app: days can lie between, and macOS cleans up temporary
+    /// folders.
+    static func verifyStaged(_ app: URL, bundleIdentifier: String, release: SemanticVersion, current: SemanticVersion,
+                             teamIdentifier: String?) throws {
+        try verifyBundle(app, bundleIdentifier: bundleIdentifier, release: release, current: current)
+        try verifySignature(of: app, requirement: requirement(bundleIdentifier: bundleIdentifier, teamIdentifier: teamIdentifier))
     }
 
     private static func attach(_ image: URL, under directory: URL) async throws -> URL {
@@ -265,8 +274,7 @@ enum UpdateInstaller {
     /// unpacked app (about three times the image), with headroom.
     static func ensureSpace(for imageBytes: Int64, at directory: URL) throws {
         let needed = imageBytes * 4
-        let available = (try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage) ?? Int64.max
+        let available = DownloadPolicy.volumeCapacity(for: directory)?.free ?? .max
         guard available >= needed else { throw InstallError.notEnoughSpace(needed: needed) }
     }
 

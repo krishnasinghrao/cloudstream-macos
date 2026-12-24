@@ -421,6 +421,37 @@ class MediaRelayTest {
         assertEquals(listOf("segment-one", "segment-two"), segments.map { String(harness.raw(it).bytes) })
     }
 
+    @Test fun `playlist entries with characters a URL may not hold are relayed`() = RouteHarness().use { harness ->
+        for ((raw, expected) in mapOf(
+            "Episode 01-0001.ts" to "Episode%2001-0001.ts", "seg|1.ts" to "seg%7C1.ts", "100%.ts" to "100%25.ts",
+            "a.ts?t={x}" to "a.ts?t=%7Bx%7D", "seg[1]%20b.ts" to "seg%5B1%5D%20b.ts", "sub\\a.ts" to "sub/a.ts",
+            "//[2001:db8::1]/a b?q=[]" to "//[2001:db8::1]/a%20b?q=%5B%5D", "${'$'}Number${'$'} x.m4s" to "${'$'}Number${'$'}%20x.m4s",
+        )) assertEquals(expected, MediaResourcePolicy.normalizedReference(" $raw "), raw)
+
+        val names = listOf("Episode 01-0001.ts", "seg|1.ts", "100%.ts", "a.ts?t={x}")
+        serve(origin, "/odd/index.m3u8", "application/vnd.apple.mpegurl",
+            names.joinToString("\n", "#EXTM3U\n", "\n#EXT-X-ENDLIST\n") { "#EXTINF:4,\n$it" })
+        names.forEach { serve(origin, "/odd/" + it.substringBefore('?'), "video/mp2t", it) }
+        val (_, paths) = register(harness, url("/odd/index.m3u8") to emptyMap())
+        val playlist = harness.raw(paths[0])
+        assertEquals(200, playlist.status)
+        val segments = String(playlist.bytes).lines().filter { it.startsWith("/media/relay/") }
+        assertEquals(names, segments.map { String(harness.raw(it).bytes) })
+    }
+
+    @Test fun `a DASH template below a directory with a space is relayed`() = RouteHarness().use { harness ->
+        val template = "seg-${'$'}Number${'$'}.m4s"
+        val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
+            """<Representation id="v"><SegmentTemplate media="${url("/My Show/$template")}"/></Representation></AdaptationSet></Period></MPD>"""
+        serve(origin, "/dash/space.mpd", "application/dash+xml", mpd)
+        serve(origin, "/My Show/seg-1.m4s", "video/mp4", "one")
+        val (_, paths) = register(harness, url("/dash/space.mpd") to emptyMap())
+        val rewritten = String(harness.raw(paths[0]).bytes)
+        val media = Regex("""media="([^"]+)"""").find(rewritten)!!.groupValues[1]
+        assertTrue(media.startsWith("/media/relay/") && media.endsWith("/$template"), rewritten)
+        assertEquals("one", String(harness.raw(media.replace("${'$'}Number${'$'}", "1")).bytes))
+    }
+
     @Test fun `a DASH manifest gets a relay base URL`() = RouteHarness().use { harness ->
         val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
             """<Representation id="v"><SegmentTemplate media="seg-${'$'}Number${'$'}.m4s" initialization="init.mp4"/></Representation>""" +

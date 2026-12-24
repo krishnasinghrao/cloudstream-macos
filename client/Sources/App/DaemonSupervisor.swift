@@ -149,6 +149,9 @@ final class DaemonSupervisor {
     private var completedRevision: UInt64 = 0
     private var pendingDelay: TimeInterval = 0
     private var wantsEngine = false
+    /// The app itself is ending, not only the engine: running downloads,
+    /// which don't need the engine, are stopped with it.
+    private var stoppingApplication = false
     private var stopCompletions: [@Sendable () -> Void] = []
     private var appNapActivity: (any NSObjectProtocol)?
 
@@ -174,6 +177,7 @@ final class DaemonSupervisor {
     func start() {
         guard !wantsEngine else { return }
         wantsEngine = true
+        stoppingApplication = false
         if activitiesEnabled, appNapActivity == nil {
             appNapActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "CloudStream Daemon Supervisor")
         }
@@ -187,6 +191,7 @@ final class DaemonSupervisor {
     func stop(completion: (@Sendable () -> Void)? = nil) {
         if let completion { stopCompletions.append(completion) }
         wantsEngine = false
+        stoppingApplication = true
         if let activity = appNapActivity { ProcessInfo.processInfo.endActivity(activity); appNapActivity = nil }
         requestTransition()
     }
@@ -203,6 +208,7 @@ final class DaemonSupervisor {
         recovery.reset()
         orphanReapAttempted = false
         wantsEngine = true
+        stoppingApplication = false
         restartCount += 1
         requestTransition()
     }
@@ -242,7 +248,7 @@ final class DaemonSupervisor {
                 release(current)
             }
             if !wantsEngine {
-                let children = managedProcesses
+                let children = stoppingApplication ? managedProcesses : []
                 var stopped = true
                 for child in children {
                     stopped = await terminateProcess(child, configuration.terminateGrace,

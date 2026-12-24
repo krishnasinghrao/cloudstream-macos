@@ -50,8 +50,6 @@ internal object ManifestRewriter {
 
     private val uriAttribute = Regex("""URI="([^"]*)"""")
 
-    private val authorityStart = Regex("""^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//""")
-
     /**
      * [reference] with `[` and `]` percent-encoded, since segment names may
      * hold them, except in the authority of an absolute or scheme-relative
@@ -59,15 +57,12 @@ internal object ManifestRewriter {
      */
     internal fun escapeBrackets(reference: String): String {
         fun escape(part: String) = part.replace("[", "%5B").replace("]", "%5D")
-        val authority = authorityStart.find(reference)?.range?.last?.plus(1) ?: return escape(reference)
-        val end = reference.indexOfAny(charArrayOf('/', '?', '#'), authority).let { if (it < 0) reference.length else it }
-        return reference.substring(0, end) + escape(reference.substring(end))
+        val start = MediaResourcePolicy.tailStart(reference)
+        return reference.substring(0, start) + escape(reference.substring(start))
     }
 
-    private fun sanitizeReference(reference: String): String = escapeBrackets(reference.trim())
-
     private fun absolute(base: URI, reference: String): String {
-        val clean = sanitizeReference(reference)
+        val clean = MediaResourcePolicy.normalizedReference(reference)
         val resolved = runCatching { base.resolve(clean) }.getOrNull() ?: throw Unsupported("reference")
         if (resolved.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || resolved.host == null) throw Unsupported("scheme")
         return resolved.toString()

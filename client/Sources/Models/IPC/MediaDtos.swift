@@ -395,12 +395,14 @@ struct SeasonNameDto: Codable, Sendable, Hashable {
 
 extension DetailsDto {
     /// Android's season label rules: "Season {display} {name}", or just the
-    /// name when the provider gives no display number.
+    /// name when the provider gives no display number. An unnamed season 0
+    /// holds the specials.
     func seasonTitle(_ season: Int) -> String {
         guard let entry = seasonNames?.first(where: { $0.season == season }) else {
-            return "Season \(season)"
+            return season == 0 ? "Specials" : "Season \(season)"
         }
         let name = entry.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if season == 0, name.isEmpty { return "Specials" }
         let number = entry.displaySeason ?? season
         if name.isEmpty { return "Season \(number)" }
         if entry.displaySeason == nil, entry.name != nil { return name }

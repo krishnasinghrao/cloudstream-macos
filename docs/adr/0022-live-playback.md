@@ -60,9 +60,11 @@ Retry instead of reconnecting forever. While offline the reconnect waits for
 the network inside the same deadline rather than spend loads on it.
 
 **The user's pause wins.** Nothing reconnects behind a pause: the reconnect
-is deferred and starts, with a full budget, when the user plays again. A
-manual mirror switch, Go Live, a new title and closing the player cancel a
-reconnect in progress.
+is deferred and starts, with a full budget, when the user plays again. That
+includes a channel read through the relay when the engine restarts. An error
+stops playback too, so nothing keeps the Mac awake behind the error card, and
+its Try Again always means play. A manual mirror switch, Go Live, a new title
+and closing the player cancel a reconnect in progress.
 
 **A broadcast that ended, ends.** At the end of a live file the engine is
 asked once what the playlist says (`POST /media/inspect`). Complete

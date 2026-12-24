@@ -2,7 +2,9 @@ name: dependabot-auto-merge
 
 # Turns on auto-merge for Dependabot's patch updates into Development, so
 # they merge by themselves once the required ci-ok check passes. Minor and
-# major updates are left for a maintainer.
+# major updates are left for a maintainer, and so is every update of the
+# modules that come from JitPack (settings.gradle.kts): it builds them from
+# their repositories and signs nothing, so a passing check says too little.
 #
 # Auto-merge only waits for checks that branch rules require. So this does
 # nothing until a ruleset on Development requires ci-ok; without one, a
@@ -41,10 +43,18 @@ jobs:
             echo "::notice::No ruleset on Development requires ci-ok, so auto-merge stays off; merge this update by hand."
           fi
       - name: Turn on auto-merge for a patch update
-        if: steps.meta.outputs.update-type == 'version-update:semver-patch' && steps.rules.outputs.required == 'true'
+        if: >-
+          steps.meta.outputs.update-type == 'version-update:semver-patch' && steps.rules.outputs.required == 'true'
+          && !contains(steps.meta.outputs.dependency-names, 'com.github.Blatzar')
+          && !contains(steps.meta.outputs.dependency-names, 'com.github.teamnewpipe')
+          && !contains(steps.meta.outputs.dependency-names, 'com.github.TeamNewPipe')
         run: gh pr merge --auto --squash "$PR_URL"
-      - name: Leave minor and major updates for a maintainer
-        if: steps.meta.outputs.update-type != 'version-update:semver-patch'
+      - name: Leave minor, major and JitPack updates for a maintainer
+        if: >-
+          steps.meta.outputs.update-type != 'version-update:semver-patch'
+          || contains(steps.meta.outputs.dependency-names, 'com.github.Blatzar')
+          || contains(steps.meta.outputs.dependency-names, 'com.github.teamnewpipe')
+          || contains(steps.meta.outputs.dependency-names, 'com.github.TeamNewPipe')
         env:
           UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
           NAMES: ${{ steps.meta.outputs.dependency-names }}

@@ -85,6 +85,8 @@ internal class WorkerClient(
     /** Challenges this worker is waiting on, withdrawn when no caller is left to use them (ENG-19). */
     private val activeSolves = java.util.concurrent.ConcurrentHashMap.newKeySet<kotlinx.coroutines.Deferred<String?>>()
     private val extractsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    /** All requests this worker started and waits on; set before the reader starts. */
+    private val requestsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     private val exited = AtomicBoolean(false)
     private val killRequested = AtomicBoolean(false)
     @Volatile private var killReason: String? = null
@@ -273,10 +275,10 @@ internal class WorkerClient(
             while (true) {
                 val frame = FrameCodec.read(input, ::reportStrayOutput) ?: break
                 when {
-                    frame.type == Op.SOLVE && frame.id < 0 -> scope.launch { answerSolve(frame) }
-                    frame.type == Op.EXTRACT && frame.id < 0 -> scope.launch { answerExtract(frame) }
-                    frame.type == Op.MEDIA && frame.id < 0 -> scope.launch { answerMedia(frame) }
-                    frame.type == Op.WEBVIEW && frame.id < 0 -> scope.launch { answerWebView(frame) }
+                    frame.type == Op.SOLVE && frame.id < 0 -> serve(frame, ::answerSolve)
+                    frame.type == Op.EXTRACT && frame.id < 0 -> serve(frame, ::answerExtract)
+                    frame.type == Op.MEDIA && frame.id < 0 -> serve(frame, ::answerMedia)
+                    frame.type == Op.WEBVIEW && frame.id < 0 -> serve(frame, ::answerWebView)
                     frame.type == Op.EVENT -> pending[frame.id]?.takeIf { it.abandonedAt == 0L && !it.callerCancelled }?.onEvent?.let { handler ->
                         runCatching { handler(frame.payload) }.onFailure {
                             if (it is com.lagradost.macos.RejectedMediaResourceException) {
@@ -305,6 +307,20 @@ internal class WorkerClient(
         } finally {
             runCatching { input.close() }
         }
+    }
+
+    /**
+     * Answers a request the worker started. Each one held keeps its payload,
+     * so past [MAX_WORKER_REQUESTS] they are refused at once. Never a kill: a
+     * title with many mirrors asks for many at a time.
+     */
+    private fun serve(frame: Frame, answer: suspend (Frame) -> Unit) {
+        if (requestsInFlight.incrementAndGet() > MAX_WORKER_REQUESTS) {
+            requestsInFlight.decrementAndGet()
+            runCatching { send(Frame(frame.id, Op.ERROR, error = "Too many requests", code = "capacity")) }
+            return
+        }
+        scope.launch { try { answer(frame) } finally { requestsInFlight.decrementAndGet() } }
     }
 
     private suspend fun answerSolve(frame: Frame) {
@@ -505,6 +521,8 @@ internal class WorkerClient(
         private const val STDERR_TAIL_LINES = 20
         private const val STDERR_TAIL_CHARS = 300
         private const val STDERR_DRAIN_MS = 1_000L
+        /** Requests of its own (challenges, extraction, pages, WebViews) one worker may have in flight. */
+        const val MAX_WORKER_REQUESTS = 128
         private const val MAX_SOLVES = 4
         private const val MIN_SOLVE_BUDGET_MS = 2_000L
         /** Nested extractions one worker may have in flight (RT-12). */

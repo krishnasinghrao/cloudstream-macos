@@ -12,7 +12,7 @@ import java.net.URI
 /**
  * Worker side of [WorkerEgressProxy]: every connection the extension makes
  * through the JDK (OkHttp, URLConnection, plain sockets) is sent to the
- * engine's egress proxy, with that proxy's per-engine credentials. The sandbox
+ * engine's egress proxy, with the credential issued to this process. The sandbox
  * allows no other destination, so anything that bypasses this (NIO channels,
  * an extension's own Authenticator) fails closed instead of reaching the
  * network directly.

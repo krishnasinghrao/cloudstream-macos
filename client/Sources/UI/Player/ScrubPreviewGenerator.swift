@@ -193,7 +193,9 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
     }
 
     /// Blocks this queue until `event` arrives. False on timeout, a file
-    /// error, shutdown, or when the source changed meanwhile.
+    /// error, shutdown, or when the source changed meanwhile. A file that
+    /// ended because this load replaced it (or that redirects to another) is
+    /// not an error.
     private func wait(for event: mpv_event_id, on mpv: OpaquePointer, sourceID: Int, timeout: Duration) -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
@@ -202,7 +204,11 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
             switch next.pointee.event_id {
             case event:
                 return true
-            case MPV_EVENT_END_FILE, MPV_EVENT_SHUTDOWN:
+            case MPV_EVENT_END_FILE:
+                let reason = next.pointee.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee.reason
+                guard reason == MPV_END_FILE_REASON_STOP || reason == MPV_END_FILE_REASON_REDIRECT else { return false }
+                continue
+            case MPV_EVENT_SHUTDOWN:
                 return false
             default:
                 continue

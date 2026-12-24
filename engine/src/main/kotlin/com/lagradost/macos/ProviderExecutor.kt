@@ -428,13 +428,14 @@ object ProviderExecutor {
     private val cacheGeneration = java.util.concurrent.atomic.AtomicLong()
 
     /**
-     * Takes running searches and details loads whose key [matches] out of the
-     * join tables: callers already waiting keep their answer, but a new request
+     * Takes running searches, details loads and link resolutions whose key
+     * [matches] out of the join tables: callers already waiting keep their answer, but a new request
      * starts its own load on the extension as it is now.
      */
     private fun forgetFlights(matches: (String) -> Boolean) {
         synchronized(searchFlights) { searchFlights.keys.removeAll(matches) }
         synchronized(detailsFlights) { detailsFlights.keys.removeAll(matches) }
+        synchronized(linksFlights) { linksFlights.keys.removeAll(matches) }
     }
 
     /**

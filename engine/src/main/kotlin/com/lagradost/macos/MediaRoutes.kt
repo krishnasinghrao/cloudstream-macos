@@ -166,7 +166,7 @@ internal fun Route.mediaRoutes() {
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
         val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null) {
+        if (provider == null || page < 1) {
             call.respond(
                 HttpStatusCode.BadRequest,
                 ErrorResponseDto(
@@ -178,7 +178,12 @@ internal fun Route.mediaRoutes() {
         }
 
         WorkerWarmth.recordUse(provider, Op.HOME)
-        val home: HomePageDto = ProviderExecutor.loadHome(provider, page)
+        val home: HomePageDto = try { ProviderExecutor.loadHome(provider, page) }
+        catch (failure: OperationException) {
+            call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
+                ErrorResponseDto(failure.failure.publicMessage, failure = failure.failure))
+            return@get
+        }
         val failure = home.failures.firstOrNull()
         if (home.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
             ErrorResponseDto(failure.publicMessage, failure = failure))

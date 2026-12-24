@@ -16,7 +16,9 @@ enum LibraryPagePolicy {
         let singleLine = raw.components(separatedBy: .newlines).joined(separator: " ")
         let trimmed = singleLine.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
-        return String(trimmed.prefix(maxNameLength))
+        // Trimmed again: the cut can end in a space, and a name must be its
+        // own normalised form.
+        return String(trimmed.prefix(maxNameLength)).trimmingCharacters(in: .whitespaces)
     }
 
     /// Hash multi-KB episode data to keep the unique index small.

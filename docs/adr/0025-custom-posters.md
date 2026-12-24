@@ -44,8 +44,11 @@ other address. A new choice gets a new UUID, so no view shows a stale copy.
 A title with no saved row gets one outside the library (watch status none),
 so a poster chosen from search shows wherever the title does. A merged
 source's poster is stored on its title; merging keeps a source's chosen
-poster when the title has none. Provider and TMDB refreshes never touch the
-chosen poster, only `posterURL` beneath it.
+poster when the title has none, and when another source comes to front the
+title the poster goes with it (the one chosen last, if both have one).
+Provider and TMDB refreshes never touch the chosen poster, only `posterURL`
+beneath it. Clearing the watch history keeps the row of a title with a chosen
+poster, as it does for a title on a page or one with merged sources.
 
 `LibraryStore.customPoster(forItemID:)` answers from a map rebuilt once per
 library version; views read it through `displayPosterURL(for:)`.
@@ -60,12 +63,14 @@ the title at the new copy. A poster from a file, a paste, the clipboard or a
 Gallery still travels as a smaller JPEG copy (1200 px, quality 0.85, written
 beside the poster when it is chosen). Copies are capped at 36 MB per backup,
 inside the 64 MB backup limit; posters past the cap are left out of that
-backup. A merge restore keeps the newer of two chosen posters and never
+backup, and so are the largest ones if the file still wouldn't fit (ADR-0012).
+A merge restore keeps the newer of two chosen posters and never
 clears one.
 
 Files no title points to are removed when a profile store opens and after a
 restore, except files written in the last ten minutes (a poster is written
-before its title is saved). A deleted profile's poster folder goes with it.
+before its title is saved). Nothing is removed when the titles can't be read.
+A deleted profile's poster folder goes with it.
 
 ### Save Poster to Gallery
 

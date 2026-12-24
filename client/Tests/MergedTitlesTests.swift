@@ -124,6 +124,81 @@ final class MergedTitlesTests: XCTestCase {
         XCTAssertEqual(try restored.titleSources(details: a).count, 2)
     }
 
+    func testABulkStatusSetThroughASecondarySourceReachesTheTitle() throws {
+        let store = LibraryStore(inMemory: true)
+        let a = details(provider: "A"), b = details(provider: "B")
+        try store.upsertLibraryEntry(details: a, watchType: .watching)
+        try store.upsertLibraryEntry(details: b, watchType: .watching)
+        let sources = try store.titleSources(details: a)
+        let title = try XCTUnwrap(sources.first), secondary = try XCTUnwrap(sources.last)
+        XCTAssertNotEqual(title.id, secondary.id)
+
+        try store.setWatchType(itemIDs: [secondary.id], watchType: .completed)
+        XCTAssertEqual(title.watchType, .completed)
+        XCTAssertNil(secondary.watchType, "a source holds no status of its own")
+        try store.setWatchType(itemIDs: [title.id, secondary.id], watchType: .onHold)
+        XCTAssertEqual(try store.watchType(details: a), .onHold)
+        XCTAssertEqual(try store.watchType(details: b), .onHold)
+        XCTAssertEqual(try store.items(withWatchType: nil).count, 1)
+    }
+
+    func testASeparatedSourceStaysSeparateUntilTheUserMergesItAgain() throws {
+        let store = LibraryStore(inMemory: true)
+        let a = details(provider: "A"), b = details(provider: "B")
+        try store.upsertLibraryEntry(details: a, watchType: .watching)
+        try store.upsertLibraryEntry(details: b, watchType: .watching)
+        let source = try XCTUnwrap(store.titleSources(details: a).last)
+        try store.separateSource(itemID: source.id)
+
+        XCTAssertEqual(try store.mergeStrongMatches(), 0, "each launch looks for strong matches")
+        try store.toggleFavorite(details: a)
+        try store.toggleFavorite(details: b)
+        try store.upsertLibraryEntry(details: a, watchType: .completed)
+        XCTAssertEqual(try store.items(withWatchType: nil).count, 2, "nor does changing either title join them")
+
+        // The choice travels in backups.
+        let snapshot = try store.exportSnapshot()
+        XCTAssertEqual(snapshot.items.filter { $0.keptSeparate == true }.map(\.id), [source.id])
+        let restored = LibraryStore(inMemory: true)
+        try restored.importSnapshot(snapshot, mode: .replace)
+        XCTAssertEqual(try restored.items(withWatchType: nil).count, 2)
+
+        try store.mergeTitles(itemIDs: [id(a), id(b)])
+        XCTAssertEqual(try store.items(withWatchType: nil).count, 1)
+        XCTAssertFalse(try XCTUnwrap(store.item(id: source.id)).keptSeparate)
+    }
+
+    private func row(_ id: String, mergedInto primary: String?) -> BackupDocument.Item {
+        var item = BackupDocument.Item(id: id, title: "Title \(id)", posterURL: nil, bannerURL: nil, providerName: "P",
+            providerURL: "https://p.invalid/\(id)", mediaType: "TvSeries", watchTypeRaw: WatchType.watching.rawValue, isFavorite: false,
+            lastEpisodeData: nil, lastSeason: nil, lastEpisode: nil, progressSeconds: 0, totalDurationSeconds: 0,
+            lastUpdated: Date(timeIntervalSince1970: 100), createdAt: Date(timeIntervalSince1970: 50), knownEpisodeCount: 0,
+            userNote: nil, userRating: 0, providerID: "p-\(id)")
+        item.mergedIntoID = primary
+        return item
+    }
+
+    func testARestoredSourceFollowsItsTitleToTheOneThatIsShown() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.importSnapshot(.init(items: [row("b", mergedInto: "c"), row("c", mergedInto: nil)], episodes: [], playback: []),
+                                 mode: .replace)
+        // In the backup the title was "b"; here "b" is itself a source of "c".
+        try store.importSnapshot(.init(items: [row("a", mergedInto: "b"), row("b", mergedInto: nil)], episodes: [], playback: []),
+                                 mode: .merge)
+        XCTAssertEqual(try store.items(withWatchType: nil).map(\.id), ["c"])
+        XCTAssertEqual(Set(try store.titleSources(itemID: "a").map(\.id)), ["a", "b", "c"])
+        XCTAssertEqual(try store.item(id: "a")?.mergedIntoID, "c")
+    }
+
+    func testRestoredLinksThatLeadNowhereHideNoTitle() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.importSnapshot(.init(items: [row("x", mergedInto: "y"), row("y", mergedInto: "x"), row("self", mergedInto: "self"),
+                                               row("lost", mergedInto: "gone"), row("source", mergedInto: "lost")],
+                                       episodes: [], playback: []), mode: .replace)
+        XCTAssertEqual(Set(try store.items(withWatchType: nil).map(\.id)), ["x", "y", "self", "lost"])
+        XCTAssertEqual(try store.item(id: "source")?.mergedIntoID, "lost")
+    }
+
     func testTitleNormalisation() {
         XCTAssertEqual(LibraryStore.normalizedTitle("Amélie (2001)"), "amelie")
         XCTAssertEqual(LibraryStore.normalizedTitle("Spider-Man: Brand New Day"), "spider man brand new day")

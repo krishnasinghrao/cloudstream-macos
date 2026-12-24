@@ -33,5 +33,7 @@ window delegate).
 * No hardcoded chrome offsets anywhere in the player UI.
 * The main window survives playback (selection, scroll, search state).
 * Keyboard: Space/arrows work only while the player window is key; typing
-  anywhere is never eaten; ⌘W closes the player, ⌘Q quits the app.
+  anywhere is never eaten; ⌘W closes the player, ⌘Q quits the app. The next
+  episode starts without making the player window key: only a play the user
+  asked for brings it forward.
 * Fullscreen state flows from the delegate into `PlayerViewModel.isFullScreen`.

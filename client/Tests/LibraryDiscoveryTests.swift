@@ -166,6 +166,57 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(store.rows.flatMap(\.items).map(\.name), ["B"])
     }
 
+    @MainActor
+    private final class ProviderList {
+        var value: [ProviderInfoDto] = []
+    }
+
+    func testAMissingProviderNeverReplacesTheChosenOne() async throws {
+        let suiteName = "discover-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let preferences = UserPreferences(defaults: suite)
+        func provider(_ name: String) -> ProviderInfoDto {
+            ProviderInfoDto(name: name, providerId: "id-" + name, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
+                            hasMainPage: true, hasQuickSearch: false, vpnStatus: "None")
+        }
+        let list = ProviderList()
+        let store = DiscoverStore(savedPages: HomePageStore(file: nil), loadProviders: { await list.value })
+        preferences.discoverProvider = "id-B"
+        XCTAssertEqual(store.effectiveProvider(preferences), "id-B", "the choice stands until the engine has answered")
+
+        // Safe Mode: no provider is loaded.
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(preferences.discoverProvider, "id-B")
+        XCTAssertEqual(store.effectiveProvider(preferences), "")
+
+        list.value = [provider("A")]
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(preferences.discoverProvider, "id-B")
+        XCTAssertEqual(store.effectiveProvider(preferences), "id-A", "another homepage stands in")
+
+        list.value = [provider("A"), provider("B")]
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(store.effectiveProvider(preferences), "id-B")
+
+        preferences.discoverProvider = "B"
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(preferences.discoverProvider, "id-B", "a name saved by an old version becomes its ID")
+        preferences.discoverProvider = ""
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(preferences.discoverProvider, "id-A", "a first run starts with the first homepage")
+    }
+
+    func testAFirstHomeThatBreaksOffSaysSo() throws {
+        let broken = try XCTUnwrap(DiscoverStore.statusText(state: .failed("x"), updatedAt: nil, hasRows: true))
+        XCTAssertEqual(broken.text, "Some sections didn't load.")
+        XCTAssertTrue(broken.retry)
+        XCTAssertNil(DiscoverStore.statusText(state: .failed("x"), updatedAt: nil, hasRows: false), "the empty state explains it")
+        XCTAssertNil(DiscoverStore.statusText(state: .loading, updatedAt: nil, hasRows: true))
+        XCTAssertEqual(DiscoverStore.statusText(state: .failed("x"), updatedAt: Date(), hasRows: true)?.retry, true)
+        XCTAssertEqual(DiscoverStore.statusText(state: .loaded, updatedAt: Date(), hasRows: true)?.retry, false)
+    }
+
     // MARK: Saved Home pages (PERF-02)
 
     private func savedPagesFile() -> URL {

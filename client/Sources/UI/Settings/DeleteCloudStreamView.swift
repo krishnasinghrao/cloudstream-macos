@@ -22,6 +22,9 @@ struct DeleteCloudStreamView: View {
     @State private var typed = ""
     @State private var failure: String?
     @State private var keychainItems = 0
+    /// Every profile's stills; their folder goes with the library's.
+    @State private var galleryStills = 0
+    @State private var galleryBytes: Int64 = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -49,6 +52,10 @@ struct DeleteCloudStreamView: View {
         .frame(minHeight: 440)
         .interactiveDismissDisabled(step == .deleting)
         .task(id: options) { await rescan() }
+        // A sheet is a window of its own, above the lock screen.
+        .onChange(of: AppLock.shared.isLocked) { _, locked in
+            if locked, step != .deleting { dismiss() }
+        }
     }
 
     // MARK: Steps
@@ -82,6 +89,16 @@ struct DeleteCloudStreamView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(UninstallItem.Category.allCases.filter { $0 != .downloads }, id: \.self) { category in
                     row(category.rawValue, bytes: sizes[category], present: footprint?.items(in: category).isEmpty == false)
+                    if category == .library, galleryStills > 0 {
+                        HStack {
+                            Text("Gallery (\(galleryStills) \(galleryStills == 1 ? "still" : "stills"))")
+                            Spacer()
+                            Text(galleryBytes.formatted(.byteCount(style: .file))).monospacedDigit()
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                    }
                 }
                 row("Saved passwords and profile locks (Keychain)", bytes: nil, present: keychainItems > 0)
             }
@@ -131,7 +148,19 @@ struct DeleteCloudStreamView: View {
             if !others.isEmpty {
                 note("person.2", "A backup holds one profile: this one, \(ProfileStore.shared.active.name). To keep \(others.map(\.name).formatted(.list(type: .and))), cancel now, switch to each profile and back it up from Settings ▸ General ▸ Backup.")
             }
-            note("key", "Backups never contain passwords or downloaded videos.")
+            note("key", "Backups never contain passwords, downloaded videos or Gallery stills.")
+            if let gallery = Self.galleryNote(count: galleryStills) {
+                note("photo.on.rectangle", others.isEmpty ? gallery
+                    : "\(gallery) Export Gallery saves the stills of \(ProfileStore.shared.active.name) only.")
+                HStack(spacing: 8) {
+                    Button("Export Gallery…") { GalleryTransferService.shared.exportInteractively(.all, appState: appState) }
+                        .disabled(GalleryTransferService.shared.isBusy)
+                    if let progress = GalleryTransferService.shared.progress {
+                        ProgressView().controlSize(.small)
+                        Text(progress.label).foregroundStyle(.secondary)
+                    }
+                }
+            }
             if backupURL == nil {
                 Toggle("I don’t need a backup. I understand my library, history and settings can’t be recovered.", isOn: $skipBackup)
                     .padding(.top, 4)
@@ -187,7 +216,7 @@ struct DeleteCloudStreamView: View {
                     .disabled(footprint == nil)
             case .backup:
                 Button("Continue") { failure = nil; step = .confirm }
-                    .disabled(backupURL == nil && !skipBackup)
+                    .disabled((backupURL == nil && !skipBackup) || GalleryTransferService.shared.isBusy)
             case .confirm:
                 Button("Delete CloudStream", role: .destructive) { Task { await delete() } }
                     .buttonStyle(.borderedProminent)
@@ -231,6 +260,17 @@ struct DeleteCloudStreamView: View {
         (url.path as NSString).abbreviatingWithTildeInPath
     }
 
+    static func galleryNote(count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count == 1 ? "1 still in the Gallery is not part of a backup." : "\(count) stills in the Gallery are not part of a backup."
+    }
+
+    /// The full-size images under `root`; cards' small copies are `.jpg`.
+    nonisolated static func stillCount(in root: URL) -> Int {
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return 0 }
+        return walker.reduce(0) { $0 + (($1 as? URL)?.pathExtension == "png" ? 1 : 0) }
+    }
+
     private var canDelete: Bool {
         step == .confirm && typed.trimmingCharacters(in: .whitespaces) == Self.confirmationWord
             && (backupURL != nil || skipBackup) && !AppLock.shared.isLocked
@@ -247,6 +287,10 @@ struct DeleteCloudStreamView: View {
             : await Task.detached(priority: .userInitiated) {
                 services.reduce(0) { $0 + GenericPasswordKeychain.accounts(service: $1).count }
             }.value
+        let gallery = GalleryFiles.defaultRoot(storeDirectory: nil)
+        (galleryStills, galleryBytes) = await Task.detached(priority: .userInitiated) {
+            (Self.stillCount(in: gallery), UninstallFootprint.allocatedSize(of: gallery))
+        }.value
         sizes = await Task.detached(priority: .userInitiated) { scanned.measuredSizes() }.value
     }
 
@@ -273,9 +317,12 @@ struct DeleteCloudStreamView: View {
             guard AppLock.shared.generation == lock else { throw BackupService.RestoreError.locked }
             guard let owner, LibraryStore.shared.owns(owner) else { throw BackupService.RestoreError.profileChanged }
             let document = try BackupService.shared.makeDocument(appState: appState)
-            try BackupService.shared.write(document, to: url)
+            let postersLeftOut = try BackupService.shared.write(document, to: url)
             backupURL = url
             skipBackup = false
+            if postersLeftOut > 0 {
+                failure = "The backup is saved, but \(postersLeftOut) chosen poster\(postersLeftOut == 1 ? "" : "s") didn’t fit in it."
+            }
         } catch {
             failure = "Couldn’t write the backup: \(error.localizedDescription)"
         }

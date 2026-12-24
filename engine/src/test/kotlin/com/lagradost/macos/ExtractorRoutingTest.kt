@@ -4,10 +4,12 @@ import com.lagradost.macos.worker.ExtractRequest
 import com.lagradost.macos.worker.ExtractorDescriptor
 import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerExtensionRuntime
+import com.lagradost.macos.worker.WorkerHandle
 import com.lagradost.macos.worker.WorkerLauncher
 import com.lagradost.macos.worker.WorkerPlugin
 import com.lagradost.macos.worker.WorkerPool
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import kotlin.test.*
 
 /**
@@ -99,6 +101,27 @@ class ExtractorRoutingTest {
         val response = ProviderExecutor.loadLinks(consumerProvider(), "https://host.invalid/v/1")
         assertEquals(emptyList(), response.links)
         assertEquals("provider_no_data", response.failures.single().code)
+    }
+
+    @Test fun `an extractor claims addresses only by a host it names`() {
+        val record = DaemonState.InstalledExtension("a".repeat(64), "https://fixture.invalid/repo", "claims", "b".repeat(64),
+            "generation", "c".repeat(64), 1, RepositoryService.SitePlugin(name = "claims"))
+        val claimant = WorkerHandle(record, File("claims.cs3"), WorkerLauncher(sandboxed = false), false)
+        val original = ExtractorRouter.registrations
+        fun claims(mainUrl: String, url: String): Boolean {
+            ExtractorRouter.registrations = { listOf(claimant to listOf(ExtractorDescriptor("Claims", mainUrl))) }
+            return ExtractorRouter.candidates(url, emptySet()).isNotEmpty()
+        }
+        try {
+            for (mainUrl in listOf("", "https://", "http://", "https://www.", "https://a", "https://a.b", "https://.sx")) {
+                assertFalse(claims(mainUrl, "https://filemoon.sx/e/x"), "'$mainUrl' names no host that could match")
+            }
+            assertFalse(claims("https://f.sh", "https://fsst.online/e"), "the shared scheme alone is no likeness")
+            assertTrue(claims("https://filemoon.sx", "https://filemoon.sx/e/x"))
+            assertTrue(claims("https://www.filemoon.sx/", "https://filemoon.sx/e/x"))
+            assertTrue(claims("http://filemoon.sx", "http://filemoon.sx/e/x"))
+            assertTrue(claims("https://dood.la", "https://dood.so/e/x"), "a mirror under another ending")
+        } finally { ExtractorRouter.registrations = original }
     }
 
     @Test fun `route state from a worker is bounded by the engine`() = runBlocking<Unit> {

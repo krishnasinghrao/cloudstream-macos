@@ -36,6 +36,7 @@ final class DiscoverStore {
     typealias HomeLoader = @Sendable (_ provider: String, _ page: Int) async throws -> HomePageDto
     /// Page 1 section by section; nil loads it whole through `HomeLoader`.
     typealias HomeStream = @Sendable (_ provider: String) -> AsyncThrowingStream<HomeStreamEventDto, Error>
+    typealias ProviderLoader = @Sendable () async throws -> [ProviderInfoDto]
 
     @ObservationIgnored private var page = 1
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -48,6 +49,7 @@ final class DiscoverStore {
     @ObservationIgnored private var loadedConfiguration: [UInt64] = []
     @ObservationIgnored private let loadHome: HomeLoader
     @ObservationIgnored private let homeStream: HomeStream?
+    @ObservationIgnored private let loadProviders: ProviderLoader
     @ObservationIgnored private let savedPages: HomePageStore
     /// Saved pages by provider key; nil until the file has been read.
     @ObservationIgnored private var saved: [String: HomePageStore.Page]?
@@ -60,10 +62,12 @@ final class DiscoverStore {
 
     init(loadHome: @escaping HomeLoader = { try await DaemonClient.shared.home(provider: $0, page: $1) },
          homeStream: HomeStream? = nil,
-         savedPages: HomePageStore = HomePageStore(file: HomePageStore.defaultFile())) {
+         savedPages: HomePageStore = HomePageStore(file: HomePageStore.defaultFile()),
+         loadProviders: @escaping ProviderLoader = { try await DaemonClient.shared.providerInfo() }) {
         self.loadHome = loadHome
         self.homeStream = homeStream
         self.savedPages = savedPages
+        self.loadProviders = loadProviders
     }
 
     /// Homepages are cached in memory this long before a revisit reloads.
@@ -72,19 +76,50 @@ final class DiscoverStore {
     /// Providers that actually have a homepage.
     var homepageProviders: [ProviderInfoDto] { providers.filter(\.hasMainPage) }
 
-    /// Provider list from the daemon; picks the saved (or first) homepage.
+    /// The engine has answered with its providers; false until then.
+    private var hasProviderList = false
+
+    /// Provider list from the daemon; a first run picks the first homepage.
     func refreshProviders(preferences: UserPreferences) async {
         do {
-            providers = try await DaemonClient.shared.providerInfo()
+            providers = try await loadProviders()
         } catch {
             // Keep the previous list; the rows section reports load errors.
             return
         }
-        let homepages = homepageProviders
-        // Selections are stable provider IDs; migrate a saved name when it is unambiguous.
-        if !homepages.contains(where: { $0.id == preferences.discoverProvider }) {
-            let byName = homepages.filter { $0.name == preferences.discoverProvider }
-            preferences.discoverProvider = (byName.count == 1 ? byName.first : homepages.first)?.id ?? ""
+        hasProviderList = true
+        let homepages = homepageProviders, chosen = preferences.discoverProvider
+        guard !homepages.contains(where: { $0.id == chosen }) else { return }
+        // Selections are stable provider IDs; migrate a saved name when it is
+        // unambiguous. A choice that is only missing now (Safe Mode, an
+        // extension that is off) is kept: `effectiveProvider` stands in.
+        let byName = homepages.filter { $0.name == chosen }
+        if let match = chosen.isEmpty ? homepages.first : byName.count == 1 ? byName.first : nil {
+            preferences.discoverProvider = match.id
+        }
+    }
+
+    /// The provider Home shows: the user's choice, or the first homepage
+    /// while the choice is not among the loaded ones. Empty when none has one.
+    func effectiveProvider(_ preferences: UserPreferences) -> String {
+        let homepages = homepageProviders, chosen = preferences.discoverProvider
+        guard hasProviderList, !homepages.contains(where: { $0.id == chosen }) else { return chosen }
+        return homepages.first?.id ?? ""
+    }
+
+    /// The line above the sections: the page's age, or why it is not up to
+    /// date. nil when there is nothing to say.
+    static func statusText(state: LoadState, updatedAt: Date?, hasRows: Bool) -> (text: String, retry: Bool)? {
+        guard let updatedAt else {
+            // A first load that broke off: the sections shown are not the whole page.
+            if case .failed = state, hasRows { return ("Some sections didn't load.", true) }
+            return nil
+        }
+        let age = updatedAt.formatted(.relative(presentation: .named))
+        switch state {
+        case .failed: return ("Couldn't refresh. Showing the page from \(age).", true)
+        case .loading: return ("Refreshing… Updated \(age).", false)
+        case .idle, .loaded: return ("Updated \(age).", false)
         }
     }
 

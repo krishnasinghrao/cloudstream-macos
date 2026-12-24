@@ -81,6 +81,27 @@ final class EnginePolicyTests: XCTestCase {
         XCTAssertTrue(watch.expired(at: start.advanced(by: limit * 2)), "no progress for the whole limit")
     }
 
+    func testTheRestoreWaitsForTheUnlock() {
+        typealias Watch = EngineConnection.RestoreWatch
+        XCTAssertEqual(Watch.step(isLocked: true, providersRestored: true), .hold, "no credentials reach the engine while locked")
+        XCTAssertEqual(Watch.step(isLocked: true, providersRestored: false), .hold)
+        XCTAssertEqual(Watch.step(isLocked: false, providersRestored: true), .bootstrap)
+        XCTAssertEqual(Watch.step(isLocked: false, providersRestored: false), .wait, "this time counts against the engine")
+    }
+
+    func testTimeBehindTheLockScreenDoesNotCountAgainstTheEngine() {
+        let start = ContinuousClock.now
+        var watch = EngineConnection.RestoreWatch(now: start)
+        var now = start
+        for _ in 0..<300 { // ten minutes, looked at every two seconds
+            now = now.advanced(by: .seconds(2))
+            watch.hold(at: now)
+            XCTAssertFalse(watch.expired(at: now))
+        }
+        XCTAssertFalse(watch.expired(at: now.advanced(by: .seconds(119))))
+        XCTAssertTrue(watch.expired(at: now.advanced(by: .seconds(121))), "it counts again after the unlock")
+    }
+
     func testReadinessRequiresVerifiedIPCCompletedRestoreAndCurrentGeneration() {
         var connection = EngineConnection()
         let endpoint = DaemonEndpoint(port: 50_001, token: "fixture")

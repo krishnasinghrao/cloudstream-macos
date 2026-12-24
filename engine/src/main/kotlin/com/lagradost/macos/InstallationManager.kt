@@ -1,6 +1,9 @@
 package com.lagradost.macos
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -12,6 +15,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
@@ -156,7 +160,7 @@ internal class InstallationManager(
         if (old != null && declaredHash != null && old.artifactHash == declaredHash && old.tier == entry.tier && old.metadata == plugin &&
             runCatching { proofs.verify(old, entry.anchor) }.isSuccess) {
             // Same version already committed: make sure it runs instead of returning a dead receipt.
-            if (old.enabled && old.revokedReason == null && !runtime.isCurrent(old)) restoreBlocking(id, clearQuarantine = true)
+            if (old.enabled && old.revokedReason == null && !runtime.isCurrent(old)) restoreOffCaller(id, clearQuarantine = true)
             return read().installations[id] ?: old
         }
         val downloaded = try {
@@ -175,7 +179,7 @@ internal class InstallationManager(
             old.metadata == plugin && old.tier == entry.tier && old.verificationMode == mode &&
             runCatching { proofs.verify(old, entry.anchor) }.isSuccess) {
             AuditLog.record("extension.recheck", mapOf("installation" to id, "sha256" to hash, "changed" to false), actor)
-            if (old.enabled && old.revokedReason == null && !runtime.isCurrent(old)) restoreBlocking(id, clearQuarantine = true)
+            if (old.enabled && old.revokedReason == null && !runtime.isCurrent(old)) restoreOffCaller(id, clearQuarantine = true)
             return read().installations[id] ?: old
         }
         val observation = if (mode == DaemonState.ArtifactVerification.LOCAL_OBSERVATION)
@@ -186,7 +190,7 @@ internal class InstallationManager(
             verificationMode = mode, publisherHash = declaredHash, proofFormatVersion = 2,
             previous = if (old != null && old.artifactHash != hash) old.asPrevious() else old?.previous)
         proofs.verify(candidate, entry.anchor)
-        val prepared = prepareOrThrow(candidate, artifact, reuseTranslation = false)
+        val prepared = prepareOffCaller(candidate, artifact, reuseTranslation = false)
         val complete = candidate.copy(providerNames = prepared.providerNames, extractorCount = prepared.extractorCount,
             jarHashes = prepared.jarHashes, providerDescriptors = prepared.providerDescriptors,
             compatibility = prepared.compatibility ?: candidate.compatibility, extractorDescriptors = prepared.extractorDescriptors)
@@ -230,7 +234,7 @@ internal class InstallationManager(
                 tier = DaemonState.TrustTier.DEVELOPER, verificationMode = DaemonState.ArtifactVerification.DEVELOPER_IMPORT,
                 publisherHash = hash, proofFormatVersion = 2, previous = if (old != null && old.artifactHash != hash) old.asPrevious() else old?.previous)
             proofs.verify(candidate, null)
-            val prepared = prepareOrThrow(candidate, artifact, reuseTranslation = false)
+            val prepared = prepareOffCaller(candidate, artifact, reuseTranslation = false)
             val complete = candidate.copy(providerNames = prepared.providerNames, extractorCount = prepared.extractorCount,
                 jarHashes = prepared.jarHashes, providerDescriptors = prepared.providerDescriptors,
             compatibility = prepared.compatibility ?: candidate.compatibility, extractorDescriptors = prepared.extractorDescriptors)
@@ -257,7 +261,7 @@ internal class InstallationManager(
         try { proofs.verify(candidate, anchor) } catch (failure: Exception) {
             throw ExtensionException(ExtensionException.Code.UNTRUSTED, "The earlier version is no longer trusted.", failure)
         }
-        val prepared = prepareOrThrow(candidate, ArtifactStore.source(candidate.artifactHash), reuseTranslation = true)
+        val prepared = prepareOffCaller(candidate, ArtifactStore.source(candidate.artifactHash), reuseTranslation = true)
         val complete = candidate.copy(providerNames = prepared.providerNames, extractorCount = prepared.extractorCount,
             jarHashes = prepared.jarHashes, providerDescriptors = prepared.providerDescriptors,
             compatibility = prepared.compatibility ?: candidate.compatibility, extractorDescriptors = prepared.extractorDescriptors)
@@ -266,9 +270,27 @@ internal class InstallationManager(
         complete
     }
 
+    /**
+     * [prepareOrThrow] on [loading]: starting an extension blocks its thread
+     * for seconds, and the caller may be one of the server's few.
+     */
+    private suspend fun prepareOffCaller(candidate: DaemonState.InstalledExtension, artifact: File, reuseTranslation: Boolean): PreparedExtension {
+        var prepared: PreparedExtension? = null
+        try {
+            return withContext(loading) { prepareOrThrow(candidate, artifact, reuseTranslation).also { prepared = it } }
+        } catch (failure: CancellationException) {
+            // The caller left while the extension started: nobody else would stop its worker.
+            prepared?.let { runCatching { runtime.discard(it) } }
+            throw failure
+        }
+    }
+
     private fun prepareOrThrow(candidate: DaemonState.InstalledExtension, artifact: File, reuseTranslation: Boolean): PreparedExtension =
         try { runtime.prepare(candidate, artifact, reuseTranslation) } catch (failure: Throwable) {
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            if (failure is TimeoutCancellationException) {
+                throw ExtensionException(ExtensionException.Code.LOAD_FAILED, "The extension took too long to start.", failure)
+            }
+            if (failure is CancellationException) throw failure
             if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
             val mapped = ExtensionException.from(failure)
             throw if (mapped.code == ExtensionException.Code.UNSUPPORTED) mapped else
@@ -320,7 +342,7 @@ internal class InstallationManager(
             ExtensionLifecycle.locked { runtime.remove(id) }?.let { runCatching { it.close() } }
             errors.remove(id)
             true
-        } else restoreBlocking(id, clearQuarantine = false)
+        } else restoreOffCaller(id, clearQuarantine = false)
     }
 
     /** Explicit user retry: clears quarantine and loads the committed generation. */
@@ -328,7 +350,7 @@ internal class InstallationManager(
         requireHealthy()
         if (read().installations[id] == null) throw ExtensionException(ExtensionException.Code.UNKNOWN_EXTENSION, "Extension is not installed.")
         AuditLog.record("extension.retry", mapOf("installation" to id), actor)
-        restoreBlocking(id, clearQuarantine = true)
+        restoreOffCaller(id, clearQuarantine = true)
     }
 
     suspend fun uninstall(id: String, removeData: Boolean = true, actor: String = "user"): Boolean = withOperation(id) {
@@ -359,7 +381,9 @@ internal class InstallationManager(
         // Remove the repository first: an install racing with removal then fails
         // its commit check, so no extension from this repository survives the
         // uninstall pass below.
-        ExtensionLifecycle.locked { write { it.copy(repos = it.repos.filter { repo -> repo.url != url }) } }
+        // Repositories found through it stay, and are refreshed on their own from now on.
+        ExtensionLifecycle.locked { write { it.copy(repos = it.repos.filter { repo -> repo.url != url }
+            .map { repo -> if (repo.discoveredVia == url) repo.copy(discoveredVia = null) else repo }) } }
         if (removeInstallations) {
             read().installations.values.filter { it.repositoryUrl == url }.map { it.id }.sorted().forEach { uninstall(it, actor = actor) }
         }
@@ -369,7 +393,15 @@ internal class InstallationManager(
 
     // ------------------------------------------------------------------ restore / startup
 
-    suspend fun restore(id: String): Boolean = withOperation(id) { restoreBlocking(id, clearQuarantine = false) }
+    suspend fun restore(id: String): Boolean = withOperation(id) { restoreOffCaller(id, clearQuarantine = false) }
+
+    /**
+     * [restoreBlocking] on [loading], for the reason [prepareOffCaller] gives.
+     * Not cancellable: the change that calls for this load is already
+     * committed, so a caller that leaves must not leave it half done.
+     */
+    private suspend fun restoreOffCaller(id: String, clearQuarantine: Boolean): Boolean =
+        withContext(loading + NonCancellable) { restoreBlocking(id, clearQuarantine) }
 
     /** Loads a committed generation. Blocking (plugin code runs); callers hold the operation lock. */
     private fun restoreBlocking(id: String, clearQuarantine: Boolean): Boolean {
@@ -387,7 +419,7 @@ internal class InstallationManager(
         var marked = false
         return try {
             DaemonRuntime.policy.requireRepository(record.repositoryUrl, userInitiated = false)
-            DaemonRuntime.policy.requireTier(record.tier)
+            DaemonRuntime.policy.requireTier(record.tier, record.repositoryUrl)
             val anchor = read().repositoryTrust[record.repositoryUrl]
             proofs.verify(record, anchor)
             LoadingMarkers.begin(record); marked = true
@@ -490,7 +522,15 @@ internal class InstallationManager(
                     catalog.tier == current.tier
                 if (entry != null && sameArtifact && (!proofValid || entry != current.metadata) &&
                     (catalog.tier == DaemonState.TrustTier.VERIFIED || repo.consent != null)) {
-                    runCatching { next = next.copy(proofHash = proofs.put(repo, anchor), metadata = entry, proofFormatVersion = 2) }
+                    // The entry declares this artifact's digest now, also for bytes first
+                    // accepted without one, so the receipt rests on that digest. It is
+                    // replaced only by one that verifies.
+                    runCatching {
+                        val repaired = next.copy(proofHash = proofs.put(repo, anchor), metadata = entry, proofFormatVersion = 2,
+                            verificationMode = DaemonState.ArtifactVerification.legacy(catalog.tier), publisherHash = current.artifactHash)
+                        proofs.verify(repaired, anchor)
+                        next = repaired
+                    }
                 }
                 val trusted = sameArtifact || proofValid
                 val reason = when {
@@ -512,9 +552,10 @@ internal class InstallationManager(
                     AuditLog.record("extension.revoke", mapOf("installation" to id, "reason" to next.revokedReason), actor)
                 } else if (next.revokedReason == null && current.revokedReason != null) {
                     AuditLog.record("extension.unrevoke", mapOf("installation" to id), actor)
-                    restoreBlocking(id, clearQuarantine = false)
-                } else if (next.proofHash != current.proofHash && next.enabled && next.revokedReason == null && !runtime.isCurrent(next)) {
-                    restoreBlocking(id, clearQuarantine = false)
+                    restoreOffCaller(id, clearQuarantine = false)
+                } else if ((next.proofHash != current.proofHash || next.verificationMode != current.verificationMode) &&
+                    next.enabled && next.revokedReason == null && !runtime.isCurrent(next)) {
+                    restoreOffCaller(id, clearQuarantine = false)
                 }
             }
         }
@@ -544,7 +585,8 @@ internal class InstallationManager(
         availableUpdates(repoUrl).filter { record -> actor != AUTO_UPDATE_ACTOR || automaticallyUpdatable(record) }.map { record ->
             if (defer(record)) return@map UpdateResult(record.id, record.metadata.name, null, deferred = true)
             try { update(record.id, actor); UpdateResult(record.id, record.metadata.name, null) } catch (failure: Exception) {
-                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                // One update that failed or timed out never stops the next; only this caller leaving does.
+                currentCoroutineContext().ensureActive()
                 UpdateResult(record.id, record.metadata.name, ExtensionException.from(failure).message)
             }
         }
@@ -602,7 +644,7 @@ internal class InstallationManager(
                     installations = s.installations + (id to record),
                     unmatchedLegacyArtifacts = s.unmatchedLegacyArtifacts - artifact) }
                 AuditLog.record("extension.migrate", mapOf("installation" to id, "repository" to repo.url, "sha256" to artifact.artifactHash), "system")
-                restoreBlocking(id, clearQuarantine = false)
+                restoreOffCaller(id, clearQuarantine = false)
             }
         }
     }
@@ -635,13 +677,55 @@ internal class InstallationManager(
         }
     }
 
+    /**
+     * The worker of the current generation registered other providers than its
+     * receipt lists (a changed setting, a remote list). Starts the same
+     * artifact without expectations and publishes what it registers as a new
+     * generation; the old one serves until then, and on any failure. It also
+     * stays when nothing registers (every source turned off, a remote list out
+     * of reach): without a provider, no call would ever start the extension
+     * again to find that its sources are back.
+     * Asynchronous: the start that noticed may still hold this installation's lock.
+     */
+    fun relearnProviders(id: String, generation: String) {
+        background.launch {
+            withOperation(id) {
+                // A second report about the same generation finds it replaced already.
+                val old = read().installations[id]?.takeIf {
+                    it.generation == generation && it.enabled && it.revokedReason == null && it.quarantinedReason == null
+                } ?: return@withOperation
+                if (DaemonRuntime.safeMode || !runtime.isCurrent(old)) return@withOperation
+                try {
+                    val candidate = old.copy(generation = UUID.randomUUID().toString(), providerDescriptors = emptyList(),
+                        extractorDescriptors = emptyList(), providerNames = emptyList(), extractorCount = 0)
+                    val prepared = prepareOffCaller(candidate, ArtifactStore.source(old.artifactHash), reuseTranslation = true)
+                    if (prepared.providerNames.isEmpty() && old.providerNames.isNotEmpty()) {
+                        runCatching { runtime.discard(prepared) }
+                        DaemonLog.warn("installation.relearn_empty", mapOf("installation" to id, "before" to old.providerNames.size))
+                        return@withOperation
+                    }
+                    val complete = candidate.copy(providerNames = prepared.providerNames, extractorCount = prepared.extractorCount,
+                        jarHashes = prepared.jarHashes, providerDescriptors = prepared.providerDescriptors,
+                        compatibility = prepared.compatibility ?: candidate.compatibility, extractorDescriptors = prepared.extractorDescriptors)
+                    commitAndPublish(id, old, complete, prepared) { true }
+                    AuditLog.record("extension.providers_relearned", mapOf("installation" to id, "sha256" to complete.artifactHash,
+                        "providers" to complete.providerNames.size, "before" to old.providerNames.size), "system")
+                } catch (failure: Throwable) {
+                    if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
+                    currentCoroutineContext().ensureActive()
+                    DaemonLog.warn("installation.relearn_failed", mapOf("installation" to id, "error" to failure.javaClass.simpleName))
+                }
+            }
+        }
+    }
+
     /** Developer mode changed: stop running developer extensions, or load the enabled ones again. */
     suspend fun applyDeveloperMode() {
         val on = read().extensionSettings.developerMode
         for (record in read().installations.values.filter { it.tier == DaemonState.TrustTier.DEVELOPER }) {
             withOperation(record.id) {
                 if (on) {
-                    if (record.enabled) restoreBlocking(record.id, clearQuarantine = false)
+                    if (record.enabled) restoreOffCaller(record.id, clearQuarantine = false)
                 } else {
                     ExtensionLifecycle.locked { runtime.remove(record.id) }?.let { runCatching { it.close() } }
                     errors[record.id] = "Developer mode is off; local extensions do not load."
@@ -674,10 +758,16 @@ internal class InstallationManager(
         val inFlight = locks.filterValues { it.isLocked }.keys
         val running = com.lagradost.macos.worker.WorkerPool.activeInstallationIds()
         val now = System.currentTimeMillis()
-        File(CloudDirs.home, "workers").listFiles()?.filter { dir ->
-            dir.isDirectory && dir.name !in installed && dir.name !in inFlight && dir.name !in running &&
-                now - dir.lastModified() > WORKER_HOME_GRACE_MS
-        }?.forEach { it.deleteRecursively() }
+        File(CloudDirs.home, "workers").listFiles()?.filter { home ->
+            home.name !in installed && home.name !in inFlight && home.name !in running
+        }?.forEach { home ->
+            // Extensions write in their homes: links there are removed, never followed.
+            if (SafeFiles.isRealDirectory(home)) {
+                if (now - home.lastModified() > WORKER_HOME_GRACE_MS) SafeFiles.deleteTree(home)
+            } else if (RepositoryService.normalizedHash(home.name) == home.name) {
+                runCatching { SafeFiles.dropUnlessRealDirectory(home) }
+            }
+        }
         try {
             val collected = ArtifactStore.collect(read(), proofs)
             if (collected != ArtifactStore.Collected(0, 0, 0)) DaemonLog.info("artifacts.collected", mapOf(
@@ -704,6 +794,13 @@ internal class InstallationManager(
         /** Artifact downloads running at once, across every installation manager in the process. */
         const val MAX_CONCURRENT_DOWNLOADS = 4
         internal val downloadPermits = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+        /**
+         * Extension starts block a thread each while the worker they wait for
+         * runs on [Dispatchers.IO]. A view of its own: it takes threads beyond
+         * the IO dispatcher's, so many installs at once can't starve those workers.
+         */
+        private val loading = Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_LOADS)
+        private const val MAX_CONCURRENT_LOADS = 8
         /** An orphaned worker home younger than this is kept: it may belong to a worker still starting. */
         const val WORKER_HOME_GRACE_MS = 5 * 60_000L
     }

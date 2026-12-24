@@ -20,12 +20,15 @@ them all.
 (`DeleteCloudStreamView`):
 
 1. **Review.** Every category that exists, with its size on disk, and what is
-   kept. Downloaded videos are kept unless the person turns on "Also delete
+   kept. The Gallery (ADR-0024) lies inside the library's folder, so it is not
+   an item of its own: its number of stills and size are shown under the
+   library. Downloaded videos are kept unless the person turns on "Also delete
    the videos I downloaded"; screenshots are always kept.
 2. **Back up.** Continue is disabled until the person saves a backup (to a
    place outside the folders being deleted) or ticks "I don't need a
    backup…". A backup holds one profile, so other profiles are named with
-   instructions to back them up first.
+   instructions to back them up first. A backup never holds the Gallery, so
+   when there are stills the step says how many and offers Export Gallery….
 3. **Confirm.** Type `DELETE` (case-sensitive), then authenticate with the
    Mac's password or Touch ID. A Mac with no password set relies on the typed
    word alone.
@@ -52,7 +55,8 @@ names each location; the SwiftData store files are matched by an exact
 pattern, and the generically named `IdentityRecovery` folder is listed only
 when it holds nothing but CloudStream snapshot folders. Downloads are only
 the files recorded in the downloads store (each video, its subtitle sidecars,
-and `.part` files with their resume record), never folders.
+and what an unfinished download left: its `.part` file and that file's resume
+record), never folders.
 `isSafeToDelete` refuses relative paths, `..`, the home folder, its standard
 folders (Library and its standard subfolders, Movies, Downloads, Documents,
 Desktop, Pictures, the Trash) and system roots, and anything outside the home

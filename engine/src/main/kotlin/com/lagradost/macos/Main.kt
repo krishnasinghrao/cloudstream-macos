@@ -124,6 +124,7 @@ fun main(args: Array<String>) {
         }, "worker-pool-shutdown"))
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
         com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
+        com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation -> RepositoryService.installations.relearnProviders(id, generation) }
         // Extractors of one extension serve every extension's providers (RT-12).
         ExtractorRouter.install()
         MediaResolveBridge.install()
@@ -351,6 +352,14 @@ internal object EngineServerConfig {
      */
     const val RESPONSE_WRITE_TIMEOUT_SECONDS = 300
 
+    /**
+     * Netty's default is 4 KB, and it answers a longer request line with an
+     * empty 400. `/details` is a GET whose `url` is whatever the extension put
+     * in its result, often a whole JSON document. The listener is loopback
+     * only and authenticated, so a long line costs nobody anything.
+     */
+    const val MAX_REQUEST_LINE_BYTES = 64 * 1024
+
     fun apply(config: io.ktor.server.netty.NettyApplicationEngine.Configuration) {
         // The app is the only client and is leaving when the engine is told to
         // stop, so open requests get a short grace; the server's own shutdown
@@ -358,6 +367,7 @@ internal object EngineServerConfig {
         config.shutdownGracePeriod = 250
         config.shutdownTimeout = 1_500
         config.responseWriteTimeoutSeconds = RESPONSE_WRITE_TIMEOUT_SECONDS
+        config.maxInitialLineLength = MAX_REQUEST_LINE_BYTES
     }
 }
 

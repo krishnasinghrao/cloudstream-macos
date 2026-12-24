@@ -136,6 +136,13 @@ final class TMDbTransportTests: XCTestCase {
         XCTAssertEqual(TMDbTransport.reason(for: CocoaError(.fileNoSuchFile)), "other")
     }
 
+    func testTheDirectRouteKeepsNothingOnDisk() {
+        let configuration = TMDbTransport.directSession.configuration
+        XCTAssertNil(configuration.urlCache, "a TMDB address names a title from the library")
+        XCTAssertNil(configuration.httpCookieStorage)
+        XCTAssertFalse(configuration.httpShouldSetCookies)
+    }
+
     // MARK: What the TMDB features do with no answer
 
     func testNoAnswerIsUnreachableNotAServerError() async throws {

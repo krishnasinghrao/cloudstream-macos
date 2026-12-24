@@ -284,14 +284,14 @@ private class Lexer(private val src: String) {
             // template literal. We flatten it to a plain string (no interpolation yet)
             while (pos < src.length && src[pos] != '`') {
                 if (src[pos] == '\\' && pos + 1 < src.length) {
-                    sb.append(unescape(src[++pos])); pos++
+                    pos++; readEscape(sb)
                 } else sb.append(src[pos++])
             }
             if (pos < src.length) pos++ // consume closing `
         } else {
             while (pos < src.length && src[pos] != quote) {
                 if (src[pos] == '\\' && pos + 1 < src.length) {
-                    sb.append(unescape(src[++pos])); pos++
+                    pos++; readEscape(sb)
                 } else sb.append(src[pos++])
             }
             if (pos < src.length) pos++
@@ -299,10 +299,44 @@ private class Lexer(private val src: String) {
         tokens.add(Token(TT.STRING, sb.toString(), start))
     }
 
-    private fun unescape(c: Char): Char = when (c) {
-        'n' -> '\n'; 'r' -> '\r'; 't' -> '\t'; 'b' -> '\b'
-        '\'' -> '\''; '"' -> '"'; '\\' -> '\\'; '`' -> '`'
-        else -> c
+    /** Reads one escape, from the character after the backslash; a malformed one stands for its letter. */
+    private fun readEscape(sb: StringBuilder) {
+        when (val c = src[pos++]) {
+            'n' -> sb.append('\n')
+            'r' -> sb.append('\r')
+            't' -> sb.append('\t')
+            'b' -> sb.append('\b')
+            'v' -> sb.append('\u000B')
+            'f' -> sb.append('\u000C')
+            '0' -> sb.append(if (pos < src.length && src[pos].isDigit()) '0' else '\u0000')
+            // A string continued on the next line.
+            '\n', '\u2028', '\u2029' -> {}
+            '\r' -> if (pos < src.length && src[pos] == '\n') pos++
+            'x' -> readHex(pos + 2)?.let { sb.append(it.toChar()) } ?: sb.append(c)
+            'u' -> if (pos < src.length && src[pos] == '{') readBracedCodePoint(sb)
+                else readHex(pos + 4)?.let { sb.append(it.toChar()) } ?: sb.append(c)
+            else -> sb.append(c)
+        }
+    }
+
+    /** `\u{1F600}`, with [pos] on its opening brace. */
+    private fun readBracedCodePoint(sb: StringBuilder) {
+        val hex = pos + 1
+        val end = (hex + 1..hex + 6).firstOrNull { it < src.length && src[it] == '}' }
+        val codePoint = end?.let { hexAt(hex, it) }?.takeIf { it <= Character.MAX_CODE_POINT }
+        if (codePoint == null) { sb.append('u'); return }
+        sb.appendCodePoint(codePoint)
+        pos = end + 1
+    }
+
+    /** The hex number from [pos] to [end], which becomes the new [pos]; null, reading nothing, when it isn't one. */
+    private fun readHex(end: Int): Int? = hexAt(pos, end)?.also { pos = end }
+
+    private fun hexAt(start: Int, end: Int): Int? {
+        if (end > src.length) return null
+        var value = 0
+        for (i in start until end) value = value * 16 + (src[i].digitToIntOrNull(16) ?: return null)
+        return value
     }
 
     private fun readIdent() {
@@ -947,8 +981,8 @@ private class Scope(val parent: Scope? = null) {
     val vars = mutableMapOf<String, Any?>()
 
     fun get(name: String): Any? {
-        if (vars.containsKey(name)) return vars[name]
-        return parent?.get(name) ?: Unit
+        val owner = findOwner(name) ?: return Unit
+        return owner.vars[name]
     }
 
     fun set(name: String, value: Any?) {

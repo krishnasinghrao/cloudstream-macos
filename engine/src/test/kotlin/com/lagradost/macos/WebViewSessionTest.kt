@@ -109,14 +109,31 @@ class WebViewSessionTest {
         assertEquals(0, WebViewSessionBridge.sessionCount())
     }
 
+    @Test fun `an old worker process ending leaves its successor's sessions, and both count towards the installation's limit`() = runBlocking<Unit> {
+        suspend fun load(owner: String, id: String = java.util.UUID.randomUUID().toString()) =
+            WebViewSessionBridge.handle(owner, WebViewRequest(id, "load", url = "https://a.example/")).alive
+        val successor = java.util.UUID.randomUUID().toString()
+        assertTrue(load("owner-a:1"))
+        assertTrue(load("owner-a:2", successor))
+        repeat(WebViewSessionBridge.MAX_SESSIONS_PER_INSTALLATION - 2) { assertTrue(load("owner-a:2")) }
+        assertFalse(load("owner-a:2"), "a restart brings no further sessions")
+        assertTrue(load("owner-b:1"), "another installation has its own limit")
+        assertFalse(WebViewSessionBridge.handle("owner-a:1", WebViewRequest(successor, "eval", script = "1")).alive, "nor does a process reach another's")
+        WebViewSessionBridge.release("owner-a:1")
+        assertTrue(WebViewSessionBridge.handle("owner-a:2", WebViewRequest(successor, "eval", script = "1")).alive)
+        assertEquals(WebViewSessionBridge.MAX_SESSIONS_PER_INSTALLATION, WebViewSessionBridge.sessionCount(), "only the old process's session is gone")
+    }
+
     /** End to end: a Kotlin-compiled extension's WebView, in its own worker, served by the "app". */
     @Test fun `an extension's WebView runs through its worker, the engine and the app`() = runBlocking<Unit> {
         app.cancel() // this test's app answers for the fixture's page
         val served = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val loads = java.util.concurrent.atomic.AtomicInteger()
         served.launch {
             while (isActive) {
                 for (command in PendingSignal.awaitNonEmpty(1_000) { WebViewSessionBridge.pending() }) when (command.op) {
                     "load" -> {
+                        loads.incrementAndGet()
                         assertEquals(listOf("Decryptor"), command.interfaces)
                         WebViewSessionBridge.complete(WebViewResultDto(command.commandId))
                         WebViewSessionBridge.event(WebViewEventDto(command.session, WebViewEvent("call", name = "Decryptor", method = "deliver", args = listOf("decrypt.invalid"))))
@@ -137,6 +154,9 @@ class WebViewSessionTest {
             val result = ProviderExecutor.searchOne(provider, "x")
             assertNull(result.error, result.error)
             assertEquals("decrypt.invalid|\"plain:decrypt('x')\"", result.results.single().name)
+            // Each of its searches loads one page: the worker answers none from a memory of its own.
+            assertNull(ProviderExecutor.searchOne(provider, "x", fresh = true).error)
+            assertEquals(2, loads.get(), "a new search asks the extension again")
             com.lagradost.macos.worker.WorkerPool.resetForTest()
             assertEquals(0, WebViewSessionBridge.sessionCount(), "its sessions end with the worker")
         } finally { served.cancel() }

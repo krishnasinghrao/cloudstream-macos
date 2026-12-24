@@ -13,7 +13,7 @@ Usage:
     scripts/start_report.py --client path/to/client.log --daemon path/to/daemon.log
     scripts/start_report.py --json          # the same numbers as JSON
 
-Rotated files (client.log.1, daemon.log.0 ...) are read with the live one.
+Rotated files (client.log.1, daemon.log.1 ...) are read with the live one.
 Nothing leaves the machine; the report holds no titles or sites.
 """
 from __future__ import annotations

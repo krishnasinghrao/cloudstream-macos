@@ -26,7 +26,19 @@ Add a separate SwiftData model, `EpisodeProgress`, keyed by
 * Schema change is additive (ADR-0006 rule): the new model and every new
   field has a default, so existing stores migrate lightweight.
 * Library status auto-promotes (Plan to Watch → Watching → Completed) only
-  for titles the user filed, behind a setting.
+  for titles the user filed, behind a setting. A series is moved to Completed
+  only by a write that turns one of its unwatched regular episodes into a
+  watched one, and only when every regular episode of that edition is then
+  watched. Specials don't count either way, and a series whose provider says
+  it is ongoing, or names a next episode, stays where it is, so the check for
+  new episodes still covers it. A rewatch changes nothing, and nothing is
+  moved out of Completed by itself.
+* The player can report a play as finished (`recordProgress(finished:)`), for
+  example when the credits were skipped: the row is watched wherever the
+  position stopped, and stays so while the write waits to be saved.
+* A check for new episodes never lowers the known episode count, so one short
+  answer from a provider doesn't make old episodes new again. Opening the
+  title takes the provider's list as it is.
 
 ## Consequences
 

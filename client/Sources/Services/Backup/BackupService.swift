@@ -40,9 +40,10 @@ final class BackupService {
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private weak var scheduledAppState: AppState?
     /// Automatic-backup failures in a row, per profile; the user is told once
-    /// per run of the app (DATA-01). Tests replace where the notice goes.
+    /// per profile until its backups work again (DATA-01). Tests replace
+    /// where the notice goes.
     @ObservationIgnored private var autoBackupFailures: [UUID: Int] = [:]
-    @ObservationIgnored private var autoBackupFailureReported = false
+    @ObservationIgnored private var autoBackupFailureReported = Set<UUID>()
     @ObservationIgnored var reportAutoBackupFailure: (@MainActor (String) -> Void)?
     static let autoBackupFailuresBeforeNotice = 3
     @ObservationIgnored private let defaults: UserDefaults
@@ -135,7 +136,7 @@ final class BackupService {
 
     private func document(snapshot: LibraryStore.LibrarySnapshot, profileID: UUID, preferences: UserPreferences = .shared) -> BackupDocument {
         let setup = extensionSetup
-        return BackupDocument(
+        var document = BackupDocument(
             createdAt: Date(),
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
             items: snapshot.items,
@@ -149,13 +150,19 @@ final class BackupService {
             extensionSetupCapturedAt: setup?.capturedAt,
             pages: snapshot.pages,
         )
+        let repairs = document.repairForExport()
+        if !repairs.isEmpty { DaemonLog.client("backup.repaired", fields: ["changes": repairs.joined(separator: ", ")]) }
+        return document
     }
 
     /// Atomic write (temp file + replace) so a crash never leaves half a backup.
-    func write(_ document: BackupDocument, to url: URL) throws {
+    /// - Returns: how many chosen posters didn't fit in the file.
+    @discardableResult
+    func write(_ document: BackupDocument, to url: URL) throws -> Int {
         try requireUnlocked()
-        let data = try document.encoded()
-        try data.write(to: url, options: [.atomic])
+        let file = try document.encodedWithin()
+        try file.data.write(to: url, options: [.atomic])
+        return file.postersLeftOut
     }
 
     static func defaultFileName(date: Date = Date()) -> String {
@@ -267,10 +274,18 @@ final class BackupService {
         result.library = try await store.importSnapshotInBackground(pending.snapshot, mode: mode)
         result.warnings.append(contentsOf: result.library.warnings)
         if let report = pending.androidReport { result.warnings.append(contentsOf: report.warnings) }
+        // Titles from Android and older backups know their provider by name
+        // only; those with one candidate get it now, not at the next launch.
+        if appState?.isEngineBootstrapped == true { appState?.reconcileLibraryIdentities() }
         guard let document = pending.document else { return result }
         if includePreferences {
-            try UserPreferences.shared.applyBackupValues(document.preferences)
+            let (values, dropped) = BackupPreferencePolicy.usable(document.preferences)
+            try UserPreferences.shared.applyBackupValues(values)
             result.preferencesApplied = true
+            if !dropped.isEmpty {
+                result.warnings.append("These settings weren’t restored because this version can’t use their saved value: "
+                    + dropped.map(BackupPreferencePolicy.displayName).joined(separator: ", ") + ".")
+            }
         }
         if document.extensionSetupCapturedAt == nil, document.version >= 2,
            document.repositories.isEmpty, document.disabledProviders.isEmpty {
@@ -425,6 +440,8 @@ final class BackupService {
         var written: [UUID] = []
         for profile in profiles.profiles {
             if let last = preferences.lastAutoBackup(for: profile.id), now.timeIntervalSince(last) < Self.autoBackupInterval, now >= last { continue }
+            // Never opened: it has no library yet, so nothing is missing.
+            if profile.id != profiles.activeID, !store.hasProfileStore(named: profile.storeName) { continue }
             do {
                 let snapshot = try profile.id == profiles.activeID ? store.exportSnapshot()
                     : store.exportSnapshot(profileStoreName: profile.storeName)
@@ -434,13 +451,13 @@ final class BackupService {
                 guard try writeBackup(document, profileID: profile.id, reason: "daily") != nil else { continue }
                 preferences.setLastAutoBackup(now, for: profile.id)
                 autoBackupFailures[profile.id] = nil
+                autoBackupFailureReported.remove(profile.id)
                 written.append(profile.id)
             } catch {
                 DaemonLog.client("backup.auto_failed", fields: ["error": error.localizedDescription, "active": String(profile.id == profiles.activeID)])
                 let failures = (autoBackupFailures[profile.id] ?? 0) + 1
                 autoBackupFailures[profile.id] = failures
-                if failures >= Self.autoBackupFailuresBeforeNotice, !autoBackupFailureReported {
-                    autoBackupFailureReported = true
+                if failures >= Self.autoBackupFailuresBeforeNotice, autoBackupFailureReported.insert(profile.id).inserted {
                     let message = Self.autoBackupFailureNotice(error)
                     if let report = reportAutoBackupFailure { report(message) } else { scheduledAppState?.presentError(message) }
                 }
@@ -449,7 +466,7 @@ final class BackupService {
         return written
     }
 
-    /// Shown once when automatic backups keep failing (DATA-01); they used to
+    /// Shown when a profile's automatic backups keep failing (DATA-01); they used to
     /// fail silently.
     static func autoBackupFailureNotice(_ error: Error) -> String {
         var reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -474,7 +491,11 @@ final class BackupService {
             .appendingPathComponent(reason == "daily" ? "Daily" : "Safety", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(BackupFilePolicy.automaticName(profileID: profileID, reason: reason))
-        try BackupFilePolicy.writeUnique(try document.encoded(), to: url)
+        let file = try document.encodedWithin()
+        try BackupFilePolicy.writeUnique(file.data, to: url)
+        if file.postersLeftOut > 0 {
+            DaemonLog.client("backup.posters_left_out", fields: ["count": String(file.postersLeftOut)])
+        }
         if reason == "daily" {
             pruneAutoBackups(in: directory, keep: Self.retainedAutoBackups)
         } else {
@@ -528,9 +549,11 @@ final class BackupService {
             guard AppLock.shared.generation == lock else { throw RestoreError.locked }
             guard let owner, LibraryStore.shared.owns(owner) else { throw RestoreError.profileChanged }
             let document = try makeDocument(appState: appState)
-            try write(document, to: url)
+            let left = try write(document, to: url)
             let summary = document.summary
-            appState.presentNotice("Backed up \(summary.items) titles and \(summary.episodes) episodes")
+            var message = "Backed up \(summary.items) titles and \(summary.episodes) episodes"
+            if left > 0 { message += left == 1 ? ". 1 chosen poster was left out" : ". \(left) chosen posters were left out" }
+            appState.presentNotice(message)
         } catch {
             appState.presentError("Couldn't write the backup: \(error.localizedDescription)")
         }

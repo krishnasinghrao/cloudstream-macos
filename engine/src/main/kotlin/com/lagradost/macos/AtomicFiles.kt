@@ -1,15 +1,20 @@
 package com.lagradost.macos
 
+import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.*
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 
 /** Publication on the destination filesystem; readers never see a partial file. */
@@ -51,6 +56,55 @@ internal object AtomicFiles {
             DaemonLog.warn("storage.fullfsync_unavailable", mapOf("reason" to (FullFsync.unavailableReason() ?: "the call failed")))
         }
         return false
+    }
+}
+
+/**
+ * Checks and deletions in folders an extension can write to. It may leave
+ * symbolic links there that point at the user's files; `java.io.File` follows
+ * them (`isDirectory`, `listFiles`, `deleteRecursively`), these never do.
+ */
+internal object SafeFiles {
+    /** A folder itself, not a link to one. */
+    fun isRealDirectory(file: File): Boolean = Files.isDirectory(file.toPath(), NOFOLLOW_LINKS)
+
+    /** Removes whatever stands where a folder is expected (a link itself, never its target); true when something was removed. */
+    fun dropUnlessRealDirectory(file: File): Boolean {
+        val path = file.toPath()
+        if (!Files.exists(path, NOFOLLOW_LINKS) || Files.isDirectory(path, NOFOLLOW_LINKS)) return false
+        return Files.deleteIfExists(path)
+    }
+
+    /** Deletes [file] and everything below it, links as links. False when something could not be deleted; the rest still is. */
+    fun deleteTree(file: File): Boolean {
+        val root = file.toPath()
+        if (!Files.exists(root, NOFOLLOW_LINKS)) return true
+        var complete = true
+        fun delete(path: Path) {
+            try { Files.deleteIfExists(path) } catch (_: IOException) { complete = false }
+        }
+        try {
+            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                override fun visitFile(entry: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    delete(entry)
+                    return FileVisitResult.CONTINUE
+                }
+
+                // A folder that can't be read may still be empty, and one that is gone needs nothing.
+                override fun visitFileFailed(entry: Path, exc: IOException): FileVisitResult {
+                    delete(entry)
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    delete(dir)
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        } catch (_: IOException) {
+            complete = false
+        }
+        return complete
     }
 }
 

@@ -164,16 +164,28 @@ jobs:
             echo "Development already has everything on main."
             exit 0
           fi
+          included=true
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" > /dev/null 2>&1; then
             # Its pull request is still open, or the branch outlived one:
-            # main only moves forward, so this is a fast-forward.
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" -f sha="$SHA" -F force=false > /dev/null
+            # main only moves forward, so this is a fast-forward, unless the
+            # branch has a commit of its own (a conflict resolved on GitHub).
+            # Then main is merged into it; that work is never forced away.
+            if gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" -f sha="$SHA" -F force=false > /dev/null; then
+              echo "$BRANCH moved to the latest main."
+            elif gh api -X POST "repos/$GITHUB_REPOSITORY/merges" -f base="$BRANCH" -f head="$SHA" \
+                -f commit_message="Merge main into $BRANCH" > /dev/null; then
+              echo "Merged the latest main into $BRANCH, which has commits of its own."
+            else
+              echo "::warning::$BRANCH has commits of its own and the latest main conflicts with them. Merge main into $BRANCH by hand, or delete the branch and run this job again."
+              included=false
+            fi
           else
             gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$SHA" > /dev/null
           fi
           open="$(gh pr list --repo "$GITHUB_REPOSITORY" --base Development --head "$BRANCH" --state open --json number --jq length)"
           if [[ "$open" != 0 ]]; then
-            echo "The back-merge pull request is already open; it now includes the latest main."
+            echo "The back-merge pull request is already open."
+            if [[ "$included" == true ]]; then echo "It includes the latest main."; fi
             exit 0
           fi
           gh pr create --repo "$GITHUB_REPOSITORY" --base Development --head "$BRANCH" \

@@ -89,6 +89,52 @@ class MediaResolveBridgeTest {
         waiting.forEach { it.await() }
     }
 
+    /** The matching budget is checked when a character is read, so these would never be stopped. */
+    @Test fun `patterns that loop or branch over nothing are refused`() = runBlocking<Unit> {
+        for (pattern in listOf(
+            "(?:(?=)){2000000000}", "(?:(?:){2000000000}){2000000000}", "(?i){2000000000}", "a+{2000000000}",
+            "(q*)\\1{2000000000}", "(?:|)".repeat(60) + "(?!)", "(?:(?=))?".repeat(60) + "(?!)",
+            "(?:|\\b{g})".repeat(60) + "(?!)", "(?x)(?:(?=)){2 000 000 000}",
+        )) {
+            val failure = assertFailsWith<IllegalArgumentException>(pattern) {
+                MediaResolveBridge.resolve(spec(timeoutMs = 1_000).copy(intercept = PatternSpec(pattern)))
+            }
+            assertEquals("WebViewResolver pattern is too expensive", failure.message, pattern)
+        }
+        assertFailsWith<IllegalArgumentException>("written with comments") {
+            MediaResolveBridge.resolve(spec(timeoutMs = 1_000).copy(
+                additional = listOf(PatternSpec("(?:(?=)){2 # billions\n000000000}", java.util.regex.Pattern.COMMENTS))))
+        }
+    }
+
+    @Test fun `patterns extensions use are accepted`() = runBlocking<Unit> {
+        val patterns = listOf(
+            "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}", "[a-z0-9]{64}/[0-9]{32}/[a-z]{64}",
+            """(?i)^(?!.*(?:google|doubleclick)\b).*\.(?:m3u8|mp4|mpd)(?:[?#].*)?$""",
+            """^https?://(?:[\w-]+\.)+[\w-]+(?::\d+)?(?:/[^\s?#]*)?(?:\?[^#\s]*)?(?:#\S*)?$""",
+        ).map { PatternSpec(it) } + PatternSpec("(?:(?=)){2000000000}", java.util.regex.Pattern.LITERAL)
+        val commented = PatternSpec("/hls/ [0-9]{4} # the year", java.util.regex.Pattern.COMMENTS)
+        val result = async { MediaResolveBridge.resolve(spec().copy(intercept = commented, additional = patterns)) }
+        assertTrue(actAsApp(listOf("https://cdn.invalid/hls/20", "https://cdn.invalid/hls/2024")).stop)
+        assertEquals("https://cdn.invalid/hls/2024", assertNotNull(result.await()).intercepted?.url)
+    }
+
+    @Test fun `a page's wait ends on time while a slow pattern is still matched`() = runBlocking<Unit> {
+        // Each address costs the whole matching budget, so this report takes longer than the wait.
+        val slow = spec(timeoutMs = 1_000).copy(intercept = PatternSpec("""(a+)+$"""), additional = emptyList())
+        val started = System.nanoTime()
+        val result = async(kotlinx.coroutines.Dispatchers.Default) {
+            MediaResolveBridge.resolve(slow).also { assertNull(it) }
+            (System.nanoTime() - started) / 1_000_000
+        }
+        withTimeout(5_000) { while (MediaResolveBridge.pending().isEmpty()) delay(20) }
+        val id = MediaResolveBridge.pending().single().taskId
+        val report = MediaObserveRequestDto(id, (1..100).map { MediaObservedRequestDto("https://x.invalid/$it/" + "a".repeat(5_000) + "!") })
+        val matching = async(kotlinx.coroutines.Dispatchers.Default) { MediaResolveBridge.observe(report); (System.nanoTime() - started) / 1_000_000 }
+        assertTrue(result.await() < 2_500, "the wait is not held up by the matching")
+        assertTrue(matching.await() < 3_500, "matching stops once nobody waits for the page")
+    }
+
     /** End to end: a Kotlin-compiled extension's WebViewResolver, in its worker, resolved by the "app". */
     @Test fun `an extension's WebViewResolver resolves through the engine and the app`() = runBlocking<Unit> {
         val repo = SignedCatalogFixture("https://webview.invalid/repo.json")

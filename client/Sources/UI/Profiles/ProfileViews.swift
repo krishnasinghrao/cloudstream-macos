@@ -141,16 +141,25 @@ struct ProfileManagerView: View {
         }
         .padding(20)
         .frame(width: 480, height: 480)
+        // A sheet is a window of its own, above the lock screen.
+        .onChange(of: AppLock.shared.isLocked) { _, locked in
+            if locked {
+                pendingDelete = nil
+                dismiss()
+            }
+        }
         .confirmationDialog(
             "Delete “\(pendingDelete?.name ?? "")”?",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
             presenting: pendingDelete,
         ) { profile in
             Button("Delete Profile", role: .destructive) {
-                do { try store.delete(profile) } catch { self.error = error.localizedDescription }
+                Task {
+                    do { _ = try await AppLock.shared.deleteProfile(profile) } catch { self.error = error.localizedDescription }
+                }
             }
         } message: { _ in
-            Text("Its library, watch history and per-show settings are deleted. This can't be undone.")
+            Text("Its library, watch history and per-show settings are deleted. This can't be undone. Automatic backups of this profile stay in the Backups folder.")
         }
     }
 
@@ -159,15 +168,12 @@ struct ProfileManagerView: View {
             ProfileSymbolPicker(selection: profile.symbol) { save(profile, symbol: $0) }
                 .accessibilityLabel("Change icon for \(profile.name)")
 
-            TextField("Name", text: Binding(
-                get: { profile.name },
-                set: { newValue in
-                    var copy = profile
-                    copy.name = newValue
-                    if ProfileStore.sanitizedName(newValue) != nil { try? store.update(copy) }
-                },
-            ))
-            .textFieldStyle(.plain)
+            ProfileNameField(name: profile.name) { newName in
+                // The row may have been drawn before another change to the profile.
+                guard var current = store.profiles.first(where: { $0.id == profile.id }) else { return }
+                current.name = newName
+                try? store.update(current)
+            }
 
             if profile.id == store.activeID {
                 Text("Active").font(.caption).foregroundStyle(.secondary)
@@ -214,6 +220,40 @@ struct ProfileManagerView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// A profile's name, edited as a draft: saving every keystroke trimmed the
+/// space that a second word needs, and refused an emptied field.
+private struct ProfileNameField: View {
+    let name: String
+    let onSave: (String) -> Void
+    @State private var draft: String
+    @FocusState private var isFocused: Bool
+
+    init(name: String, onSave: @escaping (String) -> Void) {
+        self.name = name
+        self.onSave = onSave
+        _draft = State(initialValue: name)
+    }
+
+    var body: some View {
+        TextField("Name", text: $draft)
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            .onSubmit(save)
+            .onChange(of: isFocused) { _, focused in if !focused { save() } }
+            .onChange(of: name) { _, saved in draft = saved }
+            .onDisappear(perform: save)
+    }
+
+    private func save() {
+        guard let clean = ProfileStore.sanitizedName(draft) else {
+            draft = name
+            return
+        }
+        draft = clean
+        if clean != name { onSave(clean) }
     }
 }
 

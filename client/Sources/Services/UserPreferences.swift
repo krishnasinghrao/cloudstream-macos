@@ -510,7 +510,16 @@ final class UserPreferences {
                 result[key] = value
             }
         }
-        return result
+        // Read as the app uses them: the stored value may be from a build
+        // that wrote it another way (see `init`).
+        if result["stallAction"] != nil { result["stallAction"] = .string(stallAction.rawValue) }
+        if result["subtitleTextColor"] != nil, let subtitleTextColor { result["subtitleTextColor"] = .string(subtitleTextColor) }
+        if result["subtitleBackgroundColor"] != nil, let subtitleBackgroundColor {
+            result["subtitleBackgroundColor"] = .string(subtitleBackgroundColor)
+        }
+        let (values, dropped) = BackupPreferencePolicy.usable(result)
+        if !dropped.isEmpty { DaemonLog.client("backup.preferences_skipped", fields: ["keys": dropped.joined(separator: ",")]) }
+        return values
     }
 
     /// Restores whitelisted values through the typed properties (so observers
@@ -536,8 +545,8 @@ final class UserPreferences {
         if let v = string("subtitleLanguage") { subtitleLanguage = v }
         if let v = double("subtitleFontSize"), (10...200).contains(v) { subtitleFontSize = v }
         if let v = double("subtitleOutlineWidth"), (0...20).contains(v) { subtitleOutlineWidth = v }
-        if let v = string("subtitleTextColor") { subtitleTextColor = v }
-        if let v = string("subtitleBackgroundColor") { subtitleBackgroundColor = v }
+        if let v = string("subtitleTextColor") { subtitleTextColor = SubtitleColor.migratingLegacy(v) }
+        if let v = string("subtitleBackgroundColor") { subtitleBackgroundColor = SubtitleColor.migratingLegacy(v) }
         if let v = bool("autoUpdateLibraryStatus") { autoUpdateLibraryStatus = v }
         if let v = string("resumeBehavior").flatMap(ResumeBehavior.init(rawValue:)) { resumeBehavior = v }
         if let v = int("nextEpisodeCountdown"), (0...120).contains(v) { nextEpisodeCountdown = v }

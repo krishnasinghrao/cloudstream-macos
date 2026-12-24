@@ -87,6 +87,8 @@ internal object MediaResolveBridge {
     private const val MAX_ADDITIONAL = 200
     private const val MAX_SCRIPT_RESULT = 1_000_000
     private const val MATCH_BUDGET_MS = 50L
+    /** Real patterns stay in the hundreds. */
+    private const val MAX_IDLE_STEPS = 10_000L
 
     private class Task(
         val id: String,
@@ -141,7 +143,13 @@ internal object MediaResolveBridge {
     private fun compile(spec: PatternSpec): Pattern {
         require(spec.pattern.length <= MAX_PATTERN_LENGTH) { "WebViewResolver pattern is too long" }
         // Only the flags Kotlin Regex options produce.
-        return Pattern.compile(spec.pattern, spec.flags and ALLOWED_FLAGS)
+        val flags = spec.flags and ALLOWED_FLAGS
+        if (flags and Pattern.LITERAL != 0) return Pattern.compile(spec.pattern, flags)
+        // Comments go first, so that what is measured is what runs.
+        val text = if (flags and Pattern.COMMENTS != 0) PatternCost.withoutComments(spec.pattern) else spec.pattern
+        val pattern = Pattern.compile(text, flags and Pattern.COMMENTS.inv())
+        require(PatternCost.idleSteps(text) <= MAX_IDLE_STEPS) { "WebViewResolver pattern is too expensive" }
+        return pattern
     }
 
     fun pending(): List<MediaPendingDto> {
@@ -155,18 +163,27 @@ internal object MediaResolveBridge {
     /** Records requests the page made; true in `stop` once the intercept pattern matched. */
     fun observe(request: MediaObserveRequestDto): MediaObserveResponseDto {
         val task = tasks[request.taskId] ?: return MediaObserveResponseDto(known = false, stop = true)
-        synchronized(task) {
-            for (observed in request.requests.take(500)) {
-                if (task.intercepted != null || task.seen.size >= MAX_OBSERVED) break
-                val url = observed.url
-                if (url.length > MAX_URL || !(url.startsWith("http://", true) || url.startsWith("https://", true))) continue
-                if (!task.seen.add(url)) continue
-                val method = observed.method.uppercase().takeIf { it.matches(METHOD) } ?: "GET"
-                if (matches(task.intercept, url)) task.intercepted = MediaObservedRequestDto(url, method)
-                else if (task.extra.size < MAX_ADDITIONAL && task.additional.any { matches(it, url) }) task.extra += MediaObservedRequestDto(url, method)
+        for (observed in request.requests.take(500)) {
+            val url = observed.url
+            if (url.length > MAX_URL || !(url.startsWith("http://", true) || url.startsWith("https://", true))) continue
+            // The page's wait may end while its patterns are still matched here.
+            if (tasks[task.id] !== task) break
+            val isNew = synchronized(task) {
+                if (task.intercepted != null || task.seen.size >= MAX_OBSERVED) null else task.seen.add(url)
+            } ?: break
+            if (!isNew) continue
+            // Matched without the lock: a slow pattern must not hold up [outcome].
+            val intercepted = matches(task.intercept, url)
+            if (!intercepted && task.additional.none { matches(it, url) }) continue
+            val match = MediaObservedRequestDto(url, observed.method.uppercase().takeIf { it.matches(METHOD) } ?: "GET")
+            synchronized(task) {
+                if (task.intercepted == null) {
+                    if (intercepted) task.intercepted = match
+                    else if (task.extra.size < MAX_ADDITIONAL) task.extra += match
+                }
             }
-            return MediaObserveResponseDto(known = true, stop = task.intercepted != null)
         }
+        return MediaObserveResponseDto(known = true, stop = synchronized(task) { task.intercepted != null })
     }
 
     /** The app finished the page (stopped, loaded or timed out). False for an unknown task. */
@@ -196,7 +213,11 @@ internal object MediaResolveBridge {
         )
     }
 
-    /** Pattern matching with a time budget: an extension's pattern must not hang the engine on a crafted URL. */
+    /**
+     * Pattern matching with a time budget: an extension's pattern must not hang
+     * the engine on a crafted URL. The budget is checked as characters are read;
+     * [PatternCost] bounds what a pattern does between two of them.
+     */
     private fun matches(pattern: Pattern, url: String): Boolean = try {
         pattern.matcher(DeadlineCharSequence(url, System.nanoTime() + MATCH_BUDGET_MS * 1_000_000)).find()
     } catch (_: MatchTimeout) { false }
@@ -242,4 +263,177 @@ internal object MediaResolveBridge {
     private val METHOD = Regex("[A-Z]{3,7}")
     private const val ALLOWED_FLAGS = Pattern.CASE_INSENSITIVE or Pattern.MULTILINE or Pattern.DOTALL or
         Pattern.COMMENTS or Pattern.UNICODE_CASE or Pattern.LITERAL or Pattern.CANON_EQ
+}
+
+/**
+ * How much an extension's pattern can do without reading a character, where
+ * the matching budget of [MediaResolveBridge] can't stop it: an empty group
+ * counted to billions, or sixty times the choice `(?:|)`.
+ */
+internal object PatternCost {
+    /** Upper bounds for a piece of a pattern; [exits] are the ways to leave it once it has read something. */
+    private class Part(val empty: Long, val exits: Long, val steps: Long)
+
+    private val character = Part(empty = 0, exits = 1, steps = 1)
+    /** Boundaries, back references, and what a count with nothing before it repeats. */
+    private val possiblyEmpty = Part(empty = 1, exits = 1, steps = 1)
+
+    /** Results stop growing here, so that a product of two fits a Long. */
+    private const val CAP = 1L shl 31
+    private const val COMMENT_SPACE = " \t\n\u000B\u000C\r"
+    private const val LINE_ENDS = "\n\r\u0085\u2028\u2029"
+
+    private fun capped(value: Long) = value.coerceAtMost(CAP)
+
+    /** A group being read: its finished branches and the one in progress. */
+    private class Group(val lookaround: Boolean) {
+        private var last: Part? = null
+        /** Ways to have come this far since the last character was read, [empty] of them from the branch's start. */
+        private var routes = 1L
+        private var empty = 1L
+        private var steps = 1L
+        private var allEmpty = 0L
+        private var allExits = 0L
+        private var allSteps = 0L
+
+        /** Ends the piece before; a count applies to the last piece only, or to nothing. */
+        fun add(part: Part?) {
+            last?.let {
+                steps = capped(steps + routes * it.steps)
+                routes = capped(routes * it.empty + it.exits)
+                empty = capped(empty * it.empty)
+            }
+            last = part
+        }
+
+        fun repeat(optional: Boolean, most: Long) {
+            val part = last ?: possiblyEmpty
+            // An empty round ends an open loop, but a count can be run to its end.
+            val rounds = if (part.empty == 0L) 1 else most.coerceAtLeast(1)
+            last = Part(
+                empty = if (optional || part.empty > 0) capped(part.empty + 1) else 0,
+                exits = capped(part.exits * (part.empty + 1)),
+                steps = capped(capped(part.steps * rounds) * (part.exits + 1)),
+            )
+            add(null)
+        }
+
+        fun endBranch() {
+            add(null)
+            allEmpty = capped(allEmpty + empty)
+            allExits = maxOf(allExits, routes - empty)
+            allSteps = capped(allSteps + steps)
+            routes = 1; empty = 1; steps = 1
+        }
+
+        fun close(): Part {
+            endBranch()
+            return if (lookaround) Part(empty = 1, exits = 0, steps = allSteps) else Part(allEmpty, allExits, allSteps)
+        }
+    }
+
+    /** An upper bound for [pattern], which `Pattern.compile` has accepted without COMMENTS. */
+    fun idleSteps(pattern: String): Long {
+        val groups = ArrayDeque(listOf(Group(lookaround = false)))
+        var at = 0
+        fun after(end: Int, length: Int = 1) = if (end < 0) pattern.length else end + length
+        while (at < pattern.length) {
+            val group = groups.last()
+            when (val char = pattern[at++]) {
+                '\\' -> {
+                    val escaped = pattern.getOrElse(at++) { ' ' }
+                    if (escaped == 'Q') {
+                        val end = pattern.indexOf("\\E", at)
+                        repeat((if (end < 0) pattern.length else end) - at) { group.add(character) }
+                        at = after(end, 2)
+                        continue
+                    }
+                    when (escaped) {
+                        'c' -> at++
+                        'k' -> at = after(pattern.indexOf('>', at))
+                        // \11 can be one reference or \1 and a digit: count it as empty.
+                        in '1'..'9' -> while (at < pattern.length && pattern[at] in '0'..'9') at++
+                        // \p{L}, \b{g}
+                        else -> if (pattern.startsWith("{", at) && pattern.getOrElse(at + 1) { ' ' } !in '0'..'9') at = after(pattern.indexOf('}', at))
+                    }
+                    group.add(if (escaped in "bBAzZGk123456789") possiblyEmpty else character)
+                }
+                '^', '$' -> group.add(possiblyEmpty)
+                '[' -> { at = classEnd(pattern, at); group.add(character) }
+                '|' -> group.endBranch()
+                ')' -> {
+                    val part = group.close()
+                    if (groups.size > 1) groups.removeLast()
+                    groups.last().add(part)
+                }
+                '(' -> when {
+                    !pattern.startsWith("?", at) -> groups.addLast(Group(lookaround = false))
+                    pattern.startsWith("?=", at) || pattern.startsWith("?!", at) -> { at += 2; groups.addLast(Group(lookaround = true)) }
+                    pattern.startsWith("?<=", at) || pattern.startsWith("?<!", at) -> { at += 3; groups.addLast(Group(lookaround = true)) }
+                    pattern.startsWith("?>", at) -> { at += 2; groups.addLast(Group(lookaround = false)) }
+                    pattern.startsWith("?<", at) -> { at = after(pattern.indexOf('>', at)); groups.addLast(Group(lookaround = false)) }
+                    else -> {
+                        val end = pattern.indexOfAny(charArrayOf(':', ')'), at).let { if (it < 0) pattern.length else it }
+                        // Comments switched on half-way can't be taken out first.
+                        if ('x' in pattern.substring(at, end)) return CAP
+                        at = end + 1
+                        // (?i) opens nothing, and a count after it repeats nothing.
+                        if (pattern.startsWith(":", end)) groups.addLast(Group(lookaround = false)) else group.add(null)
+                    }
+                }
+                '*', '+', '?', '{' -> {
+                    var optional = char != '+'
+                    var most = 2L
+                    if (char == '{') {
+                        val end = pattern.indexOf('}', at)
+                        val counts = pattern.substring(at, if (end < 0) pattern.length else end).split(',').map { it.toLongOrNull() ?: 0 }
+                        optional = counts.first() == 0L
+                        most = capped(counts.max())
+                        at = after(end)
+                    }
+                    if (pattern.startsWith("?", at) || pattern.startsWith("+", at)) at++
+                    group.repeat(optional, most)
+                }
+                else -> group.add(character)
+            }
+        }
+        return groups.first().close().steps
+    }
+
+    /** The index after the `]` that ends the class opened before [start]; classes nest, and a first `]` is a member. */
+    private fun classEnd(pattern: String, start: Int): Int {
+        var at = start
+        var depth = 1
+        var first = true
+        while (at < pattern.length) {
+            val char = pattern[at++]
+            when {
+                char == '\\' && pattern.startsWith("Q", at) -> at = pattern.indexOf("\\E", at).let { if (it < 0) pattern.length else it + 2 }
+                char == '\\' -> at += if (pattern.startsWith("c", at)) 2 else 1
+                char == '^' && first -> continue
+                char == '[' -> { depth++; first = true; continue }
+                char == ']' && !first -> if (--depth == 0) return at
+            }
+            first = false
+        }
+        return pattern.length
+    }
+
+    /** [pattern] as `Pattern.COMMENTS` reads it: without white space and `#` comments. */
+    fun withoutComments(pattern: String): String = buildString {
+        var at = 0
+        while (at < pattern.length) {
+            val char = pattern[at]
+            val end = when {
+                pattern.startsWith("\\Q", at) -> pattern.indexOf("\\E", at).let { if (it < 0) pattern.length else it + 2 }
+                char == '\\' -> (at + 2).coerceAtMost(pattern.length)
+                else -> at + 1
+            }
+            when (char) {
+                in COMMENT_SPACE -> at = end
+                '#' -> at = pattern.indexOfAny(LINE_ENDS.toCharArray(), at).let { if (it < 0) pattern.length else it + 1 }
+                else -> { append(pattern, at, end); at = end }
+            }
+        }
+    }
 }

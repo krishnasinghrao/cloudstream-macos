@@ -17,6 +17,13 @@ secret, only booleans (global lock, per-profile lock) and an idle timeout.
 * Locks on launch, after the idle timeout in the background, when the
   display sleeps or the user session switches, and before switching into a
   locked profile. Locking closes the player (saving progress).
+* The idle timeout runs on a timer while the app is in the background
+  (checked every 30 s, time asleep included), so the library locks and the
+  engine drops its secrets without anyone coming back. A playing video holds
+  it back: the timeout starts again when playback stops.
+* Deleting a locked profile asks for authentication, as opening it does.
+* Switching profiles ends the authority of anything still waiting for an
+  answer (an import, a deletion, an AI assistant's call), as locking does.
 * The lock screen covers the main window **and** Settings (which can export
   backups and delete profiles). The Dock menu, menu bar extra, URL links,
   Spotlight results, Handoff and App Intents all route through

@@ -126,8 +126,8 @@ final class UninstallerTests: XCTestCase {
     func testDownloadsListOnlyRecordedFilesAndTheirCompanions() throws {
         let video = try make("Movies/Show/Show S01E01.mp4")
         try make("Movies/Show/Show S01E01.en.srt")
-        try make("Movies/Show/Show S01E02.mp4.part")
-        try make("Movies/Show/Show S01E02.mp4.part.json")
+        try make("Movies/Show/Show S01E02.part")
+        try make("Movies/Show/Show S01E02.part.json")
         try make("Movies/Show/Unrelated Home Video.mov")
         try make("Movies/Show/Show S01E01.mp4.folder", directory: true)
         let unfinished = home.appendingPathComponent("Movies/Show/Show S01E02.mp4")
@@ -138,8 +138,8 @@ final class UninstallerTests: XCTestCase {
         XCTAssertEqual(relativePaths(footprint), [
             "Movies/Show/Show S01E01.mp4",
             "Movies/Show/Show S01E01.en.srt",
-            "Movies/Show/Show S01E02.mp4.part",
-            "Movies/Show/Show S01E02.mp4.part.json",
+            "Movies/Show/Show S01E02.part",
+            "Movies/Show/Show S01E02.part.json",
         ])
         XCTAssertEqual(footprint.items(in: .downloads).count, 4)
     }

@@ -77,6 +77,9 @@ final class StoredMediaItem {
     /// progress, history and playback settings; its title-level state lives
     /// on the primary.
     var mergedIntoID: String?
+    /// The user took this source out of its title: it is never merged again
+    /// on its own, only when the user merges it.
+    var keptSeparate: Bool = false
     /// The poster the user chose for this title (ADR-0025): a
     /// `cloudstream-poster:<id>` reference to the copy kept in the profile's
     /// poster folder. nil shows the provider's `posterURL`. Refreshes never

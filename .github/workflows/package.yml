@@ -37,6 +37,14 @@ on:
       - scripts/verify_macho_closure.py
       - scripts/check_package_size.py
       - scripts/smoke_launch.sh
+      - scripts/run_logged.sh
+      - scripts/record_cds.py
+      - scripts/check_min_os.sh
+      - scripts/stage_media.py
+      - scripts/build_media_stack.sh
+      - scripts/media-build-requirements.txt
+      - client/project.yml
+      - client/*.entitlements
 
 permissions:
   contents: read

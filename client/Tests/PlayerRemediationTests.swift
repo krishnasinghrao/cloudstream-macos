@@ -155,6 +155,22 @@ final class PlayerRemediationTests: XCTestCase {
         XCTAssertEqual(vm.elapsed, 0, "No session → no optimistic clock change")
     }
 
+    /// mpv quotes whole stream addresses, and the system log keeps them for days.
+    func testLogLinesNameNoSiteAndCarryNoToken() {
+        let line = MpvCore.logLine(level: "warn", prefix: "ffmpeg", text: "https: HTTP error 403 Forbidden\n")
+        XCTAssertEqual(line, "[mpv:warn] [ffmpeg] https: HTTP error 403 Forbidden")
+        let signed = MpvCore.logLine(level: "error", prefix: "stream",
+                                     text: "Failed to open https://cdn.example/a.m3u8?token=x9secret&Policy=abc: HTTP error 403 Forbidden")
+        for leaked in ["cdn.example", "x9secret", "Policy", "?"] { XCTAssertFalse(signed.contains(leaked), "\(leaked) in \(signed)") }
+        XCTAssertTrue(signed.contains("HTTP error 403"), signed)
+        let list = MpvCore.logLine(level: "warn", prefix: "edl",
+                                   text: "edl://%31%https://one.example/1.ts?sig=aaa;%22%https://two.example/2.ts failed")
+        for leaked in ["one.example", "two.example", "aaa"] { XCTAssertFalse(list.contains(leaked), "\(leaked) in \(list)") }
+        let plainList = MpvCore.logLine(level: "warn", prefix: "edl",
+                                        text: "edl://%24%https://one.example/1.ts;%24%https://two.example/2.ts")
+        for leaked in ["one.example", "two.example"] { XCTAssertFalse(plainList.contains(leaked), "\(leaked) in \(plainList)") }
+    }
+
     func testIdleViewModelIsInactive() {
         let vm = PlayerViewModel()
         XCTAssertEqual(vm.phase, .idle)

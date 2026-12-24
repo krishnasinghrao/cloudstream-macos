@@ -26,7 +26,8 @@ lightweight migration). The row it points to is the title's **primary**.
   re-keyed or translated between providers.
 - **The source last played fronts the title.** Recording progress on a
   secondary promotes it: it takes the title's status, favourite, rating,
-  note and custom order, and the other sources point at it. Continue Watching
+  note, custom order and chosen poster (ADR-0025), and the other sources point
+  at it. Continue Watching
   then resumes exactly where the user stopped.
 - **Edits go to the title.** Status, favourite, rating and note set from any
   source's details page apply to the primary.
@@ -37,9 +38,13 @@ lightweight migration). The row it points to is the title's **primary**.
   Plan to Watch > Completed > Dropped, by most recent change), favourite if
   any source is, the most recently changed rating, both notes.
 - **Separating** a source clears its `mergedIntoID` and gives it a copy of
-  the title's status, so it reappears where the title is.
-- **Backups** carry `mergedIntoID`; older apps ignore it and show both
-  sources as before. Android imports run the same automatic merge.
+  the title's status, so it reappears where the title is. It also sets
+  `keptSeparate` on that source: automatic merging skips it from then on,
+  whichever title it would join. Merging it by hand clears the mark.
+- **Backups** carry `mergedIntoID` and `keptSeparate`; older apps ignore them
+  and show both sources as before. A restored source whose title is itself a
+  source here is attached to the title that is shown; a link that leads
+  nowhere, or in a circle, leaves the source standalone. Android imports run the same automatic merge.
 
 ## Consequences
 

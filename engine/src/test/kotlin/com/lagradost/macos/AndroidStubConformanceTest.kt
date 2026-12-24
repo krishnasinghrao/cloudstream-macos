@@ -30,6 +30,27 @@ class AndroidStubConformanceTest {
         assertEquals(listOf("q"), built.getQueryParameterNames().toList())
     }
 
+    @Test fun `adding a parameter keeps the rest of the address as written`() {
+        fun added(address: String) = Uri.parse(address).buildUpon().appendQueryParameter("dl", "1").build().toString()
+        assertEquals("https://cdn.example/My%20Show/ep%5B1%5D.mp4?token=a%2Bb&dl=1",
+            added("https://cdn.example/My%20Show/ep%5B1%5D.mp4?token=a%2Bb"))
+        assertEquals("https://cdn.example/v/abc:def,1/x=1/?dl=1", added("https://cdn.example/v/abc:def,1/x=1/"))
+        assertEquals("https://cdn.example/a?flag&e=1==&dl=1#part%202", added("https://cdn.example/a?flag&e=1==#part%202"))
+        // Text given to the builder is still encoded.
+        assertEquals("https://h.invalid/a%20b#c%20d", Uri.parse("https://h.invalid").buildUpon().path("/a b").fragment("c d").build().toString())
+    }
+
+    @Test fun `uri path and fragment are decoded, and available as written`() {
+        val uri = Uri.parse("https://h.invalid/a%2Fb/c%20d?q=a%2Fb#x%20y")
+        assertEquals("/a/b/c d", uri.getPath())
+        assertEquals(listOf("a/b", "c d"), uri.getPathSegments())
+        assertEquals("c d", uri.getLastPathSegment())
+        assertEquals("x y", uri.getFragment())
+        assertEquals("/a%2Fb/c%20d", uri.getEncodedPath())
+        assertEquals("q=a%2Fb", uri.getEncodedQuery())
+        assertEquals("x%20y", uri.getEncodedFragment())
+    }
+
     /** ENG-11: a scraped URL that ends in a line break keeps its scheme and host, as on Android. */
     @Test fun `uri keeps scheme and host when the string has a line break`() {
         for (end in listOf("\n", "\r\n")) {

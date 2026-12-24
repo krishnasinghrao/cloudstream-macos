@@ -198,6 +198,84 @@ final class WatchHistoryTests: XCTestCase {
         XCTAssertEqual(try store.watchType(details: dto), .completed)
     }
 
+    func testAShowItsProviderSaysGoesOnIsNotCompleted() throws {
+        let eps = [episode(1), episode(2)]
+        var ongoing = series(eps)
+        ongoing.showStatus = "Ongoing"
+        var airing = series(eps)
+        airing.nextAiring = NextAiringDto(episode: 3, unixTime: 1_800_000_000, season: 1)
+        for dto in [ongoing, airing] {
+            let store = makeStore()
+            try store.upsertLibraryEntry(details: dto, watchType: .watching)
+            for ep in eps {
+                try store.recordProgress(details: dto, episode: ep, progressSeconds: 1430, totalDurationSeconds: 1440)
+            }
+            XCTAssertEqual(try store.watchType(details: dto), .watching, "caught up is not finished")
+            try store.setEpisodesWatched(details: dto, episodes: eps, watched: true)
+            XCTAssertEqual(try store.watchType(details: dto), .watching)
+        }
+    }
+
+    func testARewatchStaysInWatching() throws {
+        let store = makeStore()
+        let eps = [episode(1), episode(2)]
+        let dto = series(eps)
+        try store.upsertLibraryEntry(details: dto, watchType: .watching)
+        try store.setEpisodesWatched(details: dto, episodes: eps, watched: true)
+        XCTAssertEqual(try store.watchType(details: dto), .completed)
+
+        try store.setWatchType(details: dto, watchType: .watching)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 60, totalDurationSeconds: 1440)
+        try store.recordProgress(details: dto, episode: eps[1], progressSeconds: 1430, totalDurationSeconds: 1440)
+        try store.setEpisodesWatched(details: dto, episodes: eps, watched: true)
+        XCTAssertEqual(try store.watchType(details: dto), .watching, "no episode was watched for the first time")
+    }
+
+    func testSpecialsDontKeepAShowFromBeingCompletedNorCompleteIt() throws {
+        let store = makeStore()
+        let special = episode(1, season: 0)
+        let eps = [special, episode(1), episode(2)]
+        let dto = series(eps)
+        try store.upsertLibraryEntry(details: dto, watchType: .watching)
+        try store.setEpisodesWatched(details: dto, episodes: [eps[1], eps[2]], watched: true)
+        XCTAssertEqual(try store.watchType(details: dto), .completed, "an unwatched special doesn't matter")
+
+        try store.setWatchType(details: dto, watchType: .watching)
+        try store.recordProgress(details: dto, episode: special, progressSeconds: 1430, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.watchType(details: dto), .watching)
+    }
+
+    func testAPlayReportedFinishedIsWatchedWhereverItStopped() throws {
+        let store = makeStore()
+        let eps = [episode(1), episode(2)]
+        let dto = series(eps)
+        try store.upsertLibraryEntry(details: dto, watchType: .watching)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1000, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.episodeProgress(details: dto)[eps[0].data]?.watched, false)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1100, totalDurationSeconds: 1440, finished: true)
+        XCTAssertEqual(try store.episodeProgress(details: dto)[eps[0].data]?.watched, true)
+        try store.recordProgress(details: dto, episode: eps[1], progressSeconds: 1100, totalDurationSeconds: 1440, finished: true)
+        XCTAssertEqual(try store.watchType(details: dto), .completed)
+
+        let film = movie()
+        try store.upsertLibraryEntry(details: film, watchType: .watching)
+        try store.recordProgress(details: film, episode: nil, progressSeconds: 5000, totalDurationSeconds: 6000, finished: true)
+        XCTAssertEqual(try store.watchType(details: film), .completed)
+    }
+
+    func testAShortEpisodeListOnceDoesNotMakeOldEpisodesNew() throws {
+        let store = makeStore()
+        func listing(_ count: Int) -> DetailsDto { series((1...count).map { episode($0) }) }
+        try store.upsertLibraryEntry(details: listing(24), watchType: .watching)
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(24)), 0, "the first check is the baseline")
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(12)), 0)
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(24)), 0)
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(25)), 1)
+        // Opening the title takes the provider's list as it is.
+        try store.acknowledgeEpisodes(details: listing(12))
+        XCTAssertEqual(try store.resumeItem(for: listing(12))?.knownEpisodeCount, 12)
+    }
+
     func testAnimeCompletionOnlyConsidersTheWatchedAudioTrack() throws {
         let store = makeStore()
         let eps = [episode(1, audio: "sub"), episode(1, audio: "dub")]

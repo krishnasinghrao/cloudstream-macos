@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.lagradost.macos.models.MediaManifestDto
+import com.lagradost.macos.network.LocalNetwork
 import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -327,8 +328,8 @@ internal object MediaRelay {
     internal var addressAllowed: (java.net.InetAddress) -> Boolean =
         // End-to-end tests run their origin on loopback; only whoever starts
         // the engine can set this, and they already control what it does.
-        if (System.getProperty("cs.test.relayAllowsLoopback") == "true") { address -> address.isLoopbackAddress || RepositoryTransport.isPublicAddress(address) }
-        else RepositoryTransport::isPublicAddress
+        if (System.getProperty("cs.test.relayAllowsLoopback") == "true") { address -> address.isLoopbackAddress || LocalNetwork.allows(address) }
+        else LocalNetwork::allows
 
     /**
      * The address check as one resolver object. OkHttp reuses a pooled
@@ -337,7 +338,7 @@ internal object MediaRelay {
      * seek opened a new TCP and TLS connection to the CDN.
      */
     private val relayDns = okhttp3.Dns { hostname ->
-        // SEC-02: DNS validation against private, loopback and link-local addresses (SSRF defense)
+        // SEC-02: DNS validation against private, loopback, link-local and this network's own addresses (SSRF defense)
         val addresses = app.baseClient.dns.lookup(hostname)
         if (addresses.isEmpty() || addresses.any { !addressAllowed(it) }) {
             throw RejectedMediaResourceException("restricted destination address")

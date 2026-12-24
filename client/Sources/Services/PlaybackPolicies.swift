@@ -164,9 +164,10 @@ struct PlaybackSequence: Equatable, Sendable {
     /// The sub/dub edition the sequence was filtered to; nil when unfiltered.
     let edition: String?
 
-    /// Season, then episode number; episodes without coordinates keep their
-    /// provider order after numbered ones. An edition with no episodes is not
-    /// applied, so a title that lacks it stays playable.
+    /// Regular seasons, then specials; within those season, then episode
+    /// number. Episodes without coordinates keep their provider order after
+    /// numbered ones. An edition with no episodes is not applied, so a title
+    /// that lacks it stays playable.
     init(episodes: [EpisodeDto], edition: String?) {
         var pool = episodes
         var applied: String?
@@ -175,11 +176,40 @@ struct PlaybackSequence: Equatable, Sendable {
             if !filtered.isEmpty { pool = filtered; applied = edition }
         }
         self.edition = applied
+        let rank = Self.rank(in: pool)
         self.episodes = pool.enumerated().sorted { lhs, rhs in
-            let l = (lhs.element.season ?? 0, lhs.element.episode ?? Int.max, lhs.offset)
-            let r = (rhs.element.season ?? 0, rhs.element.episode ?? Int.max, rhs.offset)
+            let l = (rank(lhs.element), lhs.element.season ?? 0, lhs.element.episode ?? Int.max, lhs.offset)
+            let r = (rank(rhs.element), rhs.element.season ?? 0, rhs.element.episode ?? Int.max, rhs.offset)
             return l < r
         }.map(\.element)
+    }
+
+    /// 0 for a regular episode, 1 for season 0, 2 for an extra without a
+    /// season beside numbered seasons. A title that numbers no season has
+    /// only regular episodes, unless some are marked season 0.
+    private static func rank(in episodes: [EpisodeDto]) -> (EpisodeDto) -> Int {
+        if episodes.contains(where: { ($0.season ?? 0) > 0 }) {
+            return { episode in
+                guard let season = episode.season else { return 2 }
+                return season > 0 ? 0 : 1
+            }
+        }
+        let onlySpecials = episodes.allSatisfy { $0.season == 0 }
+        return { $0.season == 0 && !onlySpecials ? 1 : 0 }
+    }
+
+    /// The show itself, without its specials; every episode when it has
+    /// nothing else. Keeps the given order.
+    static func regularEpisodes(_ episodes: [EpisodeDto]) -> [EpisodeDto] {
+        let rank = Self.rank(in: episodes)
+        return episodes.filter { rank($0) == 0 }
+    }
+
+    /// The episodes of the same kind as `episode`: regular ones or specials.
+    func peers(of episode: EpisodeDto) -> [EpisodeDto] {
+        let rank = Self.rank(in: episodes)
+        let isRegular = rank(episode) == 0
+        return episodes.filter { (rank($0) == 0) == isRegular }
     }
 
     /// The sequence a session started on `episode` follows: that episode's own
@@ -199,8 +229,12 @@ struct PlaybackSequence: Equatable, Sendable {
         return episodes[index - 1]
     }
 
+    /// Specials follow each other, but the last regular episode has no next:
+    /// finishing a show does not lead into its extras.
     func next(after episode: EpisodeDto?) -> EpisodeDto? {
         guard let index = index(of: episode), episodes.indices.contains(index + 1) else { return nil }
+        let rank = Self.rank(in: episodes)
+        if rank(episodes[index]) == 0, rank(episodes[index + 1]) != 0 { return nil }
         return episodes[index + 1]
     }
 }

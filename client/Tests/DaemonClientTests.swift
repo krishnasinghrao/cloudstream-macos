@@ -40,6 +40,25 @@ final class DaemonClientTests: XCTestCase {
         }
     }
 
+    /// The engine decodes a "+" in a query as a space, so one in a title or an
+    /// address has to be escaped.
+    func testQueryValuesReachTheEngineExactly() throws {
+        for value in ["a+b", "a b", "a%2Bb", "ä&=", "https://e.example/?q=a+b&x=1#top"] {
+            let url = try XCTUnwrap(DaemonClient.requestURL(port: 4_000, path: "details", queryItems: [
+                URLQueryItem(name: "plugin", value: "P"), URLQueryItem(name: "url", value: value),
+            ]))
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
+            let pairs = query.split(separator: "&").map { pair -> [String] in
+                pair.split(separator: "=", maxSplits: 1).map {
+                    $0.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+                }
+            }
+            XCTAssertEqual(pairs, [["plugin", "P"], ["url", value]])
+        }
+        XCTAssertEqual(DaemonClient.requestURL(port: 4_000, path: "plugins", queryItems: [])?.absoluteString,
+                       "http://127.0.0.1:4000/plugins")
+    }
+
     // MARK: - NDJSON decoding
 
     /// Splits a payload at byte offsets that deliberately cut multi-byte

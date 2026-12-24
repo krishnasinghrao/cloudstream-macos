@@ -10,6 +10,9 @@ private actor ExtensionAPIFixture: ExtensionsAPI {
     var installed: [PluginDto] = []
     var failReads = false
     var syncCount = 0
+    var synced: [String] = []
+    var skipped: [SkippedRepositoryDto]?
+    func skip(_ repositories: [SkippedRepositoryDto]?) { skipped = repositories }
     var removed: [String] = []
     var heldCatalogs: [String: CheckedContinuation<[RepoPluginDto], any Error>] = [:]
     var catalogWaiters: [String: CheckedContinuation<Void, Never>] = [:]
@@ -60,9 +63,11 @@ private actor ExtensionAPIFixture: ExtensionsAPI {
     func syncRepo(_ repoUrl: String, installAll: Bool) async throws -> RepositoryDto {
         XCTAssertFalse(installAll)
         syncCount += 1
-        let repo = repository(repoUrl)
+        synced.append(repoUrl)
+        var repo = repository(repoUrl)
         repositories.removeAll { $0.url == repoUrl }
         repositories.append(repo)
+        repo.skippedRepositories = skipped
         return repo
     }
     func removeRepo(_ repoUrl: String, deleteDownloadedPlugins: Bool) async throws {
@@ -215,6 +220,44 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertEqual(syncs, 1)
         let removals = await api.removed
         XCTAssertEqual(removals, [url])
+    }
+
+    func testRepositoriesSkippedByASyncAreReported() async throws {
+        let api = ExtensionAPIFixture()
+        let store = ExtensionsStore(api: api)
+        let page = "https://page.invalid/"
+        await api.skip([.init(url: "https://a.invalid", reason: "Timed out"), .init(url: "https://b.invalid", reason: "Not found")])
+        let added = await store.addRepository(page)
+        XCTAssertTrue(added, "the page itself was added")
+        XCTAssertEqual(store.operationError, "Added. 2 repositories on this page were skipped: Timed out")
+        await api.skip([.init(url: "https://b.invalid", reason: "Not found")])
+        await store.syncRepository(repository(page))
+        XCTAssertEqual(store.operationError, "Synced. 1 repository on this page was skipped: Not found")
+        let nothingSkipped: [[SkippedRepositoryDto]?] = [nil, []]
+        for answer in nothingSkipped {
+            await api.skip(answer)
+            await store.syncRepository(repository(page))
+            XCTAssertNil(store.operationError)
+        }
+
+        let json = #"{"name":"r","url":"https://r.invalid","status":"ok","skippedRepositories":[{"url":"https://a.invalid","reason":"Timed out"}]}"#
+        let repo = try JSONDecoder().decode(RepositoryDto.self, from: Data(json.utf8))
+        XCTAssertEqual(repo.skippedRepositories, [SkippedRepositoryDto(url: "https://a.invalid", reason: "Timed out")])
+        let older = try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid","status":"ok"}"#.utf8))
+        XCTAssertNil(older.skippedRepositories, "an engine without the field")
+    }
+
+    func testSyncAllIncludesRepositoriesWhosePageIsGone() async {
+        let api = ExtensionAPIFixture()
+        let store = ExtensionsStore(api: api)
+        var child = repository("https://child.invalid"), orphan = repository("https://orphan.invalid")
+        child.discoveredVia = "https://page.invalid"
+        orphan.discoveredVia = "https://removed.invalid"
+        await api.configure(repositories: [repository("https://page.invalid"), child, orphan])
+        await store.refresh()
+        await store.syncAll()
+        let synced = await api.synced
+        XCTAssertEqual(synced, ["https://page.invalid", "https://orphan.invalid"], "a child refreshes through its page")
     }
 
     func testOldEngineResponseCannotPublishAfterReconnect() async {

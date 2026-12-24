@@ -125,6 +125,23 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertFalse(crossed.contains("X-Token"))
     }
 
+    @MainActor
+    func testALoadStartedAfterItsProxyWasReplacedFailsInsteadOfCrashing() async throws {
+        LocalDestination.testingAllowsLoopback.store(false, ordering: .relaxed)
+        defer { LocalDestination.testingAllowsLoopback.store(true, ordering: .relaxed) }
+        let egress = ArtworkEgress()
+        egress.waitLimit = .seconds(1)
+        egress.egressSource = { WebContentEgressDto(host: "127.0.0.1", port: 1, username: "u", password: "p") }
+        let session = try await egress.session()
+        egress.reset() // the engine restarted while the load waited for its turn
+        do {
+            _ = try await BoundedHTTPResource.load(URLRequest(url: URL(string: "https://poster.example/a.jpg")!), maxBytes: 4096, session: session)
+            XCTFail("the old proxy is gone")
+        } catch {
+            guard case .transport = error as? BoundedHTTPResource.Failure else { return XCTFail("\(error)") }
+        }
+    }
+
     func testNonHTTPRequestsAndCancellationAreRejected() async throws {
         do {
             _ = try await BoundedHTTPResource.load(URLRequest(url: URL(fileURLWithPath: "/etc/hosts")), maxBytes: 10)
@@ -344,7 +361,7 @@ final class BoundedResourceTests: XCTestCase {
     func testStorageSizesCountDownloadsAndLibraryStoresOnly() throws {
         let video = directory.appendingPathComponent("Episode 1.mp4")
         try Data(repeating: 1, count: 1_000).write(to: video)
-        try Data(repeating: 1, count: 100).write(to: video.appendingPathExtension("part"))
+        try Data(repeating: 1, count: 100).write(to: DownloadPolicy.partURL(for: video))
         try Data(repeating: 1, count: 5_000).write(to: directory.appendingPathComponent("Unrelated.mov"))
         XCTAssertEqual(AppCaches.downloadFilesBytes(for: [video, directory.appendingPathComponent("Missing.mp4")]), 1_100)
 

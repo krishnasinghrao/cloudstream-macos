@@ -251,12 +251,22 @@ struct DiagnosticsView: View {
 
     private func disable(_ results: [ProviderTestResultDto]) {
         Task {
+            var failed: [String] = []
             for result in results {
-                try? await DaemonClient.shared.setProviderEnabled(named: result.provider, enabled: false)
+                do { try await DaemonClient.shared.setProviderEnabled(named: result.provider, enabled: false) }
+                catch { failed.append(result.provider) }
             }
             _ = await appState.extensions.refresh()
-            appState.presentNotice("Disabled \(results.count) provider\(results.count == 1 ? "" : "s")")
+            let summary = Self.disableSummary(done: results.count - failed.count, failed: failed)
+            if failed.isEmpty { appState.presentNotice(summary) } else { appState.presentError(summary) }
         }
+    }
+
+    static func disableSummary(done: Int, failed: [String]) -> String {
+        guard !failed.isEmpty else { return "Disabled \(done) provider\(done == 1 ? "" : "s")" }
+        let names = failed.joined(separator: ", ")
+        guard done > 0 else { return "Couldn't disable \(names)." }
+        return "Disabled \(done) of \(done + failed.count) providers. The other\(failed.count == 1 ? "" : "s") couldn't be changed: \(names)."
     }
 
     static func report(_ results: [ProviderTestResultDto]) -> String {

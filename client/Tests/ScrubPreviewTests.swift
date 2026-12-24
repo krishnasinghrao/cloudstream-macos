@@ -137,6 +137,25 @@ final class ScrubPreviewTests: XCTestCase {
         try await waitForFrames(2)
     }
 
+    /// Replacing the open file ends it first; that end is not the new file failing.
+    func testASecondSourceWithinTheIdleWindowStillGivesFrames() async throws {
+        guard ProcessInfo.processInfo.environment["CS_MPV_ENGINE_TESTS"] == "1" else {
+            throw XCTSkip("Set CS_MPV_ENGINE_TESTS=1 to run live mpv engine tests")
+        }
+        guard FileManager.default.fileExists(atPath: Self.fixture) else { throw XCTSkip("Missing fixture \(Self.fixture)") }
+        let sources = Mutex<Set<Int>>([])
+        let decoder = ScrubPreviewDecoder(idleRelease: 30) { sourceID, _, _ in sources.withLock { _ = $0.insert(sourceID) } }
+        defer { decoder.close() }
+        let resource = try PlaybackResource.authorizedLocal(URL(fileURLWithPath: Self.fixture))
+        for id in 1...2 {
+            decoder.setSource(ScrubPreviewSource(id: id, resource: resource, headers: [:]))
+            decoder.request(key: 0, seconds: 1)
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !sources.withLock({ $0.contains(id) }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(sources.withLock { $0.contains(id) }, "no preview frame from source \(id) within 15 s")
+        }
+    }
+
     private func rgba(_ image: CGImage) throws -> [UInt8] {
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in

@@ -1,16 +1,20 @@
 package com.lagradost.macos
 
+import com.lagradost.macos.worker.FrameCodec
 import com.lagradost.macos.worker.Op
+import com.lagradost.macos.worker.SearchRequest
 import com.lagradost.macos.worker.WorkerClient
 import com.lagradost.macos.worker.WorkerFailure
 import com.lagradost.macos.worker.WorkerHandle
 import com.lagradost.macos.worker.WorkerLauncher
 import com.lagradost.macos.worker.WorkerPool
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
@@ -73,6 +77,32 @@ class WorkerCancellationTest {
         } finally {
             worker.kill("test cleanup")
             withTimeout(5_000) { exit.await() }
+        }
+    }
+
+    /** The real worker: a request and its cancel read together must not leave the call without an answer. */
+    @Test fun `a call cancelled before its worker took it up is answered`() = runBlocking<Unit> {
+        ExtensionTestSupport.resetHome()
+        ExtensionTestSupport.allowUnsandboxedWorkers()
+        File(home, "tmp").mkdirs()
+        val exit = CompletableDeferred<Pair<Boolean, String>>()
+        val launcher = WorkerLauncher(sandboxed = false)
+        val worker = WorkerClient("cancel-early", launcher.command(home, File(home, "none.cs3")), launcher.workingDirectory(home),
+            launcher.environment(home), solve = { null }, onExit = { _, expected, reason -> exit.complete(expected to reason) })
+        try {
+            // No INIT: every search that runs answers that the provider is unknown.
+            val search = FrameCodec.json.encodeToJsonElement(SearchRequest.serializer(), SearchRequest("Unknown", "query"))
+            repeat(200) {
+                launch(start = CoroutineStart.UNDISPATCHED) { worker.call(Op.SEARCH, search, 30_000) }.cancel()
+            }
+            // Under the calls' own deadline, after which the worker would be killed.
+            withTimeout(20_000) { while (worker.activeCalls > 0) delay(20) }
+            assertTrue(worker.alive)
+            assertFalse(exit.isCompleted)
+        } finally {
+            worker.kill("test cleanup")
+            withTimeout(5_000) { exit.await() }
+            ExtensionTestSupport.resetHome()
         }
     }
 

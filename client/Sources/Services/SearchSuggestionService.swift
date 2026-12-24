@@ -24,14 +24,12 @@ final class SearchSuggestionService {
     /// Query items keep the search text one exact value, whatever it contains.
     nonisolated static func requestURL(query: String, apiKey: String) -> URL? {
         guard !apiKey.isEmpty, var components = URLComponents(string: "https://api.themoviedb.org/3/search/multi") else { return nil }
-        components.queryItems = [
+        components.setQueryItems([
             URLQueryItem(name: "api_key", value: apiKey),
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "include_adult", value: "false"),
             URLQueryItem(name: "page", value: "1"),
-        ]
-        // URLComponents leaves "+" literal, which servers decode as a space.
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacing("+", with: "%2B")
+        ])
         return components.url
     }
 

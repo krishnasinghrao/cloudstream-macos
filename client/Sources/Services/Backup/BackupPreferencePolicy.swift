@@ -76,4 +76,28 @@ enum BackupPreferencePolicy {
         }
         return patch
     }
+
+    /// The values the app can use, converted as `validated` does, and the
+    /// known settings whose value it can't: a retired choice, or a number out
+    /// of range. One of those must not cost the others.
+    static func usable(_ values: [String: BackupValue]) -> (values: [String: BackupValue], dropped: [String]) {
+        var usable: [String: BackupValue] = [:]
+        var dropped: [String] = []
+        for (key, value) in values {
+            guard let patch = try? validated([key: value]) else {
+                dropped.append(key)
+                continue
+            }
+            usable.merge(patch) { _, new in new }
+        }
+        return (usable, dropped.sorted())
+    }
+
+    /// A setting's key in plain words: "subtitleFontSize" is "subtitle font size".
+    static func displayName(for key: String) -> String {
+        key.reduce(into: "") { name, letter in
+            if letter.isUppercase, !name.isEmpty { name.append(" ") }
+            name.append(letter.lowercased())
+        }
+    }
 }

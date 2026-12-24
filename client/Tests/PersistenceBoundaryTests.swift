@@ -236,6 +236,39 @@ final class PersistenceBoundaryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
     }
 
+    func testAFinishedPlayStaysFinishedWhileItWaitsToBeSaved() throws {
+        let store = LibraryStore(inMemory: true)
+        store.persistenceFault = { if $0 == .mutationCommit { throw Fault.injected } }
+        XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 40, totalDurationSeconds: 100, finished: true))
+        XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 41, totalDurationSeconds: 100))
+        store.persistenceFault = nil
+        try store.flushPendingProgress()
+        XCTAssertEqual(try store.watchHistory().map(\.watched), [true])
+        XCTAssertEqual(try store.watchHistory().map(\.positionSeconds), [41])
+    }
+
+    func testTheProgressJournalKeepsFinishedAndReadsFilesWithoutIt() throws {
+        for removesField in [false, true] {
+            let journal = FileManager.default.temporaryDirectory.appendingPathComponent("journal-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: journal) }
+            do {
+                let store = LibraryStore(inMemory: true, progressJournalURL: journal)
+                store.suspendProfileAfterStartupFailure(Fault.injected)
+                XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 40,
+                                                              totalDurationSeconds: 100, finished: true))
+            }
+            if removesField {
+                // As a version without the field wrote it.
+                var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [[String: Any]])
+                XCTAssertEqual(entries[0].removeValue(forKey: "finished") as? Bool, true)
+                try JSONSerialization.data(withJSONObject: entries).write(to: journal)
+            }
+            let store = LibraryStore(inMemory: true, progressJournalURL: journal)
+            try store.activateProfileStore(named: nil)
+            XCTAssertEqual(try store.watchHistory().map(\.watched), [!removesField])
+        }
+    }
+
     func testAdoptedProgressThatStillCannotBeSavedStaysRetainedAndRetryable() throws {
         let store = LibraryStore(inMemory: true)
         store.suspendProfileAfterStartupFailure(Fault.injected)
@@ -395,6 +428,69 @@ final class PersistenceBoundaryTests: XCTestCase {
         try store.setUserNote(details: details(), note: "retry saved")
         XCTAssertEqual(try store.exportSnapshot().items.first?.userNote, "retry saved")
         XCTAssertEqual(store.version, version + 1)
+    }
+
+    func testChangesAMutationLeavesUnsavedAreDroppedAndDontBlockLaterWrites() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.importSnapshot(snapshot(), mode: .replace)
+        try store.acknowledgeEpisodes(details: details())
+        let item = try XCTUnwrap(store.item(id: "P|https://example.test/title"))
+        // Opening the title again finds nothing to save, and returns early.
+        store.persistenceFault = { if $0 == .mutationRead { item.title = "Unsaved" } }
+        try store.acknowledgeEpisodes(details: details())
+        store.persistenceFault = nil
+        XCTAssertEqual(try store.exportSnapshot().items.first?.title, "Incoming")
+        try store.setUserNote(details: details(), note: "saved")
+        XCTAssertEqual(try store.exportSnapshot().items.first?.userNote, "saved")
+    }
+
+    func testSettingAFavoriteWritesOnlyAChange() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.setFavorite(details: details(), isFavorite: false)
+        XCTAssertTrue(try store.exportSnapshot().items.isEmpty, "no row just to say it is no favorite")
+        try store.setFavorite(details: details(), isFavorite: true)
+        XCTAssertTrue(try store.isFavorite(details: details()))
+        let version = store.version
+        try store.setFavorite(details: details(), isFavorite: true)
+        XCTAssertEqual(store.version, version)
+        XCTAssertTrue(try store.isFavorite(details: details()))
+        try store.setFavorite(details: details(), isFavorite: false)
+        XCTAssertFalse(try store.isFavorite(details: details()))
+    }
+
+    func testAnAppendedNoteKeepsTheUsersOwn() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.importSnapshot(snapshot(), mode: .replace)
+        try store.appendUserNote(details: details(), note: "  ")
+        XCTAssertEqual(try store.exportSnapshot().items.first?.userNote, "preserved")
+        try store.appendUserNote(details: details(), note: " Added \n")
+        try store.appendUserNote(details: details(), note: "Added")
+        XCTAssertEqual(try store.exportSnapshot().items.first?.userNote, "preserved\n\nAdded")
+
+        let empty = LibraryStore(inMemory: true)
+        try empty.appendUserNote(details: details(), note: "First")
+        XCTAssertEqual(try empty.exportSnapshot().items.first?.userNote, "First")
+    }
+
+    func testSeveralDownloadsAreFiledInOneSave() throws {
+        let store = LibraryStore(inMemory: true)
+        let profile = UUID()
+        let records = (1...3).map { number in
+            NewDownloadRecord(id: UUID(), title: "Show", episodeLabel: "S1 E\(number)", provider: "P", providerID: "p-id",
+                              episodeData: "e\(number)", destinationPath: "/fixture/\(number).mp4", durationSeconds: 1440,
+                              createdAt: Date(timeIntervalSince1970: Double(number)), preferredSource: nil, originProfileID: profile)
+        }
+        store.persistenceFault = { if $0 == .mutationCommit { throw Fault.injected } }
+        XCTAssertThrowsError(try store.insertDownloadRecords(records))
+        store.persistenceFault = nil
+        XCTAssertTrue(try store.downloadRecords().isEmpty, "all or none")
+
+        let version = store.version
+        try store.insertDownloadRecords(records)
+        XCTAssertEqual(store.version, version + 1)
+        let stored = try store.downloadRecords()
+        XCTAssertEqual(stored.map(\.id), records.reversed().map(\.id))
+        XCTAssertTrue(stored.allSatisfy { $0.statusRaw == 0 && $0.providerID == "p-id" && $0.originProfileID == profile })
     }
 
     func testReadFailureInMutationDoesNotInsertAFakeMissingItem() throws {

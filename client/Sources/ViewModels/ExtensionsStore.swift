@@ -146,21 +146,32 @@ final class ExtensionsStore {
     @discardableResult
     func addRepository(_ url: String) async -> Bool {
         await perform(key: "add:\(url)", activity: "Adding…", repository: url, adding: true) {
-            _ = try await self.api.syncRepo(url, installAll: false)
+            let added = try await self.api.syncRepo(url, installAll: false)
+            self.reportSkipped(in: added, after: "Added")
         }
     }
 
     func syncRepository(_ repo: RepositoryDto) async {
         await perform(key: "repo:\(repo.url)", activity: "Syncing…", repository: repo.url) {
-            _ = try await self.api.syncRepo(repo.url, installAll: false)
+            let synced = try await self.api.syncRepo(repo.url, installAll: false)
+            self.reportSkipped(in: synced, after: "Synced")
         }
     }
 
+    /// A page of repositories can load only in part: the ones left out are
+    /// named by no row, so say how many and why.
+    private func reportSkipped(in repo: RepositoryDto, after done: String) {
+        guard let skipped = repo.skippedRepositories, let first = skipped.first else { return }
+        let count = skipped.count == 1 ? "1 repository on this page was" : "\(skipped.count) repositories on this page were"
+        operationError = "\(done). \(count) skipped: \(first.reason)"
+    }
+
     /// Syncs every top-level repository (discovered child repositories refresh
-    /// through their parent). The engine records each failure on its repository;
+    /// through their parent while that is still here). The engine records each failure on its repository;
     /// the ones that failed are also named in one message here.
     func syncAll() async {
-        let targets = repositories.filter { $0.discoveredVia == nil }
+        let known = Set(repositories.map(\.url))
+        let targets = repositories.filter { repo in repo.discoveredVia.map { !known.contains($0) } ?? true }
         await perform(key: "sync-all", activity: "Syncing…", activityKey: "sync-all") {
             var failed: [String] = []
             for repo in targets where !(await self.syncPaced(repo.url)) {

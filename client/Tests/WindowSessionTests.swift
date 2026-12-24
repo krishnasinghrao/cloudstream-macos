@@ -188,6 +188,46 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertEqual(RecentSearchResults.shared.results(for: "dune")?.map(\.name), ["dune"])
     }
 
+    func testASearchTheEngineCutOffSaysSoInsteadOfNoResults() async throws {
+        var stream: AsyncThrowingStream<SearchStreamEventDto, Error>.Continuation?
+        let registry = WindowSessionRegistry()
+        let session = WindowSession(searchStream: { _ in AsyncThrowingStream { stream = $0 } }), idle = WindowSession()
+        registry.register(session); registry.register(idle)
+        defer { registry.unregister(session.id); registry.unregister(idle.id); stream?.finish() }
+        session.searchQuery = "arrival"
+        session.commitSearch()
+        try await until { stream != nil }
+        registry.cancelAllSearches()
+        XCTAssertFalse(session.isSearching)
+        XCTAssertNotNil(session.searchError)
+        XCTAssertTrue(session.searchResults.isEmpty)
+        XCTAssertNil(idle.searchError, "a window that wasn't searching shows nothing")
+
+        // What had already arrived stays, also results held back for a moment.
+        stream = nil
+        session.retrySearch()
+        try await until { stream != nil }
+        XCTAssertNil(session.searchError)
+        stream?.yield(event("first"))
+        try await until { session.searchResults.count == 1 }
+        session.cancelSearch(interrupted: true)
+        XCTAssertEqual(session.searchResults.map(\.name), ["first"])
+        XCTAssertNotNil(session.searchError)
+
+        stream = nil
+        session.retrySearch()
+        try await until { stream != nil }
+        session.cancelSearch()
+        XCTAssertNil(session.searchError, "closing a window is no failure")
+
+        // Cut off while the typing pause still ran: the older words' results go.
+        session.searchQuery = "arrival 2"
+        session.performSearch()
+        session.cancelSearch(interrupted: true)
+        XCTAssertTrue(session.searchResults.isEmpty)
+        XCTAssertNotNil(session.searchError)
+    }
+
     private func until(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition() {

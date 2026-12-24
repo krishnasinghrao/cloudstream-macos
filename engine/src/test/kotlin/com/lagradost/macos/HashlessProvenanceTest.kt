@@ -13,9 +13,10 @@ class HashlessProvenanceTest {
     private val list = """[{"name":"Fixture","internalName":"Fixture","url":"Fixture.cs3","status":1,"version":1}]"""
     private val bytes = ExtensionTestSupport.extension("fixture")
     private var downloads = 0
+    private var catalog = list
     private val fetcher = RepositoryFetcher { url, max ->
         if (url.endsWith(".cs3")) downloads++
-        community.fetcher(manifest, list, mapOf("Fixture" to bytes)).fetch(url, max)
+        community.fetcher(manifest, catalog, mapOf("Fixture" to bytes)).fetch(url, max)
     }
 
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
@@ -62,5 +63,40 @@ class HashlessProvenanceTest {
         replace(record)
         BridgeExtensionRuntime.remove(record.id)?.close()
         assertTrue(manager.restore(record.id), "the untouched receipt still restores")
+    }
+
+    /** The publisher starts declaring the digest of the very bytes installed without one. */
+    private suspend fun publishDigest(record: DaemonState.InstalledExtension) {
+        catalog = list.replace("\"version\":1", "\"version\":1,\"fileHash\":\"${record.artifactHash}\"")
+        RepositoryService.sync(community.url, fetcher)
+    }
+
+    @Test fun `a digest published later for the installed bytes becomes the receipt's evidence`() = runBlocking<Unit> {
+        val (manager, record) = install()
+        publishDigest(record)
+        val upgraded = DaemonState.snapshot().installations.getValue(record.id)
+        assertEquals(record.generation, upgraded.generation)
+        assertEquals(DaemonState.ArtifactVerification.PUBLISHER_DIGEST, upgraded.verificationMode)
+        assertEquals(record.artifactHash, upgraded.publisherHash)
+
+        BridgeExtensionRuntime.remove(record.id)?.close()
+        assertTrue(manager.restore(record.id), manager.lastError(record.id))
+    }
+
+    @Test fun `a receipt left with evidence for the wrong mode is repaired by the next sync`() = runBlocking<Unit> {
+        val (manager, record) = install()
+        publishDigest(record)
+        // As earlier versions wrote it: a proof without the observation the receipt still claims.
+        val state = DaemonState.snapshot()
+        val bare = InstallationProofStore().put(state.repos.single { it.url == community.url }, null)
+        replace(state.installations.getValue(record.id).copy(proofHash = bare, publisherHash = null,
+            verificationMode = DaemonState.ArtifactVerification.LOCAL_OBSERVATION))
+        BridgeExtensionRuntime.remove(record.id)?.close()
+        assertFalse(manager.restore(record.id))
+
+        manager.reconcile(community.url)
+        assertNotNull(PluginBridge.loadedInstallation(record.id), manager.lastError(record.id))
+        BridgeExtensionRuntime.remove(record.id)?.close()
+        assertTrue(manager.restore(record.id), manager.lastError(record.id))
     }
 }

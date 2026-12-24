@@ -50,8 +50,12 @@ a file path; the menus hide Add to Page for them and the store refuses them.
   item and New Page…, on title pages (toolbar), episode rows, library cards,
   search and Discover results, and page cards.
 - A page shows **Titles** as 2:3 posters and **Episodes** as 16:9 cards, the
-  same shape as the episode list on a show's page. It sorts by date added or
-  name and is filtered by the window's search field.
+  same shape as the episode list on a show's page. It sorts by custom order,
+  date added, release date or name and is filtered by the window's search
+  field. Custom order is the arrangement kept in each entry's `sortPosition`
+  (entries added since come first). A page that was arranged shows it until
+  the person picks another sort; any other page starts with date added. The
+  Home row reads a page through the same code, so both show one order.
 - The Home row picker offers the watch statuses, Favorites and every page.
   A deleted page falls back to Plan to Watch.
 

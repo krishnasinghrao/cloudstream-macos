@@ -10,16 +10,22 @@ final class AppLock {
     static let shared = AppLock()
 
     private(set) var isLocked = false
-    /// Lock/unlock while an operation waits cannot restore its authorization.
+    /// Lock/unlock or a profile switch while an operation waits cannot restore its authorization.
     private(set) var generation: UInt64 = 0
     private(set) var lastError: String?
 
     @ObservationIgnored private var resignedActiveAt: Date?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var isAuthenticating = false
+    @ObservationIgnored private var idleTask: Task<Void, Never>?
 
     /// Test seam: replaces LocalAuthentication.
     @ObservationIgnored var authenticator: (String) async -> Result<Void, Error> = AppLock.systemAuthenticate
+
+    /// Whether a video is playing right now. Not `isPlaying` alone: that can
+    /// be set with no video open, and would then hold the lock off for good.
+    /// Tests replace it.
+    @ObservationIgnored var isPlaybackActive: @MainActor () -> Bool = { AppState.shared.player.holdsDisplayAwake }
 
     /// Whether a lock applies right now (global setting or locked profile).
     var isLockEnabled: Bool {
@@ -47,14 +53,49 @@ final class AppLock {
         })
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.resignedActiveAt = Date() }
+            MainActor.assumeIsolated { self?.beginAway(at: Date()) }
         })
         observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkIdleTimeout() }
         })
     }
 
+    /// The app went to the background: the idle time-out runs from here, on a
+    /// timer, so the library locks (and its secrets leave the engine) without
+    /// waiting for someone to bring the app back.
+    func beginAway(at now: Date) {
+        resignedActiveAt = now
+        idleTask?.cancel()
+        idleTask = nil
+        guard isLockEnabled, UserPreferences.shared.lockAfterMinutes > 0 else { return }
+        idleTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                // The continuous clock also counts time the Mac slept.
+                try? await Task.sleep(for: .seconds(30), tolerance: .seconds(5))
+                guard let self, !Task.isCancelled else { return }
+                if self.idleTick(now: Date()) { return }
+            }
+        }
+    }
+
+    /// One look at the idle time-out while the app is in the background.
+    /// Returns whether there is nothing left to wait for.
+    func idleTick(now: Date) -> Bool {
+        let minutes = UserPreferences.shared.lockAfterMinutes
+        guard isLockEnabled, minutes > 0, let away = resignedActiveAt else { return true }
+        // Someone watching isn't away: the time-out starts again when playback stops.
+        if isPlaybackActive() {
+            resignedActiveAt = now
+            return false
+        }
+        guard now.timeIntervalSince(away) >= Double(minutes * 60) else { return false }
+        lockIfEnabled(reason: "idle")
+        return true
+    }
+
     private func checkIdleTimeout(now: Date = Date()) {
+        idleTask?.cancel()
+        idleTask = nil
         defer { resignedActiveAt = nil }
         let minutes = UserPreferences.shared.lockAfterMinutes
         guard minutes > 0, let away = resignedActiveAt, now.timeIntervalSince(away) >= Double(minutes * 60) else { return }
@@ -133,11 +174,27 @@ final class AppLock {
             let providers = AppState.shared.isEngineReady
                 ? LibraryIdentityMigration.catalog(plugins: AppState.shared.providers) : []
             try ProfileStore.shared.select(profile, identityProviders: providers)
+            // Work that waited for an answer in the old profile must not
+            // carry on in this one.
+            generation &+= 1
             return true
         } catch {
             AppState.shared.presentError("Couldn't open \(profile.name): \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// Deletes a profile's library. A locked profile asks for authentication
+    /// first, as switching into it does. False when that was refused.
+    func deleteProfile(_ profile: ViewerProfile) async throws -> Bool {
+        guard !isLocked else { return false }
+        if profile.requiresUnlock {
+            let authority = generation
+            guard case .success = await authenticator("delete \(profile.name)"),
+                  !isLocked, generation == authority else { return false }
+        }
+        try ProfileStore.shared.delete(profile)
+        return true
     }
 
     /// Confirms the user can authenticate before a lock is turned on, so a

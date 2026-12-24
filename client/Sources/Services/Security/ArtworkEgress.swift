@@ -39,13 +39,17 @@ final class ArtworkEgress {
     /// Logged once until the proxy answers again, not once per card.
     private var reportedUnavailable = false
 
-    /// A new engine has a new proxy (and password): sessions for the old
-    /// one are finished and the next load asks again.
+    /// A new engine has a new proxy (and password): the next load asks again.
+    ///
+    /// The old session is only let go, not invalidated. A load takes its
+    /// session before it waits for its turn, and starting a request on an
+    /// invalidated session raises an exception that ends the app. Without a
+    /// delegate the session goes with its last user; a load still holding it
+    /// fails against the old proxy.
     func reset() {
         generation &+= 1
         lastFailure = nil
         reportedUnavailable = false
-        cached?.session.finishTasksAndInvalidate()
         cached = nil
     }
 

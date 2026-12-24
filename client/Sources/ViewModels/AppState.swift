@@ -392,6 +392,8 @@ final class AppState {
             var watch = EngineConnection.RestoreWatch(now: ContinuousClock.now)
             while !watch.expired(at: ContinuousClock.now) {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
+                let isLocked = AppLock.shared.isLocked
+                var step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: false)
                 do {
                     let health = try await DaemonClient.shared.connectAndVerify()
                     guard generation == engineGeneration, !Task.isCancelled else { return }
@@ -400,7 +402,8 @@ final class AppState {
                         return
                     }
                     watch.note(health.extensions, at: ContinuousClock.now)
-                    if connection.providersRestored {
+                    step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: connection.providersRestored)
+                    if step == .bootstrap {
                         await bootstrap()
                         guard generation == engineGeneration, !Task.isCancelled else { return }
                         if isEngineBootstrapped { return }
@@ -410,7 +413,8 @@ final class AppState {
                     // A transient /health failure does not abandon restoration.
                     DaemonLog.client("engine.restore_health_retry", fields: ["error": error.localizedDescription])
                 }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do { try await Task.sleep(for: .seconds(step == .hold ? 2 : 1)) } catch { return }
+                if step == .hold { watch.hold(at: ContinuousClock.now) }
             }
             guard generation == engineGeneration, !Task.isCancelled else { return }
             connection.fail("Provider restoration did not complete. Restart the engine to retry.", generation: generation)
@@ -545,6 +549,8 @@ final class AppState {
         // Still the same healthy engine (no restart raced the sync)?
         if isEngineReady && refreshed {
             guard connection.markUsable(generation: generation) else { return }
+            // Downloads that waited for this engine.
+            DownloadService.shared.drainQueue()
             extensionsPollTask?.cancel()
             extensionsPollTask = Task { [weak self] in
                 while !Task.isCancelled {

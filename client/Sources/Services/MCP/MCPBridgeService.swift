@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import Synchronization
 
 /// Opt-in loopback HTTP bridge hosted inside the running CloudStream macOS app.
 ///
@@ -11,7 +12,8 @@ import Observation
 /// - Rejects non-loopback `Host` headers and any `Origin` header with `403`.
 /// - Requires the scoped Keychain bearer token (constant-time comparison).
 /// - Rejects requests while `AppLock` is locked (`423`), and re-checks the
-///   lock, the token and the setting after every confirmation prompt.
+///   lock, the token, the setting and that the caller is still there after
+///   every confirmation prompt.
 /// - Bounds headers, bodies, responses, concurrent connections and slow
 ///   clients; applies per-tier rate limits and keeps a redacted audit log.
 @MainActor
@@ -24,6 +26,7 @@ final class MCPBridgeService {
     /// The last port the bridge listened on. It is tried first, so a client
     /// set up with the `POST /mcp` address keeps working after a restart.
     static let portKey = "mcp.port"
+    static let portTakenKey = "mcp.portTaken"
 
     private let defaults: UserDefaults
     private let discoveryURL: URL
@@ -35,6 +38,13 @@ final class MCPBridgeService {
     private(set) var lastError: String?
     private(set) var tokenError: String?
     private(set) var tokenFingerprint: String = "none"
+    /// Another program held the remembered port. An app set up with the URL
+    /// may have sent it the token, so Settings suggests a new one. The token
+    /// isn't changed by itself: after a quick relaunch the port can also be
+    /// busy with CloudStream's own last connection.
+    private(set) var rememberedPortWasTaken: Bool {
+        didSet { defaults.set(rememberedPortWasTaken, forKey: Self.portTakenKey) }
+    }
 
     var isEnabled: Bool {
         didSet {
@@ -67,6 +77,9 @@ final class MCPBridgeService {
     /// Shows one confirmation; the closure says whether the call still has authority (checked before and while it shows).
     @ObservationIgnored private let confirmPrompt: @MainActor @Sendable (MCPConfirmationRequest, @escaping @MainActor @Sendable () -> Bool) async -> Bool
     @ObservationIgnored private let toolHandler: MCPToolDispatcher
+    /// Tool calls running over `POST /mcp`, by client and JSON-RPC id, so
+    /// `notifications/cancelled` (a request of its own) finds the one it means.
+    @ObservationIgnored private var httpCalls: [UUID: (key: String, cancelled: MCPCallFlag)] = [:]
 
     struct HTTPRequest: Sendable, Equatable {
         let method: String
@@ -119,6 +132,7 @@ final class MCPBridgeService {
         self.confirmPrompt = confirmPrompt
         self.isEnabled = defaults.bool(forKey: Self.enabledKey)
         self.autoApproveTier2 = defaults.bool(forKey: Self.autoApproveTier2Key)
+        self.rememberedPortWasTaken = defaults.bool(forKey: Self.portTakenKey)
         // The Keychain is read only once the feature is on.
         if isEnabled, let token = currentToken() {
             self.tokenFingerprint = MCPTokenStore.clientFingerprint(token)
@@ -154,6 +168,7 @@ final class MCPBridgeService {
             cachedToken = saved
         }
         tokenError = nil
+        rememberedPortWasTaken = false
         tokenFingerprint = MCPTokenStore.clientFingerprint(token)
         return token
     }
@@ -166,6 +181,7 @@ final class MCPBridgeService {
             cachedToken = nil
         }
         tokenError = nil
+        rememberedPortWasTaken = false
         tokenFingerprint = "none"
     }
 
@@ -279,6 +295,7 @@ final class MCPBridgeService {
             if listenerUsesRememberedPort {
                 // Another program took the remembered port: any free one will do.
                 listenerUsesRememberedPort = false
+                rememberedPortWasTaken = true
                 DaemonLog.client("mcp.port_taken", fields: ["error": error.localizedDescription])
                 startListener(port: nil)
                 return
@@ -309,7 +326,11 @@ final class MCPBridgeService {
 
     /// Evaluates one HTTP request against all MCP security gates. Exposed internally
     /// so `MCPServerTests` can test auth, Host/Origin, lock, rate limits, and tool dispatch directly.
-    func handleHTTPRequest(_ request: HTTPRequest) async -> HTTPResponse {
+    /// - Parameter isCallerPresent: false once the client hung up; nothing is confirmed or changed for it after that.
+    func handleHTTPRequest(
+        _ request: HTTPRequest,
+        isCallerPresent: @escaping @Sendable () -> Bool = { true }
+    ) async -> HTTPResponse {
         guard isEnabled else {
             return .error(503, "Service Unavailable", "The MCP server is turned off in CloudStream Settings.")
         }
@@ -351,9 +372,9 @@ final class MCPBridgeService {
                   !call.name.isEmpty else {
                 return .error(400, "Bad Request", "Malformed tool call payload.")
             }
-            return await handleToolCall(call, clientId: clientId, token: providedToken)
+            return await handleToolCall(call, clientId: clientId, token: providedToken, isCallerPresent: isCallerPresent)
         case ("POST", Self.streamableHTTPPath):
-            return await handleStreamableHTTP(request, clientId: clientId, token: providedToken)
+            return await handleStreamableHTTP(request, clientId: clientId, token: providedToken, isCallerPresent: isCallerPresent)
         case (_, Self.streamableHTTPPath):
             // No standalone event stream and no sessions to end: every message is its own POST.
             return .error(405, "Method Not Allowed", "Send MCP messages with POST.")
@@ -377,7 +398,9 @@ final class MCPBridgeService {
         port.map { "http://127.0.0.1:\($0)\(Self.streamableHTTPPath)" }
     }
 
-    private func handleStreamableHTTP(_ request: HTTPRequest, clientId: String, token: String) async -> HTTPResponse {
+    private func handleStreamableHTTP(
+        _ request: HTTPRequest, clientId: String, token: String, isCallerPresent: @escaping @Sendable () -> Bool
+    ) async -> HTTPResponse {
         guard let message = try? JSONDecoder().decode(MCPJSONValue.self, from: request.body),
               let object = message.objectValue else {
             return Self.rpcError(400, "Bad Request", code: MCPJSONRPCErrorCode.parseError,
@@ -413,12 +436,25 @@ final class MCPBridgeService {
             }
         }
 
+        let callID = UUID()
+        let cancelled = MCPCallFlag()
+        if method == "tools/call", let id = object["id"] {
+            httpCalls[callID] = (key: Self.callKey(clientId: clientId, id: id), cancelled: cancelled)
+        } else if method == "notifications/cancelled", let id = params["requestId"] {
+            // Two apps can share a token and count their ids alike; then neither call is touched.
+            let key = Self.callKey(clientId: clientId, id: id)
+            let named = httpCalls.values.filter { $0.key == key }
+            if named.count == 1 { named[0].cancelled.set() }
+        }
+        defer { httpCalls[callID] = nil }
+
         let tools = toolHandler.definitions
         let backend = MCPInProcessBackend(
             tools: tools,
             call: { [weak self] name, arguments in
                 guard let self else { throw MCPBackendError.bridgeUnavailable }
-                let response = await self.handleToolCall(MCPToolCallRequest(name: name, arguments: arguments), clientId: clientId, token: token)
+                let response = await self.handleToolCall(MCPToolCallRequest(name: name, arguments: arguments), clientId: clientId, token: token,
+                                                         isCallerPresent: { isCallerPresent() && !cancelled.isSet })
                 guard let decoded = try? JSONDecoder().decode(MCPToolCallResponse.self, from: response.body) else {
                     throw MCPBackendError.badResponse
                 }
@@ -446,6 +482,10 @@ final class MCPBridgeService {
         }
     }
 
+    private static func callKey(clientId: String, id: MCPJSONValue) -> String {
+        clientId + "|" + MCPJSONRPCServer.idKey(id)
+    }
+
     /// `=?base64?…?=` header values (2026-07-28) decoded; others as sent.
     nonisolated static func decodedHeader(_ value: String?) -> String? {
         guard let value, value.hasPrefix("=?base64?"), value.hasSuffix("?="), value.count >= 11 else { return value }
@@ -465,7 +505,9 @@ final class MCPBridgeService {
                             body: MCPJSONRPCServer.encodeError(id: validID, code: code, message: message, data: data))
     }
 
-    private func handleToolCall(_ call: MCPToolCallRequest, clientId: String, token: String) async -> HTTPResponse {
+    private func handleToolCall(
+        _ call: MCPToolCallRequest, clientId: String, token: String, isCallerPresent: @escaping @Sendable () -> Bool
+    ) async -> HTTPResponse {
         let start = ContinuousClock.now
         func elapsedMs() -> Int {
             let d = start.duration(to: ContinuousClock.now)
@@ -493,8 +535,8 @@ final class MCPBridgeService {
 
         let generation = lockGeneration()
         let stillAuthorized: @MainActor @Sendable () -> Bool = { [weak self] in
-            // A lock, a token change or turning MCP off while a prompt waited withdraws its authority.
-            guard let self, self.isEnabled, !self.lockCheck(), self.lockGeneration() == generation,
+            // A lock, a token change, turning MCP off or a caller that left while a prompt waited withdraws its authority.
+            guard isCallerPresent(), let self, self.isEnabled, !self.lockCheck(), self.lockGeneration() == generation,
                   let current = self.currentToken() else { return false }
             return MCPTokenStore.constantTimeEqual(current, token)
         }
@@ -504,7 +546,15 @@ final class MCPBridgeService {
             confirm: { request in await prompt(request, stillAuthorized) },
             stillAuthorized: stillAuthorized
         )
-        let response = await toolHandler.dispatch(call: call, context: context)
+        var response = await toolHandler.dispatch(call: call, context: context)
+        if definition.tier == .readOnly, response.ok, !stillAuthorized() {
+            // What was read while the engine answered isn't shown to a client that may no longer see it.
+            response = MCPToolCallResponse(
+                ok: false, tool: definition.name, tier: definition.tier, outcome: "denied",
+                payload: .object(["reason": .string("authorization_changed")]),
+                error: "CloudStream locked, or its MCP access changed, before the answer was ready."
+            )
+        }
         auditLog.record(
             tool: definition.name,
             tier: definition.tier,
@@ -571,9 +621,10 @@ final class MCPBridgeService {
             case .complete(let request):
                 guard session.markRequestReceived() else { return }
                 Task { @MainActor in
-                    let response = await self.handleHTTPRequest(request)
+                    let response = await self.handleHTTPRequest(request, isCallerPresent: { !session.isPeerGone })
                     Self.send(response, on: session)
                 }
+                self.watchForClose(session)
             case .incomplete:
                 if isComplete {
                     guard session.markRequestReceived() else { return }
@@ -582,6 +633,20 @@ final class MCPBridgeService {
                     self.receiveHTTP(session: session, accumulated: buffer)
                 }
             }
+        }
+    }
+
+    /// Keeps one read open while a request is worked on, so a client that
+    /// gives up (its own timeout, Stop) is noticed before a prompt is answered.
+    nonisolated private func watchForClose(_ session: MCPBridgeConnection) {
+        session.connection.receive(minimumIncompleteLength: 1, maximumLength: 4_096) { [weak self] _, _, isComplete, error in
+            guard error == nil, !isComplete else {
+                session.markPeerGone()
+                return
+            }
+            // One request per connection: anything sent after it is dropped.
+            guard !session.isClosed else { return }
+            self?.watchForClose(session)
         }
     }
 
@@ -695,6 +760,13 @@ final class MCPConnectionGate: @unchecked Sendable {
     }
 }
 
+/// Set once, from any thread: the client called this request off.
+final class MCPCallFlag: Sendable {
+    private let value = Mutex(false)
+    var isSet: Bool { value.withLock { $0 } }
+    func set() { value.withLock { $0 = true } }
+}
+
 /// One accepted bridge connection: closes exactly once and releases its gate slot.
 final class MCPBridgeConnection: @unchecked Sendable {
     let connection: NWConnection
@@ -702,6 +774,7 @@ final class MCPBridgeConnection: @unchecked Sendable {
     private let lock = NSLock()
     private var requestReceived = false
     private var closed = false
+    private var peerGone = false
 
     init(connection: NWConnection, gate: MCPConnectionGate?) {
         self.connection = connection
@@ -710,6 +783,16 @@ final class MCPBridgeConnection: @unchecked Sendable {
 
     var isClosed: Bool {
         lock.withLock { closed }
+    }
+
+    /// True once the client hung up, or the connection was closed here. A
+    /// client that only stops sending counts as gone too.
+    var isPeerGone: Bool {
+        lock.withLock { peerGone || closed }
+    }
+
+    func markPeerGone() {
+        lock.withLock { peerGone = true }
     }
 
     /// True the first time a full request (or a refusal) is ready to answer.

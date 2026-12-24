@@ -397,7 +397,7 @@ struct QueueRow: View {
             return "Downloading"
         case .paused: return item.statusDetail ?? "Paused"
         case .finalizing: return item.statusDetail ?? "Finishing…"
-        case .completed: return "Completed"
+        case .completed: return item.statusDetail ?? "Completed"
         case .failed: return "Failed"
         case .cancelled: return "Cancelled"
         }
@@ -540,11 +540,16 @@ struct DownloadedRow: View {
                 movieData: nil,
             )
             details.localDownloadID = record.id
+            // The film's saved position, unless the user always starts over.
+            let saved = LibraryStore.shared.readForDisplay(or: [:], { try LibraryStore.shared.episodeProgress(details: details) })
+            let film = saved[EpisodeProgress.moviePlaybackData]
+            let resumes = film?.isResumable == true && UserPreferences.shared.resumeBehavior != .alwaysStartOver
             // The local path is the stream — mpv plays filesystem paths
             // directly, no daemon /links resolution (P0-4).
             await AppState.shared.player.play(
                 details: details,
                 episode: nil,
+                resumeAt: resumes ? film?.positionSeconds : nil,
                 preferences: UserPreferences.shared,
                 localMediaURL: record.destinationURL,
             )

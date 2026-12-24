@@ -2,6 +2,12 @@ import Foundation
 
 // IPC JSON values mirrored by the engine (ipc-api.md, contract v6).
 
+/// A repository a discovery page lists that a sync could not take over.
+struct SkippedRepositoryDto: Codable, Sendable, Hashable {
+    let url: String
+    let reason: String
+}
+
 struct RepositoryDto: Codable, Sendable, Identifiable, Hashable {
     let name: String
     let url: String
@@ -25,18 +31,22 @@ struct RepositoryDto: Codable, Sendable, Identifiable, Hashable {
     var installedCount: Int = 0
     var discoveredVia: String? = nil
     var allowedByPolicy: Bool = true
+    /// Only in the answer to a sync; nil from an older engine.
+    var skippedRepositories: [SkippedRepositoryDto]? = nil
 
     var id: String { url }
 
     enum CodingKeys: String, CodingKey {
         case name, url, description, iconUrl, manifestVersion, pluginCount, status, error, verified, keyFingerprint
         case tier, consented, consentRequired, lastSyncedAt, lastAttemptAt, installedCount, discoveredVia, allowedByPolicy
+        case skippedRepositories
     }
 
     init(name: String, url: String, description: String?, iconUrl: String?, manifestVersion: Int, pluginCount: Int,
          status: String, error: String?, verified: Bool, keyFingerprint: String?, tier: String = "community",
          consented: Bool = false, consentRequired: Bool? = nil, lastSyncedAt: Int? = nil, lastAttemptAt: Int? = nil,
-         installedCount: Int = 0, discoveredVia: String? = nil, allowedByPolicy: Bool = true) {
+         installedCount: Int = 0, discoveredVia: String? = nil, allowedByPolicy: Bool = true,
+         skippedRepositories: [SkippedRepositoryDto]? = nil) {
         self.name = name
         self.url = url
         self.description = description
@@ -55,6 +65,7 @@ struct RepositoryDto: Codable, Sendable, Identifiable, Hashable {
         self.installedCount = installedCount
         self.discoveredVia = discoveredVia
         self.allowedByPolicy = allowedByPolicy
+        self.skippedRepositories = skippedRepositories
     }
 
     init(from decoder: Decoder) throws {
@@ -77,6 +88,7 @@ struct RepositoryDto: Codable, Sendable, Identifiable, Hashable {
         installedCount = try container.decodeIfPresent(Int.self, forKey: .installedCount) ?? 0
         discoveredVia = try container.decodeIfPresent(String.self, forKey: .discoveredVia)
         allowedByPolicy = try container.decodeIfPresent(Bool.self, forKey: .allowedByPolicy) ?? true
+        skippedRepositories = try container.decodeIfPresent([SkippedRepositoryDto].self, forKey: .skippedRepositories)
     }
 }
 

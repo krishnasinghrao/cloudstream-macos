@@ -12,7 +12,7 @@ enum GalleryTransfer {
     static let manifestName = "CloudStream Gallery.json"
     static let format = "cloudstream-gallery"
     static let version = 1
-    /// Most images one import takes.
+    /// Most images one import of loose files or folders takes.
     static let maxImportFiles = 2000
     /// Most boards one export may bring back.
     static let maxImportBoards = 2000
@@ -62,6 +62,8 @@ enum GalleryTransfer {
             var cinematographer: String
             /// Boards of this export the still is on.
             var boardIDs: [String]
+            /// The person's note; nil when there is none, and in older exports.
+            var note: String? = nil
         }
     }
 
@@ -105,6 +107,8 @@ enum GalleryTransfer {
         var stopped = false
         /// A board the stills were going onto was deleted meanwhile.
         var boardGone = false
+        /// There were more images than one import takes: how many it took.
+        var limitReached: Int?
 
         /// "Added 12 stills and 3 boards. 2 were already here."
         var summary: String {
@@ -116,6 +120,10 @@ enum GalleryTransfer {
             if alreadyHere > 0 { sentences.append(alreadyHere == 1 ? "1 was already here." : "\(alreadyHere) were already here.") }
             if unreadable > 0 {
                 sentences.append(unreadable == 1 ? "1 file couldn’t be read as an image." : "\(unreadable) files couldn’t be read as images.")
+            }
+            if let limitReached, !stopped {
+                let count = limitReached.formatted(.number.locale(Locale(identifier: "en_US")))
+                sentences.append("Only the first \(count) images were imported.")
             }
             if boardGone { sentences.append("A board was deleted meanwhile, so some stills are in Unsorted.") }
             return sentences.joined(separator: " ")
@@ -133,7 +141,7 @@ enum GalleryTransfer {
                 season: still.season, episode: still.episode, episodeName: still.episodeName, audio: still.audio,
                 positionSeconds: still.positionSeconds, tags: still.tags, palette: still.palette,
                 barsTrimmed: still.barsTrimmed, director: still.director, cinematographer: still.cinematographer,
-                boardIDs: plan.memberships[still.id] ?? []
+                boardIDs: plan.memberships[still.id] ?? [], note: still.note.isEmpty ? nil : still.note
             )
         }
         return Manifest(format: format, version: version, exportedAt: exportedAt, boards: plan.boards, stills: stills)
@@ -152,8 +160,9 @@ enum GalleryTransfer {
         return try decoder.decode(Manifest.self, from: data)
     }
 
-    /// Largest manifest an import reads: a real one for `maxImportFiles`
-    /// stills is a few MB (review 2026-12, L-6).
+    /// Largest manifest an import reads: a real one is about 1 MB for 1,000
+    /// stills (review 2026-12, L-6). It also bounds how many stills one
+    /// export can bring back.
     static let maxManifestBytes = 16 * 1_048_576
 
     enum TransferError: LocalizedError, Equatable {
@@ -335,8 +344,8 @@ enum GalleryTransfer {
     }
 
     /// The image files among `urls`, looking inside folders (not hidden
-    /// files or packages), in name order, at most `maxImportFiles`.
-    static func imageFiles(in urls: [URL]) -> [URL] {
+    /// files or packages), in name order, at most `limit`.
+    static func imageFiles(in urls: [URL], limit: Int = maxImportFiles) -> [URL] {
         let manager = FileManager.default
         var found: [URL] = []
         func isImage(_ url: URL) -> Bool { imageExtensions.contains(url.pathExtension.lowercased()) }
@@ -352,12 +361,12 @@ enum GalleryTransfer {
             var inFolder: [URL] = []
             for case let file as URL in walker where isImage(file) {
                 inFolder.append(file)
-                if inFolder.count >= maxImportFiles { break }
+                if inFolder.count >= limit { break }
             }
             found += inFolder.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-            if found.count >= maxImportFiles { break }
+            if found.count >= limit { break }
         }
-        return Array(found.prefix(maxImportFiles))
+        return Array(found.prefix(limit))
     }
 
     /// Writes the image at `source` as a PNG at `destination`, upright and at

@@ -18,7 +18,8 @@ internal class RouteHarness : AutoCloseable {
 
     init {
         field.set(null, token)
-        server = embeddedServer(Netty, host = "127.0.0.1", port = 0) { module() }.start(false)
+        server = embeddedServer(Netty, host = "127.0.0.1", port = 0) { module() }
+            .also { EngineServerConfig.apply(it.engineConfig) }.start(false)
         port = kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().single().port }
     }
 

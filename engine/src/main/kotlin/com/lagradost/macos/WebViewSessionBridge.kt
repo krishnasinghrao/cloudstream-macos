@@ -67,7 +67,10 @@ data class WebViewEventDto(val session: String, val event: WebViewEvent)
  * views in the macOS app (follow-up to plan RT-11). Extensions use a hidden
  * WebView as a JavaScript engine: load a page, evaluate scripts, receive calls
  * on a JavaScript interface. The worker's WebView is a handle; each session is
- * an isolated, non-persistent WebKit view owned by one installation.
+ * an isolated, non-persistent WebKit view owned by one worker process of one
+ * installation. The owner is the installation's id, for a worker followed by
+ * `:` and the process's own id: an old process ending late then never takes
+ * its successor's views with it, while both count towards the limit.
  *
  * Everything is bounded: sessions per installation and in total, idle
  * lifetime, sizes of pages, scripts, results and event arguments, and queued
@@ -163,9 +166,11 @@ internal object WebViewSessionBridge {
 
     private fun create(owner: String, id: String): Session? = synchronized(sessions) {
         if (sessions.containsKey(id)) return null // another installation's id
-        if (sessions.size >= MAX_SESSIONS || sessions.values.count { it.owner == owner } >= MAX_SESSIONS_PER_INSTALLATION) return null
+        if (sessions.size >= MAX_SESSIONS || sessions.values.count { installation(it.owner) == installation(owner) } >= MAX_SESSIONS_PER_INSTALLATION) return null
         Session(id, owner).also { sessions[id] = it }
     }
+
+    private fun installation(owner: String) = owner.substringBefore(':')
 
     /** Queues [dto] for the app and waits for its result (bounded). */
     private suspend fun run(dto: WebViewCommandDto): WebViewResultDto {
@@ -196,7 +201,7 @@ internal object WebViewSessionBridge {
         commands.values.filter { it.dto.op == "destroy" && it.claimed }.forEach { commands.remove(it.dto.commandId) }
     }
 
-    /** The installation's worker ended or the generation was retired: drop its views. */
+    /** The worker process that owned them ended: drop its views. */
     fun release(owner: String) = sessions.values.filter { it.owner == owner }.forEach(::destroy)
 
     // ---- app side
