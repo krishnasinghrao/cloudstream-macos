@@ -235,6 +235,7 @@ final class HomeSuggestionsTests: XCTestCase {
         try fill(store)
         let service = try makeService(store)
         XCTAssertFalse(service.isReady)
+        XCTAssertFalse(service.expectsHero, "a first launch keeps no place")
         await service.refresh(trigger(store, service))
         XCTAssertTrue(service.isReady)
         let first = service.plan

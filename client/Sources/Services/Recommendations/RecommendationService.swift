@@ -79,6 +79,11 @@ final class RecommendationService {
     /// than saying there is nothing.
     var isReady: Bool { current?.profile == library.profileGeneration }
 
+    /// Home opened with a hero last time: its place is kept while the first
+    /// answer of this launch is worked out, so the page doesn't jump.
+    var expectsHero: Bool { !isReady && defaults.bool(forKey: Self.heroKey) }
+    private static let heroKey = "recommendationsHadHero"
+
     private var engine: RecommendationEngine? {
         guard let current, current.profile == library.profileGeneration else { return nil }
         return current.result.engine
@@ -146,7 +151,8 @@ final class RecommendationService {
     private func compute(_ wanted: Stamp, revision: UInt64) async {
         guard let owner = try? library.captureProfileOperation(), let stores = library.recommendationStores else { return }
         let candidates = wanted.homepage == nil ? [] : await homepage()
-        let (date, calendar) = (now(), calendar)
+        let date = now()
+        let calendar = calendar
         let started = ContinuousClock.now
         let result = await Task.detached(priority: .userInitiated) { () -> Result? in
             guard let input = try? RecommendationReader.read(stores, installed: wanted.installed, homepage: candidates,
@@ -166,6 +172,7 @@ final class RecommendationService {
                                           minimumRow: RecommendationEngine.minimumRow, current: result.engine.current)
         current = (wanted.profile, Result(plan: settled, engine: result.engine))
         if revision == self.revision { hidden = [] }
+        if defaults.bool(forKey: Self.heroKey) == settled.hero.isEmpty { defaults.set(!settled.hero.isEmpty, forKey: Self.heroKey) }
     }
 
     /// The day turned while the app stayed open.

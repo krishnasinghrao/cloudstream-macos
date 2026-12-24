@@ -85,9 +85,8 @@ enum RecommendationReader {
             title.status = primary.watchType
             title.isFavorite = primary.isFavorite
             title.rating = primary.userRating
-            title.pages = all.flatMap { pages[$0.id] ?? [] }.reduce(into: []) { list, page in
-                if !list.contains(where: { $0.id == page.id }) { list.append(page) }
-            }.sorted { $0.addedAt < $1.addedAt }
+            var listed = Set<String>()
+            title.pages = all.flatMap { pages[$0.id] ?? [] }.sorted { $0.addedAt < $1.addedAt }.filter { listed.insert($0.id).inserted }
             title.savedAt = savedAt(primary, pages: title.pages)
             title.hasNote = !(primary.userNote ?? "").isEmpty || !primary.sceneNotesData.isEmpty
             title.hasCustomPoster = primary.customPosterRef != nil

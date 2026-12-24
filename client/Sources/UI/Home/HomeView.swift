@@ -25,6 +25,12 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 32) {
                 if !plan.hero.isEmpty {
                     HomeHero(picks: plan.hero, onShown: service.noteShown)
+                } else if appState.preferences.showSuggestions, service.expectsHero {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.cardSurface)
+                        .frame(height: HomeHero.height)
+                        .padding(.horizontal, 28)
+                        .accessibilityHidden(true)
                 }
                 if isNew {
                     welcome
