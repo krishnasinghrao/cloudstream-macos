@@ -1,6 +1,21 @@
 import Foundation
 import SwiftData
 
+/// A download to file in the queue, before it has a stored row.
+struct NewDownloadRecord: Sendable {
+    let id: UUID
+    let title: String
+    let episodeLabel: String
+    let provider: String
+    let providerID: String?
+    let episodeData: String
+    let destinationPath: String
+    let durationSeconds: Double?
+    let createdAt: Date
+    let preferredSource: String?
+    let originProfileID: UUID?
+}
+
 /// SwiftData persistence facade for library, watch history, and search history
 /// (Architecture.md §2.1 Storage).
 ///
@@ -51,6 +66,8 @@ final class LibraryStore {
         let recordedAt: Date
         let order: ContinuousClock.Instant
         let notify: Bool
+        /// The player says this play is over: watched, wherever it stopped.
+        let finished: Bool
     }
     @ObservationIgnored private var pendingProgress: [ProgressKey: PendingProgress] = [:]
     /// Positions played while the selected profile's store could not be
@@ -69,6 +86,7 @@ final class LibraryStore {
         let duration: Double
         let recordedAt: Date
         let order: ContinuousClock.Instant
+        let finished: Bool
     }
     @ObservationIgnored private var unownedProgress: [UnownedProgressKey: UnownedProgress] = [:]
     /// One unsaved position on disk, replayed into its store at the next launch.
@@ -79,6 +97,8 @@ final class LibraryStore {
         let position: Double
         let duration: Double
         let recordedAt: Date
+        /// Absent in journals written before it existed.
+        let finished: Bool?
     }
     /// Unsaved positions survive a quit here; nil keeps them in memory only.
     @ObservationIgnored private let progressJournalURL: URL?
@@ -399,6 +419,19 @@ final class LibraryStore {
         CustomPosterFiles(root: CustomPosterFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
     }
 
+    /// Whether a profile has a library on this Mac. A profile that was made
+    /// but never opened has none yet.
+    func hasProfileStore(named storeName: String?) -> Bool {
+        guard let storeName, storeName != Self.defaultStoreName, !inMemory else { return true }
+        do {
+            let configuration = try configuration(named: storeName, schema: Schema(Self.profileModelTypes))
+            return FileManager.default.fileExists(atPath: configuration.url.path)
+        } catch {
+            // Can't tell: opening it reports what is wrong.
+            return true
+        }
+    }
+
     /// Runs `body` in a context owned by `storeName`'s profile library without
     /// switching the visible profile. The store must already exist: a deleted
     /// or never-opened profile is unavailable, not silently recreated.
@@ -525,6 +558,29 @@ final class LibraryStore {
     }
 
     // MARK: - Download Record Mutations
+
+    /// Files several new downloads as queued, in one save.
+    func insertDownloadRecords(_ records: [NewDownloadRecord]) throws {
+        guard !records.isEmpty else { return }
+        try withMutation(shared: true) { context in
+            for record in records {
+                context.insert(DownloadRecord(
+                    id: record.id,
+                    title: record.title,
+                    episodeLabel: record.episodeLabel,
+                    provider: record.provider,
+                    episodeData: record.episodeData,
+                    destinationPath: record.destinationPath,
+                    durationSeconds: record.durationSeconds,
+                    createdAt: record.createdAt,
+                    providerID: record.providerID,
+                    preferredSource: record.preferredSource,
+                    originProfileID: record.originProfileID,
+                ))
+            }
+            try save(context: context)
+        }
+    }
 
     func upsertDownloadRecord(
         id: UUID,
@@ -697,7 +753,14 @@ final class LibraryStore {
         guard !context.hasChanges else { throw ImportError.pendingChanges }
         do {
             try persistenceFault?(.mutationRead)
-            return try body(context)
+            let result = try body(context)
+            // What a body leaves unsaved is dropped here: kept, it would make
+            // every later write fail with `pendingChanges`.
+            if context.hasChanges {
+                context.rollback()
+                DaemonLog.client("library.unsaved_rolled_back")
+            }
+            return result
         } catch {
             context.rollback()
             throw error
@@ -901,7 +964,7 @@ final class LibraryStore {
             let existing = (try context.fetch(descriptor)).first
 
             if let existing {
-                existing.providerID = existing.providerID ?? details.providerId
+                bindLegacyOwner(existing, to: details)
                 absorbMetadata(existing, from: details)
                 let title = try titleEntry(existing, in: context)
                 title.watchType = watchType
@@ -926,6 +989,7 @@ final class LibraryStore {
             let id = try resolvedItemID(for: details, in: context)
             let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
             guard let existing = (try context.fetch(descriptor)).first else { return }
+            bindLegacyOwner(existing, to: details)
             let title = try titleEntry(existing, in: context)
             title.watchType = watchType
             stamp(title, \.watchTypeUpdatedAt)
@@ -962,19 +1026,24 @@ final class LibraryStore {
     /// Continue Watching + resume position bookkeeping during playback.
     /// Periodic in-playback writes pass `notifyObservers: false`; session
     /// boundaries (episode change, close) notify so Continue Watching refreshes.
+    /// - Parameter finished: the episode or film is over although its position
+    ///   may not say so (credits skipped): it is marked watched.
     func recordProgress(
         details: DetailsDto,
         episode: EpisodeDto?,
         progressSeconds: Double,
         totalDurationSeconds: Double,
         notifyObservers: Bool = true,
+        finished: Bool = false,
     ) throws {
         guard let context else {
             // The owner cannot be written now. Keep the latest position for
             // it instead of dropping it, and report that it is not saved.
-            unownedProgress[UnownedProgressKey(storeName: intendedProfileStoreName, item: Self.itemID(for: details), episode: episode?.data)] =
+            let key = UnownedProgressKey(storeName: intendedProfileStoreName, item: Self.itemID(for: details), episode: episode?.data)
+            unownedProgress[key] =
                 UnownedProgress(details: details, episode: episode, position: progressSeconds, duration: totalDurationSeconds,
-                                recordedAt: mutationClock(), order: .now)
+                                recordedAt: mutationClock(), order: .now,
+                                finished: finished || (unownedProgress[key]?.finished ?? false))
             pendingProgressFailure = ImportError.storeUnavailable.localizedDescription
             persistProgressJournal()
             throw ImportError.storeUnavailable
@@ -982,7 +1051,8 @@ final class LibraryStore {
         let key = ProgressKey(owner: ObjectIdentifier(context), item: Self.itemID(for: details), episode: episode?.data)
         let pending = PendingProgress(context: context, details: details, episode: episode,
             position: progressSeconds, duration: totalDurationSeconds, recordedAt: mutationClock(), order: .now,
-            notify: notifyObservers || (pendingProgress[key]?.notify ?? false))
+            notify: notifyObservers || (pendingProgress[key]?.notify ?? false),
+            finished: finished || (pendingProgress[key]?.finished ?? false))
         pendingProgress[key] = pending
         // Kept, and saved as soon as the restore has finished.
         if isImporting { return }
@@ -1011,7 +1081,8 @@ final class LibraryStore {
             unownedProgress[key] = nil
             let pendingKey = ProgressKey(owner: ObjectIdentifier(context), item: key.item, episode: key.episode)
             pendingProgress[pendingKey] = PendingProgress(context: context, details: waiting.details, episode: waiting.episode,
-                position: waiting.position, duration: waiting.duration, recordedAt: waiting.recordedAt, order: waiting.order, notify: true)
+                position: waiting.position, duration: waiting.duration, recordedAt: waiting.recordedAt, order: waiting.order, notify: true,
+                finished: waiting.finished)
         }
         do { try flushOwnedProgress(notifyObservers: true) }
         catch { DaemonLog.client("store.progress_adoption_failed", fields: ["error": error.localizedDescription]) }
@@ -1045,7 +1116,8 @@ final class LibraryStore {
             for (index, entry) in entries.sorted(by: { $0.recordedAt < $1.recordedAt }).enumerated() {
                 unownedProgress[UnownedProgressKey(storeName: entry.storeName, item: Self.itemID(for: entry.details), episode: entry.episode?.data)] =
                     UnownedProgress(details: entry.details, episode: entry.episode, position: entry.position, duration: entry.duration,
-                                    recordedAt: entry.recordedAt, order: base.advanced(by: .nanoseconds(index)))
+                                    recordedAt: entry.recordedAt, order: base.advanced(by: .nanoseconds(index)),
+                                    finished: entry.finished ?? false)
             }
             DaemonLog.client("store.progress_journal_loaded", fields: ["entries": "\(entries.count)"])
         } catch {
@@ -1060,13 +1132,14 @@ final class LibraryStore {
         guard let url = progressJournalURL else { return }
         let waiting = unownedProgress.map { key, value in
             ProgressJournalEntry(storeName: key.storeName, details: value.details, episode: value.episode,
-                                 position: value.position, duration: value.duration, recordedAt: value.recordedAt)
+                                 position: value.position, duration: value.duration, recordedAt: value.recordedAt,
+                                 finished: value.finished)
         }
         // Retained owned writes belong to the selected store: a profile switch
         // flushes them first and refuses to proceed while any fails.
         let retained = pendingProgress.values.map {
             ProgressJournalEntry(storeName: activeProfileStoreName, details: $0.details, episode: $0.episode,
-                                 position: $0.position, duration: $0.duration, recordedAt: $0.recordedAt)
+                                 position: $0.position, duration: $0.duration, recordedAt: $0.recordedAt, finished: $0.finished)
         }
         let entries = waiting + retained
         do {
@@ -1100,7 +1173,7 @@ final class LibraryStore {
             let existing = (try context.fetch(descriptor)).first
 
             if let existing {
-                existing.providerID = existing.providerID ?? details.providerId
+                bindLegacyOwner(existing, to: details)
                 absorbMetadata(existing, from: details)
                 existing.progressSeconds = progressSeconds
                 // 0 means the length is not yet known: keep what is stored for
@@ -1131,24 +1204,26 @@ final class LibraryStore {
                 item.lastAudio = episode?.audio
                 context.insert(item)
             }
-            var structural = existing == nil
+            var newlyWatched = Set<String>()
             if let episode, !episode.data.isEmpty {
-                structural = try recordHistory(
+                if try recordHistory(
                     row: try episodeRow(itemID: id, episode: episode, in: context),
-                    position: progressSeconds, duration: totalDurationSeconds, updatedAt: recordedAt,
-                ) || structural
+                    position: progressSeconds, duration: totalDurationSeconds, updatedAt: recordedAt, finished: pending.finished,
+                ) { newlyWatched.insert(episode.data) }
             } else if episode == nil, !details.isSeries {
-                structural = try recordHistory(
+                if try recordHistory(
                     row: try movieRow(itemID: id, in: context),
-                    position: progressSeconds, duration: totalDurationSeconds, updatedAt: recordedAt,
-                ) || structural
+                    position: progressSeconds, duration: totalDurationSeconds, updatedAt: recordedAt, finished: pending.finished,
+                ) { newlyWatched.insert(EpisodeProgress.moviePlaybackData) }
             }
+            var structural = existing == nil || !newlyWatched.isEmpty
             // The source last played fronts its title (ADR-0020).
             if let existing, existing.mergedIntoID != nil {
                 try promote(existing, in: context)
                 structural = true
             }
-            if try applyLibraryAutoPromotion(item: existing, details: details, episode: episode, position: progressSeconds, duration: totalDurationSeconds, in: context) {
+            if try applyLibraryAutoPromotion(item: existing, details: details, episode: episode, position: progressSeconds, duration: totalDurationSeconds,
+                                              newlyWatched: newlyWatched, in: context) {
                 structural = true
             }
             // A new entry (or a watched/status transition) is structural — always notify.
@@ -1311,19 +1386,33 @@ final class LibraryStore {
     }
 
     func toggleFavorite(details: DetailsDto) throws {
+        try changeFavorite(details: details, to: nil)
+    }
+
+    /// Makes the title a favorite, or not. A title already so is left alone,
+    /// and one that isn't here gets no row just to say it is no favorite.
+    func setFavorite(details: DetailsDto, isFavorite: Bool) throws {
+        try changeFavorite(details: details, to: isFavorite)
+    }
+
+    /// - Parameter wanted: the new state; nil switches it.
+    private func changeFavorite(details: DetailsDto, to wanted: Bool?) throws {
         try withMutation(shared: false) { context in
             let id = try resolvedItemID(for: details, in: context)
             let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
             let existing = (try context.fetch(descriptor)).first
 
             if let existing {
-                existing.providerID = existing.providerID ?? details.providerId
-                absorbMetadata(existing, from: details)
                 let title = try titleEntry(existing, in: context)
-                title.isFavorite.toggle()
+                let isFavorite = wanted ?? !title.isFavorite
+                guard isFavorite != title.isFavorite else { return }
+                bindLegacyOwner(existing, to: details)
+                absorbMetadata(existing, from: details)
+                title.isFavorite = isFavorite
                 stamp(title, \.favoriteUpdatedAt)
                 try autoMerge(title, in: context)
             } else {
+                guard wanted != false else { return }
                 let item = newItem(id: id, from: details, isFavorite: true)
                 stamp(item, \.favoriteUpdatedAt)
                 context.insert(item)
@@ -1546,16 +1635,16 @@ final class LibraryStore {
         }
     }
 
-    /// Updates a history row. Returns true when its watched flag flipped (a
+    /// Updates a history row. Returns true when this write made it watched (a
     /// structural change views must see).
-    private func recordHistory(row: EpisodeProgress, position: Double, duration: Double, updatedAt: Date) throws -> Bool {
+    private func recordHistory(row: EpisodeProgress, position: Double, duration: Double, updatedAt: Date, finished: Bool) throws -> Bool {
         let wasWatched = row.watched
         row.positionSeconds = position
         if duration > 0 { row.durationSeconds = duration }
         // Watched is sticky during playback: scrubbing back to re-watch a
         // scene must not un-tick the episode. Only an explicit "Mark as
         // Unwatched" clears it.
-        if !row.watched, WatchProgressPolicy.isWatched(position: position, duration: row.durationSeconds) {
+        if !row.watched, finished || WatchProgressPolicy.isWatched(position: position, duration: row.durationSeconds) {
             row.watched = true
         }
         row.updatedAt = updatedAt
@@ -1586,27 +1675,39 @@ final class LibraryStore {
 
     /// Library bookkeeping Android users expect: starting a Plan-to-Watch
     /// title moves it to Watching; finishing the last unwatched episode (or a
-    /// movie) moves a library entry to Completed. Only titles the user filed
-    /// into the library are touched. Returns true when the status changed.
+    /// movie) moves a library entry to Completed. Specials don't count, a
+    /// rewatch of a finished show changes nothing, and a show its provider
+    /// says goes on stays where it is, so it is still checked for new
+    /// episodes. Only titles the user filed into the library are touched.
+    /// Returns true when the status changed.
+    /// - Parameter newlyWatched: `episodeData` of the history rows this write
+    ///   turned from unwatched to watched.
     private func applyLibraryAutoPromotion(
         item: StoredMediaItem?,
         details: DetailsDto,
         episode: EpisodeDto?,
         position: Double,
         duration: Double,
+        newlyWatched: Set<String>,
         in context: ModelContext,
     ) throws -> Bool {
         guard let item, let current = item.watchType, autoUpdateLibraryStatus else { return false }
 
         let finished: Bool
         if details.isSeries {
-            let itemID = item.id
-            let rows = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID }))
-            let progress = Dictionary(rows.map { ($0.episodeData, $0.snapshot) }, uniquingKeysWith: { $0.updatedAt >= $1.updatedAt ? $0 : $1 })
-            let relevant = details.episodes.filter { $0.audio == episode?.audio }
-            finished = !relevant.isEmpty && relevant.allSatisfy { progress[$0.data]?.watched == true }
+            let regular = PlaybackSequence.regularEpisodes(details.episodes.filter { $0.audio == episode?.audio })
+            let goesOn = details.showStatus?.lowercased() == "ongoing" || details.nextAiring != nil
+            if !goesOn, regular.contains(where: { newlyWatched.contains($0.data) }) {
+                let itemID = item.id
+                let rows = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID }))
+                let progress = Dictionary(rows.map { ($0.episodeData, $0.snapshot) }, uniquingKeysWith: { $0.updatedAt >= $1.updatedAt ? $0 : $1 })
+                finished = regular.allSatisfy { progress[$0.data]?.watched == true }
+            } else {
+                finished = false
+            }
         } else {
             finished = WatchProgressPolicy.isWatched(position: position, duration: duration)
+                || newlyWatched.contains(EpisodeProgress.moviePlaybackData)
         }
 
         if finished, current != .completed {
@@ -1656,6 +1757,7 @@ final class LibraryStore {
             let itemID = item.id
             let existing = (try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })))
             var rows = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { lhs, _ in lhs })
+            var newlyWatched = Set<String>()
             for episode in episodes where !episode.data.isEmpty {
                 let key = EpisodeProgress.key(itemID: itemID, episodeData: episode.data)
                 let row = rows[key] ?? {
@@ -1664,6 +1766,7 @@ final class LibraryStore {
                     rows[key] = created
                     return created
                 }()
+                if watched, !row.watched { newlyWatched.insert(episode.data) }
                 row.watched = watched
                 if !watched { row.positionSeconds = 0 }
                 row.updatedAt = Date()
@@ -1674,7 +1777,8 @@ final class LibraryStore {
                 item.progressSeconds = 0
                 stamp(item, \.progressUpdatedAt)
             }
-            _ = try applyLibraryAutoPromotion(item: item, details: details, episode: episodes.last, position: 0, duration: 0, in: context)
+            _ = try applyLibraryAutoPromotion(item: item, details: details, episode: episodes.last, position: 0, duration: 0,
+                                               newlyWatched: newlyWatched, in: context)
             item.lastUpdated = max(item.lastUpdated, mutationClock())
             try save(context: context)
         }
@@ -1688,12 +1792,17 @@ final class LibraryStore {
         try setEpisodesWatched(details: details, episodes: Array(orderedEpisodes[..<end]), watched: true)
     }
 
+    /// Whether a title holds anything besides its history, so clearing the
+    /// history must leave its row: the user's own data, a chosen poster, the
+    /// link to its other sources, or a place on a page.
     private func retainsIndependentUserData(_ item: StoredMediaItem, in context: ModelContext) throws -> Bool {
         if item.watchType != nil || item.isFavorite || item.userNote != nil || item.userRating > 0 || item.mediaType == "Download"
-            || !item.sceneNotesData.isEmpty
+            || !item.sceneNotesData.isEmpty || item.customPosterRef != nil || item.mergedIntoID != nil
             || item.noteUpdatedAt != nil || item.ratingUpdatedAt != nil || item.favoriteUpdatedAt != nil || item.watchTypeUpdatedAt != nil { return true }
         let id = item.id
-        return try context.fetchCount(FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == id })) > 0
+        if try context.fetchCount(FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == id })) > 0 { return true }
+        if try context.fetchCount(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.itemID == id })) > 0 { return true }
+        return try context.fetchCount(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID == id })) > 0
     }
 
     /// Clears every episode's history and the title's resume position.
@@ -2258,6 +2367,7 @@ final class LibraryStore {
 
     /// Lookup without durable rekey or display-name inference. Existing known
     /// stable IDs retain their old dependent keys until the migration gate.
+    /// Changes nothing: reads use it too, and they never save.
     private func resolvedItemID(for details: DetailsDto, in context: ModelContext) throws -> String {
         let desired = Self.itemID(for: details)
         if try mutationItem(id: desired, in: context) != nil { return desired }
@@ -2286,11 +2396,12 @@ final class LibraryStore {
         if let existing = matches.first { return existing.id }
         // A name alone never assigns a legacy owner: two installations can
         // share a name and serve the same address. The legacy row for this
-        // exact address is bound on use only with the evidence the identity
-        // migration accepts: exactly one installed provider has its name, and
-        // it is the one in use (Remediation 4.3). Otherwise a separate record
-        // is created; a title with a known year is folded into one by the
-        // strong-match merge (ADR-0020), and an explicit choice binds the row.
+        // exact address is found only with the evidence the identity migration
+        // accepts: exactly one installed provider has its name, and it is the
+        // one in use (Remediation 4.3); the next write to it binds it
+        // (`bindLegacyOwner`). Otherwise a separate record is created; a title
+        // with a known year is folded into one by the strong-match merge
+        // (ADR-0020), and an explicit choice binds the row.
         let name = details.provider
         let candidates = Set(installedProviders.filter { $0.name == name && !$0.id.isEmpty }.map(\.id))
         guard candidates == [providerID] else { return desired }
@@ -2298,10 +2409,19 @@ final class LibraryStore {
             $0.providerURL == url && $0.providerName == name && $0.mediaType != "Download"
         })).filter { $0.providerID?.isEmpty != false }
         guard legacy.count == 1, let twin = legacy.first else { return desired }
-        twin.providerID = providerID
-        twin.identityResolution = "resolved_by_use"
-        DaemonLog.client("library.legacy_title_bound")
         return twin.id
+    }
+
+    /// Records the provider a legacy row belongs to, once `resolvedItemID` has
+    /// found the row for `details`. Only inside a mutation that then saves.
+    /// Returns whether the row changed.
+    @discardableResult
+    private func bindLegacyOwner(_ item: StoredMediaItem, to details: DetailsDto) -> Bool {
+        guard item.providerID?.isEmpty != false, let providerID = details.providerId, !providerID.isEmpty else { return false }
+        item.providerID = providerID
+        item.identityResolution = "resolved_by_use"
+        DaemonLog.client("library.legacy_title_bound")
+        return true
     }
 
     func persistedItemID(for details: DetailsDto) throws -> String {
@@ -2326,7 +2446,7 @@ final class LibraryStore {
         let id = try resolvedItemID(for: details, in: context)
         let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
         if let existing = (try context.fetch(descriptor)).first {
-            existing.providerID = existing.providerID ?? details.providerId
+            bindLegacyOwner(existing, to: details)
             absorbMetadata(existing, from: details)
             return existing
         }
@@ -2582,7 +2702,8 @@ final class LibraryStore {
     func acknowledgeEpisodes(details: DetailsDto) throws {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: try resolvedItemID(for: details, in: context), in: context) else { return }
-            var changed = absorbMetadata(item, from: details)
+            let bound = bindLegacyOwner(item, to: details)
+            var changed = absorbMetadata(item, from: details) || bound
             let firstLoad = item.providerMetadataAt == nil
             if firstLoad { markProviderMetadata(item) }
             guard details.isSeries || changed || firstLoad else { return }
@@ -2603,6 +2724,7 @@ final class LibraryStore {
     func recordEpisodeCheck(details: DetailsDto, itemID: String? = nil) throws -> Int {
         return try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: try itemID ?? resolvedItemID(for: details, in: context), in: context) else { return 0 }
+            if itemID == nil { bindLegacyOwner(item, to: details) }
             let count = Self.episodeCount(details)
             let previous = item.knownEpisodeCount
             item.lastEpisodeCheck = mutationClock()
@@ -2614,7 +2736,9 @@ final class LibraryStore {
                 return 0
             }
             let added = max(0, count - previous)
-            item.knownEpisodeCount = count
+            // A provider that lists too few once must not make the rest look
+            // new again; opening the title takes its count as it is.
+            item.knownEpisodeCount = max(previous, count)
             if added > 0 || learned {
                 item.newEpisodeCount += added
                 try save(context: context)
@@ -2839,6 +2963,23 @@ final class LibraryStore {
         }
     }
 
+    /// Adds `note` under the title's own note. Text the note already holds is
+    /// not added again.
+    func appendUserNote(details: DetailsDto, note: String) throws {
+        let added = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !added.isEmpty else { return }
+        try withMutation(shared: false) { context in
+            let item = try titleEntry(ensureItem(for: details, in: context), in: context)
+            let current = item.userNote ?? ""
+            if !current.contains(added) {
+                item.userNote = current.isEmpty ? added : current + "\n\n" + added
+                stamp(item, \.noteUpdatedAt)
+            }
+            // A title just added, or facts it lacked, are kept either way.
+            if context.hasChanges { try save(context: context) }
+        }
+    }
+
     /// Sets or clears (empty `note`) the note on one episode or moment of the title.
     func setSceneNote(details: DetailsDto, season: Int?, episode: Int?, timestampSeconds: Double?, note: String?) throws {
         try withMutation(shared: false) { context in
@@ -2885,13 +3026,16 @@ final class LibraryStore {
 
     func setWatchType(itemIDs: Set<String>, watchType: WatchType?) throws {
         try withMutation(shared: false) { context in
-            guard !itemIDs.isEmpty else { return }
+            // Two sources of one title are one title, changed once.
+            var changed = Set<String>()
             for id in itemIDs {
-                let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-                guard let item = (try context.fetch(descriptor)).first else { continue }
-                item.watchType = watchType
-                stamp(item, \.watchTypeUpdatedAt)
+                guard let item = try mutationItem(id: id, in: context) else { continue }
+                let title = try titleEntry(item, in: context)
+                guard changed.insert(title.id).inserted else { continue }
+                title.watchType = watchType
+                stamp(title, \.watchTypeUpdatedAt)
             }
+            guard !changed.isEmpty else { return }
             try save(context: context)
         }
     }
@@ -2974,6 +3118,7 @@ final class LibraryStore {
                     customPosterSourceURL: item.customPosterSourceURL,
                     customPosterUpdatedAt: item.customPosterRef == nil ? nil : item.customPosterUpdatedAt,
                     sceneNotes: item.sceneNotesData.isEmpty ? nil : SceneNotes.decode(item.sceneNotesData),
+                    keptSeparate: item.keptSeparate ? true : nil,
                 )
             }
         let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !isLocal($0.itemID) }.map { row in
@@ -3123,7 +3268,8 @@ final class LibraryStore {
         for pending in retained {
             let key = ProgressKey(owner: ObjectIdentifier(fresh), item: Self.itemID(for: pending.details), episode: pending.episode?.data)
             pendingProgress[key] = PendingProgress(context: fresh, details: pending.details, episode: pending.episode,
-                position: pending.position, duration: pending.duration, recordedAt: pending.recordedAt, order: pending.order, notify: true)
+                position: pending.position, duration: pending.duration, recordedAt: pending.recordedAt, order: pending.order, notify: true,
+                finished: pending.finished)
         }
         version += 1
         galleryVersion &+= 1
@@ -3271,6 +3417,7 @@ final class LibraryStore {
                     item.customPosterSourceURL = CustomPosterPolicy.portableSource(entry.customPosterSourceURL)
                     item.customPosterUpdatedAt = entry.customPosterUpdatedAt
                 }
+                if entry.keptSeparate == true, item.mergedIntoID == nil { item.keptSeparate = true }
             } else {
                 let item = StoredMediaItem(
                     id: targetID, title: entry.title, posterURL: entry.posterURL, bannerURL: entry.bannerURL,
@@ -3299,6 +3446,7 @@ final class LibraryStore {
                 item.favoriteSortPosition = entry.favoriteSortPosition
                 // Resolved below, once every imported title has its local ID.
                 item.mergedIntoID = entry.mergedIntoID
+                item.keptSeparate = entry.keptSeparate == true && entry.mergedIntoID == nil
                 item.knownEpisodeCount = max(0, entry.knownEpisodeCount ?? 0)
                 if let poster = entry.customPoster, CustomPosterReference.id(from: poster) != nil {
                     item.customPosterRef = poster
@@ -3321,12 +3469,25 @@ final class LibraryStore {
             }
         }
 
-        // A merged source points at its title's local ID; a dangling link
-        // (the title is not in this library) leaves the source standalone.
+        // A merged source points at its title's local ID.
         for id in insertedFromBackup {
             guard let item = existingItems[id], let link = item.mergedIntoID else { continue }
-            let target = importedItemIDs[link] ?? link
-            item.mergedIntoID = target != item.id && existingItems[target] != nil ? target : nil
+            item.mergedIntoID = importedItemIDs[link] ?? link
+        }
+        // That title may itself be a source here, merged into another one: each
+        // link is followed to the title that is shown. A dangling link (the
+        // title is not in this library) or a loop leaves the source standalone.
+        let links = existingItems.compactMapValues { item in
+            item.mergedIntoID.flatMap { $0 != item.id && existingItems[$0] != nil ? $0 : nil }
+        }
+        for (id, item) in existingItems where item.mergedIntoID != nil {
+            var title = links[id]
+            for _ in 0..<16 {
+                guard let current = title, let next = links[current] else { break }
+                title = next
+            }
+            if let current = title, links[current] != nil { title = nil }
+            if item.mergedIntoID != title { item.mergedIntoID = title }
         }
 
         // Dependent rows are kept even without a title: they may be legacy
@@ -3451,18 +3612,21 @@ extension LibraryStore {
                 if !titles.contains(where: { $0.id == title.id }) { titles.append(title) }
             }
             guard titles.count > 1 else { return }
+            for title in titles where title.keptSeparate { title.keptSeparate = false }
             try merge(titles, in: context)
             try save(context: context)
         }
     }
 
     /// Takes one source out of its title again. It keeps a copy of the
-    /// title's status so it reappears in the same collection.
+    /// title's status so it reappears in the same collection, and is never
+    /// merged again on its own.
     func separateSource(itemID: String) throws {
         try withMutation(shared: false) { context in
             guard let item = try mutationItem(id: itemID, in: context), let primaryID = item.mergedIntoID,
                   let primary = try mutationItem(id: primaryID, in: context) else { return }
             item.mergedIntoID = nil
+            item.keptSeparate = true
             item.watchTypeRaw = primary.watchTypeRaw
             stamp(item, \.watchTypeUpdatedAt)
             try save(context: context)
@@ -3470,15 +3634,16 @@ extension LibraryStore {
     }
 
     /// Merges every strong match already in the library (each launch and
-    /// after a restore): same normalised title, same type, same known year.
-    /// Returns the number of sources merged.
+    /// after a restore): same normalised title, same type, same known year,
+    /// except titles the user took apart. Returns the number of sources
+    /// merged.
     @discardableResult
     func mergeStrongMatches() throws -> Int {
         var merged = 0
         try withMutation(shared: false) { context in
             let candidates = try context.fetch(FetchDescriptor<StoredMediaItem>(
                 predicate: #Predicate { $0.mergedIntoID == nil && $0.releaseYear != nil && ($0.watchTypeRaw != -1 || $0.isFavorite) },
-            ))
+            )).filter { !$0.keptSeparate }
             let groups = Dictionary(grouping: candidates.compactMap { item in Self.strongMatchKey(item).map { ($0, item) } }, by: \.0)
             for (_, members) in groups where members.count > 1 {
                 try merge(members.map(\.1), in: context)
@@ -3498,12 +3663,12 @@ extension LibraryStore {
 
     /// Merges [item] with the library titles it strongly matches, if any.
     fileprivate func autoMerge(_ item: StoredMediaItem, in context: ModelContext) throws {
-        guard item.mergedIntoID == nil, item.watchTypeRaw != -1 || item.isFavorite,
+        guard item.mergedIntoID == nil, !item.keptSeparate, item.watchTypeRaw != -1 || item.isFavorite,
               let key = Self.strongMatchKey(item), let year = item.releaseYear else { return }
         let itemID = item.id
         let matches = try context.fetch(FetchDescriptor<StoredMediaItem>(
             predicate: #Predicate { $0.id != itemID && $0.mergedIntoID == nil && $0.releaseYear == year && ($0.watchTypeRaw != -1 || $0.isFavorite) },
-        )).filter { Self.strongMatchKey($0) == key }
+        )).filter { !$0.keptSeparate && Self.strongMatchKey($0) == key }
         guard !matches.isEmpty else { return }
         try merge([item] + matches, in: context)
     }
@@ -3542,6 +3707,7 @@ extension LibraryStore {
         source.createdAt = min(source.createdAt, old.createdAt)
         source.releaseYear = source.releaseYear ?? old.releaseYear
         Self.absorbFacts(of: old, into: source)
+        Self.handOverPoster(of: old, to: source)
         Self.clearTitleState(old)
         try repoint(from: old.id, to: source.id, in: context)
         old.mergedIntoID = source.id
@@ -3582,15 +3748,23 @@ extension LibraryStore {
         primary.posterURL = primary.posterURL ?? source.posterURL
         primary.bannerURL = primary.bannerURL ?? source.bannerURL
         // A poster the user chose for either source becomes the title's.
-        if primary.customPosterRef == nil, source.customPosterRef != nil {
-            primary.customPosterRef = source.customPosterRef
-            primary.customPosterSourceURL = source.customPosterSourceURL
-            primary.customPosterUpdatedAt = source.customPosterUpdatedAt
-            source.customPosterRef = nil
-            source.customPosterSourceURL = nil
-            source.customPosterUpdatedAt = nil
-        }
+        if primary.customPosterRef == nil { handOverPoster(of: source, to: primary) }
         clearTitleState(source)
+    }
+
+    /// Moves a chosen poster to the source that shows the title now. When
+    /// both have one, the one chosen last stays.
+    private static func handOverPoster(of source: StoredMediaItem, to kept: StoredMediaItem) {
+        guard source.customPosterRef != nil else { return }
+        if kept.customPosterRef == nil
+            || (source.customPosterUpdatedAt ?? .distantPast) > (kept.customPosterUpdatedAt ?? .distantPast) {
+            kept.customPosterRef = source.customPosterRef
+            kept.customPosterSourceURL = source.customPosterSourceURL
+            kept.customPosterUpdatedAt = source.customPosterUpdatedAt
+        }
+        source.customPosterRef = nil
+        source.customPosterSourceURL = nil
+        source.customPosterUpdatedAt = nil
     }
 
     /// Release facts another source of the same title already learned fill
@@ -4611,14 +4785,19 @@ extension LibraryStore {
     /// stills, in Unsorted or on `boardID`. An old CloudStream screenshot's
     /// name gives its title and moment. Cancelling the calling task stops
     /// after the image in hand; the report says what was added.
+    /// - Parameter limit: most images taken; the report says when there were more.
     /// - Parameter progress: images handled so far and the total.
     func importGalleryImages(_ urls: [URL], onto boardID: String?, owner: ProfileOperationContext,
+                             limit: Int = GalleryTransfer.maxImportFiles,
                              progress: (Int, Int) -> Void = { _, _ in }) async throws -> GalleryTransfer.ImportReport {
         let storeName = activeProfileStoreName
         let files = galleryFiles
         try files.prepareFolder(storeName: storeName)
-        let images = await Task.detached(priority: .userInitiated) { GalleryTransfer.imageFiles(in: urls) }.value
+        // One more than is taken, to tell a full import from a cut one.
+        let found = await Task.detached(priority: .userInitiated) { GalleryTransfer.imageFiles(in: urls, limit: limit + 1) }.value
+        let images = Array(found.prefix(limit))
         var report = GalleryTransfer.ImportReport()
+        if found.count > limit { report.limitReached = limit }
         var board = boardID
         progress(0, images.count)
         for (index, source) in images.enumerated() {
@@ -4714,7 +4893,8 @@ extension LibraryStore {
         }
 
         var seen = Set<String>()
-        let stills = manifest.stills.prefix(GalleryTransfer.maxImportFiles).filter { seen.insert($0.id).inserted }
+        // No limit of their own: the gallery file's size bounds them.
+        let stills = manifest.stills.filter { seen.insert($0.id).inserted }
         progress(0, stills.count)
         for (index, still) in stills.enumerated() {
             if Task.isCancelled { report.stopped = true; break }
@@ -4773,6 +4953,7 @@ extension LibraryStore {
                 still.director = entry.director
                 still.cinematographer = entry.cinematographer
                 if !entry.director.isEmpty || !entry.cinematographer.isEmpty { still.creditsCheckedAt = Date() }
+                still.note = String((entry.note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(GalleryPolicy.maxNoteLength))
                 context.insert(still)
                 try save(context: context)
             }
@@ -5096,8 +5277,16 @@ extension LibraryStore {
     private func tidyCustomPosters() {
         guard let context, !context.hasChanges else { return }
         let storeName = activeProfileStoreName
-        let rows = (try? context.fetch(FetchDescriptor<StoredMediaItem>(
-            predicate: #Predicate<StoredMediaItem> { $0.customPosterRef != nil }))) ?? []
+        let rows: [StoredMediaItem]
+        do {
+            try persistenceFault?(.queryRead)
+            rows = try context.fetch(FetchDescriptor<StoredMediaItem>(
+                predicate: #Predicate<StoredMediaItem> { $0.customPosterRef != nil }))
+        } catch {
+            // Without the titles, every poster would look unused.
+            DaemonLog.client("poster.tidy_failed", fields: ["error": error.localizedDescription])
+            return
+        }
         let files = customPosterFiles
         var keep = Set<String>()
         var missing: [(itemID: String, reference: String, source: String)] = []

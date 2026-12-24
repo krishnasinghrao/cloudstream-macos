@@ -150,7 +150,7 @@ struct GalleryCapture: Equatable, Sendable {
         episodeName = nil
         audio = nil
         localDownloadID = nil
-        self.positionSeconds = positionSeconds.isFinite ? max(0, positionSeconds) : 0
+        self.positionSeconds = GalleryPolicy.position(positionSeconds)
     }
 
     /// A title's poster: its name, year and provider, nothing to play.
@@ -179,7 +179,7 @@ struct GalleryCapture: Equatable, Sendable {
         episodeName = episode?.name
         audio = episode?.audio
         localDownloadID = resumable ? details.localDownloadID?.uuidString : nil
-        self.positionSeconds = positionSeconds.isFinite ? max(0, positionSeconds) : 0
+        self.positionSeconds = GalleryPolicy.position(positionSeconds)
     }
 }
 
@@ -449,8 +449,18 @@ enum GalleryPolicy {
         }
     }
 
+    /// Latest moment a still can have, in seconds: two days, longer than any
+    /// film or broadcast recording.
+    static let maxPositionSeconds: Double = 172_800
+
+    /// A still's moment as kept: 0 when it can't be one.
+    static func position(_ seconds: Double) -> Double {
+        seconds.isFinite && (0...maxPositionSeconds).contains(seconds) ? seconds : 0
+    }
+
     static func timestamp(_ seconds: Double) -> String {
-        let total = seconds.isFinite ? max(0, Int(seconds.rounded(.down))) : 0
+        // Int(_:) traps on NaN, infinity and out-of-range values.
+        let total = seconds.isFinite ? Int(min(max(seconds, 0), Double(Int32.max)).rounded(.down)) : 0
         let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60)
         return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
     }

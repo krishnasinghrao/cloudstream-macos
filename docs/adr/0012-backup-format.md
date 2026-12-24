@@ -24,6 +24,19 @@ A single UTF-8 JSON document (`BackupDocument`):
 * Dates are ISO 8601 with milliseconds, written through one formatter, so
   export → import → export is byte-stable.
 * Hard limits before decoding: 64 MB file, 200 000 records.
+* The same size limit holds when a file is written, on the encoded bytes: past
+  it, copies of chosen posters are left out, largest first, and the user is
+  told how many. A library that is still too large is refused rather than
+  written to a file that no restore would read.
+* An export is repaired, not refused (`BackupDocument.repairForExport`): a
+  value the checks below would reject is cleared, clamped or, when a record
+  still breaks its own rules, left out with that record, and `backup.repaired`
+  logs the fields and counts, never titles. One odd number from a provider
+  must not cost the user every backup. A restore stays strict: a library
+  record that fails a check refuses the file.
+* Preferences are checked one by one on both sides. A setting this version
+  can't use is skipped and named in the restore result; it never blocks the
+  library.
 * **Merge** (default) keeps whichever side has the newer `lastUpdated` /
   `updatedAt`; **Replace** wipes the active profile first. Both write a
   safety backup of a non-empty library before touching data; if that
@@ -166,6 +179,8 @@ Automatic backups are scheduled for the life of the app (launch, hourly, wake,
 profile activation) and do not depend on the engine. Each profile has its own
 last-success time and its own `Daily` folder with seven files; an inactive
 profile is read through its own store without switching the visible profile.
+A profile that was never opened has no store and is passed over; repeated
+failures are reported once per profile, and again after its backups recovered.
 Safety copies keep their separate folder and are never pruned by the rolling
 retention.
 

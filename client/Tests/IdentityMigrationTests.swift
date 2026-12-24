@@ -631,6 +631,34 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.allEntries().map(\.id), [LibraryIdentity.remote(providerID: "only", url: "https://fixture.test/title")])
     }
 
+    func testReadingALegacyTitleChangesNothingAndTheNextWriteStillSaves() throws {
+        let used = DetailsDto(provider: "P", providerId: "only", url: "https://fixture.test/title", name: "Preserved title",
+            type: "Movie", posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil, durationMinutes: nil,
+            score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
+        let unrelated = DetailsDto(provider: "P", url: "https://fixture.test/other", name: "Other", type: "Movie",
+            posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil, durationMinutes: nil,
+            score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
+        let store = LibraryStore(inMemory: true)
+        try fixture(store, providerID: nil)
+        store.installedProviders = [.init(id: "only", name: "P")]
+
+        XCTAssertTrue(try store.isFavorite(details: used), "reads find the legacy title")
+        XCTAssertNotNil(try store.watchType(details: used))
+        XCTAssertNotNil(try store.resumeItem(for: used))
+        XCTAssertEqual(try store.playbackPrefs(details: used)?.speed, 1.5)
+        XCTAssertNil(try store.item(id: legacy().id)?.providerID, "a read never saves, so it binds nothing")
+        try store.setUserNote(details: unrelated, note: "saved")
+        XCTAssertEqual(try store.exportSnapshot().items.count, 2)
+
+        // A film's page opened after its details were already filled in.
+        try store.absorbMetadata(details: used, itemID: legacy().id)
+        try store.acknowledgeEpisodes(details: used)
+        XCTAssertEqual(try store.item(id: legacy().id)?.providerID, "only", "opening the title binds it, and saves that")
+        XCTAssertEqual(try store.item(id: legacy().id)?.identityResolution, "resolved_by_use")
+        try store.toggleFavorite(details: unrelated)
+        XCTAssertNoThrow(try store.exportSnapshot())
+    }
+
     func testALegacyTitleIsNotBoundWhenTheNameIsAmbiguousOrAnotherProviderIsUsed() throws {
         for (catalog, used) in [([LibraryIdentityMigration.Provider(id: "one", name: "P"), .init(id: "two", name: "P")], "two"),
                                 ([.init(id: "only", name: "P")], "different")] {

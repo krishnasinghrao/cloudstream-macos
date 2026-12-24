@@ -243,6 +243,69 @@ final class CustomPosterTests: XCTestCase {
         XCTAssertNil(try store.item(id: details.id)?.customPosterSourceURL)
     }
 
+    func testPlayingAnotherSourceKeepsTheChosenPoster() async throws {
+        let (store, _) = try diskStore()
+        let first = film(url: "https://p.invalid/a"), second = film(url: "https://p.invalid/b")
+        try store.upsertLibraryEntry(details: first, watchType: .watching)
+        try store.upsertLibraryEntry(details: second, watchType: .watching)
+        let primary = try XCTUnwrap(store.titleSources(details: first).first)
+        let other = primary.id == first.id ? second : first
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil, sourceURL: "https://example.com/p.jpg",
+                                        for: first, owner: store.captureProfileOperation())
+        let chosen = try XCTUnwrap(store.customPoster(for: first))
+
+        try store.recordProgress(details: other, episode: nil, progressSeconds: 600, totalDurationSeconds: 6960)
+        XCTAssertEqual(try store.titleSources(details: first).first?.id, other.id, "the source played fronts the title")
+        XCTAssertEqual(store.customPoster(for: first), chosen)
+        XCTAssertEqual(store.customPoster(for: second), chosen)
+        XCTAssertEqual(try store.item(id: other.id)?.customPosterSourceURL, "https://example.com/p.jpg")
+        XCTAssertNil(try store.item(id: primary.id)?.customPosterRef, "the title holds it, not the source")
+
+        try store.resetCustomPoster(for: first)
+        XCTAssertNil(store.customPoster(for: other))
+    }
+
+    func testClearingHistoryKeepsPostersAndPageTitles() async throws {
+        let (store, _) = try diskStore()
+        let posted = film("Stalker"), paged = film("Mirror"), plain = film("Solaris")
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil, sourceURL: nil, for: posted,
+                                        owner: store.captureProfileOperation())
+        let page = try store.createPage(named: "Tarkovsky")
+        try store.setPageMembership(pageID: page, details: paged, isMember: true)
+        for title in [posted, paged, plain] {
+            try store.recordProgress(details: title, episode: nil, progressSeconds: 600, totalDurationSeconds: 6000)
+        }
+
+        try store.clearAllWatchHistory()
+        let reference = try XCTUnwrap(store.customPoster(for: posted))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(store.customPosterFileURL(for: reference)).path))
+        XCTAssertNotNil(try store.item(id: paged.id), "the page still needs its release date")
+        XCTAssertEqual(try store.pageEntries(pageID: page).map(\.itemID), [paged.id])
+        XCTAssertNil(try store.item(id: plain.id), "an entry that only held progress is removed")
+        XCTAssertTrue(try store.watchHistory().isEmpty)
+    }
+
+    func testPostersAreNotTidiedWhenTheTitlesCantBeRead() async throws {
+        let (store, _) = try diskStore()
+        let details = film()
+        try store.upsertLibraryEntry(details: details, watchType: .watching)
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil, sourceURL: nil, for: details,
+                                        owner: store.captureProfileOperation())
+        let file = try XCTUnwrap(store.customPosterFileURL(for: try XCTUnwrap(store.customPoster(for: details))))
+        // Old enough to be tidied away if no title used it.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: file.path)
+
+        store.persistenceFault = { if $0 == .queryRead { throw CocoaError(.fileReadUnknown) } }
+        try store.activateProfileStore(named: nil)
+        store.persistenceFault = nil
+        // The sweep runs behind the opening: give it time to do harm.
+        for _ in 0..<25 where FileManager.default.fileExists(atPath: file.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNotNil(store.customPoster(for: details))
+    }
+
     // MARK: Backups
 
     func testBackupsCarryCopiesOrAddressesAndRestoreThem() async throws {

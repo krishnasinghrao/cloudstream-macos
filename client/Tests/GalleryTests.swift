@@ -298,6 +298,9 @@ final class GalleryTests: XCTestCase {
         }
         XCTAssertEqual(GalleryPolicy.timestamp(59.9), "0:59")
         XCTAssertEqual(GalleryPolicy.timestamp(.nan), "0:00")
+        XCTAssertEqual(GalleryPolicy.timestamp(.infinity), "0:00")
+        XCTAssertEqual(GalleryPolicy.timestamp(-5), "0:00")
+        XCTAssertFalse(GalleryPolicy.timestamp(1e300).isEmpty, "a damaged moment never stops the Gallery")
     }
     // MARK: Part 3: export, import and credits
 
@@ -410,6 +413,80 @@ final class GalleryTests: XCTestCase {
             _ = try await there.importGallery(newer, from: result.folder, into: nil, owner: there.captureProfileOperation())
             XCTFail("a newer export is refused")
         } catch {}
+    }
+
+    func testNotesTravelInExports() async throws {
+        let here = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let noted = try await addStill(here)
+        let plain = try await addStill(here, capture: GalleryCapture(details: film("Dune"), episode: nil, positionSeconds: 5))
+        try here.setGalleryNote("Window light, 40mm", stillID: noted.id)
+        let result = try await here.exportGallery(.all, to: try temporaryFolder())
+
+        var manifest = try XCTUnwrap(GalleryTransfer.readManifest(in: result.folder))
+        XCTAssertEqual(manifest.version, 1, "older apps still read it")
+        XCTAssertEqual(manifest.stills.first { $0.id == noted.id }?.note, "Window light, 40mm")
+        XCTAssertNil(manifest.stills.first { $0.id == plain.id }?.note)
+        let there = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        _ = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        XCTAssertEqual(try there.galleryStill(id: noted.id)?.note, "Window light, 40mm")
+        XCTAssertEqual(try there.galleryStill(id: plain.id)?.note, "")
+
+        // An export without notes, as before 1.6, has no such field.
+        manifest.stills.removeAll { $0.id == noted.id }
+        let older = try GalleryTransfer.encode(manifest)
+        XCTAssertFalse(String(decoding: older, as: UTF8.self).contains(#""note""#))
+        XCTAssertNil(try GalleryTransfer.decode(older).stills.first?.note)
+
+        // A note from elsewhere is held to the app's own length.
+        manifest.stills[0].id = UUID().uuidString
+        manifest.stills[0].note = " " + String(repeating: "x", count: GalleryPolicy.maxNoteLength + 10)
+        _ = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        XCTAssertEqual(try there.galleryStill(id: manifest.stills[0].id)?.note.count, GalleryPolicy.maxNoteLength)
+    }
+
+    func testADamagedMomentInAnExportIsImportedAsTheStart() async throws {
+        let here = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        _ = try await addStill(here)
+        let result = try await here.exportGallery(.all, to: try temporaryFolder())
+        var manifest = try XCTUnwrap(GalleryTransfer.readManifest(in: result.folder))
+        manifest.stills[0].positionSeconds = 1e300
+        let there = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        _ = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        let still = try XCTUnwrap(there.galleryStills(in: .all).first)
+        XCTAssertEqual(still.positionSeconds, 0)
+        XCTAssertEqual(still.timestamp, "0:00")
+    }
+
+    func testAnImportCutShortByItsLimitSaysSo() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let source = try temporaryFolder()
+        for name in ["a", "b", "c"] {
+            try GalleryFixture.png(width: 60, height: 40).write(to: source.appendingPathComponent(name + ".png"))
+        }
+        let cut = try await store.importGalleryImages([source], onto: nil, owner: store.captureProfileOperation(), limit: 2)
+        XCTAssertEqual(cut, GalleryTransfer.ImportReport(added: 2, limitReached: 2))
+        XCTAssertEqual(cut.summary, "Added 2 stills. Only the first 2 images were imported.")
+        let whole = try await store.importGalleryImages([source], onto: nil, owner: store.captureProfileOperation(), limit: 3)
+        XCTAssertEqual(whole.summary, "Added 3 stills.")
+        XCTAssertEqual(GalleryTransfer.ImportReport(added: 2_000, limitReached: 2_000).summary,
+                       "Added 2000 stills. Only the first 2,000 images were imported.")
+    }
+
+    func testAnExportOfAnySizeIsImportedWhole() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let still = GalleryTransfer.Manifest.Still(
+            id: "", file: "", capturedAt: Date(), title: "T", mediaType: "Movie", providerName: "P", providerURL: "",
+            positionSeconds: 0, tags: [], palette: [], barsTrimmed: false, director: "", cinematographer: "", boardIDs: [])
+        let count = GalleryTransfer.maxImportFiles + 1
+        let stills = (0..<count).map { _ in
+            var copy = still
+            copy.id = UUID().uuidString
+            return copy
+        }
+        let manifest = GalleryTransfer.Manifest(format: GalleryTransfer.format, version: GalleryTransfer.version, exportedAt: Date(),
+                                                boards: [], stills: stills)
+        let report = try await store.importGallery(manifest, from: try temporaryFolder(), into: nil, owner: store.captureProfileOperation())
+        XCTAssertEqual(report.unreadable, count, "every still was tried")
     }
 
     func testCreditsComeFromTMDbOnceAndAFailureIsAskedAgain() async throws {

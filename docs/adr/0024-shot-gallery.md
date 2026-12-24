@@ -107,15 +107,17 @@ importing that folder (Part 3).
   several boards is copied into each. Beside them, "CloudStream
   Gallery.json" (format `cloudstream-gallery`, version 1) lists the boards
   and, for each still, its first file, film, episode, moment, tags,
-  palette, credits and boards. The folder is useful in Finder as it is.
+  palette, credits, note (when it has one) and boards. The folder is useful in Finder as it is.
 - **Import.** Images, folders of images (looked through, at most 2,000
-  files) or an export folder. A plain image is copied in as a PNG, upright,
+  files; the result says when there were more) or an export folder, which
+  only the 16 MB limit on its gallery file bounds. A plain image is copied in as a PNG, upright,
   loses its bars like a saved frame, and goes to Unsorted or the board it
   was imported to; the name of an old CloudStream screenshot ("Dark S1, E4
   12.34") gives its title, episode and moment, and any other name is the
   title. Such stills have nothing to play. An export folder brings back its
   boards, joining a board of the same name in the same place, and its
-  stills with their tags, palettes and credits; a still already in the
+  stills with their tags, palettes, credits and notes; a moment past two
+  days, which only a damaged file has, becomes 0; a still already in the
   gallery (by ID) is not copied again but is put on the export's boards.
   The gallery file's paths are read only inside the export folder.
 - **Moving between Macs.** Export the whole gallery and import it on the

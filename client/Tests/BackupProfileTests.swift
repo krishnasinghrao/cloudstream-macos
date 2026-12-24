@@ -937,6 +937,93 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNotNil(try LibraryStore(storeDirectory: root).playbackPrefs(itemID: gone))
     }
 
+    func testAProfileNeverOpenedIsNoBackupFailure() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("never-opened-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "never-opened-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let store = LibraryStore(storeDirectory: root.appendingPathComponent("stores"))
+        let profiles = ProfileStore(defaults: suite)
+        let preferences = UserPreferences(defaults: suite)
+        preferences.autoBackupEnabled = true
+        let service = BackupService(defaults: suite)
+        service.backupsDirectoryOverride = root.appendingPathComponent("Backups")
+        var notices: [String] = []
+        service.reportAutoBackupFailure = { notices.append($0) }
+        try store.upsertLibraryEntry(details: series("u/default"), watchType: .watching)
+        let other = try profiles.add(name: "Other", symbol: ViewerProfile.symbols[1])
+        try profiles.select(other, library: store)
+        try store.upsertLibraryEntry(details: series("u/other"), watchType: .watching)
+        try profiles.select(profiles.profiles[0], library: store)
+        let unused = try profiles.add(name: "Unused", symbol: ViewerProfile.symbols[2])
+        XCTAssertFalse(store.hasProfileStore(named: unused.storeName))
+        XCTAssertTrue(store.hasProfileStore(named: other.storeName))
+        XCTAssertTrue(store.hasProfileStore(named: nil))
+
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        func run(_ hour: Double) -> Set<UUID> {
+            Set(service.runDueBackups(now: start.addingTimeInterval(hour * 3600), store: store, profiles: profiles, preferences: preferences))
+        }
+        XCTAssertEqual(run(0), [ViewerProfile.defaultID, other.id])
+        for hour in 1...4 { XCTAssertTrue(run(Double(hour)).isEmpty) }
+        XCTAssertTrue(notices.isEmpty)
+        XCTAssertFalse(store.hasProfileStore(named: unused.storeName), "looking for it does not make it")
+
+        // Each profile that does fail is reported once, and again after it recovered.
+        store.persistenceFault = { if $0 == .snapshotRead { throw URLError(.cannotOpenFile) } }
+        for hour in 30...34 { _ = run(Double(hour)) }
+        XCTAssertEqual(notices.count, 2)
+        store.persistenceFault = nil
+        XCTAssertEqual(run(35), [ViewerProfile.defaultID, other.id])
+        store.persistenceFault = { if $0 == .snapshotRead { throw URLError(.cannotOpenFile) } }
+        for hour in 60...63 { _ = run(Double(hour)) }
+        XCTAssertEqual(notices.count, 4)
+    }
+
+    func testOddValuesInTheLibraryDoNotBlockItsBackup() throws {
+        let odd = EpisodeDto(data: "odd", name: nil, season: -1, episode: -1, posterUrl: nil, description: nil, score: nil,
+                             date: nil, runTimeMinutes: nil, audio: nil)
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: series(), watchType: .watching)
+        try store.recordProgress(details: series(), episode: odd, progressSeconds: 60, totalDurationSeconds: 1440)
+        let page = try store.createPage(named: String(repeating: "x", count: 59) + " and more")
+        try store.setPageMembership(pageID: page, details: series(), episode: odd, isMember: true)
+
+        let suiteName = "odd-values-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let document = try BackupService(defaults: suite).makeDocument(appState: nil, store: store, preferences: UserPreferences(defaults: suite))
+        let decoded = try BackupDocument.decode(try document.encoded())
+        let restored = LibraryStore(inMemory: true)
+        try restored.importSnapshot(.init(items: decoded.items, episodes: decoded.episodes, playback: decoded.playback, pages: decoded.pages),
+                                    mode: .replace)
+        XCTAssertEqual(try restored.episodeProgress(details: series())["odd"]?.positionSeconds, 60)
+        XCTAssertNil(try restored.item(id: series().id)?.lastSeason)
+        XCTAssertEqual(try restored.pageEntries(pageID: page).map(\.episodeData), ["odd"])
+    }
+
+    func testARestoreNamesTheSettingsItSkipped() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("skipped-settings-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "skipped-settings-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let service = BackupService(defaults: suite)
+        service.backupsDirectoryOverride = root
+        let store = LibraryStore(inMemory: true)
+        let source = try seededStore().exportSnapshot()
+        let document = BackupDocument(createdAt: Date(), appVersion: "t", items: source.items, episodes: source.episodes,
+            playback: source.playback, preferences: ["stallAction": .string("ask"), "nextEpisodeCountdown": .int(9999)],
+            repositories: [], disabledProviders: [])
+        let pending = BackupService.Pending(source: .mac(document), snapshot: source, document: document,
+                                            owner: try store.captureProfileOperation())
+        let result = try await service.restoreDetailed(pending, mode: .replace, includePreferences: true, appState: nil, store: store)
+        XCTAssertTrue(result.preferencesApplied)
+        XCTAssertEqual(try store.watchType(details: series()), .watching, "the library is restored all the same")
+        XCTAssertEqual(result.warnings.filter { $0.contains("next episode countdown, stall action") }.count, 1)
+    }
+
     func testRepeatedAutomaticBackupFailuresAreReportedOnce() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("data01-notice-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
