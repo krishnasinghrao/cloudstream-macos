@@ -38,10 +38,14 @@ runs:
         (( major >= 15 )) || { echo "::error::This job needs macOS 15 or newer to execute the tests"; exit 1; }
         xcrun --sdk macosx --show-sdk-version
     # A vendor JDK: its jlink image is self-contained, which Homebrew's is not.
-    - uses: actions/setup-java@v6
-      with:
-        distribution: temurin
-        java-version: "17"
+    - name: Pinned JDK (checksum in scripts/fetch_vendor_jdk.sh)
+      shell: bash
+      run: |
+        set -euo pipefail
+        scripts/fetch_vendor_jdk.sh
+        home="$(head -1 client/build/vendor-jdk/java-home.txt)"
+        echo "JAVA_HOME=$home" >> "$GITHUB_ENV"
+        echo "$home/bin" >> "$GITHUB_PATH"
     - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
     - name: Install xcodegen
       shell: bash
