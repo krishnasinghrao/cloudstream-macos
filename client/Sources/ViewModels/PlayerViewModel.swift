@@ -127,8 +127,8 @@ final class PlayerViewModel {
     /// The error card stopped a video that was meant to play. The user's own
     /// pause is not one: a source that takes over keeps that.
     @ObservationIgnored private var pausedByFailure = false
-    /// The sleep timer ran out while the next session was being found: it
-    /// opens paused.
+    /// The user paused, or the sleep timer ran out, while the next session was
+    /// being found: it opens paused.
     @ObservationIgnored private var startsPaused = false
 
     // MARK: Live playback (ADR-0022)
@@ -721,8 +721,9 @@ final class PlayerViewModel {
                 let response = try await extractTrailer(trailer.url, trailer.referer)
                 // The user closed the window or started something else meanwhile.
                 guard generation == playGeneration else { return }
-                links = response.links
-                subtitles = response.subtitles
+                // One entry the policy refuses must not cost the others.
+                links = response.links.filter { (try? MediaResourcePolicy.validate($0)) != nil }
+                subtitles = response.subtitles.filter { (try? PlaybackSubtitle.remote($0)) != nil }
             } catch {
                 guard generation == playGeneration else { return }
                 fail("Couldn't load the trailer: \(error.localizedDescription)")
@@ -1785,6 +1786,7 @@ final class PlayerViewModel {
         releaseVerifier()
         releaseRelay()
         guard session != nil else {
+            isPlaying = false
             PlayerWindowController.shared.present(player: self)
             return
         }
@@ -3050,6 +3052,16 @@ final class PlayerViewModel {
     // MARK: - Transport
 
     func setPlaying(_ play: Bool) {
+        // While the next title is being found, the one still open stays
+        // paused: the choice is kept for the title that comes.
+        if phase == .resolving, awaitsSession {
+            startsPaused = !play
+            if !play {
+                isPlaying = false
+                updateNowPlaying()
+            }
+            return
+        }
         // Over the error card nothing can play: what the user wants is kept
         // for a source that still arrives.
         if phase == .failed, session != nil {
@@ -3094,7 +3106,7 @@ final class PlayerViewModel {
     }
 
     func togglePlayPause() {
-        setPlaying(!isPlaying)
+        setPlaying(phase == .resolving && awaitsSession ? startsPaused : !isPlaying)
     }
 
     /// Relative seeks are converted to absolute targets from the optimistic
@@ -3445,8 +3457,6 @@ final class PlayerViewModel {
     /// The timed sleep timer reached its end (tests call it directly).
     func sleepTimerRanOut() {
         sleepTimer = nil
-        // A session still being found would play over this pause.
-        if phase == .resolving, awaitsSession { startsPaused = true }
         setPlaying(false)
         showNotice("Sleep timer — playback paused")
     }

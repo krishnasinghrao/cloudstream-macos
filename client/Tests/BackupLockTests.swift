@@ -83,6 +83,14 @@ final class BackupLockTests: XCTestCase {
         XCTAssertTrue(lock.isLocked)
     }
 
+    func testAPlayerWithoutAVideoDoesNotHoldTheLockOff() throws {
+        let player = AppState.shared.player
+        try XCTSkipIf(player.session != nil)
+        defer { player.setPlaying(false) }
+        player.setPlaying(true) // Space on an error card with nothing open behind it
+        XCTAssertFalse(AppLock().isPlaybackActive())
+    }
+
     func testNoIdleLockWhenTheLockIsOffOrTheTimeoutIsNever() throws {
         for (required, minutes) in [(false, 15), (true, 0)] {
             let lock = try idleLock(required: required, minutes: minutes)

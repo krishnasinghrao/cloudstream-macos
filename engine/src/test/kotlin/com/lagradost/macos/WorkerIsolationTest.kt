@@ -64,6 +64,14 @@ class WorkerIsolationTest {
         home.deleteRecursively()
     }
 
+    @Test fun `a worker reaches the egress proxy over IPv4, the only loopback form the sandbox lets through`() {
+        val home = java.nio.file.Files.createTempDirectory("worker-cmd").toFile()
+        val command = WorkerLauncher(sandboxed = false).command(home, File(home, "x.cs3"))
+        assertTrue(command.indexOf("-Djava.net.preferIPv4Stack=true") in 0 until command.indexOf("com.lagradost.macos.MainKt"))
+        assertEquals("127.0.0.1", java.net.InetAddress.getLoopbackAddress().hostAddress)
+        home.deleteRecursively()
+    }
+
     @Test fun `extension code runs in its own worker process and serves the engine's calls`() = runBlocking<Unit> {
         val (record, _) = install()
         val provider = provider(record)

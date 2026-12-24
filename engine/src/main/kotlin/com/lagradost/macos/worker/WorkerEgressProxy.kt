@@ -19,6 +19,7 @@ import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -49,6 +50,8 @@ internal class WorkerEgressProxy(
     private val maxConnections: Int = MAX_CONNECTIONS,
     /** A tunnel with no bytes in either direction for this long is closed, freeing its slot. */
     private val idleTimeoutMs: Long = TUNNEL_IDLE_MS,
+    /** The same once the worker's side of the tunnel has ended and only a reply can still come. */
+    private val replyIdleTimeoutMs: Long = REPLY_IDLE_MS,
     /** Connections one worker's credential may hold at once. */
     private val perWorkerLimit: Int = MAX_PER_WORKER,
 ) : AutoCloseable {
@@ -170,7 +173,8 @@ internal class WorkerEgressProxy(
                 // Reads now wake up periodically; the tunnel closes once neither
                 // direction has moved for idleTimeoutMs. Keepalive detects dead
                 // peers below that.
-                val poll = idleTimeoutMs.coerceIn(1, IDLE_POLL_MS).toInt()
+                val replyIdleMs = minOf(replyIdleTimeoutMs, idleTimeoutMs)
+                val poll = replyIdleMs.coerceIn(1, IDLE_POLL_MS).toInt()
                 socket.soTimeout = poll
                 remote.soTimeout = poll
                 runCatching { socket.keepAlive = true }
@@ -181,9 +185,10 @@ internal class WorkerEgressProxy(
                 runCatching { socket.tcpNoDelay = true }
                 runCatching { remote.tcpNoDelay = true }
                 val activity = AtomicLong(System.currentTimeMillis())
+                val sent = AtomicBoolean()
                 // The reply direction closes both on an error or an idle timeout.
                 val back = pool.submit {
-                    if (!pipe(remote.getInputStream(), output, socket, activity)) {
+                    if (!pipe(remote.getInputStream(), output, socket, activity) { if (sent.get()) replyIdleMs else idleTimeoutMs }) {
                         runCatching { socket.close() }
                         runCatching { remote.close() }
                     }
@@ -191,8 +196,15 @@ internal class WorkerEgressProxy(
                 try {
                     // ENG-12: once the worker has sent everything (a half-close),
                     // the origin may still be answering: wait for the reply,
-                    // which ends at its EOF, an error or the idle timeout.
-                    if (pipe(input, remote.getOutputStream(), remote, activity)) runCatching { back.get() }
+                    // which ends at its EOF, an error or the idle timeout. A
+                    // worker that gave up and closed its socket looks the same
+                    // from here, so that timeout is short: dozens of tunnels to
+                    // hosts that never answer would use up its connections.
+                    if (pipe(input, remote.getOutputStream(), remote, activity) { idleTimeoutMs }) {
+                        activity.set(System.currentTimeMillis())
+                        sent.set(true)
+                        runCatching { back.get() }
+                    }
                 } finally {
                     runCatching { socket.close() }
                     runCatching { remote.close() }
@@ -288,16 +300,19 @@ internal class WorkerEgressProxy(
 
     /**
      * One direction of a tunnel. [activity] is shared by both: a busy download keeps an idle upload alive.
+     * [idleLimitMs] is asked at each check, as it changes while the tunnel is open.
      * True when [from] reached its end (passed on as a half-close); false on an error or an idle timeout.
      */
-    private fun pipe(from: InputStream, to: OutputStream, toSocket: Socket, activity: AtomicLong): Boolean {
+    private fun pipe(from: InputStream, to: OutputStream, toSocket: Socket, activity: AtomicLong, idleLimitMs: () -> Long): Boolean {
         val buffer = ByteArray(BUFFER_BYTES)
         try {
             while (true) {
                 val read = try {
                     from.read(buffer)
                 } catch (_: SocketTimeoutException) {
-                    if (System.currentTimeMillis() - activity.get() >= idleTimeoutMs) return false
+                    // The limit first: it drops only after [activity] was renewed.
+                    val limit = idleLimitMs()
+                    if (System.currentTimeMillis() - activity.get() >= limit) return false
                     continue
                 }
                 if (read < 0) return true
@@ -319,7 +334,7 @@ internal class WorkerEgressProxy(
 
     companion object {
         const val MAX_CONNECTIONS = 256
-        const val MAX_PER_WORKER = 64
+        const val MAX_PER_WORKER = 128
         private const val HANDSHAKE_TIMEOUT_MS = 10_000
         private const val CONNECT_TIMEOUT_MS = 15_000
         /** For an address with another one after it: a host whose first address is dead answers on the next within seconds, not after 15 s. */
@@ -330,7 +345,8 @@ internal class WorkerEgressProxy(
             List(count) { index -> if (index < count - 1) FALLBACK_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS }
         /** Longer than any keep-alive OkHttp or WebKit holds an idle connection for (5 min). */
         const val TUNNEL_IDLE_MS = 10 * 60_000L
-        private const val IDLE_POLL_MS = 30_000L
+        const val REPLY_IDLE_MS = 30_000L
+        private const val IDLE_POLL_MS = 5_000L
         private const val BUFFER_BYTES = 32 * 1024
         private const val CONNECT = 1
         private const val USER_PASSWORD: Byte = 2

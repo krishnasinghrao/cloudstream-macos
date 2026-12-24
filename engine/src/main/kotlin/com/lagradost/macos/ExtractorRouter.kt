@@ -73,7 +73,7 @@ internal object ExtractorRouter {
     const val MAX_CONCURRENT_ROUTES = 16
     const val MIN_BUDGET_MS = 2_000L
     private const val MAX_VISITED = 16
-    private const val MAX_URL_LENGTH = 8_192
+    const val MAX_URL_LENGTH = 8_192
     private const val MAX_FAILURES = 8
     /** Unlike the library's [schemaStripRegex], `http:` counts too. */
     private val ORIGIN_PREFIX = Regex("^(https?:)?//(www\\.)?")

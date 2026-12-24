@@ -170,6 +170,10 @@ jobs:
         run: bash scripts/test_backup_core.sh
       - name: Build, staging, publication and smoke-check regression tests
         run: python3 -m unittest discover -s scripts/tests
+      # The engine job runs on Linux, which has no sandbox-exec: the tests of
+      # the extension sandbox only run here.
+      - name: Extension sandbox tests
+        run: ./gradlew :engine:test --tests '*WorkerIsolationTest*' --console=plain
       - name: Build (Swift 6, strict concurrency complete)
         working-directory: client
         run: |
@@ -207,6 +211,7 @@ jobs:
             client/build/logs/**
             client/build/results/**
             client/build/DerivedData/Logs/**
+            engine/build/test-results/**
             client/Resources/media-manifest.json
             client/Resources/tools/runtime-provenance.json
             client/Resources/tools/sbom.cdx.json

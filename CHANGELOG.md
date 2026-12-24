@@ -47,6 +47,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **Extensions without internet on macOS 15 and 26**: the extension sandbox
+  refused an extension's connection to CloudStream itself, so searches and
+  links from every extension failed (seen on macOS 15.8.3 and 26.7.3).
 - **TMDB on networks that block it**: some internet providers block TMDB,
   and every TMDB feature (Change Poster's TMDb tab, release dates, runtimes
   and posters filled in the background, search suggestions and gallery

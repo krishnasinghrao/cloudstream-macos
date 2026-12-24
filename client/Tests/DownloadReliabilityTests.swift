@@ -193,6 +193,69 @@ final class DownloadPolicyTests: XCTestCase {
         XCTAssertEqual(picked.map(\.url), ["https://s/en.vtt", "https://s/english.srt"])
         XCTAssertEqual(DownloadPolicy.subtitleExtension(for: picked[1]), "srt")
         XCTAssertTrue(DownloadPolicy.subtitlesToDownload(subs, preferredLanguage: "").isEmpty)
+
+        // The language isn't always the first word.
+        let named = [
+            SubtitleDto(url: "https://s/1.srt", language: "und", label: "OpenSubtitles - English", mimeType: nil),
+            SubtitleDto(url: "https://s/2.srt", language: "[English]", label: nil, mimeType: nil),
+            SubtitleDto(url: "https://s/3.srt", language: "SDH English", label: nil, mimeType: nil),
+            SubtitleDto(url: "https://s/4.srt", language: "[French]", label: "OpenSubtitles - French", mimeType: nil),
+        ]
+        XCTAssertEqual(DownloadPolicy.subtitlesToDownload(named, preferredLanguage: "en").map(\.url),
+                       ["https://s/1.srt", "https://s/2.srt", "https://s/3.srt"])
+    }
+
+    /// An MP4 with a picture and a sound track of the given frame times.
+    private func mp4(picture: [(count: UInt32, duration: UInt32)], sound: [(count: UInt32, duration: UInt32)]) -> Data {
+        func number(_ value: UInt32) -> [UInt8] { withUnsafeBytes(of: value.bigEndian) { Array($0) } }
+        func box(_ name: String, _ parts: [UInt8]...) -> [UInt8] {
+            let body: [UInt8] = parts.flatMap { $0 }
+            return number(UInt32(body.count + 8)) + Array(name.utf8) + body
+        }
+        func track(_ kind: String, unitsPerSecond: UInt32, times: [(count: UInt32, duration: UInt32)]) -> [UInt8] {
+            let mdhd = box("mdhd", number(0), number(0), number(0), number(unitsPerSecond), number(0), number(0))
+            let hdlr = box("hdlr", number(0), number(0), Array(kind.utf8), [UInt8](repeating: 0, count: 13))
+            let entries: [UInt8] = times.flatMap { number($0.count) + number($0.duration) }
+            let stts = box("stts", number(0), number(UInt32(times.count)), entries)
+            let table = box("stbl", box("stsd", number(0), number(0)), stts)
+            return box("trak", box("tkhd", [UInt8](repeating: 0, count: 84)), box("mdia", mdhd, hdlr, box("minf", table)))
+        }
+        // The media itself has a 64-bit size, as in files over 4 GB.
+        let media: [[UInt8]] = [number(1), Array("mdat".utf8), number(0), number(16 + 32), [UInt8](repeating: 7, count: 32)]
+        let header = box("moov", box("mvhd", [UInt8](repeating: 0, count: 100)),
+                         track("vide", unitsPerSecond: 90_000, times: picture), track("soun", unitsPerSecond: 44_100, times: sound))
+        var file = Data(box("ftyp", Array("isom".utf8), number(512)))
+        // ffmpeg writes this empty box before the media.
+        for part in [box("free")] + media + [header] { file.append(contentsOf: part) }
+        return file
+    }
+
+    /// ffmpeg logs nothing about a segment cut by a reset or a time-out; the
+    /// frame times here are those ffmpeg wrote for one.
+    func testAHoleIsFoundInTheFinishedFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cs-holes-\(UUID().uuidString).part")
+        defer { try? FileManager.default.removeItem(at: url) }
+        func holes(picture: [(count: UInt32, duration: UInt32)], sound: [(count: UInt32, duration: UInt32)]) throws -> Int {
+            try mp4(picture: picture, sound: sound).write(to: url)
+            return DownloadPolicy.missingPieces(inMP4: url)
+        }
+        let whole: [(count: UInt32, duration: UInt32)] = [(2584, 1024), (1, 1040)]
+        XCTAssertEqual(try holes(picture: [(1500, 3600)], sound: whole), 0)
+        XCTAssertEqual(try holes(picture: [(549, 3600), (1, 183_600), (900, 3600)], sound: [(947, 1024), (1, 92_160), (1548, 1024)]), 1,
+                       "the same hole in both tracks is one piece")
+        XCTAssertEqual(try holes(picture: [(549, 3600), (1, 183_600), (50, 3600), (1, 180_000), (800, 3600)],
+                                 sound: [(947, 1024), (1, 92_160), (90, 1024), (1, 90_000), (1400, 1024)]), 2)
+        XCTAssertEqual(try holes(picture: [(549, 3600), (1, 183_600), (900, 3600)], sound: whole), 0, "a picture that stands still")
+        XCTAssertEqual(try holes(picture: [(1500, 3600)], sound: [(947, 1024), (1, 92_160), (1548, 1024)]), 0, "a silent stretch")
+        XCTAssertEqual(try holes(picture: [(9, 183_600)], sound: [(9, 92_160)]), DownloadPolicy.acceptedMissingParts,
+                       "a source edited with many gaps is noted, not refused")
+        XCTAssertEqual(try holes(picture: [(30, 180_000)], sound: whole), 0, "slides under a whole sound track")
+
+        try Data([0x1A, 0x45, 0xDF, 0xA3] + [UInt8](repeating: 0, count: 60)).write(to: url)
+        XCTAssertEqual(DownloadPolicy.missingPieces(inMP4: url), 0, "a Matroska file")
+        try mp4(picture: [(1, 183_600)], sound: []).dropLast(20).write(to: url)
+        XCTAssertEqual(DownloadPolicy.missingPieces(inMP4: url), 0, "a cut file")
+        XCTAssertEqual(DownloadPolicy.missingPieces(inMP4: url.appendingPathExtension("missing")), 0)
     }
 
     func testFFmpegArgumentsConfineProtocolsAndBoundIO() throws {
@@ -420,6 +483,8 @@ final class RangeHTTPServer: @unchecked Sendable {
         /// every request with `cutEveryTime`).
         var cutAfterBytes: Int?
         var cutEveryTime = false
+        /// End a cut connection with a reset instead of a normal close.
+        var cutResets = false
         /// Answer this many requests with 503 before the real body.
         var failures = 0
         /// Send the body in 64 KB chunks this far apart.
@@ -555,21 +620,28 @@ final class RangeHTTPServer: @unchecked Sendable {
             let slice = route.body.subdata(in: start..<total)
             headers["Content-Range"] = "bytes \(start)-\(total - 1)/\(total)"
             headers["Content-Length"] = "\(slice.count)"
-            send(status: "206 Partial Content", headers: headers, body: slice, cut: route.cutAfterBytes, delay: route.chunkDelay, on: connection)
+            send(status: "206 Partial Content", headers: headers, body: slice, cut: route.cutAfterBytes, resets: route.cutResets,
+                delay: route.chunkDelay, on: connection)
         } else {
             if !route.omitContentLength { headers["Content-Length"] = "\(total)" }
             headers.merge(route.extraHeaders) { $1 }
-            send(status: "200 OK", headers: headers, body: route.body, cut: route.cutAfterBytes, delay: route.chunkDelay, on: connection)
+            send(status: "200 OK", headers: headers, body: route.body, cut: route.cutAfterBytes, resets: route.cutResets,
+                delay: route.chunkDelay, on: connection)
         }
     }
 
-    private func send(status: String, headers: [String: String], body: Data, cut: Int?, delay: TimeInterval, on connection: NWConnection) {
+    private func send(status: String, headers: [String: String], body: Data, cut: Int?, resets: Bool = false, delay: TimeInterval, on connection: NWConnection) {
         var head = "HTTP/1.1 \(status)\r\nConnection: close\r\n"
         for (key, value) in headers { head += "\(key): \(value)\r\n" }
         head += "\r\n"
         let payload = cut.map { body.prefix($0) } ?? body
         connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in
             self.sendChunks(Data(payload), offset: 0, delay: delay, on: connection) {
+                if resets, cut != nil {
+                    // After the client had time to read what was sent.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { connection.forceCancel() }
+                    return
+                }
                 connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
                     connection.cancel()
                 })
@@ -1941,6 +2013,20 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(refreshes, [false], "one attempt was enough")
     }
 
+    func testASegmentCutByAResetIsNotTakenForAWholeVideo() async throws {
+        let item = try await downloadSegmentedHLS("Reset segment") { folder in
+            let segment = try Data(contentsOf: folder.appendingPathComponent("seg1.ts"))
+            var route = RangeHTTPServer.Route(body: segment, contentType: "video/mp2t")
+            route.cutAfterBytes = segment.count / 4
+            route.cutResets = true
+            server.set("/hls/seg1.ts", route)
+        }
+        XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
+        XCTAssertEqual(item.missingParts, 0)
+        XCTAssertEqual(refreshes, [false, true], "the source is asked once more, and is whole then")
+        XCTAssertEqual(DownloadPolicy.missingPieces(inMP4: item.destinationURL), 0)
+    }
+
     func testAVideoWithAHoleIsTakenFromTheNextSource() async throws {
         let whole = randomVideoBytes(900_000)
         server.set("/whole.mp4", .init(body: whole))
@@ -1960,6 +2046,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
         XCTAssertEqual(item.missingParts, 1)
         XCTAssertEqual(item.speedLabel, "1 short part is missing; the source no longer has it")
+        XCTAssertEqual(DownloadPolicy.missingPieces(inMP4: item.destinationURL), 1, "the hole shows in a file ffmpeg wrote, too")
         XCTAssertTrue(FileManager.default.fileExists(atPath: item.destinationURL.path))
         XCTAssertEqual(requests(for: "/dead.mp4"), 1, "the other source was tried before the hole was accepted")
     }
@@ -2072,6 +2159,38 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(service.queue.filter { $0.episodeData == req.episodeData }.count, 1)
     }
 
+    func testAnotherExtensionOrProfileMakesANewDownloadUnderTheSameName() throws {
+        let service = DownloadService.shared
+        service.isEngineReady = { false }
+        service.engineFailure = { "Fixture: nothing starts" }
+        let savedProfile = service.originProfile
+        defer { service.originProfile = savedProfile }
+        let first = UUID(), second = UUID()
+        service.originProfile = { first }
+        var req = request("Changed Hands")
+        req.providerID = "repository-one"
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let original = try XCTUnwrap(item(for: req))
+        service.cancel(original)
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        XCTAssertEqual(item(for: req)?.id, original.id, "the same request goes on")
+
+        service.cancel(original)
+        req.providerID = "repository-two"
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let replaced = try XCTUnwrap(item(for: req))
+        XCTAssertEqual(replaced.providerID, "repository-two", "the removed extension is not asked again")
+        XCTAssertEqual(replaced.destinationURL.lastPathComponent, "Changed Hands.mp4")
+
+        service.cancel(replaced)
+        service.originProfile = { second }
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let owned = try XCTUnwrap(item(for: req))
+        XCTAssertEqual(owned.originProfileID, second)
+        XCTAssertEqual(owned.destinationURL.lastPathComponent, "Changed Hands.mp4")
+        XCTAssertEqual(service.queue.filter { $0.episodeData == req.episodeData }.count, 1)
+    }
+
     func testNamesThatDifferOnlyInCaseGetDifferentFiles() throws {
         let service = DownloadService.shared
         service.isEngineReady = { false }
@@ -2107,6 +2226,37 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(items.map(\.title), requests.map(\.title))
         XCTAssertTrue(items.allSatisfy { $0.state == .queued })
         XCTAssertEqual(try store.downloadRecords().filter { wanted.contains($0.episodeData) }.count, 1000)
+        for item in items { service.discardInMemoryItem(id: item.id) }
+        try store.deleteDownloadRecords(ids: items.map(\.id))
+    }
+
+    func testACancelledSeasonIsQueuedAgainWithFewReadsAndSaves() throws {
+        let service = DownloadService.shared, store = LibraryStore.shared
+        service.isEngineReady = { false }
+        service.engineFailure = { "Fixture: nothing starts" }
+        let requests = (1...100).map { request("Again E\($0)") }
+        let wanted = Set(requests.map(\.episodeData))
+        XCTAssertEqual(service.enqueueBatch(requests).enqueued, 100)
+        for item in service.queue where wanted.contains(item.episodeData) { service.cancel(item) }
+
+        let savedFault = store.persistenceFault
+        defer { store.persistenceFault = savedFault }
+        var reads = 0, saves = 0
+        store.persistenceFault = {
+            if $0 == .queryRead { reads += 1 }
+            if $0 == .mutationCommit { saves += 1 }
+        }
+        let result = service.enqueueBatch(requests)
+        store.persistenceFault = savedFault
+        XCTAssertEqual(result.enqueued, 100)
+        XCTAssertEqual(result.skipped, 0)
+        XCTAssertLessThan(reads, 10)
+        XCTAssertLessThan(saves, 5)
+
+        let items = service.queue.filter { wanted.contains($0.episodeData) }
+        XCTAssertEqual(items.map(\.destinationURL.lastPathComponent), requests.map { "\($0.baseName).mp4" }, "one item each, under the old name")
+        XCTAssertTrue(items.allSatisfy { $0.state == .queued })
+        XCTAssertEqual(try store.downloadRecords().filter { wanted.contains($0.episodeData) }.count, 100)
         for item in items { service.discardInMemoryItem(id: item.id) }
         try store.deleteDownloadRecords(ids: items.map(\.id))
     }

@@ -18,6 +18,7 @@ import com.lagradost.macos.SolveBridge
 import com.lagradost.macos.URLSanitizer
 import com.lagradost.macos.models.DetailsDto
 import com.lagradost.macos.models.HomePageDto
+import com.lagradost.macos.models.HomePageListDto
 import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.StreamLinkDto
@@ -75,6 +76,14 @@ internal class WorkerHandle(
         private set
     @Volatile var initResult: InitResult? = null
         private set
+    /**
+     * The names of the providers the app was given for this generation, or null
+     * until the first start of one whose receipt lists nothing. A start that
+     * registers others does not change them: the app keeps calling these until
+     * the generation is replaced.
+     */
+    @Volatile private var givenProviders: Set<String>? = record.providerDescriptors
+        .takeIf { it.isNotEmpty() || record.extractorDescriptors.isNotEmpty() }?.map { it.name }?.toSet()
 
     val installationId: String get() = record.id
     val running: Boolean get() = client?.alive == true
@@ -95,14 +104,18 @@ internal class WorkerHandle(
      * One in-flight start is shared by every caller, so the wait policy of the
      * caller that began it applies to all of them; a nested caller that joins a
      * waiting start may wait, which is never worse than its own fast refusal.
+     * A start in progress goes before a worker it has already published, which
+     * may still be waiting for the settings changed since it was launched.
      */
     suspend fun ensure(waitForCapacity: Boolean = true): WorkerClient {
         val start = synchronized(lifecycleLock) {
             check(!retired) { "This extension version was replaced or removed." }
-            client?.takeIf { it.acceptingCalls }?.let { return it }
-            starting?.takeIf { !it.isCompleted } ?: WorkerPool.scope.async {
-                withTimeout(startupTimeoutMs) { start(waitForCapacity) }
-            }.also { starting = it }
+            starting?.takeIf { !it.isCompleted } ?: run {
+                client?.takeIf { it.acceptingCalls }?.let { return it }
+                WorkerPool.scope.async {
+                    withTimeout(startupTimeoutMs) { start(waitForCapacity) }
+                }.also { starting = it }
+            }
         }
         return try { start.await() } catch (stopped: CancellationException) {
             // The caller's own cancellation or deadline goes on as it is. The
@@ -203,11 +216,14 @@ internal class WorkerHandle(
                 "homeMs" to (prepared - admitted) / 1_000_000, "spawnMs" to (spawned - prepared) / 1_000_000,
                 "initMs" to (initialized - spawned) / 1_000_000) +
                 result.phasesMs.entries.associate { (name, ms) -> "${name}Ms" to ms })
-            val expected = (known?.providers ?: record.providerDescriptors).map { it.name }.toSet()
             val registered = result.providers.map { it.name }.toSet()
-            if (expected.isNotEmpty() && expected != registered) {
+            val given = givenProviders
+            if (given == null) {
+                givenProviders = registered
+            } else if (given != registered) {
+                // Said at every such start: learning them again may have failed after the last one.
                 DaemonLog.info("worker.providers_changed", mapOf("installation" to record.id,
-                    "added" to (registered - expected).size, "removed" to (expected - registered).size))
+                    "added" to (registered - given).size, "removed" to (given - registered).size))
                 WorkerPool.onProvidersChanged(record.id, record.generation)
             }
             try {
@@ -448,9 +464,9 @@ internal object WorkerPool {
     @Volatile var onAssessment: (installationId: String, generation: String, report: com.lagradost.macos.CapabilityReport) -> Unit = { _, _, _ -> }
 
     /**
-     * Called when a start registered other providers than the generation was
-     * known to have (an extension may read its sites from a list that
-     * changes), so that they can be learned again.
+     * Called at every start that registered other providers than the app was
+     * given for the generation (an extension may read its sites from a list
+     * that changes), so that they can be learned again.
      */
     @Volatile var onProvidersChanged: (installationId: String, generation: String) -> Unit = { _, _ -> }
 
@@ -886,14 +902,14 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs) { element ->
             val shelf = runCatching { FrameCodec.json.decodeFromJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(), element) }.getOrNull()
             if (onShelf != null && shelf != null && shelf.index in 0 until MAX_SHELVES && reported.add(shelf.index)) {
-                val trimmed = shelf.copy(lists = shelf.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) })
+                val trimmed = shelf.copy(lists = keptShelves(shelf.lists).map { list -> list.copy(items = list.items.map(::clean)) })
                 // A failure past this point is the listener's, never the
                 // extension's: the reader stops a worker whose events throw.
                 runCatching { onShelf(trimmed) }
             }
         }
         return home.copy(provider = name, providerId = providerId, page = page,
-            lists = home.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) },
+            lists = keptShelves(home.lists).map { list -> list.copy(items = list.items.map(::clean)) },
             failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) })
     }
 
@@ -939,6 +955,13 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     private fun clean(subtitle: SubtitleDto) = cleanSubtitle(subtitle)
 
     companion object {
+        /**
+         * What the engine keeps of a homepage. The worker sends no more than
+         * this either: a whole channel list would not fit a frame.
+         */
+        fun keptShelves(lists: List<HomePageListDto>): List<HomePageListDto> =
+            lists.take(MAX_SHELVES).map { it.copy(items = it.items.take(MAX_SHELF_ITEMS)) }
+
         /**
          * Reject before cleanup: trimming cannot grant a malformed URL authority.
          * URLs are normalised first (PLAY-06), which encodes characters in their
