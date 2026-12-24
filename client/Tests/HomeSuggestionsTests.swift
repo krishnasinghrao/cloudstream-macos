@@ -126,8 +126,10 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertEqual(title.sources.first?.url, page.url)
         XCTAssertTrue(try store.isEmptyLibrary(), "looking at a title does not save it")
 
+        try store.upsertLibraryEntry(details: details("Saved"), watchType: .planToWatch)
         try store.clearAllWatchHistory()
         XCTAssertTrue(try rows(TitleSignal.self, in: store).isEmpty)
+        XCTAssertEqual(try rows(TitleFacts.self, in: store).count, 1, "only the saved title is still known")
     }
 
     func testVisitsAreBounded() throws {

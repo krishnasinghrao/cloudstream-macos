@@ -3347,6 +3347,8 @@ final class LibraryStore {
             // Not in backups: what was learned about the replaced library goes with it.
             for row in try context.fetch(FetchDescriptor<LearnedSource>()) { context.delete(row) }
             for row in try context.fetch(FetchDescriptor<TitleSignal>()) { context.delete(row) }
+            let restored = Set(snapshot.items.map(\.id))
+            for row in try context.fetch(FetchDescriptor<TitleFacts>()) where !restored.contains(row.itemID) { context.delete(row) }
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) where item.mediaType != "Download" {
                 context.delete(item)
             }
@@ -5441,8 +5443,9 @@ extension LibraryStore {
         return row
     }
 
-    /// Forgets that title pages were opened; nil for every title. A choice
-    /// not to be suggested a title stays.
+    /// Forgets that title pages were opened, and what was known about titles
+    /// that are not kept anywhere now; nil for every title. A choice not to
+    /// be suggested a title stays.
     fileprivate func forgetVisits(itemID: String?, in context: ModelContext) throws {
         let rows = try itemID.map { id in
             try context.fetch(FetchDescriptor<TitleSignal>(predicate: #Predicate { $0.itemID == id }))
@@ -5455,6 +5458,11 @@ extension LibraryStore {
                 row.shownDay = 0
             }
         }
+        let stored = Set(try context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
+        let facts = try itemID.map { id in
+            try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == id }))
+        } ?? context.fetch(FetchDescriptor<TitleFacts>())
+        for row in facts where !stored.contains(row.itemID) { context.delete(row) }
     }
 
     /// The title's page was opened. A title that isn't saved keeps enough to
