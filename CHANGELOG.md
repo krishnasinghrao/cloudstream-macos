@@ -67,6 +67,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- Light appearance: the text and buttons on a title's page are readable again
+  (they were white on a white fade), and on macOS 26 episode rows, download
+  cards, loading shelves and artwork placeholders stand out from the page.
 - **Extensions without internet on macOS 15 and 26**: the extension sandbox
   refused an extension's connection to CloudStream itself, so searches and
   links from every extension failed (seen on macOS 15.8.3 and 26.7.3).
