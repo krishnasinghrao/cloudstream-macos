@@ -1,10 +1,14 @@
 package com.lagradost.macos
 
 import com.lagradost.macos.models.EpisodeDto
+import com.lagradost.macos.models.HomePageDto
+import com.lagradost.macos.models.HomePageListDto
+import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.worker.Frame
 import com.lagradost.macos.worker.FrameCodec
 import com.lagradost.macos.worker.FrameWriter
 import com.lagradost.macos.worker.Op
+import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerClient
 import com.lagradost.macos.worker.WorkerFailure
 import com.lagradost.macos.worker.WorkerLauncher
@@ -363,6 +367,53 @@ class WorkerPipeTest {
             withTimeout(5_000) { exited.await() }
             home.deleteRecursively()
         }
+    }
+
+    @Test fun `a request far larger than any page needs ends its worker instead of being held`() = runBlocking<Unit> {
+        val oversized = Frame(-1, Op.EXTRACT, JsonPrimitive("x".repeat(FrameCodec.MAX_REQUEST_BYTES)))
+        assertFailsWith<IllegalArgumentException>("an honest worker does not send it") { FrameCodec.encode(oversized) }
+        FrameCodec.encode(oversized.copy(type = Op.RESULT)) // An answer may be that large.
+
+        val home = Files.createTempDirectory("worker-large-request-").toFile()
+        val exited = CompletableDeferred<Pair<Boolean, String>>()
+        val held = java.util.concurrent.atomic.AtomicBoolean()
+        val script = """
+            import json,struct,sys,time
+            sys.stdin.buffer.read(4)
+            sys.stdin.buffer.read(struct.unpack('>i',sys.stdin.buffer.read(4))[0])
+            url='https://page.example/'+'x'*(1024*1024)
+            data=json.dumps({'id':-1,'type':'resolve_media','payload':{'url':url,'intercept':{'pattern':'x'}},'protocolVersion':2}).encode()
+            sys.stdout.buffer.write(b'\xfe\xc53F'+struct.pack('>i',len(data))+data)
+            sys.stdout.buffer.flush()
+            time.sleep(60)
+        """.trimIndent()
+        val client = WorkerClient("large-request", listOf("python3", "-c", script), home, solve = { null },
+            resolveMedia = { held.set(true); awaitCancellation() }, onExit = { _, expected, reason -> exited.complete(expected to reason) })
+        try {
+            val failure = assertFailsWith<WorkerFailure> { client.call(Op.LINKS, JsonNull, 20_000) }
+            assertEquals(WorkerFailure.Kind.CRASHED, failure.kind)
+            val (expected, reason) = withTimeout(5_000) { exited.await() }
+            assertFalse(expected, "it counts against the extension")
+            assertTrue(reason.startsWith("Protocol error"), reason)
+            assertFalse(held.get(), "the page was never asked for")
+        } finally {
+            client.kill("test cleanup")
+            withTimeout(5_000) { exited.await() }
+            home.deleteRecursively()
+        }
+    }
+
+    @Test fun `a homepage with a whole channel list is cut to what the engine keeps and fits a frame`() {
+        val channel = SearchResultDto(name = "Channel", url = "https://tv.example/live/" + "c".repeat(500),
+            provider = "Live TV", providerId = "a".repeat(64) + ":Live TV", type = "Live")
+        val home = HomePageDto(provider = "Live TV", page = 1,
+            lists = listOf(HomePageListDto("All", false, List(20_000) { channel }), HomePageListDto("News", false, List(3) { channel })))
+        fun frame(page: HomePageDto) = Frame(1, Op.RESULT, FrameCodec.json.encodeToJsonElement(HomePageDto.serializer(), page))
+        assertFailsWith<IllegalArgumentException>("whole, it fails the call") { FrameCodec.encode(frame(home)) }
+        val kept = home.copy(lists = RemoteProvider.keptShelves(home.lists))
+        FrameCodec.encode(frame(kept))
+        assertEquals(listOf("All" to RemoteProvider.MAX_SHELF_ITEMS, "News" to 3), kept.lists.map { it.name to it.items.size })
+        assertEquals(RemoteProvider.MAX_SHELVES, RemoteProvider.keptShelves(List(RemoteProvider.MAX_SHELVES + 1) { home.lists.last() }).size)
     }
 
     @Test fun `outbound byte budget includes the in flight write`() {

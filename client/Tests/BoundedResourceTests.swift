@@ -361,7 +361,7 @@ final class BoundedResourceTests: XCTestCase {
     func testStorageSizesCountDownloadsAndLibraryStoresOnly() throws {
         let video = directory.appendingPathComponent("Episode 1.mp4")
         try Data(repeating: 1, count: 1_000).write(to: video)
-        try Data(repeating: 1, count: 100).write(to: video.appendingPathExtension("part"))
+        try Data(repeating: 1, count: 100).write(to: DownloadPolicy.partURL(for: video))
         try Data(repeating: 1, count: 5_000).write(to: directory.appendingPathComponent("Unrelated.mov"))
         XCTAssertEqual(AppCaches.downloadFilesBytes(for: [video, directory.appendingPathComponent("Missing.mp4")]), 1_100)
 

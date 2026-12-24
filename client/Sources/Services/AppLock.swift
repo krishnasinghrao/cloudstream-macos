@@ -22,8 +22,10 @@ final class AppLock {
     /// Test seam: replaces LocalAuthentication.
     @ObservationIgnored var authenticator: (String) async -> Result<Void, Error> = AppLock.systemAuthenticate
 
-    /// Test seam: whether a video is playing right now.
-    @ObservationIgnored var isPlaybackActive: @MainActor () -> Bool = { AppState.shared.player.isPlaying }
+    /// Whether a video is playing right now. Not `isPlaying` alone: that can
+    /// be set with no video open, and would then hold the lock off for good.
+    /// Tests replace it.
+    @ObservationIgnored var isPlaybackActive: @MainActor () -> Bool = { AppState.shared.player.holdsDisplayAwake }
 
     /// Whether a lock applies right now (global setting or locked profile).
     var isLockEnabled: Bool {

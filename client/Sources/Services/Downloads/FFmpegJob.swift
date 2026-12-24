@@ -21,7 +21,8 @@ final class FFmpegJob: @unchecked Sendable {
         /// watchdog, app quit) — the exit status is then meaningless.
         var wasTerminated: Bool
         var launchError: String?
-        /// Pieces of the video the source did not deliver.
+        /// Pieces of the video the source did not deliver, as far as ffmpeg
+        /// logged them (`DownloadPolicy.missingPieces` finds the others).
         var missingSegments = 0
         /// The input has no end, so the job stopped itself.
         var isLiveInput = false
