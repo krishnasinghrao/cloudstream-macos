@@ -71,6 +71,8 @@ enum DownloadPolicy {
         case incompatibleContainer
         case invalidMedia
         case truncated
+        /// The source is a live stream: it has no end to download.
+        case liveStream
         case stalled
         case network(String)
         case noLinks
@@ -95,7 +97,8 @@ enum DownloadPolicy {
             case .destinationUnavailable(let detail): return "Download folder unavailable — \(detail)"
             case .incompatibleContainer: return "Stream format could not be saved"
             case .invalidMedia: return "Host did not return a playable video"
-            case .truncated: return "Transfer ended early (incomplete file)"
+            case .truncated: return "The source left out part of the video"
+            case .liveStream: return "Live streams can’t be downloaded"
             case .stalled: return "Download stalled (no data received)"
             case .network(let detail): return "Network error — \(detail)"
             case .noLinks: return "No downloadable links found"
@@ -116,7 +119,7 @@ enum DownloadPolicy {
             case .httpStatus(let code) where code == 429 || code >= 500:
                 return .retrySameMirror
             case .forbidden, .notFound, .httpStatus, .protocolUnsupported, .invalidMedia,
-                 .linkResolution, .unknown:
+                 .liveStream, .linkResolution, .unknown:
                 return .nextMirror
             }
         }
@@ -318,8 +321,10 @@ enum DownloadPolicy {
         ("extension_picky", "0"),
     ]
 
-    /// ``hlsDemuxerOptions`` as ffmpeg command-line input options.
-    nonisolated static let ffmpegHLSInputOptions = hlsDemuxerOptions.flatMap { ["-\($0.0)", $0.1] }
+    /// ``hlsDemuxerOptions`` as ffmpeg command-line input options, plus
+    /// retries for a segment that fails: ffmpeg otherwise skips it at the
+    /// first error, and the saved video has a hole there.
+    nonisolated static let ffmpegHLSInputOptions = (hlsDemuxerOptions + [("seg_max_retry", "5")]).flatMap { ["-\($0.0)", $0.1] }
 
     /// Whether ffmpeg will open this input with its HLS demuxer.
     nonisolated static func isHLS(url: String, type: String?) -> Bool {
@@ -339,6 +344,12 @@ enum DownloadPolicy {
     }
 
     // MARK: - File naming
+
+    /// The unfinished file of a download: `<dir>/<name>.part`, whatever the
+    /// final extension is.
+    nonisolated static func partURL(for destination: URL) -> URL {
+        destination.deletingPathExtension().appendingPathExtension("part")
+    }
 
     /// Longest base name in UTF-8 bytes. APFS allows 255 bytes per component;
     /// the rest is budget for " (99)", ".part", ".en.vtt" and friends.
@@ -398,21 +409,11 @@ enum DownloadPolicy {
     /// or label match), mirroring Android's language-filtered sidecar
     /// download. Only http(s) sources are accepted.
     nonisolated static func subtitlesToDownload(_ subtitles: [SubtitleDto], preferredLanguage: String, limit: Int = 3) -> [SubtitleDto] {
-        let wanted = preferredLanguage.lowercased().trimmingCharacters(in: .whitespaces)
-        guard !wanted.isEmpty else { return [] }
-        let englishName = Locale(identifier: "en").localizedString(forLanguageCode: wanted)?.lowercased()
+        guard LanguageMatcher.code(preferredLanguage) != nil else { return [] }
         var seen = Set<String>()
         return subtitles.filter { sub in
             guard isAllowedRemoteURL(sub.url), seen.insert(sub.url).inserted else { return false }
-            let language = sub.language.lowercased()
-            let label = (sub.label ?? "").lowercased()
-            if language == wanted || language.hasPrefix(wanted + "-") || language.hasPrefix(wanted + "_") {
-                return true
-            }
-            if let englishName, language.contains(englishName) || label.contains(englishName) {
-                return true
-            }
-            return false
+            return LanguageMatcher.matches(sub.language, preferredLanguage) || LanguageMatcher.matches(sub.label, preferredLanguage)
         }
         .prefix(limit)
         .map { $0 }
@@ -449,5 +450,44 @@ enum DownloadPolicy {
     nonisolated static func isTruncated(written: Double, expected: Double?) -> Bool {
         guard let expected, expected > 60 else { return false }
         return written < expected * 0.97 && expected - written > 5
+    }
+
+    /// A film whose sources all lack the same few pieces is kept (the row and
+    /// the notification say so); with more missing, the download fails.
+    nonisolated static let acceptedMissingParts = 5
+
+    /// Said about a finished video that lacks some of its pieces.
+    nonisolated static func missingPartsNote(_ count: Int) -> String? {
+        switch count {
+        case ...0: return nil
+        case 1: return "1 short part is missing; the source no longer has it"
+        default: return "\(count) short parts are missing; the source no longer has them"
+        }
+    }
+
+    /// Counts the pieces ffmpeg left out of an HLS or DASH video. It reports
+    /// them only in its log: it still exits with 0, and its position reaches
+    /// the end of the video.
+    struct SegmentGapCounter: Sendable {
+        private(set) var skipped = 0
+        private var cutShort = 0
+        /// Segments never fetched, and segments that ended before their length.
+        var missing: Int { skipped + cutShort }
+
+        mutating func consume(_ line: String) {
+            if line.contains("failed too many times, skipping") || line.contains("Failed to open fragment") {
+                skipped += 1
+            } else if line.contains("Stream ends prematurely"), !line.contains("should be 18446744073709551615") {
+                // Older ffmpeg versions print the excluded number (no declared
+                // length) for bodies that simply ended.
+                cutShort += 1
+            } else if line.contains("Chunked encoding ended"), line.contains("bytes early") {
+                cutShort += 1
+            } else if line.contains("Will reconnect at") {
+                // Playlists and plain files reconnect where they were cut;
+                // only segments don't, so this cut left no hole.
+                cutShort = max(0, cutShort - 1)
+            }
+        }
     }
 }

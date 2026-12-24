@@ -215,7 +215,7 @@ final class DownloadQueueAndCancellationTests: XCTestCase {
         XCTAssertEqual(args[args.firstIndex(of: "-c")! + 1], "copy")
         XCTAssertTrue(args.contains("-sn"))
         XCTAssertTrue(args.contains("-dn"))
-        XCTAssertTrue(args.contains("+faststart"))
+        XCTAssertFalse(args.contains("+faststart"), "the file is played from disk; no second pass over it")
 
         // Verify user agent and referer extraction
         XCTAssertTrue(args.contains("-user_agent"))

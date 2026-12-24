@@ -109,6 +109,10 @@ struct EngineConnection: Sendable {
             deadline = now.advanced(by: Self.stallLimit)
         }
 
+        /// Time that doesn't count: behind the lock screen the restore can't
+        /// complete, because provider credentials wait for the unlock.
+        mutating func hold(at now: ContinuousClock.Instant) { deadline = now.advanced(by: Self.stallLimit) }
+
         func expired(at now: ContinuousClock.Instant) -> Bool { now >= deadline }
     }
 }

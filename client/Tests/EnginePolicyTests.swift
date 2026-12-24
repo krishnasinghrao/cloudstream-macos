@@ -81,6 +81,19 @@ final class EnginePolicyTests: XCTestCase {
         XCTAssertTrue(watch.expired(at: start.advanced(by: limit * 2)), "no progress for the whole limit")
     }
 
+    func testTimeBehindTheLockScreenDoesNotCountAgainstTheEngine() {
+        let start = ContinuousClock.now
+        var watch = EngineConnection.RestoreWatch(now: start)
+        var now = start
+        for _ in 0..<300 { // ten minutes, looked at every two seconds
+            now = now.advanced(by: .seconds(2))
+            watch.hold(at: now)
+            XCTAssertFalse(watch.expired(at: now))
+        }
+        XCTAssertFalse(watch.expired(at: now.advanced(by: .seconds(119))))
+        XCTAssertTrue(watch.expired(at: now.advanced(by: .seconds(121))), "it counts again after the unlock")
+    }
+
     func testReadinessRequiresVerifiedIPCCompletedRestoreAndCurrentGeneration() {
         var connection = EngineConnection()
         let endpoint = DaemonEndpoint(port: 50_001, token: "fixture")

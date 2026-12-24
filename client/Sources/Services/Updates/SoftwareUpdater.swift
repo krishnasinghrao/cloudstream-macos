@@ -42,6 +42,8 @@ final class SoftwareUpdater {
         var ensureSpace: (Int64, URL) throws -> Void
         var prepare: (UpdateInstaller.Request) async throws -> URL
         var teamIdentifier: () -> String?
+        /// Throws unless the staged app is still the verified one.
+        var verifyStaged: (URL, UpdateRelease) throws -> Void
         var swap: (URL, URL) throws -> Void
         var relaunch: (URL) throws -> Void
         var openURL: (URL) -> Void
@@ -237,6 +239,7 @@ final class SoftwareUpdater {
         work?.cancel()
         guard case .ready(let release) = phase, let staged else { return }
         do {
+            try environment.verifyStaged(staged.app, release)
             try environment.swap(staged.app, environment.installedApp)
             DaemonLog.client("update.installed", fields: ["version": release.version.description])
             if relaunchRequested { try? environment.relaunch(environment.installedApp) }
@@ -244,6 +247,7 @@ final class SoftwareUpdater {
             let message = Self.describe(error)
             DaemonLog.client("update.install_failed", fields: ["version": release.version.description, "error": message])
             environment.defaults.set("Version \(release.version.description) couldn’t be installed: \(message)", forKey: Keys.installFailure)
+            discardStaged()
             // Restart was chosen: come back, as this version, rather than not at all.
             if relaunchRequested { try? environment.relaunch(environment.installedApp) }
         }
@@ -251,10 +255,16 @@ final class SoftwareUpdater {
 
     // MARK: Work
 
-    private func runCheck(userInitiated: Bool) async {
-        if case .ready = phase { return }
-        if case .downloading = phase { return }
-        if case .preparing = phase { return }
+    /// An update is being downloaded or is ready: a check must not replace it.
+    private var isUpdating: Bool {
+        switch phase {
+        case .downloading, .preparing, .ready: true
+        default: false
+        }
+    }
+
+    func runCheck(userInitiated: Bool) async {
+        if isUpdating { return }
         let previous = phase
         location = environment.location()
         if userInitiated { phase = .checking }
@@ -263,6 +273,8 @@ final class SoftwareUpdater {
             lastCheckedAt = environment.now()
             environment.defaults.set(lastCheckedAt, forKey: Keys.lastChecked)
             lastBackgroundError = nil
+            // Download may have been chosen while the check was running.
+            if isUpdating { return }
             if let latest, latest.version > environment.currentVersion {
                 // A newer release than the skipped one shows again.
                 if let skippedVersion, let skipped = SemanticVersion(skippedVersion), latest.version > skipped { setSkipped(nil) }
@@ -271,10 +283,12 @@ final class SoftwareUpdater {
                 phase = .upToDate
             }
         } catch is CancellationError {
+            if isUpdating { return }
             phase = previous
         } catch {
             let message = Self.describe(error)
             DaemonLog.client("update.check_failed", fields: ["error": message, "manual": userInitiated ? "1" : "0"])
+            if isUpdating { return }
             if userInitiated { phase = .failed(message, release: nil) } else { lastBackgroundError = message; phase = previous }
         }
     }
@@ -440,6 +454,11 @@ extension SoftwareUpdater.Environment {
             ensureSpace: { try UpdateInstaller.ensureSpace(for: $0, at: $1) },
             prepare: { try await UpdateInstaller.prepare($0) },
             teamIdentifier: { UpdateInstaller.currentTeamIdentifier() },
+            verifyStaged: { app, release in
+                try UpdateInstaller.verifyStaged(app, bundleIdentifier: bundle.bundleIdentifier ?? "", release: release.version,
+                                                 current: version ?? SemanticVersion(major: 0, minor: 0, patch: 0),
+                                                 teamIdentifier: UpdateInstaller.currentTeamIdentifier())
+            },
             swap: { try UpdateInstaller.swap(staged: $0, installed: $1) },
             relaunch: { try UpdateInstaller.relaunch($0, afterExitOf: ProcessInfo.processInfo.processIdentifier) },
             openURL: { NSWorkspace.shared.open($0) },
@@ -487,6 +506,7 @@ extension SoftwareUpdater.Environment {
                 return request.stagingDirectory.appendingPathComponent("CloudStream.app")
             },
             teamIdentifier: { nil },
+            verifyStaged: { _, _ in },
             swap: { _, _ in },
             relaunch: { _ in },
             openURL: { _ in },

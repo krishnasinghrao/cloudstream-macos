@@ -21,6 +21,10 @@ final class FFmpegJob: @unchecked Sendable {
         /// watchdog, app quit) — the exit status is then meaningless.
         var wasTerminated: Bool
         var launchError: String?
+        /// Pieces of the video the source did not deliver.
+        var missingSegments = 0
+        /// The input has no end, so the job stopped itself.
+        var isLiveInput = false
     }
 
     private let process = Process()
@@ -36,19 +40,27 @@ final class FFmpegJob: @unchecked Sendable {
     private var progressBlock: [String: String] = [:]
     private var lastOutTimeSeconds: Double = 0
     private var inputDurationSeconds: Double?
+    private var gaps = DownloadPolicy.SegmentGapCounter()
+    private var sawInputDuration = false
+    private var liveInput = false
 
+    private let stopsOnUnknownDuration: Bool
     private let onProgress: @Sendable ([String: String]) -> Void
     private let onInputDuration: @Sendable (Double) -> Void
 
+    /// [stopsOnUnknownDuration]: end the job when the first input has no
+    /// duration. For HLS that is a live playlist, which would never finish.
     init(
         executableURL: URL,
         arguments: [String],
+        stopsOnUnknownDuration: Bool = false,
         onProgress: @escaping @Sendable ([String: String]) -> Void,
         onInputDuration: @escaping @Sendable (Double) -> Void,
     ) {
         process.executableURL = executableURL
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
+        self.stopsOnUnknownDuration = stopsOnUnknownDuration
         self.onProgress = onProgress
         self.onInputDuration = onInputDuration
     }
@@ -229,8 +241,16 @@ final class FFmpegJob: @unchecked Sendable {
         for line in stderrSplitter.append(data) {
             stderrTail.append(line + "\n")
             lock.lock()
+            gaps.consume(line)
             let needsDuration = inputDurationSeconds == nil
+            var isLive = false
+            if !sawInputDuration, line.trimmingCharacters(in: .whitespaces).hasPrefix("Duration:") {
+                sawInputDuration = true
+                isLive = stopsOnUnknownDuration && line.contains("N/A")
+                liveInput = isLive
+            }
             lock.unlock()
+            if isLive { terminate() }
             if needsDuration, let duration = DownloadPolicy.parseInputDuration(line) {
                 lock.lock()
                 inputDurationSeconds = duration
@@ -250,6 +270,8 @@ final class FFmpegJob: @unchecked Sendable {
             lastOutTimeSeconds: lastOutTimeSeconds,
             wasTerminated: terminated,
             launchError: launchError,
+            missingSegments: gaps.missing,
+            isLiveInput: liveInput,
         )
     }
 }
