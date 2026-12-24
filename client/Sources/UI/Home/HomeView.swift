@@ -29,7 +29,7 @@ struct HomeView: View {
         let hasHero = !plan.hero.isEmpty || (appState.preferences.showSuggestions && service.expectsHero)
         // Where the toolbar is solid the hero starts below it, as on a
         // title's page.
-        let bleeds = hasHero && ArtworkHero.runsUnderToolbar(isFullScreen: windowSession.isFullScreen, colorScheme: colorScheme)
+        let bleeds = hasHero && ArtworkHero.runsUnderToolbar(in: windowSession, colorScheme: colorScheme)
         let clearToolbar = bleeds && heroUnderToolbar
 
         ScrollView(.vertical) {

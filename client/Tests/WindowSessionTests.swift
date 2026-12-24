@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import CloudStream
 
@@ -52,6 +53,38 @@ final class WindowSessionTests: XCTestCase {
         registry.unregister(second.id)
         XCTAssertTrue(registry.routedSession === first)
         XCTAssertEqual(first.selection, .downloaded)
+    }
+
+    /// Screens with artwork behind the toolbar make room for the tab bar and
+    /// name their tab, so each window has to know when it shows one.
+    func testEachWindowKnowsWhetherItShowsATabBar() async throws {
+        func window(for session: WindowSession) -> NSWindow {
+            let window = NSWindow(contentViewController: NSHostingController(
+                rootView: Color.clear.frame(width: 500, height: 300).background(WindowSessionAnchor(session: session))))
+            window.isReleasedWhenClosed = false
+            window.toolbar = NSToolbar()
+            window.tabbingIdentifier = "tab-bar-test"
+            window.orderFront(nil)
+            return window
+        }
+        let first = WindowSession(), second = WindowSession()
+        let firstWindow = window(for: first), secondWindow = window(for: second)
+        defer { firstWindow.close(); secondWindow.close() }
+        XCTAssertFalse(first.showsTabBar)
+        XCTAssertTrue(ArtworkHero.runsUnderToolbar(in: first, colorScheme: .dark))
+
+        firstWindow.addTabbedWindow(secondWindow, ordered: .above)
+        try await until { first.showsTabBar && second.showsTabBar }
+        XCTAssertFalse(ArtworkHero.runsUnderToolbar(in: first, colorScheme: .dark))
+
+        secondWindow.close()
+        try await until { !first.showsTabBar }
+
+        // View ▸ Show Tab Bar, with a single tab.
+        firstWindow.toggleTabBar(nil)
+        try await until { first.showsTabBar }
+        firstWindow.toggleTabBar(nil)
+        try await until { !first.showsTabBar }
     }
 
     func testProfileInvalidationClearsEveryWindowWithoutChangingDestinations() {

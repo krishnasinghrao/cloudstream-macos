@@ -128,11 +128,13 @@ struct WindowSessionAnchor: NSViewRepresentable {
     final class AnchorView: NSView {
         var session: WindowSession?
         private var fullScreenTokens: [NSObjectProtocol] = []
+        private var layoutObservation: NSKeyValueObservation?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             fullScreenTokens.forEach(NotificationCenter.default.removeObserver)
             fullScreenTokens = []
+            layoutObservation = nil
             // Leaving the window (window == nil) only drops the observers.
             guard let session, let window else { return }
             WindowSessionRegistry.shared.register(session, window: window)
@@ -144,6 +146,18 @@ struct WindowSessionAnchor: NSViewRepresentable {
                     MainActor.assumeIsolated { session?.isFullScreen = value }
                 })
             }
+            // The tab bar comes and goes with tabs, View ▸ Show Tab Bar and
+            // windows merged or moved out. AppKit announces none of these, but
+            // each one resizes the area below the title bar.
+            layoutObservation = window.observe(\.contentLayoutRect, options: .initial) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.updateTabBar() }
+            }
+        }
+
+        private func updateTabBar() {
+            let visible = window?.tabGroup?.isTabBarVisible ?? false
+            guard let session, session.showsTabBar != visible else { return }
+            session.showsTabBar = visible
         }
     }
     func makeNSView(context: Context) -> AnchorView {

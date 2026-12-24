@@ -31,8 +31,11 @@ enum ArtworkHero {
     /// The artwork may run up behind a clear toolbar. Before macOS 26 a
     /// toolbar's controls have no background of their own, and in light
     /// appearance they are dark: they keep the toolbar's.
-    static func runsUnderToolbar(isFullScreen: Bool, colorScheme: ColorScheme) -> Bool {
-        guard !isFullScreen else { return false }
+    /// So does a toolbar with the window's tab bar below it, which would lie
+    /// across the artwork.
+    @MainActor
+    static func runsUnderToolbar(in window: WindowSession, colorScheme: ColorScheme) -> Bool {
+        guard !window.isFullScreen, !window.showsTabBar else { return false }
         if #available(macOS 26.0, *) { return true }
         return colorScheme == .dark
     }

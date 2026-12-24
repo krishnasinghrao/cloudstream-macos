@@ -12,6 +12,9 @@ final class WindowSession {
     /// Kept current by WindowSessionAnchor. In full screen the toolbar stays
     /// visible on a solid background, so artwork starts below it.
     var isFullScreen = false
+    /// Kept current by WindowSessionAnchor. The window's tab bar sits under
+    /// the toolbar and needs a solid background and named screens.
+    var showsTabBar = false
 
     /// Sidebar/menu navigation: switches destination and unwinds any pushed
     /// details so the new screen starts clean.

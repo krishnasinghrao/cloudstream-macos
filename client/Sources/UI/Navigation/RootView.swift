@@ -259,7 +259,13 @@ struct DetailsDestinationView: View {
     }
 
     private var runsUnderToolbar: Bool {
-        ArtworkHero.runsUnderToolbar(isFullScreen: windowSession.isFullScreen, colorScheme: colorScheme)
+        ArtworkHero.runsUnderToolbar(in: windowSession, colorScheme: colorScheme)
+    }
+
+    /// The page's hero names the title, so the toolbar doesn't repeat it,
+    /// except where the window's tab needs a name.
+    private var tabTitle: String {
+        AppLock.shared.isLocked ? "CloudStream" : details?.name ?? searchableTitle ?? "Title"
     }
 
     /// The title to look for elsewhere: the search result's name, or the
@@ -309,7 +315,7 @@ struct DetailsDestinationView: View {
         // The artwork runs under a transparent toolbar, or starts below a
         // solid one (`ArtworkHero`).
         .ignoresSafeArea(edges: runsUnderToolbar ? .top : [])
-        .navigationTitle("")
+        .navigationTitle(windowSession.showsTabBar ? tabTitle : "")
         .toolbarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(runsUnderToolbar ? .hidden : .visible, for: .windowToolbar)
         // Details shown from an earlier engine or provider configuration are
