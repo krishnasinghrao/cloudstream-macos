@@ -92,7 +92,7 @@ struct SuggestionMenu: View {
 
 /// One row of suggestions: the same posters as the rest of Home, with the
 /// reason under each where the row's name doesn't already give it.
-struct SuggestionRow: View {
+struct HomeSuggestionRow: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     let row: HomeRow

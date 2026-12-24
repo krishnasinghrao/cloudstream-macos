@@ -38,7 +38,7 @@ struct HomeView: View {
                     continueWatchingSection(inProgress)
                 }
                 ForEach(plan.rows) { row in
-                    SuggestionRow(row: row, onShown: service.noteShown)
+                    HomeSuggestionRow(row: row, onShown: service.noteShown)
                 }
                 if !isNew {
                     customCollectionSection

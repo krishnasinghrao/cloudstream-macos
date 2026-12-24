@@ -364,8 +364,8 @@ final class HomeSuggestionsTests: XCTestCase {
         var title = try XCTUnwrap(RecommendationFixtures.catalogue.first)
         title.year = 1982
         let pick = HomePick(title: title, reason: .becauseOf("Dune"))
-        XCTAssertEqual(SuggestionRow.subtitle(pick, in: .topPicks), "Because you liked Dune")
-        XCTAssertEqual(SuggestionRow.subtitle(pick, in: .genre("science fiction")), "Movie · 1982")
+        XCTAssertEqual(HomeSuggestionRow.subtitle(pick, in: .topPicks), "Because you liked Dune")
+        XCTAssertEqual(HomeSuggestionRow.subtitle(pick, in: .genre("science fiction")), "Movie · 1982")
         XCTAssertEqual(title.playLabel, "Play")
         title.hasResumePoint = true
         title.positionLabel = "S1 · E4"
