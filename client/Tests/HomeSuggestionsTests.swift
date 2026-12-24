@@ -455,6 +455,7 @@ final class HomeSuggestionsTests: XCTestCase {
             defer { window.close() }
             try await Task.sleep(for: .milliseconds(900))
             host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.size, size, "\(name): the hero never widens the page it measures")
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent("home-\(name).png"))

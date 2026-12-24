@@ -193,6 +193,9 @@ struct HomeHero: View {
         return CGSize(width: page.width, height: max(minimumHeight, height).rounded())
     }
 
+    /// Only its height sizes the hero, which takes whatever width it is
+    /// given: a scroll view is as wide as its content, so a hero as wide as
+    /// the scroll view was last would widen it by the scroll bar each time.
     private var size: CGSize { Self.size(in: page.size) }
     private var index: Int { selectedID.flatMap { id in picks.firstIndex { $0.id == id } } ?? 0 }
     private var turnsByItself: Bool {
@@ -214,11 +217,14 @@ struct HomeHero: View {
                     .id("content-\(pick.id)")
                     .transition(.opacity)
             }
-            .frame(width: size.width, height: size.height)
-            .overlay(alignment: .bottom) { if picks.count > 1 { dots.padding(.bottom, Self.fade + 2) } }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: size.height)
+            .overlay(alignment: .bottom) { if picks.count > 1 { dots.padding(.bottom, Self.fade) } }
             .overlay(alignment: .leading) { if picks.count > 1 { arrow("chevron.compact.left", label: "Previous suggestion") { turn(to: index - 1) } } }
             .overlay(alignment: .trailing) { if picks.count > 1 { arrow("chevron.compact.right", label: "Next suggestion") { turn(to: index + 1) } } }
             .contentShape(.rect)
+            // Anywhere but on a control, which takes its own clicks.
+            .onTapGesture { openSuggestion(pick.title, in: windowSession) }
             .contextMenu { SuggestionMenu(title: pick.title) }
             .onHover { hovering = $0 }
             .onScrollVisibilityChange(threshold: 0.4) { onScreen = $0 }
@@ -301,6 +307,8 @@ struct HomeHero: View {
                     .shadow(color: .black.opacity(0.5), radius: 4)
             }
             HeroTitle(title: pick.title.logoTitle, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders, keepsHeight: false)
+                .accessibilityAction { openSuggestion(pick.title, in: windowSession) }
+                .accessibilityHint("Opens the title's page")
             facts(pick)
             if let plot = pick.title.plot, !plot.isEmpty {
                 Text(plot)
@@ -317,19 +325,10 @@ struct HomeHero: View {
                         Image(systemName: "play.fill")
                         Text(pick.title.playLabel)
                     }
+                    .frame(minWidth: 150)
                 }
                 .buttonStyle(HeroPillButtonStyle(prominent: true))
                 .help("\(pick.title.playLabel) \(pick.title.name)")
-
-                Button {
-                    openSuggestion(pick.title, in: windowSession)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "info.circle")
-                        Text("More Info")
-                    }
-                }
-                .buttonStyle(HeroPillButtonStyle())
 
                 Menu {
                     SuggestionMenu(title: pick.title, offersPlay: false)
@@ -371,14 +370,15 @@ struct HomeHero: View {
     }
 
     private var dots: some View {
-        HStack(spacing: 7) {
+        // No gaps: a click between two dots must not open the title.
+        HStack(spacing: 0) {
             ForEach(Array(picks.enumerated()), id: \.element.id) { position, pick in
                 Button { turn(to: position) } label: {
                     Circle()
                         .fill(.white.opacity(position == index ? 1 : 0.45))
                         .frame(width: 7, height: 7)
                         .shadow(color: .black.opacity(0.4), radius: 2)
-                        .padding(4)
+                        .padding(7.5)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -411,9 +411,8 @@ struct HomeHeroPlaceholder: View {
     let page: HomePageSize
 
     var body: some View {
-        let size = HomeHero.size(in: page.size)
         Color.cardSurface
-            .frame(width: size.width, height: size.height)
+            .frame(height: HomeHero.size(in: page.size).height)
             .mask(HomeHero.fadeOut)
             .accessibilityHidden(true)
     }
@@ -455,11 +454,12 @@ private struct HeroBackdrop: View {
             if let url {
                 switch HeroArtworkPlacement.of(isBackdrop: title.backdropURL != nil, shape: shape, in: size) {
                 case .fill:
-                    image(url, width: size.width)
+                    image(url)
                 case .trailing(let width):
                     ZStack(alignment: .trailing) {
                         blurred(url)
-                        image(url, width: width)
+                        image(url)
+                            .frame(width: width)
                             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.3)],
                                                  startPoint: .leading, endPoint: .trailing))
                     }
@@ -480,21 +480,23 @@ private struct HeroBackdrop: View {
                     .background(.black)
             }
         }
-        .frame(width: size.width, height: size.height)
+        .frame(maxWidth: .infinity)
+        .frame(height: size.height)
         .clipped()
         .accessibilityHidden(true)
         .task(id: request) { await loader.load(request, urgent: true) }
     }
 
     /// Cut, when it has to be, at the bottom: faces are in the upper half.
-    private func image(_ url: String, width: CGFloat) -> some View {
+    private func image(_ url: String) -> some View {
         PosterImage(url: url, alignment: .top, headers: title.posterHeaders, rendition: .full, urgent: true)
-            .frame(width: width, height: size.height)
+            .frame(maxWidth: .infinity)
+            .frame(height: size.height)
             .clipped()
     }
 
     private func blurred(_ url: String) -> some View {
-        image(url, width: size.width)
+        image(url)
             .blur(radius: 40, opaque: true)
             .opacity(0.7)
             .background(.black)
