@@ -104,7 +104,8 @@ internal object WorkerMain {
             Op.INIT -> handle(frame) { reply(frame.id, InitResult.serializer(), init(decode(frame.payload))) }
             Op.SEARCH -> handle(frame) {
                 val request = decode<SearchRequest>(frame.payload)
-                val result = ProviderExecutor.searchOne(provider(request.provider), request.query)
+                // The engine remembers searches itself, and asks again only when it wants a new answer.
+                val result = ProviderExecutor.searchOne(provider(request.provider), request.query, fresh = true)
                 val failure = result.failure?.let { unresolved(frame.id, it) }
                 reply(frame.id, SearchResponsePayload.serializer(),
                     SearchResponsePayload(if (result.error == null) result.results else null, failure?.publicMessage ?: result.error, failure))
@@ -147,6 +148,8 @@ internal object WorkerMain {
             Op.CONFIGURE -> handle(frame) {
                 val request = decode<ConfigureRequest>(frame.payload)
                 configure(provider(request.provider), ProviderConfig(request.url, request.credentials), request.clearCredentials)
+                // What the old login, address or connection found is not kept.
+                ProviderExecutor.invalidateCaches()
                 reply(frame.id, Boolean.serializer(), true)
             }
             Op.PREFS_GET -> handle(frame) {
@@ -166,10 +169,12 @@ internal object WorkerMain {
             // user chose (PERF-04, D8; Android parity).
             Op.NETWORK -> handle(frame) {
                 NetworkSetup.apply(decode<com.lagradost.macos.DaemonState.NetworkSettings>(frame.payload))
+                ProviderExecutor.invalidateCaches()
                 reply(frame.id, Boolean.serializer(), true)
             }
             Op.HTTP_CACHE_CLEAR -> handle(frame) {
                 NetworkSetup.clearCache()
+                ProviderExecutor.invalidateCaches()
                 reply(frame.id, Long.serializer(), NetworkSetup.cacheLimitBytes())
             }
             Op.CANCEL -> calls.remove(decode<CancelRequest>(frame.payload).target)?.cancel()
@@ -182,9 +187,15 @@ internal object WorkerMain {
         }
     }
 
-    /** Runs [block] as a cancellable call; failures become `error` frames. */
+    /**
+     * Runs [block] as a cancellable call; failures become `error` frames.
+     * Every call is answered, also one cancelled before a thread took it up:
+     * the engine kills a worker that leaves a call unanswered.
+     */
     private fun handle(frame: Frame, block: suspend () -> Unit) {
+        val began = java.util.concurrent.atomic.AtomicBoolean()
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            began.set(true)
             // Bodies left open when no operation is running are reclaimed (Remediation 5.1).
             try { com.lagradost.macos.network.ResponseTracker.operation { block() } } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
@@ -196,6 +207,13 @@ internal object WorkerMain {
         }
         watches[frame.id] = EgressWatch()
         calls[frame.id] = job
+        job.invokeOnCompletion {
+            if (!began.get()) {
+                calls.remove(frame.id)
+                watches.remove(frame.id)
+                runCatching { fail(frame, kotlinx.coroutines.CancellationException("Cancelled before it began")) }
+            }
+        }
         job.start()
     }
 

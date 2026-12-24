@@ -97,6 +97,14 @@ class DiagnosticsExportTest {
         assertTrue("network.doh_fallback" in text)
     }
 
+    @Test fun `the bundle continues into the rotated log, oldest lines first`() {
+        DaemonLog.init()
+        File(CloudDirs.logDir, "daemon.log.1").writeText("""{"event":"marker.before_rotation"}""" + "\n")
+        File(CloudDirs.logDir, "daemon.log").appendText("""{"event":"marker.after_rotation"}""" + "\n")
+        val text = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))["log"].toString()
+        assertTrue(text.indexOf("marker.before_rotation") in 0 until text.indexOf("marker.after_rotation"), text)
+    }
+
     @Test fun `values under sensitive keys are replaced wherever they appear`() {
         val input = buildJsonObject {
             put("name", "ok")

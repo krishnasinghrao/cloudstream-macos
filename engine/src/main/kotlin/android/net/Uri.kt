@@ -70,9 +70,17 @@ abstract class Uri : Comparable<Uri> {
     fun getScheme(): String = impl.scheme ?: ""
     fun getHost(): String = impl.host ?: ""
     fun getPort(): Int = impl.port
-    fun getPath(): String = impl.path ?: ""
+    /** Decoded, as on Android; [getEncodedPath] is the text as written. */
+    fun getPath(): String = decodeComponent(impl.path ?: "", false)
+    fun getEncodedPath(): String? = impl.path
+    /**
+     * Android decodes this one too. Extensions here have only ever been given
+     * the text as written, and [getQueryParameter] decodes each value.
+     */
     fun getQuery(): String? = impl.query
-    fun getFragment(): String? = impl.fragment
+    fun getEncodedQuery(): String? = impl.query
+    fun getFragment(): String? = decode(impl.fragment)
+    fun getEncodedFragment(): String? = impl.fragment
     fun getAuthority(): String = impl.authority ?: ""
     fun isHierarchical(): Boolean = impl.path != null || impl.query != null
     fun isOpaque(): Boolean = !isHierarchical()
@@ -90,21 +98,24 @@ abstract class Uri : Comparable<Uri> {
 
     fun getLastPathSegment(): String? =
         impl.path?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.substringAfterLast('/')
+            ?.let { decodeComponent(it, false) }
 
+    /** Decoded after splitting: an encoded `/` stays inside its segment. */
     fun getPathSegments(): List<String> =
-        impl.path?.trim('/')?.split('/')?.filter { it.isNotEmpty() } ?: emptyList()
+        impl.path?.trim('/')?.split('/')?.filter { it.isNotEmpty() }?.map { decodeComponent(it, false) } ?: emptyList()
 
     fun normalizeScheme(): Uri =
         Uri.parse(toString().replaceFirst(getScheme(), getScheme().lowercase()))
 
     fun getSchemeSpecificPart(): String? = impl.raw.substringAfter("://", "").substringBefore('#').ifBlank { null }
 
+    /** The parts as written: encoding them again would change the address. */
     fun buildUpon(): Builder = Builder()
         .scheme(impl.scheme)
-        .authority(impl.authority)
-        .path(impl.path)
-        .query(impl.query)
-        .fragment(impl.fragment)
+        .encodedAuthority(impl.authority)
+        .encodedPath(impl.path)
+        .encodedQuery(impl.query)
+        .encodedFragment(impl.fragment)
 
     override fun toString(): String = impl.raw
 
@@ -211,12 +222,8 @@ abstract class Uri : Comparable<Uri> {
                 if (scheme != null) append(scheme).append("://")
                 if (authority != null) append(authority)
                 if (path != null) append(path)
-                val existing = query?.split('&')?.filter { it.isNotBlank() } ?: emptyList()
-                val allParams =
-                    existing.map { Pair(it.substringBefore('='), it.substringAfter('=', "")) } + appendedParams
-                if (allParams.isNotEmpty()) {
-                    append('?').append(allParams.joinToString("&") { (k, v) -> "$k=$v" })
-                }
+                val params = listOfNotNull(query?.ifBlank { null }) + appendedParams.map { (k, v) -> "$k=$v" }
+                if (params.isNotEmpty()) append('?').append(params.joinToString("&"))
                 if (fragment != null) append('#').append(fragment)
             }
             return Uri.parse(out)

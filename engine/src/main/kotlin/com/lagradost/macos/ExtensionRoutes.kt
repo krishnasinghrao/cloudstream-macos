@@ -25,6 +25,8 @@ import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Repository and extension lifecycle routes (IPC v4). Handlers validate,
@@ -67,7 +69,8 @@ internal fun Route.extensionRoutes() {
                 failures = results.count { it != null }
             }
             val refreshed = RepositoryService.listRepositories().firstOrNull { it.url == outcome.repository.url } ?: outcome.repository
-            call.respond(refreshed.copy(error = refreshed.error ?: if (failures > 0) "$failures extension(s) could not be installed or updated" else null))
+            call.respond(refreshed.copy(skippedRepositories = outcome.repository.skippedRepositories,
+                error = refreshed.error ?: if (failures > 0) "$failures extension(s) could not be installed or updated" else null))
         }
     }
 
@@ -200,8 +203,11 @@ internal fun Route.extensionRoutes() {
                 call.respond(pending ?: throw ExtensionException(ExtensionException.Code.UNKNOWN_EXTENSION, "Unknown provider."))
                 return@guarded
             }
-            call.respond(ProviderOverrides.configure(provider, request.url, request.credentials, request.reset,
-                request.clearUrl, request.clearCredentials))
+            // Waits for the extension's worker to take the change, for up to ten seconds.
+            call.respond(withContext(Dispatchers.IO) {
+                ProviderOverrides.configure(provider, request.url, request.credentials, request.reset,
+                    request.clearUrl, request.clearCredentials)
+            })
         }
     }
 

@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.macos.DaemonState.NetworkSettings
 import com.lagradost.macos.network.LocalDestinationGuard
 import com.lagradost.macos.network.LocalDestinationRefused
+import com.lagradost.macos.network.LocalNetwork
 import com.sun.net.httpserver.HttpServer
 import okhttp3.Request
 import java.net.InetAddress
@@ -22,6 +23,7 @@ class LocalDestinationGuardTest {
     private lateinit var server: HttpServer
     private val served = AtomicInteger()
     private val saved = LocalDestinationGuard.allowed
+    private val savedInterfaces = LocalNetwork.interfaces
 
     @BeforeTest
     fun start() {
@@ -44,6 +46,7 @@ class LocalDestinationGuardTest {
     @AfterTest
     fun stop() {
         LocalDestinationGuard.allowed = saved
+        LocalNetwork.interfaces = savedInterfaces
         server.stop(0)
     }
 
@@ -80,5 +83,47 @@ class LocalDestinationGuardTest {
             assertFalse(policy(InetAddress.getByName(local)), local)
         }
         assertTrue(policy(InetAddress.getByName("93.184.216.34")))
+    }
+
+    private fun onNetwork(vararg assigned: Pair<String, Int>) {
+        val list = assigned.map { (address, prefix) -> LocalNetwork.Assigned(InetAddress.getByName(address), prefix) }
+        LocalNetwork.interfaces = { list }
+    }
+
+    private fun allows(address: String) = LocalNetwork.allows(InetAddress.getByName(address))
+
+    @Test
+    fun `public addresses of this Mac and its own network are refused`() {
+        onNetwork("2405:201:abcd:1::10" to 64, "51.15.20.30" to 24, "fe80::1" to 64)
+        assertFalse(allows("2405:201:abcd:1::10"), "this Mac's own IPv6 address")
+        assertFalse(allows("2405:201:abcd:1:ffff::1"), "a neighbour in its /64")
+        assertTrue(allows("2405:201:abcd:2::1"), "the next network")
+        assertFalse(allows("51.15.20.30"), "this Mac's own IPv4 address")
+        assertFalse(allows("51.15.20.1"), "a neighbour in its /24")
+        assertTrue(allows("51.15.21.30"))
+        assertTrue(allows("2606:4700:4700::1111"))
+        assertTrue(allows("1.1.1.1"))
+        for (local in listOf("10.0.0.1", "192.168.1.1", "127.0.0.1", "169.254.169.254", "fd00::1", "fe80::2")) {
+            assertFalse(allows(local), local)
+        }
+        assertFalse(LocalDestinationGuard.defaultPolicy()(InetAddress.getByName("51.15.20.1")), "the clients' rule includes it")
+    }
+
+    @Test
+    fun `a wide public prefix or a VPN refuses only this Mac's own address`() {
+        onNetwork("51.15.20.30" to 16, "2405:201:abcd:1::10" to 48, "2a01:4f8::5" to 128)
+        assertFalse(allows("51.15.20.30"))
+        assertTrue(allows("51.15.21.30"), "an ordinary server in the provider's range")
+        assertFalse(allows("2405:201:abcd:1::10"))
+        assertTrue(allows("2405:201:abcd:1::11"))
+        assertFalse(allows("2a01:4f8::5"))
+        assertTrue(allows("2a01:4f8::6"))
+    }
+
+    @Test
+    fun `a failed read of the interfaces refuses nothing public and keeps private ranges refused`() {
+        LocalNetwork.interfaces = { throw java.net.SocketException("fixture") }
+        assertTrue(allows("1.1.1.1"))
+        assertFalse(allows("192.168.1.1"))
     }
 }

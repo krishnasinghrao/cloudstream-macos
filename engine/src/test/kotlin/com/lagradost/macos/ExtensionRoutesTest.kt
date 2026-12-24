@@ -1,7 +1,15 @@
 package com.lagradost.macos
 
+import com.lagradost.macos.worker.ProviderDescriptor
+import com.lagradost.macos.worker.RemoteProvider
+import com.lagradost.macos.worker.WorkerHandle
+import com.lagradost.macos.worker.WorkerLauncher
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlin.test.*
 
 /** IPC v4 contract through the real HTTP stack (plan T2.1–T2.5). */
@@ -161,6 +169,66 @@ class ExtensionRoutesTest {
             assertNull(DaemonState.overrideFor(provider))
             assertEquals(400, config(""","url":"file:///etc/passwd"""").status)
         } finally { com.lagradost.cloudstream3.APIHolder.allProviders.remove(api) }
+    }
+
+    /** The engine's repository client, answered from [bodies]; every other address is offline. */
+    private fun answering(bodies: Map<String, String>) = OkHttpClient.Builder().addInterceptor { chain ->
+        val body = bodies[chain.request().url.toString()] ?: throw java.io.IOException("offline")
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
+    }.build()
+
+    @Test fun `syncing a page of repositories reports the ones that could not be loaded`() {
+        val page = "https://aggregate.invalid/list.html"
+        val works = "https://works.invalid/repo.json"
+        val broken = "https://broken.invalid/repo.json"
+        val field = NetworkSetup::class.java.getDeclaredField("repositorySnapshot").apply { isAccessible = true }
+        val previous = field.get(NetworkSetup)
+        field.set(NetworkSetup, answering(mapOf(
+            page to """<html><body><a href="$works">A</a><a href="$broken">B</a></body></html>""",
+            works to """{"name":"child","manifestVersion":1,"pluginLists":["list.json"]}""",
+            "https://works.invalid/list.json" to
+                """[{"name":"E","internalName":"E","url":"E.cs3","status":1,"version":1,"fileHash":"${"a".repeat(64)}"}]""")))
+        try {
+            RouteHarness().use { http ->
+                val response = http.post("/repos/sync", """{"repoUrl":"$page"}""")
+                assertEquals(200, response.status, response.body)
+                val skipped = response.json.obj().getValue("skippedRepositories").jsonArray.single().obj()
+                assertEquals(broken, skipped.str("url"))
+                assertTrue(skipped.str("reason").isNotBlank())
+                assertEquals(page, response.json.obj().str("url"))
+            }
+        } finally { field.set(NetworkSetup, previous) }
+    }
+
+    @Test fun `details accepts a result address as long as a JSON document`() = RouteHarness().use { http ->
+        val address = java.net.URLEncoder.encode("""{"id":1,"links":"${"a".repeat(10_000)}"}""", Charsets.UTF_8)
+        val response = http.get("/details?plugin=missing&url=$address")
+        assertEquals(422, response.status, response.body)
+        assertEquals("provider unavailable", response.json.obj().str("error"))
+    }
+
+    @Test fun `a home page that fails in the extension's worker answers why`() = RouteHarness().use { http ->
+        val record = DaemonState.InstalledExtension(id, repo.url, "Ext", "a".repeat(64), "generation", "b".repeat(64), 1,
+            RepositoryService.SitePlugin(name = "Ext"))
+        val handle = WorkerHandle(record, java.io.File(CloudDirs.home, "unused.cs3"), WorkerLauncher(sandboxed = false), false)
+        handle.retire()
+        val api = RemoteProvider(handle, ProviderDescriptor("Replaced", "https://a.invalid", hasMainPage = true))
+        com.lagradost.cloudstream3.APIHolder.allProviders.add(api)
+        try {
+            val response = http.get("/home?plugin=$id:Replaced&page=2")
+            assertEquals(502, response.status, response.body)
+            val failure = response.json.obj().getValue("failure").obj()
+            assertEquals("provider_failure", failure.str("code"))
+            assertEquals("home", failure.str("stage"))
+            assertEquals(failure.str("publicMessage"), response.json.obj().str("error"))
+
+            val first = http.get("/home?plugin=$id:Replaced&page=0")
+            assertEquals(400, first.status)
+            assertEquals("invalid request", first.json.obj().str("error"))
+        } finally {
+            com.lagradost.cloudstream3.APIHolder.allProviders.remove(api)
+            com.lagradost.macos.worker.WorkerWarmth.forget(id)
+        }
     }
 
     @Test fun `a worker clears its live credential instead of keeping the previous one`() {

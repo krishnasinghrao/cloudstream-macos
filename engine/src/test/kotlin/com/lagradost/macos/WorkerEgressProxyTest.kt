@@ -241,6 +241,33 @@ class WorkerEgressProxyTest {
         }
     }
 
+    @Test fun `one worker at its limit leaves the proxy to the others, and its connections end with it`() {
+        val silent = origin { Thread.sleep(30_000) }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, perWorkerLimit = 2)
+        val open = mutableListOf<Socket>()
+        try {
+            val greedy = proxy.issue("greedy")
+            val other = proxy.issue("other")
+            assertNotEquals(greedy.username, other.username)
+            repeat(2) { open += tunnel(greedy, silent.localPort) }
+            assertFailsWith<IOException>("its third connection is closed") { tunnel(greedy, silent.localPort).close() }
+            open += tunnel(other, silent.localPort)
+            assertEquals(-1, socks(other, "origin.example", null, echo.localPort, password = greedy.password).first, "a password belongs to its user")
+
+            proxy.revoke(greedy)
+            for (socket in open.take(2)) {
+                val ended = try { socket.getInputStream().read() == -1 } catch (_: java.net.SocketTimeoutException) { false } catch (_: IOException) { true }
+                assertTrue(ended, "its open tunnels are closed")
+            }
+            assertEquals(-1, socks(greedy, "origin.example", null, echo.localPort).first, "its credential is refused")
+            assertEquals(0 to "hello-from-origin", socks(other, "origin.example", null, echo.localPort), "the other worker carries on")
+            assertEquals(0 to "hello-from-origin", socks(proxy.settings, "origin.example", null, echo.localPort), "so does the built-in user")
+        } finally {
+            open.forEach { it.close() }
+            proxy.close(); silent.close()
+        }
+    }
+
     @Test fun `the JDK client in a worker reaches origins only through the proxy`() {
         val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) })
         try {

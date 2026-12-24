@@ -1,10 +1,20 @@
 package com.lagradost.macos
 
+import com.lagradost.macos.worker.FrameCodec
 import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerExtensionRuntime
+import com.lagradost.macos.worker.WorkerHandle
 import com.lagradost.macos.worker.WorkerLauncher
 import com.lagradost.macos.worker.WorkerPool
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.*
 
 /**
@@ -92,5 +102,64 @@ class WorkerCredentialTest {
             ProcessBuilder("kill", "-CONT", pid.toString()).start().waitFor()
         }
         assertEquals("https://account.invalid|none", live(provider))
+    }
+    /** The worker is a real child process that holds INIT back and writes down every setting it is sent. */
+    @Test fun `settings changed while a worker starts reach it before it serves`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-settings-").toFile()
+        val script = File(home, "worker.py").apply { writeText(RECORDING_WORKER) }
+        val id = "f".repeat(64)
+        val record = DaemonState.InstalledExtension(id, "https://fixture.invalid/repo", "settings-fixture",
+            "a".repeat(64), "generation-f", "b".repeat(64), 1, RepositoryService.SitePlugin(name = "settings-fixture"))
+        DaemonState.update { it.copy(installations = it.installations + (id to record)) }
+        val handle = WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, homePreparation = { home },
+            workerCommand = { _, _ -> listOf("/usr/bin/python3", script.path, home.path) })
+        val network = NetworkSetup.current
+        val changed = network.copy(httpCacheMb = if (network.httpCacheMb == 60) 61 else 60)
+        try {
+            val start = async { handle.ensure() }
+            withTimeout(10_000) { while (!File(home, "init-seen").exists()) delay(10) }
+            assertNotNull(ProviderOverrides.configurePending("$id:Fixture", "secret", reset = false))
+            assertNotNull(ProviderOverrides.configurePending("$id:Gone", "unused", reset = false))
+            NetworkSetup.apply(changed)
+            assertFalse(File(home, "settings").exists(), "it takes no settings while it starts")
+            File(home, "allow-init").writeText("ready")
+            withTimeout(10_000) { start.await() }
+
+            val sent = File(home, "settings").readLines().map { FrameCodec.json.parseToJsonElement(it).jsonObject }
+            fun payloads(type: String): List<JsonObject> =
+                sent.filter { it.getValue("type").jsonPrimitive.content == type }.map { it.getValue("payload").jsonObject }
+            val configured = payloads("configure").single()
+            assertEquals("Fixture", configured.getValue("provider").jsonPrimitive.content, "none for a provider it did not register")
+            assertEquals("secret", configured.getValue("credentials").jsonPrimitive.content)
+            assertEquals(changed.httpCacheMb.toString(), payloads("network").single().getValue("httpCacheMb").jsonPrimitive.content)
+        } finally {
+            handle.retire()
+            WorkerPool.resetForTest() // Waits for its exit before its home goes.
+            NetworkSetup.apply(network)
+            home.deleteRecursively()
+        }
+    }
+
+    private companion object {
+        val RECORDING_WORKER = """
+            import json, os, struct, sys, time
+            home = sys.argv[1]
+            while True:
+                magic = sys.stdin.buffer.read(4)
+                prefix = sys.stdin.buffer.read(4)
+                if len(magic) != 4 or len(prefix) != 4: break
+                frame = json.loads(sys.stdin.buffer.read(struct.unpack('>I', prefix)[0]))
+                if frame['type'] == 'shutdown': break
+                payload = True
+                if frame['type'] == 'init':
+                    with open(os.path.join(home, 'init-seen'), 'w') as file: file.write('ready')
+                    while not os.path.exists(os.path.join(home, 'allow-init')): time.sleep(0.01)
+                    payload = {'providers': [{'name': 'Fixture', 'mainUrl': 'https://example.com'}], 'extractorCount': 0, 'jarHashes': []}
+                else:
+                    with open(os.path.join(home, 'settings'), 'a') as file: file.write(json.dumps(frame) + chr(10))
+                data = json.dumps({'id': frame['id'], 'type': 'result', 'payload': payload, 'protocolVersion': 2}).encode()
+                sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
+                sys.stdout.buffer.flush()
+        """.trimIndent()
     }
 }

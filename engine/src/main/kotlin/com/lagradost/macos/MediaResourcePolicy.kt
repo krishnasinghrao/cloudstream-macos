@@ -35,26 +35,50 @@ internal object MediaResourcePolicy {
         val schemeEnd = url.indexOf("://")
         if (schemeEnd <= 0 || url.substring(0, schemeEnd).lowercase(Locale.ROOT) !in remoteSchemes) return raw
         val authorityEnd = url.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3).let { if (it < 0) url.length else it }
-        if ((authorityEnd until url.length).any { url[it].isISOControl() }) return raw
-        val out = StringBuilder(url.length + 16).append(url, 0, authorityEnd)
+        val tail = normalizedTail(url.substring(authorityEnd)) ?: return raw
+        return url.substring(0, authorityEnd) + tail
+    }
+
+    /**
+     * [normalizedURL]'s rules for a reference inside a manifest, which may also
+     * be relative (`Episode 01-0001.ts`) or start at the authority (`//host/…`).
+     */
+    internal fun normalizedReference(raw: String): String {
+        val reference = raw.trim()
+        val start = tailStart(reference)
+        val tail = normalizedTail(reference.substring(start)) ?: return reference
+        return reference.substring(0, start) + tail
+    }
+
+    private val authorityStart = Regex("""^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//""")
+
+    /** Where the path begins: after the authority of an absolute or scheme-relative reference, else at 0. */
+    internal fun tailStart(reference: String): Int {
+        val authority = authorityStart.find(reference)?.range?.last?.plus(1) ?: return 0
+        return reference.indexOfAny(charArrayOf('/', '?', '#'), authority).let { if (it < 0) reference.length else it }
+    }
+
+    /** A path with its query and fragment, escaped; null for a control character or a lone surrogate, which have no valid spelling. */
+    internal fun normalizedTail(text: String): String? {
+        if (text.any { it.isISOControl() }) return null
+        val out = StringBuilder(text.length + 16)
         var part = PATH
-        var index = authorityEnd
-        while (index < url.length) {
-            val char = url[index]
+        var index = 0
+        while (index < text.length) {
+            val char = text[index]
             when {
                 char == '?' && part == PATH -> { part = QUERY; out.append(char) }
                 char == '#' && part != FRAGMENT -> { part = FRAGMENT; out.append(char) }
                 char == '\\' && part == PATH -> out.append('/')
-                char == '%' -> if (index + 2 < url.length && url[index + 1].isHexDigit() && url[index + 2].isHexDigit()) {
+                char == '%' -> if (index + 2 < text.length && text[index + 1].isHexDigit() && text[index + 2].isHexDigit()) {
                     out.append(char)
                 } else {
                     out.append("%25")
                 }
                 char.code < 0x80 -> if (char in illegalInURL || char == '#') out.appendEscaped(char.code) else out.append(char)
                 else -> {
-                    val codePoint = url.codePointAt(index)
-                    // A lone surrogate has no UTF-8 spelling: leave the URL for the policy to judge.
-                    if (Character.isSurrogate(char) && Character.charCount(codePoint) == 1) return raw
+                    val codePoint = text.codePointAt(index)
+                    if (Character.isSurrogate(char) && Character.charCount(codePoint) == 1) return null
                     String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).forEach { out.appendEscaped(it.toInt() and 0xFF) }
                     index += Character.charCount(codePoint) - 1
                 }

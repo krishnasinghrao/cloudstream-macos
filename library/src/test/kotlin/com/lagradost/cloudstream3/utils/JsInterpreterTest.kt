@@ -2409,4 +2409,33 @@ class JsInterpreterTest {
         assertEquals("hi", ctx.str("'h'+'i'"))
         assertFalse(ctx.bool("1 > 2"))
     }
+
+    @Test
+    fun stringEscapesAreRead() {
+        assertEquals("https", str("""'\x68\x74\x74\x70\x73'"""))
+        assertEquals("https", str(""""\u0068\u0074\u0074\u0070\u0073""""))
+        assertEquals("a:b", str("""`a\x3Ab`"""))
+        assertEquals("\uD83D\uDE00!", str("""'\u{1F600}!'"""))
+        assertEquals("\u000B\u000C\u0000|", str("""'\v\f\0|'"""))
+        assertEquals("'\"\\\n", str("""'\'\"\\\n'"""))
+        assertEquals("onetwo", str("'one\\\ntwo'"))
+        assertEquals("onetwo", str("'one\\\r\ntwo'"))
+    }
+
+    @Test
+    fun malformedEscapesKeepTheirLetter() {
+        assertEquals("x4", str(""""\x4""""))
+        assertEquals("xzz", str("""'\xzz'"""))
+        assertEquals("u12", str("""'\u12'"""))
+        assertEquals("u{110000}", str("""'\u{110000}'"""))
+        assertEquals("u{}", str("""'\u{}'"""))
+        assertEquals("u{41", str("""'\u{41'"""))
+        assertEquals("q", str("""'\q'"""))
+    }
+
+    @Test
+    fun nullKeepsItsValueInsideAFunction() {
+        assertTrue(bool("var u = null; function f() { return u === null } f()"))
+        assertTrue(bool("function f() { return typeof missing === 'undefined' } f()"))
+    }
 }

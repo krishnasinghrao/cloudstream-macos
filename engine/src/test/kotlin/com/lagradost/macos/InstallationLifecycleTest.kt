@@ -2,11 +2,19 @@ package com.lagradost.macos
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 /** Lifecycle invariants (plan P3/P4) with a runtime double; the real loader is covered by PluginBridgeTest. */
@@ -145,6 +153,25 @@ class InstallationLifecycleTest {
         assertTrue(manager.lastError(record.id)!!.contains("organization"))
     }
 
+    @Test fun `a repository the organization approved restores under a signed-only policy`() = runBlocking<Unit> {
+        val key = CatalogTrust.authenticateRoot(repo.manifest(), null, null).publicKey
+        for (policy in listOf(ExtensionPolicy(allowCommunityTier = false, pinnedRepositoryKeys = mapOf(repo.url to key)),
+            ExtensionPolicy(allowCommunityTier = false, allowedRepositories = listOf(repo.url)))) {
+            ExtensionTestSupport.resetHome()
+            DaemonRuntime.resetForTest(LaunchOptions(policy))
+            publish(v1, 1)
+            val manager = manager()
+            manager.install(repo.url, "Ext")
+            runtime.remove(id)
+            assertTrue(manager.restore(id), manager.lastError(id))
+
+            DaemonRuntime.resetForTest(LaunchOptions(ExtensionPolicy(allowCommunityTier = false)))
+            runtime.remove(id)
+            assertFalse(manager.restore(id), "a signature alone is not approval")
+            assertTrue("organization" in manager.lastError(id).orEmpty())
+        }
+    }
+
     @Test fun `hashless community entries install with consent and truthful local observation`() = runBlocking<Unit> {
         val community = SignedCatalogFixture("https://hashless.invalid/repo.json")
         val body = """[{"name":"Ext","internalName":"Ext","url":"Ext.cs3","status":1}]"""
@@ -217,6 +244,84 @@ class InstallationLifecycleTest {
         assertEquals(2, DaemonState.snapshot().installations.getValue(record.id).metadata.version)
     }
 
+    @Test fun `an update that times out is reported and the next one still runs`() = runBlocking<Unit> {
+        var served = repo.publish(mapOf("Ext" to v1, "Other" to "other one".toByteArray()), 1, version = 1)
+        val manager = ExtensionTestSupport.use(InstallationManager(runtime, RepositoryFetcher { url, max -> served.fetch(url, max) }))
+        val first = manager.install(repo.url, "Ext")
+        manager.install(repo.url, "Other")
+        served = repo.publish(mapOf("Ext" to v2, "Other" to "other two".toByteArray()), 2, version = 2)
+        val timeout = assertNotNull(runCatching { withTimeout(1) { delay(50) } }.exceptionOrNull())
+        runtime.onPrepare = { if (it.internalName == "Ext") throw timeout }
+        assertEquals(listOf("Ext" to "The extension took too long to start.", "Other" to null),
+            manager.updateAll().map { it.name to it.error })
+        assertEquals(first, DaemonState.snapshot().installations[id], "the version that failed to start was never committed")
+        assertEquals(2, DaemonState.snapshot().installations.values.single { it.internalName == "Other" }.metadata.version)
+    }
+
+    @Test fun `an install leaves its caller's thread free while the extension starts`() = runBlocking<Unit> {
+        publish(v1, 1)
+        val entered = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        runtime.onPrepare = { entered.complete(Unit); release.await(10, TimeUnit.SECONDS) }
+        val manager = manager()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { caller ->
+            val installing = async(caller) { manager.install(repo.url, "Ext") }
+            try {
+                withTimeout(5_000) { entered.await() }
+                val other = async(caller) { true }
+                assertEquals(true, withTimeoutOrNull(5_000) { other.await() }, "other work on that thread goes on")
+                assertFalse(installing.isCompleted)
+            } finally { release.countDown() }
+            assertEquals(id, installing.await().id)
+        }
+        assertNotNull(runtime.generation(id))
+    }
+
+    @Test fun `an install whose caller left stops the extension it started`() = runBlocking<Unit> {
+        publish(v1, 1)
+        val entered = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        runtime.onPrepare = { entered.complete(Unit); release.await(10, TimeUnit.SECONDS) }
+        val manager = manager()
+        val installing = launch(Dispatchers.Default) { manager.install(repo.url, "Ext") }
+        try { withTimeout(5_000) { entered.await() }; installing.cancel() } finally { release.countDown() }
+        installing.join()
+        assertEquals(1, runtime.discards)
+        assertNull(DaemonState.snapshot().installations[id])
+        assertNull(runtime.generation(id))
+    }
+
+    @Test fun `changed providers are learned again as a new generation of the same version`() = runBlocking<Unit> {
+        publish(v1, 1)
+        val manager = manager()
+        runtime.providers = listOf("A")
+        val record = manager.install(repo.url, "Ext")
+        assertEquals(listOf("A"), record.providerNames)
+
+        // A start that fails leaves the old generation serving.
+        val failed = CompletableDeferred<Unit>()
+        runtime.onPrepare = { failed.complete(Unit); error("no start") }
+        manager.relearnProviders(id, record.generation)
+        withTimeout(5_000) { failed.await() }
+        assertTrue(manager.setEnabled(id, true), "waits for the relearning to end")
+        assertEquals(record, DaemonState.snapshot().installations[id])
+        assertEquals(record.generation, runtime.generation(id))
+
+        runtime.onPrepare = {}
+        runtime.providers = listOf("A", "B")
+        manager.relearnProviders(id, record.generation)
+        withTimeout(5_000) { while (DaemonState.snapshot().installations.getValue(id).generation == record.generation) delay(10) }
+        assertTrue(manager.setEnabled(id, true), "waits for the relearning to end")
+        val relearned = DaemonState.snapshot().installations.getValue(id)
+        assertEquals(listOf("A", "B"), relearned.providerNames)
+        assertEquals(listOf("A", "B"), relearned.providerDescriptors.map { it.name })
+        assertEquals(relearned.generation, runtime.generation(id))
+        assertEquals(record.artifactHash, relearned.artifactHash)
+        assertEquals(record.previous, relearned.previous)
+        assertTrue(relearned.enabled)
+        assertTrue(AuditLog.recent().any { "extension.providers_relearned" in it })
+    }
+
     @Test fun `operations on one extension are serialized and uninstall is never lost`() = runBlocking<Unit> {
         publish(v1, 1)
         val entered = CompletableDeferred<Unit>()
@@ -260,6 +365,22 @@ class InstallationLifecycleTest {
         installing.await()
         manager.collectGarbage()
         assertTrue(inFlight.isDirectory, "an installed extension keeps its home")
+    }
+
+    @Test fun `garbage collection never follows links out of a worker home`() = runBlocking<Unit> {
+        val workers = File(CloudDirs.home, "workers")
+        val outside = File(CloudDirs.home, "outside").apply { mkdirs() }
+        val kept = File(outside, "film.mkv").apply { writeText("x") }
+        val orphan = File(workers, "c".repeat(64))
+        File(orphan, "tmp").mkdirs()
+        Files.createSymbolicLink(File(orphan, "tmp/x").toPath(), outside.toPath())
+        orphan.setLastModified(System.currentTimeMillis() - InstallationManager.WORKER_HOME_GRACE_MS - 60_000)
+        val replaced = File(workers, "d".repeat(64)).toPath()
+        Files.createSymbolicLink(replaced, outside.toPath())
+        manager().collectGarbage()
+        assertFalse(orphan.exists())
+        assertFalse(Files.exists(replaced, NOFOLLOW_LINKS), "a link standing where a home was is removed itself")
+        assertTrue(kept.isFile, "what the links point to is untouched")
     }
 
     @Test fun `many installs at once download at most four artifacts at a time and all install`() = runBlocking<Unit> {

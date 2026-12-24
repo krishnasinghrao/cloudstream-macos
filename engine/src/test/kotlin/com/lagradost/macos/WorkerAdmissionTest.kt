@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.builtins.serializer
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,13 +37,16 @@ class WorkerAdmissionTest {
 
     private fun handle(index: Int, mode: String = "normal", timeout: Long = WorkerHandle.INIT_TIMEOUT_MS,
                        prepare: (() -> File)? = null,
-                       command: ((File, File) -> List<String>)? = null): WorkerHandle {
+                       command: ((File, File) -> List<String>)? = null,
+                       initTimeout: Long = WorkerHandle.INIT_TIMEOUT_MS,
+                       providers: List<String> = emptyList()): WorkerHandle {
         val directory = home(index)
         val record = DaemonState.InstalledExtension(index.toString().padStart(64, '0'), "https://fixture.invalid/repo",
             "fixture-$index", "a".repeat(64), "generation-$index", "b".repeat(64), 1,
-            RepositoryService.SitePlugin(name = "fixture-$index"))
+            RepositoryService.SitePlugin(name = "fixture-$index"),
+            providerDescriptors = providers.map { ProviderDescriptor(it, "https://example.com") })
         return WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, timeout,
-            prepare ?: { directory }, command ?: { _, _ -> listOf("/usr/bin/python3", script.path, directory.path, mode) })
+            prepare ?: { directory }, command ?: { _, _ -> listOf("/usr/bin/python3", script.path, directory.path, mode) }, initTimeout)
             .also { owned += it }
     }
 
@@ -391,10 +395,74 @@ class WorkerAdmissionTest {
 
     @Test fun `startup deadline is independent and releases only after child exit`() = runBlocking<Unit> {
         val blocked = handle(1, mode = "ignore-shutdown", timeout = 400)
-        assertFailsWith<TimeoutCancellationException> { blocked.ensure() }
+        assertEquals(WorkerFailure.Kind.TIMEOUT, assertFailsWith<WorkerFailure> { blocked.ensure() }.kind)
         assertEquals(1, WorkerPool.reservedCount(), "A deadline does not instantly reap the child")
         until { WorkerPool.reservedCount() == 0 }
         assertFalse(alive(1))
+    }
+
+    @Test fun `a caller is told when the start it waited on was stopped, and is not cancelled itself`() = runBlocking<Unit> {
+        val handle = handle(1)
+        val waiting = async { runCatching { handle.ensure() } to isActive }
+        until { alive(1) }
+        handle.stop()
+        val (result, active) = withTimeout(5_000) { waiting.await() }
+        assertEquals(WorkerFailure.Kind.CRASHED, assertIs<WorkerFailure>(result.exceptionOrNull()).kind)
+        assertTrue(active, "a search across other extensions goes on")
+    }
+
+    @Test fun `an extension that hangs on every load uses up its crash budget`() = runBlocking<Unit> {
+        val quarantined = CopyOnWriteArrayList<String>()
+        val previous = WorkerPool.onQuarantine
+        WorkerPool.onQuarantine = { id, _ -> quarantined += id }
+        try {
+            val hanging = handle(1, initTimeout = 300) // init is never allowed to finish
+            repeat(WorkerPool.CRASH_BUDGET) {
+                assertEquals(WorkerFailure.Kind.TIMEOUT, assertFailsWith<WorkerFailure> { hanging.ensure() }.kind)
+            }
+            until { quarantined.isNotEmpty() }
+            assertEquals(listOf(hanging.installationId), quarantined.toList())
+        } finally { WorkerPool.onQuarantine = previous }
+    }
+
+    private fun register(index: Int, vararg names: String) = File(home(index), "providers").writeText(names.joinToString(" "))
+
+    @Test fun `a start with other providers than known serves them and has them learned again once`() = runBlocking<Unit> {
+        val changed = CopyOnWriteArrayList<Pair<String, String>>()
+        val previous = WorkerPool.onProvidersChanged
+        WorkerPool.onProvidersChanged = { id, generation -> changed += id to generation }
+        try {
+            allow(1)
+            register(1, "First", "Second")
+            val handle = handle(1, providers = listOf("Second", "First"))
+            handle.ensure()
+            assertEquals(emptyList(), changed.toList(), "the order alone is no change")
+
+            handle.stop()
+            register(1, "First", "Third")
+            assertTrue(handle.ensure().alive, "it serves the providers it has")
+            assertEquals(listOf("First", "Third"), handle.initResult?.providers?.map { it.name })
+            assertEquals(listOf(handle.installationId to "generation-1"), changed.toList())
+
+            handle.stop()
+            handle.ensure()
+            assertEquals(1, changed.size, "reported once, not at every start")
+
+            // Learning them again: nothing is expected of the generation made for it.
+            allow(2)
+            register(2, "First")
+            handle(2).ensure()
+            assertEquals(1, changed.size)
+        } finally { WorkerPool.onProvidersChanged = previous }
+    }
+
+    @Test fun `each homepage section is reported once however often a worker sends it`() = runBlocking<Unit> {
+        allow(1)
+        File(home(1), "allow-call").writeText("ready")
+        val shelves = CopyOnWriteArrayList<Int>()
+        val home = RemoteProvider(handle(1), ProviderDescriptor("Fixture", "https://example.com")).remoteHome(1, 10_000) { shelves += it.index }
+        assertEquals(1, home.page)
+        assertEquals(listOf(0, 1), shelves.toList())
     }
 
     @Test fun `retirement during preparation never launches a process`() = runBlocking<Unit> {
@@ -428,6 +496,10 @@ class WorkerAdmissionTest {
                 if len(magic) != 4 or len(prefix) != 4: break
                 frame = json.loads(sys.stdin.buffer.read(struct.unpack('>I', prefix)[0]))
                 op = frame['type']
+                def send(kind, payload):
+                    data = json.dumps({'id': frame['id'], 'type': kind, 'payload': payload, 'protocolVersion': 2}).encode()
+                    sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
+                    sys.stdout.buffer.flush()
                 if op == 'shutdown':
                     if mode == 'ignore-shutdown': time.sleep(60)
                     break
@@ -435,13 +507,17 @@ class WorkerAdmissionTest {
                     wait('allow-init')
                     payload = {'providers': [], 'extractorCount': 0, 'jarHashes': []}
                     if mode == 'invalid-init': payload['providers'] = [{'name': '', 'mainUrl': ''}]
+                    names = os.path.join(home, 'providers')
+                    if os.path.exists(names):
+                        with open(names) as file: payload['providers'] = [{'name': name, 'mainUrl': 'https://example.com'} for name in file.read().split()]
                 else:
                     with open(os.path.join(home, 'call-active'), 'w') as file: file.write('ready')
                     wait('allow-call')
                     payload = {'results': []} if op == 'search' else True
-                data = json.dumps({'id': frame['id'], 'type': 'result', 'payload': payload, 'protocolVersion': 2}).encode()
-                sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
-                sys.stdout.buffer.flush()
+                    if op == 'home':
+                        for index in (0, 1, 0, 0, 1): send('event', {'index': index})
+                        payload = {'provider': 'Fixture', 'page': 1}
+                send('result', payload)
         """.trimIndent()
     }
 }

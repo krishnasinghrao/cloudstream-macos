@@ -2,7 +2,7 @@ package com.lagradost.macos.worker
 
 import com.lagradost.cloudstream3.app
 import com.lagradost.macos.DaemonLog
-import com.lagradost.macos.RepositoryTransport
+import com.lagradost.macos.network.LocalNetwork
 import kotlinx.serialization.Serializable
 import java.io.DataInputStream
 import java.io.IOException
@@ -16,8 +16,10 @@ import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.HexFormat
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /** How a worker reaches the network: the engine's egress proxy (sent in INIT, never on argv). */
@@ -30,28 +32,68 @@ internal data class EgressSettings(val host: String, val port: Int, val username
  * inside, a ProxySelector sends every connection here. This SOCKS5 server
  * (RFC 1928, username/password RFC 1929, CONNECT only) resolves names with the
  * engine's own resolver (the user's DNS-over-HTTPS setting) and connects only
- * to public addresses: loopback, private, link-local, CGNAT, multicast and
- * documentation ranges are refused, so an extension reaches neither this Mac's
- * services nor the local network. It connects directly, never through the
- * system proxy, so the address check always applies (as for the media relay).
+ * to public addresses off this Mac's own network: loopback, private,
+ * link-local, CGNAT, multicast and documentation ranges are refused, so an
+ * extension reaches neither this Mac's services nor the local network. It
+ * connects directly, never through the system proxy, so the address check
+ * always applies (as for the media relay).
+ *
+ * Each worker process signs in with a credential of its own ([issue]), which
+ * bounds its connections, so that one extension can't use up the proxy for all
+ * others, and ends with it ([revoke]). What stays shared: a connection that
+ * never signs in holds one of [maxConnections] until the handshake times out.
  */
 internal class WorkerEgressProxy(
-    private val addressAllowed: (InetAddress) -> Boolean = RepositoryTransport::isPublicAddress,
+    private val addressAllowed: (InetAddress) -> Boolean = LocalNetwork::allows,
     private val resolve: (String) -> List<InetAddress> = { host -> app.baseClient.dns.lookup(host) },
     private val maxConnections: Int = MAX_CONNECTIONS,
     /** A tunnel with no bytes in either direction for this long is closed, freeing its slot. */
     private val idleTimeoutMs: Long = TUNNEL_IDLE_MS,
+    /** Connections one worker's credential may hold at once. */
+    private val perWorkerLimit: Int = MAX_PER_WORKER,
 ) : AutoCloseable {
     private val server = ServerSocket().apply { bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 128) }
+    /** One user of the proxy; [active] counts its connections and [open] holds their sockets. */
+    private class Credential(val owner: String, val password: String, val limit: Int) {
+        val active = AtomicInteger()
+        val open: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+        val lastSaturationLog = AtomicLong(0)
+        @Volatile var revoked = false
+    }
+
     private val username = "worker"
-    private val password = HexFormat.of().formatHex(ByteArray(32).also(SecureRandom()::nextBytes))
+    private val password = secret(32)
+    /** By user name. The built-in one serves the app's web content and the engine's own checks. */
+    private val credentials = ConcurrentHashMap(mapOf(username to Credential("engine", password, maxConnections)))
+    /** Compared with when the user name is unknown, so that both refusals take the same time. */
+    private val unknown = Credential("unknown", secret(32), 0)
     private val slots = Semaphore(maxConnections)
     private val pool = Executors.newCachedThreadPool { task -> Thread(task, "worker-egress").apply { isDaemon = true } }
     /** Refusals since start (diagnostics and tests). */
     val refused = AtomicLong()
     private val lastSaturationLog = AtomicLong(0)
     val port: Int get() = server.localPort
-    val settings: EgressSettings get() = EgressSettings(InetAddress.getLoopbackAddress().hostAddress, port, username, password)
+    val settings: EgressSettings get() = settings(username, password)
+
+    private fun settings(username: String, password: String) =
+        EgressSettings(InetAddress.getLoopbackAddress().hostAddress, port, username, password)
+
+    private fun secret(bytes: Int) = HexFormat.of().formatHex(ByteArray(bytes).also(SecureRandom()::nextBytes))
+
+    /** A credential for one worker process of [owner] (its installation), valid until [revoke]. */
+    fun issue(owner: String): EgressSettings {
+        val credential = Credential(owner, secret(32), perWorkerLimit)
+        val name = secret(16)
+        credentials[name] = credential
+        return settings(name, credential.password)
+    }
+
+    /** Refuses [settings] from now on and closes the connections it still holds. */
+    fun revoke(settings: EgressSettings) {
+        val credential = credentials.remove(settings.username) ?: return
+        credential.revoked = true
+        credential.open.forEach { runCatching { it.close() } }
+    }
 
     init {
         Thread({ acceptLoop() }, "worker-egress-accept").apply { isDaemon = true }.start()
@@ -83,7 +125,36 @@ internal class WorkerEgressProxy(
             socket.soTimeout = HANDSHAKE_TIMEOUT_MS
             val input = DataInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            if (!authenticate(input, output)) return
+            val credential = authenticate(input, output) ?: return
+            if (credential.active.incrementAndGet() > credential.limit) {
+                credential.active.decrementAndGet()
+                logSaturation(credential)
+                return
+            }
+            try { tunnel(credential, socket, input, output) } finally { credential.active.decrementAndGet() }
+        }
+    }
+
+    /** The caller only sees a connection closed; say why, at most once a minute for each worker. */
+    private fun logSaturation(credential: Credential) {
+        val now = System.currentTimeMillis()
+        val last = credential.lastSaturationLog.get()
+        if (now - last >= 60_000 && credential.lastSaturationLog.compareAndSet(last, now)) {
+            DaemonLog.warn("worker.egress_worker_saturated", mapOf("installation" to credential.owner, "limit" to credential.limit))
+        }
+    }
+
+    /** Runs [block] while [socket] is one that [revoke] closes. */
+    private inline fun held(credential: Credential, socket: Socket, block: () -> Unit) {
+        credential.open += socket
+        try {
+            // Revoked just before the socket was listed: nobody else closes it.
+            if (!credential.revoked) block()
+        } finally { credential.open -= socket }
+    }
+
+    private fun tunnel(credential: Credential, socket: Socket, input: DataInputStream, output: OutputStream) {
+        held(credential, socket) {
             val target = readConnect(input, output) ?: return
             val (upstream, refusal) = connect(target)
             if (upstream == null) {
@@ -91,7 +162,7 @@ internal class WorkerEgressProxy(
                 reply(output, refusal)
                 return
             }
-            upstream.use { remote ->
+            upstream.use { remote -> held(credential, remote) {
                 reply(output, REPLY_SUCCEEDED)
                 // A tunnel used to hold its slot until both peers closed it, so
                 // an upstream that vanished (a NAT or Wi-Fi drop, no FIN) kept
@@ -128,25 +199,27 @@ internal class WorkerEgressProxy(
                     back.cancel(true)
                     runCatching { back.get() }
                 }
-            }
+            } }
         }
     }
 
-    /** Greeting, then RFC 1929 username/password: the worker's per-engine secret. */
-    private fun authenticate(input: DataInputStream, output: OutputStream): Boolean {
-        if (input.readUnsignedByte() != 5) return false
+    /** Greeting, then RFC 1929 username/password: the credential signed in with, or null. */
+    private fun authenticate(input: DataInputStream, output: OutputStream): Credential? {
+        if (input.readUnsignedByte() != 5) return null
         val methods = ByteArray(input.readUnsignedByte()).also(input::readFully)
         if (USER_PASSWORD !in methods) {
             output.write(byteArrayOf(5, NO_ACCEPTABLE.toByte())); output.flush()
-            return false
+            return null
         }
         output.write(byteArrayOf(5, USER_PASSWORD)); output.flush()
-        if (input.readUnsignedByte() != 1) return false
+        if (input.readUnsignedByte() != 1) return null
         val user = ByteArray(input.readUnsignedByte()).also(input::readFully)
         val pass = ByteArray(input.readUnsignedByte()).also(input::readFully)
-        val ok = MessageDigest.isEqual(user, username.toByteArray()) && MessageDigest.isEqual(pass, password.toByteArray())
-        output.write(byteArrayOf(1, if (ok) 0 else 1)); output.flush()
-        return ok
+        val named = credentials[String(user, Charsets.ISO_8859_1)]
+        val matches = MessageDigest.isEqual(pass, (named ?: unknown).password.toByteArray())
+        val credential = named?.takeIf { matches }
+        output.write(byteArrayOf(1, if (credential != null) 0 else 1)); output.flush()
+        return credential
     }
 
     /** A CONNECT target: a name to resolve, or an address the worker already resolved. */
@@ -246,6 +319,7 @@ internal class WorkerEgressProxy(
 
     companion object {
         const val MAX_CONNECTIONS = 256
+        const val MAX_PER_WORKER = 64
         private const val HANDSHAKE_TIMEOUT_MS = 10_000
         private const val CONNECT_TIMEOUT_MS = 15_000
         /** For an address with another one after it: a host whose first address is dead answers on the next within seconds, not after 15 s. */

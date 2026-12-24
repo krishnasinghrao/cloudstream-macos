@@ -471,6 +471,7 @@ object RepositoryService {
                 pluginLists = emptyList()
             )
 
+            val reached = synchronized(visited) { visited.toSet() }
             DaemonState.update { state ->
                 check(state.repos.firstOrNull { it.url == repoUrl } == persisted) { "Repository changed during sync; retry required" }
                 check(state.repositoryTrust[repoUrl] == anchor) { "Repository trust changed during sync; retry required" }
@@ -487,7 +488,12 @@ object RepositoryService {
                     lastAttemptAt = now,
                     discoveredVia = persisted?.discoveredVia ?: discoveredVia,
                 )
-                state.copy(repos = state.repos.filter { it.url != repoUrl } + updated)
+                // Children the page no longer leads to are refreshed on their own;
+                // a later run that reaches them links them again.
+                val others = state.repos.filter { it.url != repoUrl }.map {
+                    if (it.discoveredVia == repoUrl && it.url !in reached) it.copy(discoveredVia = null) else it
+                }
+                state.copy(repos = others + updated)
             }
 
             return SyncOutcome(

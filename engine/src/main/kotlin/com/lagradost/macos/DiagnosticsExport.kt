@@ -146,7 +146,7 @@ internal object DiagnosticsExport {
     }
 
     private fun recentLogLines(): List<String> {
-        val files = listOf("daemon.log.0", "daemon.log").map { File(CloudDirs.logDir, it) }.filter { it.isFile }
+        val files = listOf("daemon.log.1", "daemon.log").map { File(CloudDirs.logDir, it) }.filter { it.isFile }
         return files.flatMap { file -> runCatching { file.readLines() }.getOrDefault(emptyList()) }.takeLast(MAX_LOG_LINES)
     }
 }

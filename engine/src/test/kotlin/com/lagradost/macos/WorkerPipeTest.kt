@@ -1,5 +1,6 @@
 package com.lagradost.macos
 
+import com.lagradost.macos.models.EpisodeDto
 import com.lagradost.macos.worker.Frame
 import com.lagradost.macos.worker.FrameCodec
 import com.lagradost.macos.worker.FrameWriter
@@ -14,6 +15,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.OutputStream
@@ -276,6 +278,85 @@ class WorkerPipeTest {
             solve = { null }, onExit = { _, _, _ -> exited.complete(Unit) })
         try {
             assertEquals(JsonPrimitive("ok"), client.call(Op.SEARCH, JsonNull, 5_000))
+            assertTrue(client.alive)
+        } finally {
+            client.kill("test cleanup")
+            withTimeout(5_000) { exited.await() }
+            home.deleteRecursively()
+        }
+    }
+
+    @Test fun `an answer of millions of tiny values ends its worker before it is decoded`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-flood-").toFile()
+        val exited = CompletableDeferred<Pair<Boolean, String>>()
+        val script = """
+            import struct,sys,time
+            sys.stdin.buffer.read(4)
+            sys.stdin.buffer.read(struct.unpack('>i',sys.stdin.buffer.read(4))[0])
+            data=b'{"id":1,"type":"result","payload":['+b'0,'*(2*1024*1024)+b'0],"protocolVersion":2}'
+            sys.stdout.buffer.write(b'\xfe\xc53F'+struct.pack('>i',len(data))+data)
+            sys.stdout.buffer.flush()
+            time.sleep(60)
+        """.trimIndent()
+        val client = WorkerClient("flood", listOf("python3", "-c", script), home,
+            solve = { null }, onExit = { _, expected, reason -> exited.complete(expected to reason) })
+        try {
+            val failure = assertFailsWith<WorkerFailure> { client.call(Op.SEARCH, JsonNull, 20_000) }
+            assertEquals(WorkerFailure.Kind.CRASHED, failure.kind)
+            val (expected, reason) = withTimeout(5_000) { exited.await() }
+            assertFalse(expected, "it counts against the extension")
+            assertTrue(reason.startsWith("Protocol error"), reason)
+        } finally {
+            client.kill("test cleanup")
+            withTimeout(5_000) { exited.await() }
+            home.deleteRecursively()
+        }
+    }
+
+    @Test fun `a frame's values are counted outside strings`() {
+        fun count(json: String) = FrameCodec.valueCount(json.toByteArray())
+        assertEquals(4, count("""{"a":"x,[{\",","b":[1,2]}"""), "an object, a second member, an array and its second value")
+        assertEquals(1, count("""["ends with a backslash \\"]"""))
+        assertEquals(2, count("""["\\",1]"""), "an escaped backslash does not escape the quote after it")
+        assertEquals(0, count("\"é, ü\""))
+    }
+
+    @Test fun `the largest answer the engine accepts still fits a frame`() {
+        val episode = EpisodeDto(data = "https://site.example/watch/show-name/season-1/episode-1?server=2", name = "Episode, \"one\"", season = 1,
+            episode = 1, posterUrl = "https://img.example/posters/show-name/1.jpg", score = 80, date = 1_700_000_000_000, runTimeMinutes = 45, audio = "sub")
+        val payload = JsonArray(List(20_000) { FrameCodec.json.encodeToJsonElement(EpisodeDto.serializer(), episode.copy(episode = it)) })
+        val bytes = ByteArrayOutputStream()
+        FrameCodec.write(java.io.DataOutputStream(bytes), Frame(1, Op.RESULT, payload))
+        assertTrue(bytes.size() > 1024 * 1024, "large enough to be counted")
+        assertEquals(payload, assertNotNull(FrameCodec.read(DataInputStream(ByteArrayInputStream(bytes.toByteArray())))).payload)
+    }
+
+    @Test fun `a worker's own requests past the limit are refused at once and it keeps running`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-requests-").toFile()
+        val exited = CompletableDeferred<Unit>()
+        val excess = 3
+        // Sends that many page requests, then answers the call with the first refusals it hears.
+        val script = """
+            import json,struct,sys
+            def read():
+                sys.stdin.buffer.read(4)
+                return json.loads(sys.stdin.buffer.read(struct.unpack('>i',sys.stdin.buffer.read(4))[0]))
+            def send(frame):
+                data=json.dumps(dict(frame,protocolVersion=2)).encode()
+                sys.stdout.buffer.write(b'\xfe\xc53F'+struct.pack('>i',len(data))+data)
+                sys.stdout.buffer.flush()
+            call=read()
+            for index in range(int(sys.argv[1])):
+                send({'id':-1-index,'type':'resolve_media','payload':{'url':'https://page.example/','intercept':{'pattern':'x'}}})
+            refusals=[read() for _ in range(int(sys.argv[2]))]
+            send({'id':call['id'],'type':'result','payload':[refusal.get('error') for refusal in refusals]})
+            sys.stdin.buffer.read()
+        """.trimIndent()
+        val client = WorkerClient("many-requests",
+            listOf("python3", "-c", script, (WorkerClient.MAX_WORKER_REQUESTS + excess).toString(), excess.toString()), home,
+            solve = { null }, resolveMedia = { awaitCancellation() }, onExit = { _, _, _ -> exited.complete(Unit) })
+        try {
+            assertEquals(JsonArray(List(excess) { JsonPrimitive("Too many requests") }), client.call(Op.LINKS, JsonNull, 20_000))
             assertTrue(client.alive)
         } finally {
             client.kill("test cleanup")

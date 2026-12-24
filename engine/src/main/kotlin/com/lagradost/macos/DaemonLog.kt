@@ -88,7 +88,7 @@ object DaemonLog {
 
     private fun rotateIfNeeded(file: File) {
         if (file.length() < MAX_FILE_BYTES) return
-        // daemon.log.2 -> delete, .1 -> .2, .0 -> .1, log -> .0
+        // daemon.log.2 -> delete, .1 -> .2, log -> .1
         for (i in MAX_ROTATED_FILES - 1 downTo 0) {
             val source = if (i == 0) file else File(file.parentFile, "${file.name}.$i")
             val target = File(file.parentFile, "${file.name}.${i + 1}")

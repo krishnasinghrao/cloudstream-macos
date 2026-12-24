@@ -29,13 +29,45 @@ internal data class Frame(
 )
 
 internal object FrameCodec {
-    const val MAX_FRAME_BYTES = 16 * 1024 * 1024
+    /** An answer past this fails its own call: the side that made it refuses to send it. */
+    const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+    /**
+     * Values one frame may hold. Decoded, each costs some hundred bytes, so a
+     * few megabytes of tiny ones could exhaust the engine's heap and end it
+     * for every extension. The largest answer the engine accepts (20,000
+     * episodes) has about 300,000.
+     */
+    const val MAX_FRAME_VALUES = 500_000
+    /** Frames up to this size are decoded uncounted: they can't hold enough values to matter. */
+    private const val COUNTED_FROM_BYTES = 1024 * 1024
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
     fun encode(frame: Frame): ByteArray {
         val bytes = json.encodeToString(Frame.serializer(), frame).toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_FRAME_BYTES) { "Frame exceeds ${MAX_FRAME_BYTES} bytes" }
+        requireDecodable(bytes)
         return bytes
+    }
+
+    private fun requireDecodable(bytes: ByteArray) {
+        if (bytes.size > COUNTED_FROM_BYTES) require(valueCount(bytes) <= MAX_FRAME_VALUES) { "Frame holds more than $MAX_FRAME_VALUES values" }
+    }
+
+    /** How many values the JSON text [bytes] holds, near enough, without decoding it: one per comma and opening bracket outside strings. */
+    internal fun valueCount(bytes: ByteArray): Int {
+        var count = 0
+        var inString = false
+        var index = 0
+        while (index < bytes.size) {
+            when (bytes[index].toInt().toChar()) {
+                '"' -> inString = !inString
+                '\\' -> if (inString) index++ // the escaped character is never the closing quote
+                ',', '[', '{' -> if (!inString) count++
+                else -> {}
+            }
+            index++
+        }
+        return count
     }
 
     /** Callers serialize writes on [out]. */
@@ -67,6 +99,7 @@ internal object FrameCodec {
         require(size in 0..MAX_FRAME_BYTES) { "Invalid frame length $size" }
         val bytes = ByteArray(size)
         input.readFully(bytes)
+        requireDecodable(bytes)
         return json.decodeFromString(Frame.serializer(), bytes.toString(Charsets.UTF_8)).also {
             require(it.protocolVersion == 2) { "Incompatible worker protocol" }
         }

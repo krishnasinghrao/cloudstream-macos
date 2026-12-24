@@ -147,6 +147,21 @@ class LinksStreamingTest {
     }
 
     @Test
+    fun `a request after the extension changed starts its own resolution, and both callers are answered`() = runBlocking {
+        val api = GatedApi("Changed-${System.nanoTime()}")
+        val before = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-changed", onLink = {}, onSubtitle = {}) }
+        api.firstSent.await()
+        ProviderExecutor.invalidateProvider(PluginBridge.providerId(api))
+        val after = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-changed", onLink = {}, onSubtitle = {}) }
+        withTimeout(5_000) { while (api.calls.get() < 2) delay(10) }
+        api.release.complete(Unit)
+        assertEquals(listOf("second", "first"), before.await().links.map { it.source }, "a caller already waiting keeps its answer")
+        assertEquals(listOf("second", "first"), after.await().links.map { it.source })
+        assertEquals(2, api.calls.get(), "the new request did not join the old version's resolution")
+        assertFalse(api.cancelled.get())
+    }
+
+    @Test
     fun `links are reported progressively before resolution completes`() = runBlocking {
         val api = StagedApi("Staged-${System.nanoTime()}")
         val arrivals = mutableListOf<Pair<String, Long>>()

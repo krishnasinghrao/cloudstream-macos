@@ -34,6 +34,9 @@ internal class WorkerLauncher(
      */
     internal fun command(workerHome: File, artifact: File, heapMb: Int, entry: String, runsExtensionCode: Boolean): List<String> {
         val home = canonical(workerHome.path)
+        // The profile below grants all of [home]: only ever the folder itself,
+        // never what a link left in its place points to.
+        require(home == File(canonical(workerHome.absoluteFile.parent), workerHome.name).path) { "The worker folder is a link" }
         val jvm = buildList {
             add(canonical(java))
             // Start small and give freed heap back: an idle worker should cost
@@ -145,6 +148,12 @@ internal class WorkerLauncher(
             appendLine("(allow process-exec (literal ${quote(canonical(java))}))")
             appendLine("(allow file-read* ${reads.joinToString(" ") { "(subpath ${quote(it)})" }} (literal ${quote(artifact)}))")
             appendLine("(allow file-read* file-write* (subpath ${quote(home)}))")
+            // Later rules win. The extension can neither rename nor replace
+            // the folder itself (both need unlink or create on it), nor make
+            // links in it that the engine, outside the sandbox, could follow.
+            // Nothing the JVM does in its home needs either.
+            appendLine("(deny file-write-unlink file-write-create (literal ${quote(home)}))")
+            appendLine("(deny file-write-create (require-all (subpath ${quote(home)}) (vnode-type SYMLINK)))")
             // Read-only, that one file: the exported trust anchors (public certificates).
             if (anchors != null) appendLine("(allow file-read* (literal ${quote(anchors)}))")
             // The JVM resolves its working directory at startup; a packaged

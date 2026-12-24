@@ -13,6 +13,7 @@ import com.lagradost.macos.NetworkSetup
 import com.lagradost.macos.PluginBridge
 import com.lagradost.macos.PreparedExtension
 import com.lagradost.macos.ProviderOverrides
+import com.lagradost.macos.SafeFiles
 import com.lagradost.macos.SolveBridge
 import com.lagradost.macos.URLSanitizer
 import com.lagradost.macos.models.DetailsDto
@@ -21,9 +22,11 @@ import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.models.SubtitleDto
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,11 +57,13 @@ internal class WorkerHandle(
     private val artifact: File,
     private val launcher: WorkerLauncher,
     private val reuseTranslation: Boolean,
-    private val startupTimeoutMs: Long = INIT_TIMEOUT_MS,
+    /** Leaves room for the wait for a slot and the launch, so that INIT's own deadline ends a start that hangs. */
+    private val startupTimeoutMs: Long = INIT_TIMEOUT_MS + WorkerPool.DEFAULT_CAPACITY_WAIT_MS + 5_000,
     private val homePreparation: (() -> File)? = null,
     private val workerCommand: (File, File) -> List<String> = { home, file ->
         WorkerPool.heapFor(record.id)?.let { launcher.command(home, file, it) } ?: launcher.command(home, file)
     },
+    private val initTimeoutMs: Long = INIT_TIMEOUT_MS,
 ) {
     private val lifecycleLock = Any()
     private val callers = java.util.concurrent.atomic.AtomicInteger()
@@ -99,7 +104,18 @@ internal class WorkerHandle(
                 withTimeout(startupTimeoutMs) { start(waitForCapacity) }
             }.also { starting = it }
         }
-        return start.await()
+        return try { start.await() } catch (stopped: CancellationException) {
+            // The caller's own cancellation or deadline goes on as it is. The
+            // shared start ending is this extension's failure: as a
+            // cancellation it would end everything the caller does, such as a
+            // search across every other extension.
+            currentCoroutineContext().ensureActive()
+            throw if (stopped is TimeoutCancellationException) {
+                WorkerFailure(WorkerFailure.Kind.TIMEOUT, "The extension took too long to start.")
+            } else {
+                WorkerFailure(WorkerFailure.Kind.CRASHED, "The extension was stopped while starting.")
+            }
+        }
     }
 
     private suspend fun start(waitForCapacity: Boolean): WorkerClient {
@@ -109,6 +125,12 @@ internal class WorkerHandle(
         var reservation: WorkerPool.Reservation? = null
         var started: WorkerClient? = null
         var published = false
+        var withdrawEgress: () -> Unit = {}
+        // What this generation's last start learned. The receipt this handle
+        // was built from never changes, so it still says what was known before.
+        val known = initResult
+        val current = if (known == null) record
+            else record.copy(jarHashes = known.jarHashes, compatibility = known.compatibility ?: record.compatibility)
         // How much of a first request is the extension's own start (PLAY-13).
         val begun = System.nanoTime()
         try {
@@ -119,15 +141,22 @@ internal class WorkerHandle(
             val prepared = System.nanoTime()
             currentCoroutineContext().ensureActive()
             check(!retired) { "This extension version was replaced or removed." }
+            // Its own way out, which ends with the process.
+            val proxy = WorkerEgressProxy.active
+            val egress = proxy.issue(record.id)
+            withdrawEgress = { proxy.revoke(egress) }
+            // Of this process alone: an old one ending late must not close the WebViews of its successor.
+            val views = "${record.id}:${java.util.UUID.randomUUID()}"
             val worker = WorkerClient(record.id, workerCommand(home, artifact), launcher.workingDirectory(home), launcher.environment(home),
                 // The worker's agent is not used: the app's WebKit always solves as SolveBridge.SOLVER_USER_AGENT.
                 solve = { request -> SolveBridge.solveForWorker(request.targetUrl) },
                 extract = { request -> com.lagradost.macos.ExtractorRouter.answer(record.id, request) },
                 resolveMedia = { spec -> com.lagradost.macos.MediaResolveBridge.resolve(spec) },
-                webView = { request -> com.lagradost.macos.WebViewSessionBridge.handle(record.id, request) },
+                webView = { request -> com.lagradost.macos.WebViewSessionBridge.handle(views, request) },
                 onExit = { exited, expected, reason ->
                     // Its WebViews end with the process that drove them.
-                    com.lagradost.macos.WebViewSessionBridge.release(record.id)
+                    com.lagradost.macos.WebViewSessionBridge.release(views)
+                    proxy.revoke(egress)
                     exitedStderr = exited.recentStderr()
                     synchronized(lifecycleLock) { if (client === exited) client = null }
                     WorkerPool.release(slot)
@@ -136,16 +165,26 @@ internal class WorkerHandle(
                 },
                 onRecycleDue = { WorkerPool.recycleIfIdle(this) }).also { started = it }
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
-            val request = InitRequest(record, artifact.canonicalPath, reuseTranslation || record.jarHashes.isNotEmpty(),
-                NetworkSetup.current, ProviderOverrides.workerConfig(record.id), egress = WorkerEgressProxy.active.settings)
+            val network = NetworkSetup.current
+            val providerConfig = ProviderOverrides.workerConfig(record.id)
+            val request = InitRequest(current, artifact.canonicalPath, reuseTranslation || current.jarHashes.isNotEmpty(),
+                network, providerConfig, egress = egress)
             val spawned = System.nanoTime()
-            val result = FrameCodec.json.decodeFromJsonElement(InitResult.serializer(),
-                worker.call(Op.INIT, FrameCodec.json.encodeToJsonElement(InitRequest.serializer(), request), INIT_TIMEOUT_MS))
+            val answer = try {
+                worker.call(Op.INIT, FrameCodec.json.encodeToJsonElement(InitRequest.serializer(), request), initTimeoutMs)
+            } catch (failure: WorkerFailure) {
+                // Killed before the planned stop below, which would make this
+                // look like an ordinary exit: an extension that hangs on every
+                // load must use up its crash budget.
+                if (failure.kind == WorkerFailure.Kind.TIMEOUT) worker.kill("The extension did not finish loading in time.")
+                throw failure
+            }
+            val result = FrameCodec.json.decodeFromJsonElement(InitResult.serializer(), answer)
             val initialized = System.nanoTime()
             validate(result)
             currentCoroutineContext().ensureActive()
-            if (result.jarHashes != record.jarHashes) WorkerPool.onTranslation(record.id, record.generation, result.jarHashes)
-            result.compatibility?.takeIf { it != record.compatibility }?.let { WorkerPool.onAssessment(record.id, record.generation, it) }
+            if (result.jarHashes != current.jarHashes) WorkerPool.onTranslation(record.id, record.generation, result.jarHashes)
+            result.compatibility?.takeIf { it != current.compatibility }?.let { WorkerPool.onAssessment(record.id, record.generation, it) }
             synchronized(lifecycleLock) {
                 check(!retired && WorkerPool.publish(slot, worker)) { "The extension startup was stopped." }
                 initResult = result
@@ -164,16 +203,62 @@ internal class WorkerHandle(
                 "homeMs" to (prepared - admitted) / 1_000_000, "spawnMs" to (spawned - prepared) / 1_000_000,
                 "initMs" to (initialized - spawned) / 1_000_000) +
                 result.phasesMs.entries.associate { (name, ms) -> "${name}Ms" to ms })
+            val expected = (known?.providers ?: record.providerDescriptors).map { it.name }.toSet()
+            val registered = result.providers.map { it.name }.toSet()
+            if (expected.isNotEmpty() && expected != registered) {
+                DaemonLog.info("worker.providers_changed", mapOf("installation" to record.id,
+                    "added" to (registered - expected).size, "removed" to (expected - registered).size))
+                WorkerPool.onProvidersChanged(record.id, record.generation)
+            }
+            try {
+                applyLaterChanges(worker, registered, network, providerConfig)
+            } catch (failure: Throwable) {
+                // It may still hold the old login or address: it can only start again with the new ones.
+                if (client === worker) stop()
+                throw failure
+            }
             return worker
         } finally {
             if (!published) {
                 val worker = started
-                if (worker == null) reservation?.let(WorkerPool::release)
-                else {
+                if (worker == null) {
+                    withdrawEgress()
+                    reservation?.let(WorkerPool::release)
+                } else {
                     reservation?.let(WorkerPool::markStopping)
                     worker.stop() // The process-exit callback owns release.
                 }
             }
+        }
+    }
+
+    /**
+     * Settings changed while the worker was starting: it was sent the ones
+     * from before, and changes go straight only to a running worker. Called
+     * once it counts as running, so a change is seen either here or there.
+     * Repeated until nothing differs, because a change sent directly in the
+     * meantime may have been overtaken by the older one sent here.
+     */
+    private suspend fun applyLaterChanges(worker: WorkerClient, providers: Set<String>,
+        sentNetwork: DaemonState.NetworkSettings, sentConfig: Map<String, ProviderConfig>) {
+        var network = sentNetwork
+        var config = sentConfig
+        while (true) {
+            val newNetwork = NetworkSetup.current
+            val newConfig = ProviderOverrides.workerConfig(record.id)
+            if (newNetwork == network && newConfig == config) return
+            if (newNetwork != network) {
+                worker.call(Op.NETWORK, FrameCodec.json.encodeToJsonElement(DaemonState.NetworkSettings.serializer(), newNetwork), RECONFIGURE_TIMEOUT_MS)
+            }
+            // A setting for a provider it no longer registers reaches nobody, as in INIT.
+            for (name in (config.keys + newConfig.keys).filter { it in providers && config[it] != newConfig[it] }) {
+                val new = newConfig[name]
+                val request = ConfigureRequest(name, new?.url, new?.credentials,
+                    clearCredentials = new?.credentials == null && config[name]?.credentials != null)
+                worker.call(Op.CONFIGURE, FrameCodec.json.encodeToJsonElement(ConfigureRequest.serializer(), request), RECONFIGURE_TIMEOUT_MS)
+            }
+            network = newNetwork
+            config = newConfig
         }
     }
 
@@ -186,13 +271,17 @@ internal class WorkerHandle(
             "The extension registered invalid extractors."
         }
         require(result.jarHashes.all { com.lagradost.macos.RepositoryService.normalizedHash(it) == it }) { "Invalid translation digest" }
-        val expected = record.providerDescriptors.map { it.name }
-        require(expected.isEmpty() || expected == names) { "The extension registered different providers than when it was installed." }
     }
 
     /** Worker home: translation cache, Context storage and temp; migrates pre-worker data once. */
     private fun prepareHome(): File {
         val home = homeFor(record.id)
+        // The extension owns what is in its home. A link it left in place of
+        // one of these folders would take the engine's own work below out of
+        // the home. Parents first, so no path here goes through a link.
+        for (path in listOf("tmp", "extension-data", "extension-data/${record.id}", "cache", "cache/plugins", "cache/http")) {
+            SafeFiles.dropUnlessRealDirectory(File(home, path))
+        }
         val data = File(home, "extension-data/${record.id}")
         val legacy = File(CloudDirs.extensionDataDir, record.id)
         com.lagradost.macos.OwnerOnly.mkdirs(File(home, "tmp"))
@@ -202,7 +291,10 @@ internal class WorkerHandle(
         }
         // Keep only this generation's (and the rollback generation's) translations.
         val keep = listOfNotNull(record.artifactHash, record.previous?.artifactHash).map { ArtifactStore.translationKey(it) }
-        File(home, "cache/plugins").listFiles()?.filter { file -> keep.none { file.name.startsWith(it) } }?.forEach { it.delete() }
+        val translations = File(home, "cache/plugins")
+        if (SafeFiles.isRealDirectory(File(home, "cache")) && SafeFiles.isRealDirectory(translations)) {
+            translations.listFiles()?.filter { file -> keep.none { file.name.startsWith(it) } }?.forEach { it.delete() }
+        }
         return home
     }
 
@@ -245,11 +337,20 @@ internal class WorkerHandle(
 
     companion object {
         const val INIT_TIMEOUT_MS = 60_000L
+        private const val RECONFIGURE_TIMEOUT_MS = 10_000L
         /** Pause before retrying call admission after losing a race with eviction. */
         const val ADMISSION_RETRY_MS = 20L
         fun homeFor(installationId: String): File {
             require(com.lagradost.macos.RepositoryService.normalizedHash(installationId) == installationId) { "Invalid installation identity" }
-            return com.lagradost.macos.OwnerOnly.mkdirs(File(CloudDirs.home, "workers/$installationId"))
+            val home = File(CloudDirs.home, "workers/$installationId")
+            // The sandbox grants the extension this folder by its resolved
+            // path: a link left in its place would grant whatever it points to.
+            SafeFiles.dropUnlessRealDirectory(home.parentFile)
+            if (SafeFiles.dropUnlessRealDirectory(home)) {
+                com.lagradost.macos.AuditLog.record("extension.home_replaced", mapOf("installation" to installationId), "system")
+                DaemonLog.warn("worker.home_replaced", mapOf("installation" to installationId))
+            }
+            return com.lagradost.macos.OwnerOnly.mkdirs(home)
         }
     }
 }
@@ -345,6 +446,13 @@ internal object WorkerPool {
 
     /** Called when a worker start produced a different compatibility assessment than the receipt holds. */
     @Volatile var onAssessment: (installationId: String, generation: String, report: com.lagradost.macos.CapabilityReport) -> Unit = { _, _, _ -> }
+
+    /**
+     * Called when a start registered other providers than the generation was
+     * known to have (an extension may read its sites from a list that
+     * changes), so that they can be learned again.
+     */
+    @Volatile var onProvidersChanged: (installationId: String, generation: String) -> Unit = { _, _ -> }
 
     /** Called when an extension exceeds its crash budget. */
     @Volatile var onQuarantine: (installationId: String, reason: String) -> Unit = { _, _ -> }
@@ -526,8 +634,11 @@ internal object WorkerPool {
     fun runningCount(): Int = snapshot().count { it.client?.alive == true }
 
     /** Every worker home's HTTP cache directory (PERF-04, D8: each worker keeps the configured size). */
-    private fun httpCacheDirs(): List<File> =
-        File(CloudDirs.home, "workers").listFiles()?.filter { it.isDirectory }?.map { File(it, "cache/http") }.orEmpty()
+    private fun httpCacheDirs(): List<File> = homesWithCache().map { File(it, "cache/http") }.filter(SafeFiles::isRealDirectory)
+
+    /** Homes whose `cache` is a folder of their own: a link an extension put in place of either is not followed. */
+    private fun homesWithCache(): List<File> = File(CloudDirs.home, "workers").listFiles()
+        ?.filter { SafeFiles.isRealDirectory(it) && SafeFiles.isRealDirectory(File(it, "cache")) }.orEmpty()
 
     /** Bytes every worker's HTTP cache holds, counted as OkHttp counts them: entries, not journals. */
     fun httpCacheBytes(): Long = httpCacheDirs().sumOf { dir ->
@@ -550,8 +661,7 @@ internal object WorkerPool {
             }.forEach { it.await() }
         }
         val active = activeInstallationIds()
-        File(CloudDirs.home, "workers").listFiles()?.filter { it.isDirectory && it.name !in active }
-            ?.forEach { File(it, "cache/http").deleteRecursively() }
+        homesWithCache().filter { it.name !in active }.forEach { SafeFiles.deleteTree(File(it, "cache/http")) }
     }
 
     /**
@@ -771,9 +881,11 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     }
 
     suspend fun remoteHome(page: Int, timeoutMs: Long, onShelf: ((com.lagradost.macos.models.HomeShelfDto) -> Unit)? = null): HomePageDto {
+        // Each shelf is reported once: a repeat would grow the listener's queue without end.
+        val reported = HashSet<Int>()
         val home = handle.call(Op.HOME, json(HomeRequest(name, page)), HomePageDto.serializer(), timeoutMs) { element ->
             val shelf = runCatching { FrameCodec.json.decodeFromJsonElement(com.lagradost.macos.models.HomeShelfDto.serializer(), element) }.getOrNull()
-            if (onShelf != null && shelf != null && shelf.index in 0 until MAX_SHELVES) {
+            if (onShelf != null && shelf != null && shelf.index in 0 until MAX_SHELVES && reported.add(shelf.index)) {
                 val trimmed = shelf.copy(lists = shelf.lists.take(MAX_SHELVES).map { list -> list.copy(items = list.items.take(MAX_SHELF_ITEMS).map(::clean)) })
                 // A failure past this point is the listener's, never the
                 // extension's: the reader stops a worker whose events throw.
