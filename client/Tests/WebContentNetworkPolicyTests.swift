@@ -89,6 +89,43 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         let proxies = configuration.websiteDataStore.proxyConfigurations
         XCTAssertEqual(proxies.count, 1)
         XCTAssertEqual(proxies.first?.allowFailover, false)
+        XCTAssertTrue(configuration.userContentController.userScripts.contains {
+            $0.source == WebContentNetworkPolicy.peerConnectionBlock.source && !$0.isForMainFrameOnly
+        })
+    }
+
+    /// WebRTC connects without the proxy and the rule list, so no frame of an
+    /// extension's page may have it, on its first page or a later one.
+    func testNoFrameCanOpenPeerConnections() async throws {
+        let service = WebViewSessionService.shared
+        let engine = RecordingWebViewEngine()
+        let session = UUID().uuidString
+        defer { service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "destroy"), client: engine) }
+        for page in ["first", "second"] {
+            service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "load",
+                html: "<title>\(page)</title><body><iframe id='loaded' srcdoc='<p>x</p>'></iframe></body>",
+                baseUrl: "https://example.test/"), client: engine)
+            let script = """
+            (function () {
+              if (document.title !== "\(page)" || document.readyState !== "complete") { return null; }
+              var empty = document.createElement("iframe");
+              document.body.appendChild(empty);
+              return [window, document.getElementById("loaded").contentWindow, empty.contentWindow]
+                .map(function (frame) { return typeof frame.RTCPeerConnection; }).join();
+            })()
+            """
+            var types: String?
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while ContinuousClock.now < deadline {
+                let id = UUID().uuidString
+                service.handle(WebViewCommandDto(commandId: id, session: session, op: "eval", script: script), client: engine)
+                try await waitUntil { await engine.results[id] != nil }
+                types = await engine.results[id]?.result
+                if let types, types != "null" { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertEqual(types, "\"undefined,undefined,undefined\"", page)
+        }
     }
 
     func testExtensionWebViewsRefuseLocalPagesAndOrigins() async throws {

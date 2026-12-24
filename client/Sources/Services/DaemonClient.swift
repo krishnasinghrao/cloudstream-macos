@@ -518,14 +518,18 @@ actor DaemonClient {
 
     // MARK: - Plumbing
 
+    nonisolated static func requestURL(port: Int, path: String, queryItems: [URLQueryItem]) -> URL? {
+        guard var components = URLComponents(string: "http://127.0.0.1:\(port)/\(path)") else { return nil }
+        if !queryItems.isEmpty { components.setQueryItems(queryItems) }
+        return components.url
+    }
+
     /// Captures the endpoint once so URL and token always belong to one launch.
     private func makeRequest(_ path: String, queryItems: [URLQueryItem] = [], body: Data? = nil) throws -> URLRequest {
         guard let endpoint else { throw DaemonError.notReady }
-        guard var components = URLComponents(string: "http://127.0.0.1:\(endpoint.port)/\(path)") else {
+        guard let url = Self.requestURL(port: endpoint.port, path: path, queryItems: queryItems) else {
             throw DaemonError.badURL(path)
         }
-        if !queryItems.isEmpty { components.queryItems = queryItems }
-        guard let url = components.url else { throw DaemonError.badURL(path) }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 600
@@ -637,6 +641,15 @@ actor DaemonClient {
 
     func setAppLock(locked: Bool) async throws -> AppLockResponseDto {
         try await post("lock", body: AppLockRequestDto(locked: locked))
+    }
+}
+
+extension URLComponents {
+    /// Sets the query so every value arrives as it is. `queryItems` leaves "+"
+    /// literal, which servers decode as a space.
+    mutating func setQueryItems(_ items: [URLQueryItem]) {
+        queryItems = items
+        percentEncodedQuery = percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
 }
 

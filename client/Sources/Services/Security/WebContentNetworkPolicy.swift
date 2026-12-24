@@ -127,12 +127,24 @@ private extension Character {
 ///    proxy, so a content rule list blocks every request (pages, frames,
 ///    fetch/XHR, media) to those addresses and to other local spellings.
 /// 3. Navigation delegates refuse local hosts as well (``LocalDestination``).
+/// 4. WebRTC and WebTransport, which use neither the proxy nor the rule list,
+///    are switched off (``peerConnectionBlock``).
 ///
 /// If the proxy settings or the rule list are unavailable, ``prepare(_:)``
 /// returns false and the caller loads nothing.
 @MainActor
 final class WebContentNetworkPolicy {
     static let shared = WebContentNetworkPolicy()
+
+    /// Takes the peer-to-peer constructors away in every frame: their UDP
+    /// traffic would go around the proxy, to the local network too, and tell
+    /// the page this Mac's address. Anything that clears a prepared
+    /// controller's user scripts has to add it again.
+    static let peerConnectionBlock = WKUserScript(source: """
+        ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCIceTransport", "WebTransport"].forEach(function (name) {
+          try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (e) {}
+        });
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
 
     /// Where the proxy comes from; tests supply their own.
     var egressSource: @MainActor () async throws -> WebContentEgressDto = { try await DaemonClient.shared.webContentEgress() }
@@ -165,7 +177,19 @@ final class WebContentNetworkPolicy {
         proxy.allowFailover = false
         configuration.websiteDataStore.proxyConfigurations = [proxy]
         configuration.userContentController.add(rules)
+        configuration.userContentController.addUserScript(Self.peerConnectionBlock)
+        Self.disablePeerConnections(in: configuration.preferences)
         return true
+    }
+
+    /// WebKit runs no user script in a new frame's first, empty document, so
+    /// a page could still take the constructor from there. The feature itself
+    /// has only a private switch; where WebKit no longer has it, the script
+    /// still covers every loaded page.
+    private static func disablePeerConnections(in preferences: WKPreferences) {
+        guard preferences.responds(to: NSSelectorFromString("_setPeerConnectionEnabled:")) else { return }
+        // Key-value coding also finds a setter that starts with an underscore.
+        preferences.setValue(false, forKey: "peerConnectionEnabled")
     }
 
     /// Whether a navigation delegate may let [url] load.

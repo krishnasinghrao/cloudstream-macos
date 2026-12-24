@@ -35,6 +35,13 @@ struct MCPSettingsSection: View {
                     }
                 }
 
+                if bridge.rememberedPortWasTaken {
+                    Text("Another program was using CloudStream's MCP address. If you set up an app with the URL, rotate the token and copy the setup again.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Toggle("Auto-approve reversible changes (Tier 2)", isOn: Binding(
                     get: { bridge.autoApproveTier2 },
                     set: { bridge.autoApproveTier2 = $0 }
@@ -166,5 +173,9 @@ private struct MCPAuditLogSheet: View {
         }
         .padding()
         .frame(width: 560, height: 420)
+        // A sheet stays above the lock screen, so it goes when the app locks.
+        .onChange(of: AppLock.shared.isLocked) { _, locked in
+            if locked { dismiss() }
+        }
     }
 }

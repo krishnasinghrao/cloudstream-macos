@@ -175,6 +175,7 @@ final class WebViewSessionService {
         private func install(interfaces: [String], in view: WKWebView) {
             let controller = view.configuration.userContentController
             controller.removeAllUserScripts()
+            controller.addUserScript(WebContentNetworkPolicy.peerConnectionBlock)
             let names = interfaces.filter { $0.range(of: "^[A-Za-z_$][A-Za-z0-9_$]{0,63}$", options: .regularExpression) != nil }
             guard !names.isEmpty, let json = String(data: (try? JSONEncoder().encode(names)) ?? Data(), encoding: .utf8) else { return }
             let source = """

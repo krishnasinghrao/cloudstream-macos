@@ -156,12 +156,23 @@ final class TMDbTransport: Sendable {
         }
     }
 
+    /// The direct route keeps nothing on disk: a TMDB address names a title
+    /// from the library. A system proxy still applies.
+    static let directSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        return URLSession(configuration: configuration)
+    }()
+
     /// One request over one route.
     static let liveAttempt: Attempt = { route, request in
         let session: URLSession
         switch route {
         case .direct:
-            session = URLSession.shared
+            session = TMDbTransport.directSession
         case .engine:
             // The engine may still be starting; the direct route covers that.
             session = try await ArtworkEgress.shared.session(waitingAtMost: .seconds(5))

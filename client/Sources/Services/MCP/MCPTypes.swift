@@ -246,6 +246,8 @@ struct MCPToolCallResponse: Codable, Sendable, Equatable {
         if let error, !ok {
             let errObj: MCPJSONValue = .object([
                 "error": .string(error),
+                // Failure texts can quote providers, repositories and extensions.
+                "untrusted": .bool(true),
                 "outcome": .string(outcome),
                 "tier": .int(tier.rawValue),
                 "details": payload,
