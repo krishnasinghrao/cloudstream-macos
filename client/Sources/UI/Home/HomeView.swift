@@ -93,7 +93,7 @@ struct HomeView: View {
         }
         .frame(height: 220)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 28)
+        .padding(.horizontal, HomeHero.margin)
     }
 
     // MARK: - Continue Watching
@@ -105,7 +105,7 @@ struct HomeView: View {
                     .font(.title3.weight(.semibold))
                 Spacer()
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             if items.isEmpty {
                 ContentUnavailableView(
@@ -114,7 +114,7 @@ struct HomeView: View {
                     description: Text("Start watching any movie or episode to pick up where you left off."),
                 )
                 .frame(height: 180)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 16) {
@@ -137,7 +137,7 @@ struct HomeView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, HomeHero.margin)
                     .padding(.vertical, 6)
                 }
                 .scrollIndicators(.hidden)
@@ -203,7 +203,7 @@ struct HomeView: View {
 
                 Spacer()
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             switch content {
             case .titles(let collection, let items) where items.isEmpty:
@@ -239,13 +239,13 @@ struct HomeView: View {
     private func emptyShelf(_ title: String, systemImage: String, message: String) -> some View {
         ContentUnavailableView(title, systemImage: systemImage, description: Text(message))
             .frame(height: 180)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
     }
 
     private func shelfRow(@ViewBuilder _ cards: () -> some View) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 16) { cards() }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
                 .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
@@ -320,7 +320,7 @@ struct DiscoverSection: View {
                 .disabled(store.state == .loading || provider.isEmpty)
                 .help("Reload homepage")
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             content
         }
@@ -397,7 +397,7 @@ struct DiscoverSection: View {
                             .disabled(store.state == .loading)
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
             }
             if store.hasNextPage, !isShort {
                 HStack {
@@ -425,7 +425,7 @@ struct DiscoverSection: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
         }
     }
 
@@ -445,7 +445,7 @@ struct DiscoverSection: View {
                         .help("This section didn't load. It shows the earlier copy.")
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(row.items) { item in
@@ -465,7 +465,7 @@ struct DiscoverSection: View {
                         .contextMenu { DiscoverItemMenu(item: item) }
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
                 .padding(.vertical, 4)
             }
             .scrollIndicators(.hidden)
@@ -539,7 +539,7 @@ struct SkeletonShelves: View {
                 }
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, HomeHero.margin)
         .opacity(pulse ? 0.55 : 1)
         // Restarted when the window becomes active; cancelled when it is not or the view goes away.
         .task(id: appearsActive && !reduceMotion) {

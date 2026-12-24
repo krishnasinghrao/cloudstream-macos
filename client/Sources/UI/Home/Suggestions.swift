@@ -104,7 +104,7 @@ struct HomeSuggestionRow: View {
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .lineLimit(1)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(row.picks) { pick in
@@ -114,7 +114,7 @@ struct HomeSuggestionRow: View {
                             .onAppear { onShown(pick.id) }
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
                 .padding(.vertical, 6)
             }
             .scrollIndicators(.hidden)
@@ -184,8 +184,11 @@ struct HomeHero: View {
     static let peek: CGFloat = 130
     /// The height over which the artwork fades into the page.
     static let fade: CGFloat = 84
-    /// The same margin as every row on Home.
-    static let margin: CGFloat = 28
+    /// The margin of the hero's text and of every row on Home. The arrows
+    /// stand in the middle of it, with as much room to the page's edge as to
+    /// the text.
+    static let margin: CGFloat = 40
+    static let logoSize = CGSize(width: 300, height: 76)
 
     /// As wide as the page, as tall as the artwork's own shape makes it, and
     /// never so tall that the page below is out of sight.
@@ -303,7 +306,8 @@ struct HomeHero: View {
 
     private func content(_ pick: HomePick) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HeroTitle(title: pick.title.logoTitle, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders, keepsHeight: false)
+            HeroTitle(title: pick.title.logoTitle, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders, keepsHeight: false,
+                      logoSize: Self.logoSize)
                 .accessibilityAction { openSuggestion(pick.title, in: windowSession) }
                 .accessibilityHint("Opens the title's page")
             details(pick)
@@ -312,7 +316,7 @@ struct HomeHero: View {
                     .font(.body)
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(2)
-                    .frame(maxWidth: 560, alignment: .leading)
+                    .frame(maxWidth: 420, alignment: .leading)
             }
             HStack(spacing: 10) {
                 Button {
@@ -416,10 +420,10 @@ struct HomeHero: View {
     private func arrow(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(.white.opacity(hovering ? 0.95 : 0.55))
+                .font(.system(size: 24, weight: .regular))
+                .foregroundStyle(.white.opacity(hovering ? 0.95 : 0.6))
                 .shadow(color: .black.opacity(0.5), radius: 3)
-                .frame(width: Self.margin - 2, height: 60)
+                .frame(width: Self.margin, height: 64)
                 .contentShape(.rect)
         }
         .buttonStyle(PressFeedbackButtonStyle())
