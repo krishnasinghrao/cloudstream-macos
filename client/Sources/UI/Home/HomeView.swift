@@ -62,13 +62,14 @@ struct HomeView: View {
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { page.size = $0 }
         .onScrollGeometryChange(for: Bool.self) {
-            $0.contentOffset.y < HomeHero.size(in: $0.containerSize).height - Self.toolbarHeight
+            $0.contentOffset.y < HomeHero.size(in: $0.containerSize).height - HomeHero.fade / 2 - Self.toolbarHeight
         } action: { _, under in heroUnderToolbar = under }
         .ignoresSafeArea(edges: bleeds ? .top : [])
         // Over the artwork the toolbar shows its controls alone; its own
         // background and title come back once the rows pass under it. An
         // empty title keeps its place, so the search field doesn't move.
         .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
+        .toolbarColorScheme(clearToolbar ? .dark : nil, for: .windowToolbar)
         .navigationTitle(clearToolbar ? "" : "Home")
         .task(id: service.trigger(appState: appState)) {
             await service.refresh(service.trigger(appState: appState))
