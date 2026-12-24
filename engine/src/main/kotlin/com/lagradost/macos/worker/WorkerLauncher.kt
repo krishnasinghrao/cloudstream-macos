@@ -76,6 +76,12 @@ internal class WorkerLauncher(
             trustAnchors()?.let { add("-D${com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY}=${canonical(it.path)}") }
             // Extension traffic goes only through the engine's egress proxy
             // (installed at INIT), which connects to public addresses directly.
+            // The JVM writes 127.0.0.1 as the IPv6 address ::ffff:127.0.0.1 by
+            // default, which macOS (seen on 15.8.3 and 26.7.3) doesn't count as
+            // the "localhost" of the profile below: the worker then reaches
+            // nothing. Over IPv4 only, it is. The proxy resolves the names and
+            // still connects to IPv6 sites.
+            add("-Djava.net.preferIPv4Stack=true")
             add("-Djava.io.tmpdir=$home/tmp")
             add("-Dcs.cloudstream.home=$home")
             add("-cp")
