@@ -54,7 +54,9 @@ jobs:
             echo "Testing everything ($EVENT)"
             exit 0
           fi
-          git diff --name-only "$base" "$HEAD" | tee "$RUNNER_TEMP/changed.txt"
+          # A file moved into docs/ is listed under its old name too: a rename
+          # shown only as its new path would pass for a docs change.
+          git diff --no-renames --name-only "$base" "$HEAD" | tee "$RUNNER_TEMP/changed.txt"
           code="$(python3 scripts/ci_changes.py < "$RUNNER_TEMP/changed.txt")"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           if [[ "$code" == true ]]; then echo "Code changed: the build and test jobs run"; else echo "Docs only: the build and test jobs are skipped"; fi
@@ -96,8 +98,8 @@ jobs:
           if grep -rnE 'getAllPlugins|findLoadedByInternalNameOrManifest|loadPluginFromCs3|pluginMetadataFor|isArtifactAuthorizedToLoad|catalogPluginForInstall|allKnownPlugins|markPluginRemoved|isPluginRemoved|loadedPluginsSha256OverrideForTest' engine/src/main client/Sources; then
             echo "::error::A deleted legacy extension API is referenced again"; exit 1
           fi
-      - name: Library ABI matches api/library.api
-        run: ./gradlew :library:checkKotlinAbi --console=plain
+      - name: Library tests and ABI
+        run: ./gradlew :library:test :library:checkKotlinAbi --console=plain
       - name: Run engine tests
         run: ./gradlew :engine:test --console=plain
       - name: Build fat jar and SBOM

@@ -2,7 +2,8 @@ version: 2
 # Pull requests go to Development, where all work lands. Patch updates come
 # as one grouped pull request per ecosystem each week and merge themselves
 # once ci-ok passes (.github/workflows/dependabot-auto-merge.yml). Minor and
-# major updates come one per pull request and wait for a maintainer.
+# major updates, and every update of a JitPack module, come one per pull
+# request and wait for a maintainer.
 updates:
   - package-ecosystem: gradle
     directory: /
@@ -13,6 +14,12 @@ updates:
     groups:
       gradle-patch:
         update-types: [patch]
+        # From JitPack, which builds them from their repositories and signs
+        # nothing: each comes on its own and waits for a maintainer.
+        exclude-patterns:
+          - "com.github.Blatzar:*"
+          - "com.github.teamnewpipe:*"
+          - "com.github.TeamNewPipe:*"
     ignore:
       # Community extensions are compiled against the Jackson 2.13 and Rhino
       # 1.8 ABIs the Android app ships (gradle/libs.versions.toml); only patch
