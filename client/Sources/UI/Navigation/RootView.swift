@@ -244,6 +244,7 @@ struct DetailsDestinationView: View {
     let coordinate: DetailCoordinate
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
     @State private var details: DetailsDto?
     @State private var loadError: String?
     @State private var reloadToken = 0
@@ -255,6 +256,10 @@ struct DetailsDestinationView: View {
 
     private func refresh() {
         reloadToken += 1
+    }
+
+    private var runsUnderToolbar: Bool {
+        ArtworkHero.runsUnderToolbar(isFullScreen: windowSession.isFullScreen, colorScheme: colorScheme)
     }
 
     /// The title to look for elsewhere: the search result's name, or the
@@ -301,12 +306,12 @@ struct DetailsDestinationView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // Windowed, the artwork runs under a transparent toolbar; in full
-        // screen the toolbar is solid and the artwork starts below it.
-        .ignoresSafeArea(edges: windowSession.isFullScreen ? [] : .top)
+        // The artwork runs under a transparent toolbar, or starts below a
+        // solid one (`ArtworkHero`).
+        .ignoresSafeArea(edges: runsUnderToolbar ? .top : [])
         .navigationTitle("")
         .toolbarTitleDisplayMode(.inline)
-        .toolbarBackgroundVisibility(windowSession.isFullScreen ? .visible : .hidden, for: .windowToolbar)
+        .toolbarBackgroundVisibility(runsUnderToolbar ? .hidden : .visible, for: .windowToolbar)
         // Details shown from an earlier engine or provider configuration are
         // revalidated as soon as a usable engine can answer.
         .onChange(of: appState.isEngineBootstrapped) { _, usable in

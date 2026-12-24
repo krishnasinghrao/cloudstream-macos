@@ -7,6 +7,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
     var service: RecommendationService = .shared
     /// The page's size; only the hero reads it, so resizing the window does
     /// not read the library again.
@@ -26,19 +27,19 @@ struct HomeView: View {
         // A brand new library gets one hint instead of a row of empty boxes.
         let isNew = inProgress.isEmpty && store.readForDisplay(or: false, { try store.isEmptyLibrary() })
         let hasHero = !plan.hero.isEmpty || (appState.preferences.showSuggestions && service.expectsHero)
-        // In full screen the toolbar is solid and the hero starts below it,
-        // as on a title's page.
-        let bleeds = hasHero && !windowSession.isFullScreen
+        // Where the toolbar is solid the hero starts below it, as on a
+        // title's page.
+        let bleeds = hasHero && ArtworkHero.runsUnderToolbar(isFullScreen: windowSession.isFullScreen, colorScheme: colorScheme)
         let clearToolbar = bleeds && heroUnderToolbar
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 32) {
                 if !plan.hero.isEmpty {
                     HomeHero(picks: plan.hero, page: page, onShown: service.noteShown)
-                        .padding(.bottom, -16)
+                        .padding(.bottom, -8)
                 } else if hasHero {
                     HomeHeroPlaceholder(page: page)
-                        .padding(.bottom, -16)
+                        .padding(.bottom, -8)
                 }
                 if isNew {
                     welcome

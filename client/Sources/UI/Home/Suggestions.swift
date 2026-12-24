@@ -213,14 +213,14 @@ struct HomeHero: View {
                         .transition(.opacity)
                     shade
                 }
-                .mask(Self.fadeOut)
+                .mask { if colorScheme == .dark { Self.fadeOut } else { Color.black } }
                 content(pick)
                     .id("content-\(pick.id)")
                     .transition(.opacity)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: size.height)
-            .overlay(alignment: .bottom) { if picks.count > 1 { dots.padding(.bottom, Self.fade - 6) } }
+            .overlay(alignment: .bottom) { if picks.count > 1 { dots.padding(.bottom, 6) } }
             .overlay(alignment: .leading) { if picks.count > 1 { arrow("chevron.compact.left", label: "Previous suggestion") { turn(to: index - 1) } } }
             .overlay(alignment: .trailing) { if picks.count > 1 { arrow("chevron.compact.right", label: "Next suggestion") { turn(to: index + 1) } } }
             .contentShape(.rect)
@@ -271,8 +271,8 @@ struct HomeHero: View {
         await ImageCache.shared.prefetch([logo].compactMap { $0 })
     }
 
-    /// The bottom edge dissolves, so the page's own colour shows through in
-    /// light and dark appearance.
+    /// The bottom edge dissolves into the page, in dark appearance
+    /// (`ArtworkHero`).
     static var fadeOut: some View {
         VStack(spacing: 0) {
             Color.black
@@ -284,14 +284,14 @@ struct HomeHero: View {
     }
 
     /// White text stays readable on any artwork, in light and dark
-    /// appearance. Behind the toolbar the artwork takes on the appearance's
-    /// own tone, as the search field's text is dark in light appearance.
+    /// appearance. In dark the top is dimmed a little for the toolbar.
     private var shade: some View {
         ZStack {
-            let tone: Color = colorScheme == .dark ? .black.opacity(0.35) : .white.opacity(0.75)
-            LinearGradient(colors: [tone, tone.opacity(0.6), tone.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 104)
-                .frame(maxHeight: .infinity, alignment: .top)
+            if colorScheme == .dark {
+                LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 104)
+                    .frame(maxHeight: .infinity, alignment: .top)
+            }
             LinearGradient(stops: [.init(color: .black.opacity(0.62), location: 0), .init(color: .black.opacity(0.3), location: 0.35),
                                    .init(color: .clear, location: 0.65)], startPoint: .leading, endPoint: .trailing)
             LinearGradient(stops: [.init(color: .clear, location: 0.4), .init(color: .black.opacity(0.5), location: 0.8)],
@@ -303,17 +303,10 @@ struct HomeHero: View {
 
     private func content(_ pick: HomePick) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let reason = pick.reason?.text(now: Date()) {
-                Text(reason)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(1)
-                    .shadow(color: .black.opacity(0.5), radius: 4)
-            }
             HeroTitle(title: pick.title.logoTitle, logoURL: pick.title.logoURL, headers: pick.title.posterHeaders, keepsHeight: false)
                 .accessibilityAction { openSuggestion(pick.title, in: windowSession) }
                 .accessibilityHint("Opens the title's page")
-            facts(pick)
+            details(pick)
             if let plot = pick.title.plot, !plot.isEmpty {
                 Text(plot)
                     .font(.body)
@@ -353,7 +346,35 @@ struct HomeHero: View {
         // Leaves the artwork's own side clear, also of a lone poster.
         .frame(maxWidth: size.width * 0.6, alignment: .leading)
         .padding(.leading, Self.margin)
-        .padding(.bottom, Self.fade + 24)
+        // Clear of the dots below.
+        .padding(.bottom, 40)
+    }
+
+    /// What the title is and why it is suggested, on one line; the reason
+    /// gets its own when both don't fit.
+    @ViewBuilder
+    private func details(_ pick: HomePick) -> some View {
+        Group {
+            if let reason = pick.reason?.text(now: Date()) {
+                let why = Text(reason).fontWeight(.semibold).foregroundStyle(.white).lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        facts(pick)
+                        Text("·")
+                        why
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        facts(pick)
+                        why
+                    }
+                }
+            } else {
+                facts(pick)
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.white.opacity(0.85))
+        .shadow(color: .black.opacity(0.4), radius: 3)
     }
 
     private func facts(_ pick: HomePick) -> some View {
@@ -369,8 +390,6 @@ struct HomeHero: View {
                 .accessibilityLabel("Rated \(String(format: "%.1f", Double(score) / 10)) of 10")
             }
         }
-        .font(.subheadline.weight(.medium))
-        .foregroundStyle(.white.opacity(0.85))
     }
 
     private var dots: some View {
@@ -412,12 +431,13 @@ struct HomeHero: View {
 
 /// Keeps the hero's place while the first answer of a launch is worked out.
 struct HomeHeroPlaceholder: View {
+    @Environment(\.colorScheme) private var colorScheme
     let page: HomePageSize
 
     var body: some View {
         Color.cardSurface
             .frame(height: HomeHero.size(in: page.size).height)
-            .mask(HomeHero.fadeOut)
+            .mask { if colorScheme == .dark { HomeHero.fadeOut } else { Color.black } }
             .accessibilityHidden(true)
     }
 }

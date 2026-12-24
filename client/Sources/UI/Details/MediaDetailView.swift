@@ -9,6 +9,7 @@ import SwiftUI
 struct MediaDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
 
     let details: DetailsDto
     /// Re-fetches details bypassing the daemon cache (toolbar ⌘R).
@@ -431,6 +432,7 @@ struct MediaDetailView: View {
                     .frame(height: height)
                     .blur(radius: 40, opaque: true)
                     .opacity(0.55)
+                    .background(colorScheme == .dark ? .clear : .black)
                     .clipped()
                     .accessibilityHidden(true)
                 PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
@@ -444,7 +446,10 @@ struct MediaDetailView: View {
             }
             .frame(height: height)
         case .none:
-            LinearGradient(colors: [Color.accentColor.opacity(0.28), Color.canvas], startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(colors: colorScheme == .dark ? [Color.accentColor.opacity(0.28), Color.canvas]
+                               : [Color.accentColor.opacity(0.75), Color.accentColor.opacity(0.4)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .background(colorScheme == .dark ? .clear : .black)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .accessibilityHidden(true)
@@ -481,19 +486,7 @@ struct MediaDetailView: View {
                 // ⌘R retries artwork that failed to load (memory hits stay instant).
                 .id(artworkReloadToken)
 
-            // Smooth bottom gradient transition into canvas behind the title, metadata, and buttons.
-            // Upper 55% remains completely clear so artwork typography and faces are unobscured.
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .clear, location: 0.55),
-                    .init(color: Color.canvas.opacity(0.4), location: 0.72),
-                    .init(color: Color.canvas.opacity(0.85), location: 0.88),
-                    .init(color: Color.canvas, location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            heroShade
 
             // Content inside the hero pinned to the bottom: Title, Metadata, Action Buttons
             VStack(alignment: .leading, spacing: 10) {
@@ -511,7 +504,7 @@ struct MediaDetailView: View {
                 actionBar
             }
             .padding(.horizontal, 36)
-            .padding(.bottom, 16)
+            .padding(.bottom, colorScheme == .dark ? 16 : 24)
         }
         .frame(height: heroHeight)
         // Right-click the artwork; the buttons keep their own menus.
@@ -521,6 +514,30 @@ struct MediaDetailView: View {
         }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
             await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0, urgent: true)
+        }
+    }
+
+    /// Behind the title, badges and buttons; the upper half stays clear, so
+    /// the artwork's own lettering and faces are unobscured (`ArtworkHero`).
+    @ViewBuilder
+    private var heroShade: some View {
+        if colorScheme == .dark {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .clear, location: 0.55),
+                    .init(color: Color.canvas.opacity(0.4), location: 0.72),
+                    .init(color: Color.canvas.opacity(0.85), location: 0.88),
+                    .init(color: Color.canvas, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black.opacity(0.4), location: 0.75),
+                                   .init(color: .black.opacity(0.6), location: 0.9)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: .black.opacity(0.4), location: 0), .init(color: .clear, location: 0.55)],
+                           startPoint: .leading, endPoint: .trailing)
         }
     }
 
@@ -1341,6 +1358,8 @@ struct HeroPillButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
+                // The pill sits on dark artwork: a progress ring in it too.
+                .environment(\.colorScheme, prominent ? .light : .dark)
                 .font(.body.weight(prominent ? .bold : .medium))
                 .foregroundStyle(prominent ? Color.black : Color.white)
                 .padding(.horizontal, prominent ? 22 : 14)

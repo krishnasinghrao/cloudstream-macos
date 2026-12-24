@@ -5,14 +5,37 @@ import SwiftUI
 extension Color {
     /// Content-layer canvas — the standard window background.
     static let canvas = Color(nsColor: .windowBackgroundColor)
-    /// Inset cards and rows — standard control background.
-    static let cardSurface = Color(nsColor: .controlBackgroundColor)
+    /// Inset cards, rows and artwork placeholders. The standard control
+    /// background, except in light appearance from macOS 26 on: there it is
+    /// the same white as the window's, and every card, placeholder and
+    /// loading shelf disappeared into the page.
+    static let cardSurface = Color(nsColor: NSColor(name: nil) { appearance in
+        if #available(macOS 26.0, *), appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua { return NSColor(white: 0.955, alpha: 1) }
+        return .controlBackgroundColor
+    })
     /// Hover fill for cards and rows; adapts to appearance.
     static let hoverFill = Color.primary.opacity(0.06)
     /// Subtle borders around inset cards.
     static let cardBorder = Color(nsColor: .separatorColor)
 
     static let textTertiary = Color(nsColor: .tertiaryLabelColor)
+}
+
+// MARK: - Artwork heroes
+
+/// Home's hero and a title page's: artwork from edge to edge with white text
+/// on it. In dark appearance the artwork dissolves into the page. In light
+/// appearance it can't, since the text would end up white on white: there it
+/// is shaded behind the text as in dark, and ends in a clean edge.
+enum ArtworkHero {
+    /// The artwork may run up behind a clear toolbar. Before macOS 26 a
+    /// toolbar's controls have no background of their own, and in light
+    /// appearance they are dark: they keep the toolbar's.
+    static func runsUnderToolbar(isFullScreen: Bool, colorScheme: ColorScheme) -> Bool {
+        guard !isFullScreen else { return false }
+        if #available(macOS 26.0, *) { return true }
+        return colorScheme == .dark
+    }
 }
 
 // MARK: - Press feedback
