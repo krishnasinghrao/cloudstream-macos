@@ -143,10 +143,19 @@ struct HomeSuggestionRow: View {
 
 // MARK: - Hero
 
-/// Home's opening picture: up to five suggestions, one at a time, with the
-/// title page's own artwork, title and buttons. It turns by itself once
-/// through, and never while it is pointed at, in the background or with
-/// Reduce Motion.
+@Observable
+@MainActor
+final class HomePageSize {
+    /// Starts at a new window's.
+    var size: CGSize
+
+    init(_ size: CGSize = CGSize(width: 1060, height: 800)) { self.size = size }
+}
+
+/// Home's opening picture: up to five suggestions, one at a time. The artwork
+/// runs edge to edge, up behind the toolbar, and fades into the page below
+/// it. It turns by itself once through, and never while it is pointed at, in
+/// the background or with Reduce Motion.
 struct HomeHero: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
@@ -154,6 +163,7 @@ struct HomeHero: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.appearsActive) private var appearsActive
     let picks: [HomePick]
+    let page: HomePageSize
     var onShown: (String) -> Void = { _ in }
 
     @State private var selectedID: String?
@@ -162,9 +172,28 @@ struct HomeHero: View {
     /// Turns made without being asked; one time round is enough.
     @State private var turns = 0
 
-    static let height: CGFloat = 420
     static let interval: Duration = .seconds(9)
+    /// The shape of almost every backdrop: the hero takes it, so the whole
+    /// picture shows.
+    static let artworkRatio: CGFloat = 16 / 9
+    /// Room for the title, the plot and the buttons under the toolbar.
+    static let minimumHeight: CGFloat = 400
+    /// What always stays visible of the page below: the next row's name and
+    /// the top of its posters.
+    static let peek: CGFloat = 130
+    /// The height over which the artwork fades into the page.
+    static let fade: CGFloat = 56
+    /// The same margin as every row on Home.
+    static let margin: CGFloat = 28
 
+    /// As wide as the page, as tall as the artwork's own shape makes it, and
+    /// never so tall that the page below is out of sight.
+    static func size(in page: CGSize) -> CGSize {
+        let height = min(page.width / artworkRatio, page.height - peek)
+        return CGSize(width: page.width, height: max(minimumHeight, height).rounded())
+    }
+
+    private var size: CGSize { Self.size(in: page.size) }
     private var index: Int { selectedID.flatMap { id in picks.firstIndex { $0.id == id } } ?? 0 }
     private var turnsByItself: Bool {
         picks.count > 1 && turns < picks.count && appearsActive && onScreen && !hovering && !reduceMotion && !voiceOver
@@ -174,22 +203,23 @@ struct HomeHero: View {
         if picks.indices.contains(index) {
             let pick = picks[index]
             ZStack(alignment: .bottomLeading) {
-                HeroBackdrop(title: pick.title)
-                    .id(pick.id)
-                    .transition(.opacity)
-                shade
+                ZStack {
+                    HeroBackdrop(title: pick.title, size: size)
+                        .id(pick.id)
+                        .transition(.opacity)
+                    shade
+                }
+                .mask(Self.fadeOut)
                 content(pick)
                     .id("content-\(pick.id)")
                     .transition(.opacity)
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: Self.height)
-            .overlay(alignment: .bottomTrailing) { if picks.count > 1 { pager.padding(20) } }
-            .clipShape(.rect(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.cardBorder, lineWidth: 1))
-            .contentShape(.rect(cornerRadius: 14, style: .continuous))
+            .frame(width: size.width, height: size.height)
+            .overlay(alignment: .bottom) { if picks.count > 1 { dots.padding(.bottom, Self.fade + 2) } }
+            .overlay(alignment: .leading) { if picks.count > 1 { arrow("chevron.compact.left", label: "Previous suggestion") { turn(to: index - 1) } } }
+            .overlay(alignment: .trailing) { if picks.count > 1 { arrow("chevron.compact.right", label: "Next suggestion") { turn(to: index + 1) } } }
+            .contentShape(.rect)
             .contextMenu { SuggestionMenu(title: pick.title) }
-            .padding(.horizontal, 28)
             .onHover { hovering = $0 }
             .onScrollVisibilityChange(threshold: 0.4) { onScreen = $0 }
             .accessibilityElement(children: .contain)
@@ -232,12 +262,27 @@ struct HomeHero: View {
         await ImageCache.shared.prefetch(requests)
     }
 
-    /// White text stays readable on any artwork, in light and dark appearance.
+    /// The bottom edge dissolves, so the page's own colour shows through in
+    /// light and dark appearance.
+    static var fadeOut: some View {
+        VStack(spacing: 0) {
+            Color.black
+            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.75), location: 0.3),
+                                   .init(color: .black.opacity(0.25), location: 0.7), .init(color: .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: fade)
+        }
+    }
+
+    /// White text stays readable on any artwork, in light and dark
+    /// appearance; the top is dimmed a little for the toolbar.
     private var shade: some View {
         ZStack {
-            LinearGradient(stops: [.init(color: .black.opacity(0.72), location: 0), .init(color: .black.opacity(0.35), location: 0.42),
-                                   .init(color: .clear, location: 0.75)], startPoint: .leading, endPoint: .trailing)
-            LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.62), location: 1)],
+            LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .clear, location: 0.16)],
+                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: .black.opacity(0.62), location: 0), .init(color: .black.opacity(0.3), location: 0.35),
+                                   .init(color: .clear, location: 0.65)], startPoint: .leading, endPoint: .trailing)
+            LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.6), location: 0.95)],
                            startPoint: .top, endPoint: .bottom)
         }
         .allowsHitTesting(false)
@@ -297,10 +342,13 @@ struct HomeHero: View {
                 .fixedSize()
                 .help("More")
             }
+            .fixedSize()
             .padding(.top, 4)
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, 24)
+        // Leaves the artwork's own side clear, also of a lone poster.
+        .frame(maxWidth: size.width * 0.6, alignment: .leading)
+        .padding(.leading, Self.margin)
+        .padding(.bottom, Self.fade + 30)
     }
 
     private func facts(_ pick: HomePick) -> some View {
@@ -320,93 +368,134 @@ struct HomeHero: View {
         .foregroundStyle(.white.opacity(0.85))
     }
 
-    private var pager: some View {
-        HStack(spacing: 10) {
-            pagerArrow("chevron.left", label: "Previous suggestion") { turn(to: index - 1) }
-            HStack(spacing: 7) {
-                ForEach(Array(picks.enumerated()), id: \.element.id) { position, pick in
-                    Button { turn(to: position) } label: {
-                        Circle()
-                            .fill(.white.opacity(position == index ? 1 : 0.4))
-                            .frame(width: 7, height: 7)
-                            .padding(3)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .help(pick.title.name)
-                    .accessibilityLabel(pick.title.name)
-                    .accessibilityAddTraits(position == index ? .isSelected : [])
+    private var dots: some View {
+        HStack(spacing: 7) {
+            ForEach(Array(picks.enumerated()), id: \.element.id) { position, pick in
+                Button { turn(to: position) } label: {
+                    Circle()
+                        .fill(.white.opacity(position == index ? 1 : 0.45))
+                        .frame(width: 7, height: 7)
+                        .shadow(color: .black.opacity(0.4), radius: 2)
+                        .padding(4)
+                        .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .help(pick.title.name)
+                .accessibilityLabel(pick.title.name)
+                .accessibilityAddTraits(position == index ? .isSelected : [])
             }
-            pagerArrow("chevron.right", label: "Next suggestion") { turn(to: index + 1) }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.35), in: Capsule())
     }
 
-    private func pagerArrow(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    /// In the page's margin, half way up, clear of the text.
+    private func arrow(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.white.opacity(0.9))
-                .frame(width: 20, height: 20)
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(.white.opacity(hovering ? 0.95 : 0.55))
+                .shadow(color: .black.opacity(0.5), radius: 3)
+                .frame(width: Self.margin - 2, height: 60)
                 .contentShape(.rect)
         }
         .buttonStyle(PressFeedbackButtonStyle())
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovering)
         .help(label)
         .accessibilityLabel(label)
     }
 }
 
-/// The hero's artwork, by the title page's rules: a backdrop or a landscape
-/// poster fills it; a lone poster stands at the side over a blurred copy.
+/// Keeps the hero's place while the first answer of a launch is worked out.
+struct HomeHeroPlaceholder: View {
+    let page: HomePageSize
+
+    var body: some View {
+        let size = HomeHero.size(in: page.size)
+        Color.cardSurface
+            .frame(width: size.width, height: size.height)
+            .mask(HomeHero.fadeOut)
+            .accessibilityHidden(true)
+    }
+}
+
+/// How the hero shows a title's artwork.
+enum HeroArtworkPlacement: Equatable {
+    /// Edge to edge.
+    case fill
+    /// A hero much wider than the picture would cut most of it off: the
+    /// picture keeps its shape at this width on the trailing side and melts
+    /// into a blurred copy of itself.
+    case trailing(width: CGFloat)
+    /// A portrait poster stands on the trailing side over a blurred copy.
+    case poster(height: CGFloat)
+
+    /// Up to this shape a 16:9 picture loses at most a seventh of its height.
+    static let widestFill: CGFloat = 2.08
+
+    /// - Parameter shape: the artwork's decoded shape, nil until it is known.
+    static func of(isBackdrop: Bool, shape: ArtworkGeometry?, in size: CGSize) -> Self {
+        // A backdrop is taken at its word until its pixels say otherwise.
+        guard shape?.isLandscape ?? isBackdrop else { return .poster(height: min(max(180, size.height - 180), 560)) }
+        guard size.height > 0, size.width / size.height > widestFill else { return .fill }
+        return .trailing(width: (size.height * widestFill).rounded())
+    }
+}
+
 private struct HeroBackdrop: View {
     let title: RecommendationTitle
+    let size: CGSize
     @State private var loader = ArtworkLoader()
 
     var body: some View {
-        let poster = ArtworkRequest(url: title.backdropURL == nil ? title.posterURL : nil, headers: title.posterHeaders, rendition: .full)
-        let shape = poster.flatMap { loader.phase(for: $0).asset?.geometry ?? ImageCache.shared.geometry(for: $0) }
+        let url = title.backdropURL ?? title.posterURL
+        let request = ArtworkRequest(url: url, headers: title.posterHeaders, rendition: .full)
+        let shape = request.flatMap { loader.phase(for: $0).asset?.geometry ?? ImageCache.shared.geometry(for: $0) }
         Group {
-            if let backdrop = title.backdropURL {
-                image(backdrop, alignment: .top)
-            } else if let url = title.posterURL {
-                if shape?.isLandscape == true { image(url, alignment: .center) } else { lonePoster(url) }
+            if let url {
+                switch HeroArtworkPlacement.of(isBackdrop: title.backdropURL != nil, shape: shape, in: size) {
+                case .fill:
+                    image(url, width: size.width)
+                case .trailing(let width):
+                    ZStack(alignment: .trailing) {
+                        blurred(url)
+                        image(url, width: width)
+                            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.3)],
+                                                 startPoint: .leading, endPoint: .trailing))
+                    }
+                case .poster(let height):
+                    ZStack(alignment: .trailing) {
+                        blurred(url)
+                        PosterImage(url: url, headers: title.posterHeaders, rendition: .full, urgent: true)
+                            .aspectRatio(2 / 3, contentMode: .fit)
+                            .frame(height: height)
+                            .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                            .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+                            .padding(.trailing, size.width * 0.08)
+                    }
+                }
             } else {
                 LinearGradient(colors: [Color.accentColor.opacity(0.7), Color.accentColor.opacity(0.25)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                     .background(.black)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: HomeHero.height)
+        .frame(width: size.width, height: size.height)
         .clipped()
         .accessibilityHidden(true)
-        .task(id: poster) { await loader.load(poster, urgent: true) }
+        .task(id: request) { await loader.load(request, urgent: true) }
     }
 
-    private func image(_ url: String, alignment: Alignment) -> some View {
-        PosterImage(url: url, alignment: alignment, headers: title.posterHeaders, rendition: .full, urgent: true)
-            .frame(maxWidth: .infinity)
-            .frame(height: HomeHero.height)
+    /// Cut, when it has to be, at the bottom: faces are in the upper half.
+    private func image(_ url: String, width: CGFloat) -> some View {
+        PosterImage(url: url, alignment: .top, headers: title.posterHeaders, rendition: .full, urgent: true)
+            .frame(width: width, height: size.height)
             .clipped()
     }
 
-    private func lonePoster(_ url: String) -> some View {
-        ZStack {
-            image(url, alignment: .center)
-                .blur(radius: 40, opaque: true)
-                .opacity(0.7)
-                .background(.black)
-            PosterImage(url: url, headers: title.posterHeaders, rendition: .full, urgent: true)
-                .aspectRatio(2 / 3, contentMode: .fit)
-                .frame(height: HomeHero.height - 100)
-                .clipShape(.rect(cornerRadius: 12, style: .continuous))
-                .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.trailing, 64)
-                .padding(.bottom, 24)
-        }
+    private func blurred(_ url: String) -> some View {
+        image(url, width: size.width)
+            .blur(radius: 40, opaque: true)
+            .opacity(0.7)
+            .background(.black)
+            .clipped()
     }
 }

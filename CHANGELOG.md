@@ -10,15 +10,16 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 ### Added
 
 - **Suggestions from your own library**: Home now opens with a few titles
-  worth watching tonight, each with its reason ("Because you liked…", "You left
-  off at S2 · E4", "Saved 8 months ago"), and Play starts them right there.
-  Up to three rows below bring back what got buried: Picked for You, a page
-  that is still waiting, shows you left behind, a genre you like and more,
-  chosen fresh each day. They come from your library, history, ratings, pages,
-  notes, downloads and the title pages you opened. Everything is worked out on
-  your Mac and nothing is sent anywhere. Right-click a title and choose **Not
-  Interested** to stop seeing it. **Settings → Library → Home** turns
-  suggestions off or resets them.
+  worth watching tonight in edge-to-edge artwork, each with its reason
+  ("Because you liked…", "You left off at S2 · E4", "Saved 8 months ago"), and
+  Play starts them right there. Your library row now sits right below Continue
+  Watching, and up to three rows after it bring back what got buried: Picked
+  for You, a page that is still waiting, shows you left behind, a genre you
+  like and more, chosen fresh each day. They come from your library, history,
+  ratings, pages, notes, downloads and the title pages you opened. Everything
+  is worked out on your Mac and nothing is sent anywhere. Right-click a title
+  and choose **Not Interested** to stop seeing it. **Settings → Library →
+  Home** turns suggestions off or resets them.
 - **Your titles in More Like This**: title pages mix titles from your own
   library into the provider's list, and show yours when the provider has none.
 - **Show posters only** (**Settings → Library → Title Cards**, off by

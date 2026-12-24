@@ -60,11 +60,11 @@ liked Arrival", "You left off at S2 · E4", "Saved 8 months ago").
 
 ### Where they are shown
 
-- **Home**: a hero of up to five, Continue Watching, then at most three rows:
-  Picked for You and the two themes that fit best that day (a page that is
-  waiting, shows left behind, a genre, titles saved long ago, films under 100
-  minutes, new episodes, worth another watch). A theme needs enough titles or
-  it is not shown. The user's own library row follows, then the provider's
+- **Home**: a hero of up to five, Continue Watching, the user's own library
+  row, then at most three rows: Picked for You and the two themes that fit
+  best that day (a page that is waiting, shows left behind, a genre, titles
+  saved long ago, films under 100 minutes, new episodes, worth another watch).
+  A theme needs enough titles or it is not shown. Last comes the provider's
   homepage, which starts with two shelves when there are suggestions.
 - **Title pages**: More Like This holds the provider's titles and the user's
   own that are like this one. Titles both know come first, then two of the

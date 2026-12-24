@@ -1,13 +1,18 @@
 import SwiftUI
 
 /// Home (ADR-0027): a hero of suggestions from the user's own library,
-/// Continue Watching, a few rows of suggestions, a library row the user picks
-/// (a watch status, Favorites or one of their pages, in the same order as its
-/// own Library screen), then the provider's homepage.
+/// Continue Watching, a library row the user picks (a watch status, Favorites
+/// or one of their pages, in the same order as its own Library screen), a few
+/// rows of suggestions, then the provider's homepage.
 struct HomeView: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     var service: RecommendationService = .shared
+    /// The page's size; only the hero reads it, so resizing the window does
+    /// not read the library again.
+    @State private var page = HomePageSize()
+    /// The hero is behind the toolbar, not yet scrolled out from under it.
+    @State private var heroUnderToolbar = true
 
     /// Reading the store version registers observation: any library mutation
     /// invalidates this body. No `.id()` identity nukes.
@@ -20,28 +25,31 @@ struct HomeView: View {
         let inProgress = store.readForDisplay(or: [], { try store.continueWatching })
         // A brand new library gets one hint instead of a row of empty boxes.
         let isNew = inProgress.isEmpty && store.readForDisplay(or: false, { try store.isEmptyLibrary() })
+        let hasHero = !plan.hero.isEmpty || (appState.preferences.showSuggestions && service.expectsHero)
+        // In full screen the toolbar is solid and the hero starts below it,
+        // as on a title's page.
+        let bleeds = hasHero && !windowSession.isFullScreen
+        let clearToolbar = bleeds && heroUnderToolbar
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 32) {
                 if !plan.hero.isEmpty {
-                    HomeHero(picks: plan.hero, onShown: service.noteShown)
-                } else if appState.preferences.showSuggestions, service.expectsHero {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.cardSurface)
-                        .frame(height: HomeHero.height)
-                        .padding(.horizontal, 28)
-                        .accessibilityHidden(true)
+                    HomeHero(picks: plan.hero, page: page, onShown: service.noteShown)
+                        .padding(.bottom, -16)
+                } else if hasHero {
+                    HomeHeroPlaceholder(page: page)
+                        .padding(.bottom, -16)
                 }
                 if isNew {
                     welcome
-                } else if !inProgress.isEmpty || plan.isEmpty {
-                    continueWatchingSection(inProgress)
+                } else {
+                    if !inProgress.isEmpty || plan.isEmpty {
+                        continueWatchingSection(inProgress)
+                    }
+                    customCollectionSection
                 }
                 ForEach(plan.rows) { row in
                     HomeSuggestionRow(row: row, onShown: service.noteShown)
-                }
-                if !isNew {
-                    customCollectionSection
                 }
                 if appState.preferences.showDiscoverOnHome {
                     // Beside suggestions the provider's page starts short, so
@@ -49,13 +57,26 @@ struct HomeView: View {
                     DiscoverSection(startsShort: !plan.isEmpty && !isNew)
                 }
             }
-            .padding(.vertical, 24)
+            .padding(.top, hasHero ? 0 : 24)
+            .padding(.bottom, 24)
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { page.size = $0 }
+        .onScrollGeometryChange(for: Bool.self) {
+            $0.contentOffset.y < HomeHero.size(in: $0.containerSize).height - Self.toolbarHeight
+        } action: { _, under in heroUnderToolbar = under }
+        .ignoresSafeArea(edges: bleeds ? .top : [])
+        // Over the artwork the toolbar shows its controls alone; its own
+        // background and title come back once the rows pass under it.
+        .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
+        .toolbar(removing: clearToolbar ? .title : nil)
         .task(id: service.trigger(appState: appState)) { await service.refresh(service.trigger(appState: appState)) }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             service.dayChanged()
         }
     }
+
+    /// About the title bar and toolbar together.
+    private static let toolbarHeight: CGFloat = 60
 
     private var welcome: some View {
         ContentUnavailableView {

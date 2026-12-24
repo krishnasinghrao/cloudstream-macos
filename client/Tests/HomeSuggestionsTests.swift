@@ -386,6 +386,27 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertEqual(title.playLabel, "Resume S1 · E4")
     }
 
+    func testTheHeroTakesTheArtworksShapeInAnyWindow() {
+        func size(_ width: CGFloat, _ height: CGFloat) -> CGSize { HomeHero.size(in: CGSize(width: width, height: height)) }
+        XCTAssertEqual(size(1060, 800), CGSize(width: 1060, height: 596), "a new window shows the whole 16:9 picture")
+        XCTAssertEqual(size(760, 600).height, 428, "the smallest window too")
+        XCTAssertEqual(size(760, 1400).height, 428, "a tall window adds rows, not cropping")
+        XCTAssertEqual(size(1700, 900).height, 900 - HomeHero.peek, "the next row stays in sight")
+        XCTAssertEqual(size(600, 400).height, HomeHero.minimumHeight, "the text and its buttons always fit")
+    }
+
+    func testArtworkIsNeverCutToAStrip() {
+        typealias Placement = HeroArtworkPlacement
+        let wide = ArtworkGeometry(width: 1920, height: 1080), tall = ArtworkGeometry(width: 1000, height: 1500)
+        let normal = CGSize(width: 1060, height: 596), strip = CGSize(width: 2300, height: 770)
+        XCTAssertEqual(Placement.of(isBackdrop: true, shape: nil, in: normal), .fill, "no jump when the picture arrives")
+        XCTAssertEqual(Placement.of(isBackdrop: true, shape: wide, in: normal), .fill)
+        XCTAssertEqual(Placement.of(isBackdrop: false, shape: wide, in: normal), .fill, "a landscape poster is a backdrop")
+        XCTAssertEqual(Placement.of(isBackdrop: true, shape: tall, in: normal), .poster(height: 416), "a portrait one is not")
+        XCTAssertEqual(Placement.of(isBackdrop: false, shape: nil, in: normal), .poster(height: 416))
+        XCTAssertEqual(Placement.of(isBackdrop: true, shape: wide, in: strip), .trailing(width: 1602))
+    }
+
     /// The real Home screen, drawn off-screen in both appearances from a made
     /// up library with drawn artwork. The pictures are kept with the results.
     func testHomeRendersItsHeroAndRows() async throws {
@@ -407,15 +428,27 @@ final class HomeSuggestionsTests: XCTestCase {
         let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/results/home-previews", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
-            let size = NSSize(width: 1240, height: 1500)
-            let host = NSHostingView(rootView: HomeView(service: service)
+        var posterOnly = service.plan.hero[0].title
+        posterOnly.backdropURL = nil
+        let poster = HomePick(title: posterOnly, reason: service.plan.hero[0].reason)
+        func home(_ width: CGFloat, _ height: CGFloat) -> (view: AnyView, size: NSSize) {
+            (AnyView(HomeView(service: service)), NSSize(width: width, height: height))
+        }
+        let posterPage = HomePageSize()
+        let scenes: [(name: String, dark: Bool, scene: (view: AnyView, size: NSSize))] = [
+            ("dark", true, home(1060, 1500)), ("light", false, home(1060, 1500)), ("window", true, home(1060, 800)),
+            ("smallest", true, home(760, 600)), ("wide", true, home(2300, 900)),
+            ("poster", true, (AnyView(HomeHero(picks: [poster], page: posterPage)), HomeHero.size(in: posterPage.size))),
+        ]
+        for (name, dark, scene) in scenes {
+            let size = scene.size
+            let host = NSHostingView(rootView: scene.view
                 .environment(AppState.shared).environment(WindowSession()).background(Color.canvas))
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.ignoresMouseEvents = true
             window.isExcludedFromWindowsMenu = true
-            window.appearance = NSAppearance(named: appearance)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.alphaValue = 0
             window.contentView = host
             window.orderBack(nil)
@@ -426,9 +459,9 @@ final class HomeSuggestionsTests: XCTestCase {
             host.cacheDisplay(in: host.bounds, to: bitmap)
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent("home-\(name).png"))
             // The hero covers its place with artwork, not with the window's canvas.
-            let scale = CGFloat(bitmap.pixelsWide) / size.width
+            let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
             let colors = Set((1..<20).compactMap { step in
-                bitmap.colorAt(x: Int(CGFloat(step) * 60 * scale), y: Int(120 * scale))?.usingColorSpace(.deviceRGB)
+                bitmap.colorAt(x: Int(CGFloat(step) * size.width / 20 * scale), y: Int(150 * scale))?.usingColorSpace(.deviceRGB)
                     .map { [Int($0.redComponent * 40), Int($0.greenComponent * 40), Int($0.blueComponent * 40)] }
             })
             XCTAssertGreaterThan(colors.count, 4, "\(name): the hero shows artwork")
