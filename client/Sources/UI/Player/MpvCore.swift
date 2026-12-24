@@ -295,6 +295,17 @@ final class MpvCore: @unchecked Sendable {
         }
     }
 
+    /// An mpv message as it goes to the system log. mpv and ffmpeg quote
+    /// whole addresses: the website and the query (signed links carry their
+    /// tokens there) are left out.
+    static func logLine(level: String, prefix: String, text: String) -> String {
+        // Without its own scheme, each address inside an edl:// list counts as one.
+        let plain = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "edl://", with: "edl:")
+        let message = LogRedactor.redact(plain)
+            .replacingOccurrences(of: #"(://[^\s?"']*)\?[^\s"']+"#, with: "$1", options: .regularExpression)
+        return "[mpv:\(level)] [\(prefix)] \(message)"
+    }
+
     /// The status in ffmpeg's "HTTP error 403 Forbidden" log line, if the
     /// line is one.
     static func httpStatus(inLog text: String) -> Int? {
@@ -336,7 +347,7 @@ final class MpvCore: @unchecked Sendable {
                     let prefix = msg.prefix.map { String(cString: $0) } ?? "mpv"
                     let text = msg.text.map { String(cString: $0) } ?? ""
                     let level = msg.level.map { String(cString: $0) } ?? ""
-                    NSLog("%@", "[mpv:\(level)] [\(prefix)] \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+                    NSLog("%@", Self.logLine(level: level, prefix: prefix, text: text))
                     if let status = Self.httpStatus(inLog: text) { lastHTTPStatus = status }
                 }
             case MPV_EVENT_START_FILE:

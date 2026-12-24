@@ -361,6 +361,15 @@ final class PlayerEngineLiveTests: XCTestCase {
         XCTAssertFalse(view.isInitialized)
         XCTAssertEqual(engineFailures.count, 1)
         XCTAssertEqual(playbackFailures, 0)
+
+        // Try Again sets the same view up once more (MpvPlayerView).
+        MetalVideoView.initializationFaultForTesting = nil
+        var restarted = false
+        view.onPlaybackRestart = { restarted = true }
+        view.setup(resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:], subtitles: [], audioTracks: [], startAt: nil)
+        XCTAssertTrue(view.isInitialized)
+        try await waitUntil(timeout: 5) { restarted }
+        XCTAssertTrue(restarted, "an engine that failed once can start on the next attempt")
     }
 
     func testStartOptionOpensAtResumePoint() async throws {

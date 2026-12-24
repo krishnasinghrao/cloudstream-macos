@@ -23,7 +23,10 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     /// starts can't carry it to a later, unrelated one.
     private var fullScreenRequestDeadline: Date?
 
-    func present(player: PlayerViewModel) {
+    /// - Parameter activates: false when playback moves on by itself. A
+    ///   window that is visible or in the Dock then stays as it is, so the
+    ///   next episode can't take the keyboard from what the user is typing in.
+    func present(player: PlayerViewModel, activates: Bool = true) {
         self.player = player
 
         guard let window else {
@@ -32,7 +35,8 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
             return
         }
         window.title = Self.title(for: player)
-        if !window.isVisible || !window.isKeyWindow {
+        let staysPut = !activates && (window.isVisible || window.isMiniaturized)
+        if !staysPut, !window.isVisible || !window.isKeyWindow {
             window.makeKeyAndOrderFront(nil)
         }
         applyFullScreenRequest()

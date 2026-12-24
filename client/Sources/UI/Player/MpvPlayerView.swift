@@ -93,6 +93,12 @@ struct MpvPlayerView: NSViewRepresentable {
             player.showHUD()
         }
 
+        startEngine(with: request, in: view)
+        return view
+    }
+
+    /// Creates the view's engine with `request` as its first file.
+    private func startEngine(with request: StreamLoadRequest, in view: MetalVideoView) {
         view.configureInitialAudio(volume: player.volume, muted: player.isMuted)
         view.setup(
             resource: request.resource,
@@ -107,7 +113,6 @@ struct MpvPlayerView: NSViewRepresentable {
         player.applySubtitleStyle()
         player.applyVideoFill()
         player.applySessionPreferences()
-        return view
     }
 
     func updateNSView(_ nsView: MetalVideoView, context: Context) {
@@ -117,6 +122,11 @@ struct MpvPlayerView: NSViewRepresentable {
         guard context.coordinator.lastRequestID != request.id else { return }
         context.coordinator.lastRequestID = request.id
         context.coordinator.resetVideoSize()
+        // The engine did not start for an earlier request: try again with this one.
+        guard nsView.isInitialized else {
+            startEngine(with: request, in: nsView)
+            return
+        }
         nsView.loadStream(
             resource: request.resource,
             headers: request.headers,
