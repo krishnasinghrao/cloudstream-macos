@@ -182,7 +182,7 @@ struct HomeHero: View {
     /// the top of its posters.
     static let peek: CGFloat = 130
     /// The height over which the artwork fades into the page.
-    static let fade: CGFloat = 56
+    static let fade: CGFloat = 84
     /// The same margin as every row on Home.
     static let margin: CGFloat = 28
 
@@ -219,7 +219,7 @@ struct HomeHero: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: size.height)
-            .overlay(alignment: .bottom) { if picks.count > 1 { dots.padding(.bottom, Self.fade) } }
+            .overlay(alignment: .bottom) { if picks.count > 1 { dots.padding(.bottom, Self.fade - 6) } }
             .overlay(alignment: .leading) { if picks.count > 1 { arrow("chevron.compact.left", label: "Previous suggestion") { turn(to: index - 1) } } }
             .overlay(alignment: .trailing) { if picks.count > 1 { arrow("chevron.compact.right", label: "Next suggestion") { turn(to: index + 1) } } }
             .contentShape(.rect)
@@ -290,7 +290,7 @@ struct HomeHero: View {
                            startPoint: .top, endPoint: .bottom)
             LinearGradient(stops: [.init(color: .black.opacity(0.62), location: 0), .init(color: .black.opacity(0.3), location: 0.35),
                                    .init(color: .clear, location: 0.65)], startPoint: .leading, endPoint: .trailing)
-            LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.6), location: 0.95)],
+            LinearGradient(stops: [.init(color: .clear, location: 0.4), .init(color: .black.opacity(0.5), location: 0.8)],
                            startPoint: .top, endPoint: .bottom)
         }
         .allowsHitTesting(false)
@@ -349,7 +349,7 @@ struct HomeHero: View {
         // Leaves the artwork's own side clear, also of a lone poster.
         .frame(maxWidth: size.width * 0.6, alignment: .leading)
         .padding(.leading, Self.margin)
-        .padding(.bottom, Self.fade + 30)
+        .padding(.bottom, Self.fade + 24)
     }
 
     private func facts(_ pick: HomePick) -> some View {

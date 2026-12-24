@@ -537,6 +537,7 @@ private enum HomePreview {
             }
             // Only what Home asks for, well within the cache's budget.
             for (url, size, rendition) in [(poster, NSSize(width: 400, height: 600), ArtworkRendition.card(scale: UserPreferences.shared.posterScale)),
+                                           (poster, NSSize(width: 400, height: 600), .full),
                                            (wide, NSSize(width: 1280, height: 720), .full)] {
                 ImageCache.shared.memory.set(artwork(sample.name, index: index, size: size),
                                              forKey: ImageCache.memoryKey(for: url, headers: nil, rendition: rendition))
