@@ -190,7 +190,6 @@ struct RootView: View {
         switch windowSession.selection {
         case .home:
             HomeView()
-                .navigationTitle("Home")
         case .search:
             SearchView()
                 .navigationTitle("Search")

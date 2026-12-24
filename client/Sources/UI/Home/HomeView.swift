@@ -66,9 +66,10 @@ struct HomeView: View {
         } action: { _, under in heroUnderToolbar = under }
         .ignoresSafeArea(edges: bleeds ? .top : [])
         // Over the artwork the toolbar shows its controls alone; its own
-        // background and title come back once the rows pass under it.
+        // background and title come back once the rows pass under it. An
+        // empty title keeps its place, so the search field doesn't move.
         .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
-        .toolbar(removing: clearToolbar ? .title : nil)
+        .navigationTitle(clearToolbar ? "" : "Home")
         .task(id: service.trigger(appState: appState)) {
             await service.refresh(service.trigger(appState: appState))
             LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
