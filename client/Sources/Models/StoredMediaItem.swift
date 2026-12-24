@@ -133,6 +133,10 @@ final class StoredMediaItem {
         mediaType == "Download" ? LibraryIdentity.downloadID(from: id) : nil
     }
 
+    /// Whether a provider page exists for this title. A downloaded file played
+    /// from Downloads is known only by its path.
+    @Transient var hasDetailsPage: Bool { mediaType != "Download" }
+
     /// Provider reference for daemon requests: the stable ID when known.
     @Transient var providerKey: String { providerID ?? providerName }
 

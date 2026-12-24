@@ -253,6 +253,39 @@ final class BackupValidationTests: XCTestCase {
         XCTAssertThrowsError(try restored.applyBackupValues(["showPostersOnly": .string("yes")]))
     }
 
+    /// Settings ▸ Library ▸ Poster size: standard until the user changes it,
+    /// kept across launches and backups, and never outside its range.
+    @MainActor func testPosterSizeIsStandardByDefaultPersistsAndRestores() throws {
+        let name = "cloudstream-poster-size-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = UserPreferences(defaults: defaults)
+        XCTAssertEqual(preferences.posterSize, 100)
+        XCTAssertEqual(preferences.posterScale, 1)
+        XCTAssertNil(preferences.backupValues()["posterSize"])
+
+        preferences.posterSize = 140
+        XCTAssertEqual(UserPreferences(defaults: defaults).posterSize, 140)
+        XCTAssertEqual(preferences.posterScale, 1.4, accuracy: 0.0001)
+        let values = preferences.backupValues()
+        XCTAssertEqual(values["posterSize"], .int(140))
+
+        let otherName = "cloudstream-poster-size-restore-\(UUID().uuidString)"
+        let otherDefaults = try XCTUnwrap(AppEnvironment.scratchDefaults(otherName))
+        defer { otherDefaults.removePersistentDomain(forName: otherName) }
+        let restored = UserPreferences(defaults: otherDefaults)
+        try restored.applyBackupValues(values)
+        XCTAssertEqual(restored.posterSize, 140)
+        for invalid in [BackupValue.int(0), .int(1000), .string("big")] {
+            XCTAssertThrowsError(try restored.applyBackupValues(["posterSize": invalid]))
+        }
+        XCTAssertEqual(restored.posterSize, 140)
+
+        // A damaged stored value must not leave cards invisible or enormous.
+        otherDefaults.set(0, forKey: "posterSize")
+        XCTAssertEqual(UserPreferences(defaults: otherDefaults).posterSize, 100)
+    }
+
     @MainActor func testActualPreferencesRejectPatchBeforeAnyMutation() throws {
         let name = "cloudstream-backup-validation-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))

@@ -343,6 +343,18 @@ final class UserPreferences {
         didSet { defaults.set(showPostersOnly, forKey: "showPostersOnly") }
     }
 
+    /// Size of poster and episode cards on every screen, in percent of the
+    /// standard size (Settings ▸ Library). Kept inside `posterSizeRange`.
+    var posterSize: Int {
+        didSet { defaults.set(posterSize, forKey: "posterSize") }
+    }
+
+    static let posterSizeRange = BackupPreferencePolicy.posterSizeRange
+    static let standardPosterSize = 100
+
+    /// What card widths are multiplied by; 1 is the standard size.
+    var posterScale: CGFloat { CGFloat(posterSize) / CGFloat(Self.standardPosterSize) }
+
     /// Home sections the user hid.
     var showDiscoverOnHome: Bool {
         didSet { defaults.set(showDiscoverOnHome, forKey: "showDiscoverOnHome") }
@@ -441,6 +453,8 @@ final class UserPreferences {
         self.notifyNewEpisodes = defaults.object(forKey: "notifyNewEpisodes") as? Bool ?? true
         self.showDiscoverOnHome = defaults.object(forKey: "showDiscoverOnHome") as? Bool ?? true
         self.showPostersOnly = defaults.bool(forKey: "showPostersOnly")
+        self.posterSize = (defaults.object(forKey: "posterSize") as? Int)
+            .flatMap { Self.posterSizeRange.contains($0) ? $0 : nil } ?? Self.standardPosterSize
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
         let legacyLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
         self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages") ?? [legacyLanguage]
@@ -573,6 +587,7 @@ final class UserPreferences {
         if let v = string("discoverProvider") { discoverProvider = v }
         if let v = bool("showDiscoverOnHome") { showDiscoverOnHome = v }
         if let v = bool("showPostersOnly") { showPostersOnly = v }
+        if let v = int("posterSize"), Self.posterSizeRange.contains(v) { posterSize = v }
         if let v = bool("checkForNewEpisodes") { checkForNewEpisodes = v }
         if let v = bool("notifyNewEpisodes") { notifyNewEpisodes = v }
         if let v = bool("autoBackupEnabled") { autoBackupEnabled = v }

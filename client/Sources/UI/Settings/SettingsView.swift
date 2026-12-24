@@ -288,11 +288,28 @@ struct SettingsView: View {
             }
 
             Section {
+                LabeledContent("Poster size") {
+                    HStack {
+                        Slider(value: Binding(
+                            get: { Double(appState.preferences.posterSize) },
+                            set: { appState.preferences.posterSize = Int($0.rounded()) },
+                        ), in: Double(UserPreferences.posterSizeRange.lowerBound)...Double(UserPreferences.posterSizeRange.upperBound), step: 10)
+                        .frame(width: 200)
+                        .accessibilityLabel("Poster size")
+                        .accessibilityValue("\(preferences.posterSize)%")
+                        Text("\(preferences.posterSize)%")
+                            .font(.body.monospacedDigit())
+                            .frame(width: 48, alignment: .trailing)
+                        Button("Reset") { appState.preferences.posterSize = UserPreferences.standardPosterSize }
+                            .disabled(preferences.posterSize == UserPreferences.standardPosterSize)
+                            .help("Back to the standard size")
+                    }
+                }
                 Toggle("Show posters only", isOn: $preferences.showPostersOnly)
             } header: {
                 Text("Title Cards")
             } footer: {
-                Text("Hides the title, episode, year and other text under posters on Home, in the Library, on pages, in Search and on title pages. Point at a poster to see its title.")
+                Text("Poster size changes the title and episode cards on Home, in the Library, on pages, in Search and in More Like This. Show posters only hides the title, episode, year and other text under them; point at a poster to see its title.")
                     .foregroundStyle(.secondary)
             }
 

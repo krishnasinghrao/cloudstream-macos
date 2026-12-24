@@ -14,6 +14,14 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   title pages show just the artwork, without the title, episode, year or
   other text under it. Point at a poster to see its title; VoiceOver still
   reads it. Backups carry the setting.
+- **Poster size** (**Settings → Library → Title Cards**): a slider makes title
+  and episode cards smaller or bigger, from 60% to 160%, on Home, in the
+  Library (every layout), on pages, in Search and in More Like This. Bigger
+  posters are loaded sharper, not just stretched. Backups carry the setting.
+- **More Info on Continue Watching**: right-click a card in Home's Continue
+  Watching row and choose **More Info** to open the title's page instead of
+  resuming it. A file played from Downloads has no title page, so its card
+  doesn't offer it.
 
 ### Changed
 

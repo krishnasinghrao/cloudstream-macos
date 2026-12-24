@@ -215,8 +215,11 @@ enum ArtworkCardLayout {
         return ArtworkCardShape.posterRatio
     }
 
-    func width(for geometry: ArtworkGeometry?) -> CGFloat? {
-        guard case .shelf(let posterWidth, let landscapeHint) = self else { return nil }
+    /// - Parameter scale: the user's poster size (`UserPreferences.posterScale`).
+    ///   A grid's card has no width of its own; its columns are scaled instead.
+    func width(for geometry: ArtworkGeometry?, scale: CGFloat = 1) -> CGFloat? {
+        guard case .shelf(let standardWidth, let landscapeHint) = self else { return nil }
+        let posterWidth = standardWidth * scale
         return geometry?.shelfWidth(posterWidth: posterWidth)
             ?? (landscapeHint ? ArtworkCardShape.landscapeShelfWidth(posterWidth: posterWidth) : posterWidth)
     }

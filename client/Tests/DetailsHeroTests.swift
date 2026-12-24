@@ -101,6 +101,24 @@ final class DetailsHeroTests: XCTestCase {
                        "a hinted placeholder already has the row height")
     }
 
+    func testPosterSizeScalesEveryShelfShapeAndKeepsOneRowHeight() throws {
+        let shelf = ArtworkCardLayout.shelf(posterWidth: 168)
+        for scale in [0.6, 1, 1.6] as [CGFloat] {
+            for shape in [geometry(600, 900), geometry(800, 800), geometry(1280, 720)] {
+                let width = try XCTUnwrap(shelf.width(for: shape, scale: scale))
+                XCTAssertEqual(width / shape.standardCardRatio, 252 * scale, accuracy: 0.001,
+                               "\(shape.width)×\(shape.height) keeps the row's height at \(scale)")
+            }
+            XCTAssertEqual(try XCTUnwrap(shelf.width(for: nil, scale: scale)), 168 * scale, accuracy: 0.001)
+            let hinted = ArtworkCardLayout.shelf(posterWidth: 150, landscapeHint: true)
+            XCTAssertEqual(try XCTUnwrap(hinted.width(for: nil, scale: scale)), 400 * scale, accuracy: 0.001)
+        }
+        XCTAssertNil(ArtworkCardLayout.grid.width(for: nil, scale: 1.6), "a grid's columns set the width")
+        XCTAssertEqual(ArtworkRendition.card(scale: 0.6), .thumbnail)
+        XCTAssertEqual(ArtworkRendition.card(scale: 1), .thumbnail)
+        XCTAssertEqual(ArtworkRendition.card(scale: 1.1), .large)
+    }
+
     func testRequestIdentityMatchesCacheCredentialsAndRendition() throws {
         let request = try XCTUnwrap(ArtworkRequest(url: " https://example.invalid/art.jpg\n", headers: ["Referer": "a"]))
         XCTAssertEqual(request, ArtworkRequest(url: request.url, headers: ["referer": "a", "Host": "ignored"]))
@@ -184,6 +202,10 @@ final class DetailsHeroTests: XCTestCase {
         let session = WindowSession()
         session.openLibraryItem(id: item.id, provider: item.providerName, providerID: item.providerID, url: item.providerURL)
         XCTAssertEqual(session.detailPath, [item.detailCoordinate])
+        XCTAssertTrue(item.hasDetailsPage)
+        let file = StoredMediaItem(id: LibraryIdentity.localDownload(UUID()), title: "Show", providerName: "Provider",
+                                   providerURL: "/Movies/show.mp4", mediaType: "Download")
+        XCTAssertFalse(file.hasDetailsPage, "a file played from Downloads has no page for More Info to open")
     }
 }
 
