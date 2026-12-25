@@ -9,6 +9,25 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **Videos start sooner on slow sources**: when a video resumed or changed
+  source, nothing showed until every second of video up to the exact spot had
+  downloaded, although the timeline previews already worked. A video that isn't
+  showing 1.5 seconds after it opens now starts at the nearest full picture
+  before your place, usually a few seconds earlier. On a fast source it still
+  starts at the exact spot.
+- **Fewer "too many requests" refusals**: the player asked for each video in
+  many small pieces, which some servers refuse after a while, and the video
+  then stopped. It now asks once, except on YouTube's servers, which need the
+  pieces.
+- **Timeline previews no longer hold up the video**: they load over a connection
+  of their own, and on a slow source they took the data the video was waiting
+  for. The video now comes first: previews load as you move once it has 10
+  seconds buffered, and before that where the pointer rests.
+- **A source that sends too little is recognized from the start**: in a video's
+  first seconds the player compared the download with the sound alone, so it
+  could stay on a source far too slow for the picture.
+- **Diagnostics show why a video buffers**: the exported log says how long each
+  stop took, how fast the source was and how much the video needs.
 - **MovieBox, 4K HDHUB, Movies4u and other large extensions work again**: they
   had grown past a size limit, so the app left out the parts that open titles
   and find sources. Extensions now convert whole, in far less memory, and have

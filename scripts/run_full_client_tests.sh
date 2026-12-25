@@ -71,12 +71,12 @@ xcodebuild -project "$repo/client/CloudStreamMac.xcodeproj" -scheme CloudStreamM
     build-for-testing CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES COMPILER_INDEX_STORE_ENABLE=NO -quiet
 
 # __TESTROOT__ paths require the modified run file to remain beside Products.
-xctestrun="$(python3 -I - "$derived/Build/Products" "$work/legacy-identity-tool" "$base" "$norange" "$dir" "$work/daemon.jar" "$daemon_java" <<'PY'
+xctestrun="$(python3 -I - "$derived/Build/Products" "$work/legacy-identity-tool" "$base" "$norange" "$slow" "$dir" "$work/daemon.jar" "$daemon_java" <<'PY'
 from pathlib import Path
 import plistlib
 import sys
 import uuid
-products, tool, base, norange, media, engine, java = Path(sys.argv[1]), *sys.argv[2:]
+products, tool, base, norange, slow, media, engine, java = Path(sys.argv[1]), *sys.argv[2:]
 originals = list(products.glob('CloudStreamMac_macosx*-arm64.xctestrun'))
 if len(originals) != 1:
     raise SystemExit('Expected exactly one arm64 client xctestrun')
@@ -88,6 +88,7 @@ data['CloudStreamMacTests']['EnvironmentVariables'].update({
     'CS_MPV_BENCH': '1',
     'CS_BENCH_BASE': base,
     'CS_BENCH_BASE_NORANGE': norange,
+    'CS_BENCH_BASE_SLOW': slow,
     'CS_YT_DIR': media,
     'CS_LIVE_PLAYBACK_TESTS': '1',
     'CS_IDENTITY_LEGACY_TOOL': tool,

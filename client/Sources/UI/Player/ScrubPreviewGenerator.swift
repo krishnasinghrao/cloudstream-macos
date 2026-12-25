@@ -108,6 +108,11 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
         }
     }
 
+    /// Forgets the request still waiting; one already decoding finishes.
+    func cancelPending() {
+        mailbox.withLock { $0.target = nil }
+    }
+
     func close() {
         mailbox.withLock { box in
             box.isClosed = true
@@ -260,7 +265,8 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
     nonisolated static let options: [(String, String)] = [
         ("config", "no"), ("load-scripts", "no"), ("autoload-files", "no"),
         ("load-unsafe-playlists", "no"), ("demuxer-lavf-o", MetalVideoView.demuxerOptions),
-        ("stream-lavf-o", MetalVideoView.httpStreamOptions),
+        // In pieces: a preview reads little, so little more is sent for it.
+        ("stream-lavf-o", MetalVideoView.splitHTTPStreamOptions),
         ("vo", "null"), ("ao", "null"), ("audio", "no"), ("sid", "no"),
         ("pause", "yes"), ("idle", "yes"), ("keep-open", "always"),
         // Keyframe seeks: no decoding forward to the exact frame.
@@ -369,6 +375,23 @@ final class ScrubPreviewStore {
 
     nonisolated static let cacheLimit = 96
 
+    /// How eagerly new frames are fetched. A preview reads the video over a
+    /// connection of its own, so on a line that barely carries the video a
+    /// sweep along the timeline, dozens of frames, took what the player was
+    /// waiting for. Frames already decoded show whatever the pace.
+    enum Pace: Equatable {
+        /// Not now: the video itself has no picture to show.
+        case held
+        /// Only where the pointer rests this long: one frame, not a sweep.
+        case resting(Duration)
+        /// At once, wherever the pointer goes.
+        case free
+    }
+
+    @ObservationIgnored private(set) var pace = Pace.held
+    @ObservationIgnored private var restingSince = ContinuousClock.now
+    @ObservationIgnored private var restTask: Task<Void, Never>?
+
     @ObservationIgnored private var source: ScrubPreviewSource?
     @ObservationIgnored private var cache: [Int: CGImage] = [:]
     @ObservationIgnored private var cacheOrder: [Int] = []
@@ -393,8 +416,23 @@ final class ScrubPreviewStore {
         hoveredKey = nil
         lastRequestedKey = nil
         image = nil
+        pace = .held
+        restTask?.cancel()
         isAvailable = source != nil
         decoder.setSource(source)
+    }
+
+    func setPace(_ new: Pace) {
+        guard new != pace else { return }
+        pace = new
+        if new == .held {
+            restTask?.cancel()
+            lastRequestedKey = nil
+            decoder.cancelPending()
+        } else if let hoveredKey, cache[hoveredKey] == nil {
+            // The pointer may have been waiting on the timeline all along.
+            fetch(hoveredKey)
+        }
     }
 
     /// The pointer is over (or dragging) the timeline at `seconds`.
@@ -409,6 +447,7 @@ final class ScrubPreviewStore {
         }
         // Stay clear of the end: a seek there reaches EOF, not a frame.
         let key = Self.key(for: min(max(0, seconds), max(0, duration - bucket)), interval: bucket)
+        if key != hoveredKey { restingSince = .now }
         hoveredKey = key
         if let exact = cache[key] {
             if image !== exact { image = exact }
@@ -417,13 +456,36 @@ final class ScrubPreviewStore {
         if let nearest = Self.nearestKey(to: key, in: cache.keys), let fallback = cache[nearest], image !== fallback {
             image = fallback
         }
-        guard lastRequestedKey != key else { return }
-        lastRequestedKey = key
-        decoder.request(key: key, seconds: Double(key) * bucket)
+        fetch(key)
     }
+
+    private func fetch(_ key: Int) {
+        restTask?.cancel()
+        guard lastRequestedKey != key else { return }
+        var wait = Duration.zero
+        switch pace {
+        case .held: return
+        case .resting(let rest): wait = rest - (ContinuousClock.now - restingSince)
+        case .free: break
+        }
+        guard wait <= .zero else {
+            restTask = Task { [weak self] in
+                do { try await Task.sleep(for: wait) } catch { return }
+                guard let self, self.hoveredKey == key else { return }
+                self.fetch(key)
+            }
+            return
+        }
+        lastRequestedKey = key
+        decoder.request(key: key, seconds: Double(key) * interval)
+    }
+
+    /// The frame being fetched for the hovered position, if any (tests).
+    var requestedKey: Int? { lastRequestedKey }
 
     /// The pointer left the timeline. The cache stays for the next hover.
     func endPreview() {
+        restTask?.cancel()
         hoveredKey = nil
         lastRequestedKey = nil
     }
