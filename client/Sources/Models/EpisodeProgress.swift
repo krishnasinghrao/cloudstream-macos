@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-/// Per-episode watch history (Offline-Features-Plan Phase 1).
+/// Per-episode watch history.
 ///
 /// `StoredMediaItem` keeps a single denormalised resume pointer per title so
 /// Continue Watching stays a single fetch; this model records every episode's

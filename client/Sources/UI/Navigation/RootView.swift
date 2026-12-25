@@ -288,7 +288,7 @@ struct DetailsDestinationView: View {
     /// The reload that was answered last, so coming back to the page doesn't
     /// ask the provider again.
     @State private var servedToken = 0
-    /// When the shown page was loaded, while it is a saved copy (PERF-03).
+    /// When the shown page was loaded, while it is a saved copy.
     @State private var savedAt: Date?
     /// The saved copy shown could not be updated.
     @State private var updateFailed = false
@@ -370,7 +370,7 @@ struct DetailsDestinationView: View {
             loadError = nil
             updateFailed = false
             if details == nil {
-                // A saved copy shows at once and is replaced below (PERF-03).
+                // A saved copy shows at once and is replaced below.
                 if let saved = await appState.savedDetails(for: coordinate) {
                     details = saved
                     savedAt = appState.detailsSavedAt(for: coordinate)
@@ -428,7 +428,7 @@ extension DetailsDestinationView {
         }
     }
 
-    /// Marks a saved copy: its age, and whether it is being updated (PERF-03).
+    /// Marks a saved copy: its age, and whether it is being updated.
     @ViewBuilder
     private var savedNotice: some View {
         if let savedAt {

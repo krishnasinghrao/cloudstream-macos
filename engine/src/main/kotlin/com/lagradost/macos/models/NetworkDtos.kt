@@ -2,7 +2,7 @@ package com.lagradost.macos.models
 
 import kotlinx.serialization.Serializable
 
-/** [filtering]: the resolver blocks some names, which can include streaming sites (ENG-04). */
+/** [filtering]: the resolver blocks some names, which can include streaming sites. */
 @Serializable
 data class ResolverOptionDto(val id: String, val label: String, val filtering: Boolean = false)
 
@@ -12,7 +12,7 @@ data class NetworkSettingsDto(
     val customDohUrl: String? = null,
     val httpCacheMb: Int = 50,
     val retryOnNetworkError: Boolean = true,
-    /** Download GitHub-hosted repositories through jsDelivr (N2). Null in a request keeps the current value. */
+    /** Download GitHub-hosted repositories through jsDelivr. Null in a request keeps the current value. */
     val githubMirror: Boolean? = null,
     /** Response only: selectable resolvers. */
     val resolvers: List<ResolverOptionDto> = emptyList(),

@@ -1,11 +1,7 @@
 # ADR-0022: live channels — identity, timeline and bounded recovery
 
 **Status:** Accepted. 2026-11-12. Real-channel and long-run acceptance is open
-([Remaining-Work](../Remaining-Work.md) section 7).
-**Input:** the [live playback audit](../archive/audit/player-2026-11/live-playback-audit-2026-11-01.md).
-A first implementation was written on the `sprint-experimental` branch; this
-record describes what `main` does and where it deliberately differs
-([reconciliation](../archive/plans/Sprint-Reconciliation-2026-11-12.md)).
+([Remaining-Work](../Remaining-Work.md)).
 
 ## Context
 

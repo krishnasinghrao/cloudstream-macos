@@ -316,7 +316,7 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.item(id: newID)?.userNote, "Private note")
         XCTAssertEqual(try store.episodeProgress(itemID: newID)["episode"]?.positionSeconds, 100)
         XCTAssertEqual(try store.playbackPrefs(itemID: newID)?.speed, 1.5)
-        XCTAssertEqual(try store.learnedSources(itemID: newID).map(\.sourceKey), ["src-a"], "learned sources follow the title (PLAY-21)")
+        XCTAssertEqual(try store.learnedSources(itemID: newID).map(\.sourceKey), ["src-a"], "learned sources follow the title")
         XCTAssertTrue(try store.learnedSources(itemID: oldID).isEmpty)
         XCTAssertThrowsError(try store.reassignProvider(itemID: newID, providerID: "first", providers: providers))
     }
@@ -357,7 +357,7 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(store.item(id: b1.id)).providerID)
     }
 
-    /// DATA-04: candidates come from the saved name or site, best first.
+    /// Candidates come from the saved name or site, best first.
     func testCandidatesForTitlesWithoutASourceComeFromTheNameOrTheSite() {
         let catalog: [LibraryIdentityMigration.Provider] = [
             .init(id: "same-site", name: "Other"), .init(id: "same-name", name: "p"), .init(id: "both", name: "P"),
@@ -374,7 +374,7 @@ final class IdentityMigrationTests: XCTestCase {
                                                           catalog: catalog, sites: sites).isEmpty)
     }
 
-    /// DATA-04: the Library banner's groups, and Remove.
+    /// The Library banner's groups, and Remove.
     func testLibraryTitlesWithoutASourceAreGroupedByNameAndHost() throws {
         let store = LibraryStore(inMemory: true)
         func row(_ url: String, title: String, name: String = "P", providerID: String? = nil,
@@ -614,7 +614,7 @@ final class IdentityMigrationTests: XCTestCase {
     }
 
     func testALegacyTitleUsedThroughItsOnlyProviderIsBoundInsteadOfDuplicated() throws {
-        // Remediation 4.3: one installed provider named "P" and it is the one in use.
+        // One installed provider named "P" and it is the one in use.
         let store = LibraryStore(inMemory: true)
         try fixture(store, providerID: nil)
         XCTAssertTrue(try store.migrateProviderIdentities(providers: []).changes.isEmpty)

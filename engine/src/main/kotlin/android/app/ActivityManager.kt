@@ -1,7 +1,7 @@
 package android.app
 
 /**
- * Android's ActivityManager, for the device facts scrapers read (RT-14):
+ * Android's ActivityManager, for the device facts scrapers read:
  * memory figures come from this Mac. Activity/task management has no meaning
  * in the engine and is not provided.
  */

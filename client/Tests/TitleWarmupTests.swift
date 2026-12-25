@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// PERF-11: the open show's extension is started and kept running while its
+/// The open show's extension is started and kept running while its
 /// page is open and for a while after, one show at a time.
 @MainActor
 final class TitleWarmupTests: XCTestCase {
@@ -107,7 +107,7 @@ final class TitleWarmupTests: XCTestCase {
         await settle { unpinned == ["late-pin"] }
     }
 
-    // MARK: Early links (PERF-12)
+    // MARK: Early links
 
     func testTheEpisodeThePlayButtonWouldPlayIsSearchedOnceAndTakenOnce() {
         let page = show("alpha")
@@ -167,7 +167,7 @@ final class TitleWarmupTests: XCTestCase {
         XCTAssertTrue(searches.isEmpty)
     }
 
-    // MARK: Address lookup (PERF-13)
+    // MARK: Address lookup
 
     private func streamLink(_ source: String, _ url: String, headers: [String: String] = [:]) -> StreamLinkDto {
         StreamLinkDto(url: url, name: source, source: source, quality: 1080, type: "video", headers: headers)

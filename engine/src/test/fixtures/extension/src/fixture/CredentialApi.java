@@ -7,7 +7,7 @@ import java.util.Collections;
 import kotlin.coroutines.Continuation;
 
 /**
- * A provider with an account (audit A33): its shelf name shows the address
+ * A provider with an account: its shelf name shows the address
  * and credential the live instance holds right now, so a test can see what a
  * running worker was actually left with after a set, a clear or a reset.
  */

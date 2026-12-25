@@ -1,10 +1,10 @@
 import Foundation
 
-/// Provider homepages on Home (Offline-Features-Plan Phase 6 — Android's
+/// Provider homepages on Home (Android's
 /// main Home screen, which macOS lacked). Rows are loaded per provider and
 /// paginated; a failed load keeps whatever was already shown.
 ///
-/// Page 1 of each provider is saved (PERF-02): Home shows the saved copy at
+/// Page 1 of each provider is saved: Home shows the saved copy at
 /// once, also before the engine is ready, and replaces it when the provider
 /// answers. A section that does not load keeps the copy already shown.
 @MainActor
@@ -243,7 +243,7 @@ final class DiscoverStore {
             updatedAt = nil
             staleSections = []
             failedSections = []
-            // The saved copy shows while the provider is asked (PERF-02).
+            // The saved copy shows while the provider is asked.
             if let page = saved?[provider] { present(page, provider: provider) }
         }
         state = .loading
@@ -396,7 +396,7 @@ final class DiscoverStore {
     }
 }
 
-/// Page 1 of each provider's Home on disk (PERF-02, D7): the newest 20
+/// Page 1 of each provider's Home on disk: the newest 20
 /// providers, read once at launch. Regenerable: Clear Cache removes it.
 /// Isolated runs (tests, UI tests) keep pages in memory only.
 final class HomePageStore: Sendable {

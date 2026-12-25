@@ -19,7 +19,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Base64
 
 /**
- * Turns what an extension hands its `loadLinks` callbacks into IPC values (L1).
+ * Turns what an extension hands its `loadLinks` callbacks into IPC values.
  *
  * On Android the callbacks never throw back into the extension: a link the
  * player cannot use simply fails when chosen. Here every link is checked
@@ -72,7 +72,7 @@ internal class LinkIntake {
          * Stream URLs go through [URLSanitizer.sanitizeStream], not the general
          * sanitizer: CDN signatures frequently cover the whole query string, and
          * stripping ambiguous keys (`ref`, `crc`, `track`…) turns a valid link
-         * into a 403 (Player-Remediation-Plan A4).
+         * into a 403.
          */
         private fun convert(link: ExtractorLink, drm: ClearKeyDto?): StreamLinkDto = StreamLinkDto(
             url = link.url,

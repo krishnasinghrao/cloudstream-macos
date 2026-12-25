@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 import kotlin.test.*
 
 /**
- * Audit A35: a split stream whose video and audio need different request
+ * A split stream whose video and audio need different request
  * headers is read through session-scoped relay resources. Real listener, real
  * origin fixture; the "player" is an unauthenticated HTTP client.
  */
@@ -239,7 +239,7 @@ class MediaRelayTest {
         return json["sessionId"]!!.jsonPrimitive.content to json["paths"]!!.jsonArray.map { it.jsonPrimitive.content }
     }
 
-    /** ENG-08: a burst of link requests doesn't refuse the player its relay. */
+    /** A burst of link requests doesn't refuse the player its relay. */
     @Test fun `exhausting the links bucket does not refuse relay registration`() {
         RouteHarness().use { harness ->
             try {
@@ -391,7 +391,7 @@ class MediaRelayTest {
     }
 
     @Test fun `a playlist on an IPv6 literal host is relayed and its bracketed segment names still map`() = RouteHarness().use { harness ->
-        // ENG-14: escaping brackets for segment names must leave an IPv6
+        // Escaping brackets for segment names must leave an IPv6
         // host alone. The container has no IPv6 loopback, so the client
         // sends the documentation address to the origin fixture instead.
         assertEquals("https://[2001:db8::1]:8443/a%5B1%5D/b.ts?x%5B%5D=1", ManifestRewriter.escapeBrackets("https://[2001:db8::1]:8443/a[1]/b.ts?x[]=1"))
@@ -465,7 +465,7 @@ class MediaRelayTest {
         assertEquals("init", String(harness.raw(base + "init.mp4").bytes))
     }
 
-    @Test fun `absolute DASH segment URLs and templates are relayed instead of refused (Remediation 3_1)`() = RouteHarness().use { harness ->
+    @Test fun `absolute DASH segment URLs and templates are relayed instead of refused`() = RouteHarness().use { harness ->
         val cdn = "http://127.0.0.1:${other.address.port}"
         val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
             """<Representation id="v1"><SegmentTemplate media="$cdn/cdn/${'$'}RepresentationID${'$'}/chunk_${'$'}Number%05d${'$'}.m4s?tok=1" """ +

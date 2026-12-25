@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Full-window lock screen (Phase 7.3).
+/// Full-window lock screen.
 struct LockView: View {
     private var lock: AppLock { AppLock.shared }
 
@@ -38,7 +38,7 @@ struct LockView: View {
     }
 }
 
-/// Sidebar footer: current profile + switcher (Phase 7.2).
+/// Sidebar footer: current profile + switcher.
 struct ProfileSwitcher: View {
     @State private var showManager = false
     @State private var isHovered = false

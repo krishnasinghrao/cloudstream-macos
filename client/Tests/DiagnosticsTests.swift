@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 8: log handling and test reports.
+/// Log handling and test reports.
 final class DiagnosticsTests: XCTestCase {
     @MainActor
     func testSupportBundleSerializesMissingEngineValuesAsNull() async throws {
@@ -139,7 +139,7 @@ final class DiagnosticsTests: XCTestCase {
     }
 }
 
-/// Offline-Features-Plan Phase 10: orphaned partial downloads.
+/// Orphaned partial downloads.
 final class OrphanedPartialTests: XCTestCase {
     func testOnlyOurUnreferencedPartialsAreOrphans() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("orphans-\(UUID().uuidString)")

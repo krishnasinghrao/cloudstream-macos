@@ -4,7 +4,7 @@ import okhttp3.Interceptor
 import okhttp3.Response
 
 /**
- * OkHttp interceptor completing the anti-bot circuit (plan WS-1.3).
+ * OkHttp interceptor completing the anti-bot circuit.
  *
  * Installed on every HTTP client providers use (the global `app` and
  * `insecureApp`). For each request:
@@ -50,7 +50,7 @@ class SolveInterceptor : Interceptor {
         // while: parking would only repeat the same failure.
         if (SolveBridge.clearanceRejected(prepared.url.toString())) return response
         // A site whose last challenge the app gave up on is not parked
-        // again for a few minutes (ENG-18).
+        // again for a few minutes.
         if (SolveBridge.remoteSolver == null && SolveBridge.recentlyFailed(prepared.url.toString())) return response
 
         // 2. Park the request and wait for the WebKit solver.

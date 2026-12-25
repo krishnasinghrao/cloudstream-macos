@@ -1,6 +1,6 @@
 # CloudStream macOS — Security Model
 
-Status: describes the current engine (IPC v7, per-extension sandboxed workers). The remediation that produced this model is recorded in [Extensions-Remediation-Plan](archive/plans/Extensions-Remediation-Plan.md), with evidence in [REMEDIATION.md](archive/audit/extensions-repository/REMEDIATION.md). The latest security audit and its fixes: [macos-security-audit-2026-11](archive/audit/macos-security-audit-2026-11.md).
+Status: describes the current engine (IPC v7, per-extension sandboxed workers).
 
 ## Assets
 
@@ -177,4 +177,4 @@ Noted by the October 2026 audit and kept on purpose:
 - Dependencies: `scripts/dependency_report.py advisories|licenses` on the daemon SBOM.
 - Client: `EngineDataRootTests`, `ExtensionsStoreTests`.
 - `GET /extensions/audit` returns recent audit entries and whether the chain verifies.
-- Every finding and its proof: [Audit-Traceability](archive/plans/Audit-Traceability.md); the complete client run: `make test-client-full`.
+- The complete client run: `make test-client-full`.

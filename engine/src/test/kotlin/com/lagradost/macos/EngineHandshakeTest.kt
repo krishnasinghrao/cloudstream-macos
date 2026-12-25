@@ -9,7 +9,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
-/** The app authenticates its engine without sending it the token first (audit M1), and nothing is cacheable (M3). */
+/** The app authenticates its engine without sending it the token first, and nothing is cacheable. */
 class EngineHandshakeTest {
     private val token = "route-harness-token-0123456789"
     private val nonce = "0123456789abcdef0123456789abcdef"

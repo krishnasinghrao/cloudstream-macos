@@ -1256,13 +1256,13 @@ final class MCPBridgeToolTests: XCTestCase {
 
     func testClientConfigurationsCarryPathAndToken() throws {
         let (bridge, _, token, _) = try makeHarness()
-        let snippet = bridge.configSnippet(executablePath: "/Applications/Cloud Stream.app/Contents/MacOS/cloudstream-mcp")
+        let snippet = bridge.setupSnippet(for: .claudeDesktop, executablePath: "/Applications/Cloud Stream.app/Contents/MacOS/cloudstream-mcp")
         let parsed = try JSONDecoder().decode(MCPJSONValue.self, from: Data(snippet.utf8))
         let server = parsed.objectValue?["mcpServers"]?.objectValue?["cloudstream"]?.objectValue
         XCTAssertEqual(server?["command"]?.stringValue, "/Applications/Cloud Stream.app/Contents/MacOS/cloudstream-mcp")
         XCTAssertEqual(server?["env"]?.objectValue?["CLOUDSTREAM_MCP_TOKEN"]?.stringValue, token)
 
-        let command = bridge.claudeCodeCommand(executablePath: "/tmp/it's/cloudstream-mcp")
+        let command = bridge.setupSnippet(for: .claudeCode, executablePath: "/tmp/it's/cloudstream-mcp")
         XCTAssertTrue(command.hasPrefix("claude mcp add --scope user cloudstream --env CLOUDSTREAM_MCP_TOKEN='\(token)' -- "))
         XCTAssertTrue(command.hasSuffix("'/tmp/it'\\''s/cloudstream-mcp'"))
     }

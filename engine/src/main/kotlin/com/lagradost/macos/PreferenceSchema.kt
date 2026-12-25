@@ -21,7 +21,7 @@ data class PreferenceField(
 )
 
 /**
- * The settings an extension keeps in Android SharedPreferences (plan RT-15),
+ * The settings an extension keeps in Android SharedPreferences,
  * derived from its translated bytecode without running it: every call to a
  * typed `SharedPreferences`/`Editor` method with a constant key. Keys and
  * types are the extension's own — nothing is guessed — so the Mac app can
@@ -160,7 +160,7 @@ data class ExtensionPreferenceUpdateDto(
 )
 
 /**
- * Reads and edits an extension's own preferences (plan RT-15) inside the
+ * Reads and edits an extension's own preferences inside the
  * process that hosts it. Only keys in the extension's [schema] can be
  * touched, each with the type the extension uses for it. A key is stored in
  * the file the extension was seen reading it from; before that, in the files

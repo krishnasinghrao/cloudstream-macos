@@ -3,8 +3,8 @@
 struct ResolverOptionDto: Codable, Sendable, Hashable, Identifiable {
     let id: String
     let label: String
-    /// The resolver blocks some names, which can include streaming sites
-    /// (ENG-04). Nil from an older engine.
+    /// The resolver blocks some names, which can include streaming sites.
+    /// Nil from an older engine.
     var filtering: Bool? = nil
 }
 
@@ -13,7 +13,7 @@ struct NetworkSettingsDto: Codable, Sendable, Equatable {
     var customDohUrl: String?
     var httpCacheMb: Int
     var retryOnNetworkError: Bool
-    /// Download GitHub-hosted repositories through jsDelivr (N2). Nil from an
+    /// Download GitHub-hosted repositories through jsDelivr. Nil from an
     /// older engine, which then keeps its own value when this is sent back.
     var githubMirror: Bool? = nil
     /// Response only.

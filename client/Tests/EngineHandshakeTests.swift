@@ -2,7 +2,7 @@ import Darwin
 import XCTest
 @testable import CloudStream
 
-/// The app trusts only the engine it started (audit M1).
+/// The app trusts only the engine it started.
 final class EngineHandshakeTests: XCTestCase {
     private let nonce = String(repeating: "ab", count: 32)
 

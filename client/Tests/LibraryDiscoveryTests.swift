@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 6: discover, new-episode tracking, library
+/// Discover, new-episode tracking, library
 /// filters and history.
 @MainActor
 final class LibraryDiscoveryTests: XCTestCase {
@@ -21,7 +21,7 @@ final class LibraryDiscoveryTests: XCTestCase {
 
     // MARK: Discover
 
-    /// PERF-07: the Home provider's worker is started at launch only when Home
+    /// The Home provider's worker is started at launch only when Home
     /// shows Discover, a provider is chosen and the app is unlocked.
     func testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover() throws {
         let suiteName = "warm-" + UUID().uuidString
@@ -219,7 +219,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(DiscoverStore.statusText(state: .loaded, updatedAt: Date(), hasRows: true)?.retry, false)
     }
 
-    // MARK: Saved Home pages (PERF-02)
+    // MARK: Saved Home pages
 
     private func savedPagesFile() -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("home-pages-\(UUID().uuidString)", isDirectory: true)
@@ -341,7 +341,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(store.sizeBytes(), 0)
     }
 
-    // MARK: Details cache (audit A38)
+    // MARK: Details cache
 
     func testDetailsCacheIsAuthoritativeOnlyForItsGenerationAndFreshness() {
         var cache = DetailsCache()
@@ -382,7 +382,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertNil(cache.snapshot(keys[2]), "the least recently used closed page was evicted")
     }
 
-    // MARK: Saved info pages (PERF-03)
+    // MARK: Saved info pages
 
     func testASavedInfoPageShowsAtOnceAndIsReplacedByTheLoadedOne() {
         var cache = DetailsCache()
@@ -1128,7 +1128,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: true).count, 2, "nothing is marked as checked")
     }
 
-    // MARK: ENG-05: background back-off after DNS failures
+    // MARK: Background back-off after DNS failures
 
     private func dnsFailure() -> DaemonClient.DaemonError {
         .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details", requestId: "r-1",

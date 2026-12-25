@@ -27,7 +27,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Offline-Features-Plan Phase 2: metadata the provider already returned
+ * Metadata the provider already returned
  * reaches the client, and `/details` is cached like Android's APIRepository.
  */
 class DetailsMetadataTest {

@@ -18,7 +18,7 @@ enum LibraryIdentity {
         return UUID(uuidString: String(key.dropFirst(prefix.count)))
     }
     /// Any key in the local-download namespace, whether or not its UUID
-    /// parses: what a portable backup never carries (DATA-01).
+    /// parses: what a portable backup never carries.
     static func isLocalDownload(_ key: String) -> Bool { key.hasPrefix("local-download-v2:") }
 
     static func legacy(providerName: String, url: String) -> String { "\(providerName)|\(url)" }

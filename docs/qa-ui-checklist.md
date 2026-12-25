@@ -1,7 +1,6 @@
 # UI QA Checklist (macOS)
 
-Manual regression pass for the UI remediation (UI-Remediation-Plan §WS-L
-U-75). Run before each release cut and after any player/settings change.
+Manual regression pass. Run before each release cut and after any player/settings change.
 
 ## Keyboard & menus
 

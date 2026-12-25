@@ -11,7 +11,7 @@ import kotlin.concurrent.thread
 import kotlin.test.*
 
 /**
- * ENG-06: publish/detach take the provider list's lock and then the API-map
+ * Publish/detach take the provider list's lock and then the API-map
  * lock; a lookup for a name that is not mapped must never take them in the
  * opposite order, or an install, update or worker start deadlocks against it.
  */

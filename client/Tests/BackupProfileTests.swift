@@ -3,7 +3,7 @@ import Synchronization
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 7: backup/restore, Android import, profiles
+/// Backup/restore, Android import, profiles
 /// and the app lock.
 @MainActor
 final class BackupProfileTests: XCTestCase {
@@ -535,7 +535,7 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertThrowsError(try AndroidBackupImporter.plan(from: data, account: 5))
     }
 
-    // MARK: Scheduling and external restore phases (audit A19/A21)
+    // MARK: Scheduling and external restore phases
 
     func testEveryProfileHasItsOwnDailyBackupWithoutSwitchingTheVisibleOne() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("schedule-\(UUID().uuidString)")
@@ -867,7 +867,7 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertTrue(reloadedProfile?.requiresUnlock == true, "Keychain security record must restore requiresUnlock")
     }
 
-    // MARK: DATA-03: a lock forced by an unreadable Keychain is never saved
+    // MARK: A lock forced by an unreadable Keychain is never saved
 
     func testALockForcedByAnUnreadableKeychainIsNeverSaved() throws {
         let suiteName = "cs-profiles-failclosed-\(UUID().uuidString)"
@@ -894,7 +894,7 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertEqual(keychain, [locked.id])
     }
 
-    // MARK: DATA-01: deleted downloads never break a backup
+    // MARK: Deleted downloads never break a backup
 
     private func diskStore() -> (LibraryStore, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("data01-\(UUID().uuidString)")
@@ -935,7 +935,7 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNoThrow(try document.validate(), "the backup is accepted")
     }
 
-    /// DATA-05: Forget Remembered Sources clears only the mirror.
+    /// Forget Remembered Sources clears only the mirror.
     func testForgettingRememberedSourcesKeepsTheOtherTitleSettings() throws {
         let (store, _) = diskStore()
         try store.updatePlaybackPrefs(itemID: "p|https://example.com/one") {

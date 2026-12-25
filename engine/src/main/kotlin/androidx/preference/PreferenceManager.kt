@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * AndroidX `androidx.preference.PreferenceManager` (A2): the same default
+ * AndroidX `androidx.preference.PreferenceManager`: the same default
  * preferences file as [android.preference.PreferenceManager].
  */
 open class PreferenceManager private constructor() {

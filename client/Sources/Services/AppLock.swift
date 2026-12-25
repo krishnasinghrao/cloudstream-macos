@@ -1,7 +1,7 @@
 import AppKit
 import LocalAuthentication
 
-/// Touch ID / password lock (Offline-Features-Plan Phase 7.3). Uses the
+/// Touch ID / password lock. Uses the
 /// system owner-authentication policy: Touch ID when available, otherwise
 /// the Mac account password. Nothing secret is stored by the app.
 @MainActor
@@ -111,7 +111,7 @@ final class AppLock {
         AppState.shared.dismissNotice()
         EpisodeUpdateChecker.shared.cancelCurrentRun()
         LibraryMetadataHydrator.shared.cancelCurrentRun()
-        // The engine drops every pin when it locks (PERF-11).
+        // The engine drops every pin when it locks.
         TitleWarmup.shared.reset()
         LibraryStore.shared.cancelProfileOperations()
         // Nothing keeps playing (or showing) behind the lock screen.

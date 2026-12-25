@@ -42,7 +42,7 @@ final class FakeTransport: PlayerTransport {
     func setBufferPlan(_ plan: StreamFit.BufferPlan) { bufferPlans.append(plan) }
 }
 
-/// Offline-Features-Plan Phase 4: skip, Up Next and trailer isolation,
+/// Skip, Up Next and trailer isolation,
 /// exercised through the view model with a fake engine.
 @MainActor
 final class PlayerFeatureTests: XCTestCase {
@@ -58,7 +58,7 @@ final class PlayerFeatureTests: XCTestCase {
         // Rates one test's plays measure must not judge the next test's stalls.
         ConnectionSpeed.shared.reset()
         // What one test's plays teach the shared store must not reorder the
-        // next test's links (PLAY-22); SourceLearningTests covers learning.
+        // next test's links; SourceLearningTests covers learning.
         savedLearning = UserPreferences.shared.learnSourceRanking
         UserPreferences.shared.learnSourceRanking = false
         UserPreferences.shared.nextEpisodeCountdown = 10
@@ -138,7 +138,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(fake.queued.isEmpty)
     }
 
-    /// PLAY-01: on-demand video leaves a source only when it starves.
+    /// On-demand video leaves a source only when it starves.
     private func startStarving(_ policy: PlayerViewModel.StarvationPolicy) -> (PlayerViewModel, FakeTransport) {
         let (vm, fake) = startWithMirrors()
         vm.isOnline = { true }
@@ -297,7 +297,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(PlayerViewModel.stallFailoverIndex(in: links, after: 2))
     }
 
-    // MARK: PLAY-02: a stream that breaks off mid-file is not the end
+    // MARK: A stream that breaks off mid-file is not the end
 
     func testAnEndFarFromTheDurationIsPremature() {
         XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 576, duration: 1440))
@@ -366,7 +366,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(unknown.phase, .resolving)
     }
 
-    // MARK: PLAY-03: fresh links when the session's links have expired
+    // MARK: Fresh links when the session's links have expired
 
     private func freshLink(_ name: String) -> StreamLinkDto {
         StreamLinkDto(url: "https://cdn/fresh-\(name).mp4", name: name, source: "fresh", quality: 1080, type: "video")
@@ -452,7 +452,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.links.last?.name, "b", "the other mirror stays, after the fresh one")
     }
 
-    /// DATA-05: trailers and local files never reach the source list.
+    /// Trailers and local files never reach the source list.
     func testOnlyProviderSessionsAddToTheSourceList() async throws {
         let preferences = UserPreferences.shared
         let saved = preferences.knownSources
@@ -532,7 +532,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(refreshes, 0, "resumed in time; a verifier keeps the other link alive")
     }
 
-    // MARK: PLAY-04: prefetched links are still fresh when they are used
+    // MARK: Prefetched links are still fresh when they are used
 
     func testPreparedLinksAreWithinTheirLifetimeAtTheQueueAndAtTheEnd() {
         let lifetime = Double(PlayerViewModel.preparedEpisodeLifetime.components.seconds)
@@ -634,7 +634,7 @@ final class PlayerFeatureTests: XCTestCase {
     }
 
     func testAUsableFirstLinkStartsWithoutTheGracePeriod() {
-        // PLAY-08: any source not avoided, at or below the quality cap.
+        // Any source not avoided, at or below the quality cap.
         let link = StreamLinkDto(url: "https://cdn/x", name: "Fast 1080p", source: "Fast", quality: 1080, type: "video")
         let none = SourcePreferences.none
         XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: none))
@@ -730,7 +730,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(try LibraryStore.shared.resumeItem(for: series(url: "u/trailer-only")), "trailer playback must not create a library entry")
     }
 
-    // MARK: Engine outcomes, load deadline and keep-alive (audit A36/A47)
+    // MARK: Engine outcomes, load deadline and keep-alive
 
     /// The window is closed and presented again in every order the player
     /// can produce (same run-loop turn, after a failure, across a layout
@@ -839,7 +839,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.phase, .ready)
     }
 
-    /// PLAY-14: a mirror that sends nothing gives way to the next one long
+    /// A mirror that sends nothing gives way to the next one long
     /// before the load deadline; one whose stream opened, or the last one,
     /// is left to the deadline.
     func testASilentMirrorGivesWayToTheNextLongBeforeTheLoadDeadline() async {
@@ -988,7 +988,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.phase, .loading)
     }
 
-    /// PLAY-15: a prepared episode whose link the site now refuses gets
+    /// A prepared episode whose link the site now refuses gets
     /// fresh links at once, not the other mirrors fetched at the same time;
     /// a link resolved just now walks its mirrors as before.
     func testAPreparedLinkTheSiteRefusesIsFetchedAgainNotItsStaleMirrors() async {
@@ -1017,7 +1017,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
-    /// PLAY-17: offline, a failed load neither walks the mirrors nor asks
+    /// Offline, a failed load neither walks the mirrors nor asks
     /// for fresh links, and a new start says so at once.
     func testOfflineAFailedLoadKeepsItsPlaceAndAStartSaysSoAtOnce() async {
         let vm = PlayerViewModel()
@@ -1036,7 +1036,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(searches, 0, "nothing was searched for")
     }
 
-    /// PLAY-17: just after waking from sleep, a failed load tries the same
+    /// Just after waking from sleep, a failed load tries the same
     /// mirror once more before moving on.
     func testJustAfterWakingAFailedLoadRetriesTheSameMirrorOnce() async {
         let vm = PlayerViewModel()
@@ -1053,7 +1053,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.activeLink?.name, "b", "then on as usual")
     }
 
-    /// PLAY-20: when the user's first-choice source was not among the
+    /// When the user's first-choice source was not among the
     /// links, the start carries on without a word on screen, whether or not
     /// the source was there. The log keeps it (player.usual_source_missing).
     func testAMissingUsualSourceShowsNoNotice() async {
@@ -1102,7 +1102,7 @@ final class PlayerFeatureTests: XCTestCase {
     }
 
     func testEngineRestartRestartsTheKeepAliveWithoutStoppingTheOldJob() async {
-        // M7: the old engine's job is gone; a new one starts on the new engine.
+        // The old engine's job is gone; a new one starts on the new engine.
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []
         vm.startVerifier = { source, data in started.append("\(source)|\(data)"); return "job-\(started.count)" }
@@ -1128,7 +1128,7 @@ final class PlayerFeatureTests: XCTestCase {
         plain.close()
     }
 
-    // MARK: ENG-02: the player keeps its provider's worker running
+    // MARK: The player keeps its provider's worker running
 
     func testThePlayerPinsItsProvidersWorkerUntilItCloses() async {
         let vm = PlayerViewModel()
@@ -1168,7 +1168,7 @@ final class PlayerFeatureTests: XCTestCase {
     }
 
     func testPeriodicProgressFailuresAreReportedOncePerSession() async throws {
-        // Q9: each failed periodic write is logged; the banner appears once per session.
+        // Each failed periodic write is logged; the banner appears once per session.
         struct Fault: Error, LocalizedError { var errorDescription: String? { "disk unavailable" } }
         let store = LibraryStore.shared
         store.persistenceFault = { boundary in if boundary == .mutationCommit { throw Fault() } }
@@ -1272,7 +1272,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(MpvCommandReply.Kind(rawValue: MpvCommandReply.tag(.still, sequence: 3) & 0xff), .still)
     }
 
-    /// G pressed just before the player closes (review 2026-12, M-2): once
+    /// G pressed just before the player closes: once
     /// mpv's core is gone, a written frame is filed and a missing one is
     /// dropped, and a late reply files nothing twice.
     func testAStillAskedForAsThePlayerClosesIsFiledOrDropped() async throws {
@@ -1510,7 +1510,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(vm.notice?.contains("720p") == true, vm.notice ?? "no notice")
     }
 
-    /// H1: a fast line learns mostly its slow hosts. A slow rate seen on one
+    /// A fast line learns mostly its slow hosts. A slow rate seen on one
     /// host neither caps HLS on another nor stops a switch to a faster host.
     func testASlowHostSeenEarlierLimitsNoOtherHost() async throws {
         let speed = ConnectionSpeed()
@@ -1532,7 +1532,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(switching.notice)
     }
 
-    /// M1: with no other source and nothing measured, a starving HLS stream
+    /// With no other source and nothing measured, a starving HLS stream
     /// still steps down a variant instead of stalling again and again.
     func testASingleLinkWithNothingMeasuredStepsDown() async throws {
         let vm = PlayerViewModel()
@@ -1552,7 +1552,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNotEqual(vm.loadRequest?.id, first, "loaded again, lower")
         XCTAssertEqual(vm.loadRequest?.hlsBitrate, 6_666_666, "what this source delivers")
 
-        // L1: a step belongs to its play; the next play starts at the top variant.
+        // A step belongs to its play; the next play starts at the top variant.
         vm.playResolved(details: series(), episode: episode(1), links: [hls], persistsProgress: false)
         XCTAssertNil(vm.loadRequest?.hlsBitrate)
     }
@@ -1921,7 +1921,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertNil(vm.upNext)
     }
 
-    // MARK: PLAY-08: no grace period before a usable first link
+    // MARK: No grace period before a usable first link
 
     func testAUsableFirstLinkStartsAtOnceAndABetterOneReplacesItBeforeTheFirstFrame() async {
         let vm = PlayerViewModel()
@@ -2014,7 +2014,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.session?.subtitles.count, 1, "its subtitles come along")
     }
 
-    // MARK: PLAY-05: playing the episode being prefetched waits for it
+    // MARK: Playing the episode being prefetched waits for it
 
     /// Episode 1 near its end, with the prefetch of episode 2 held open.
     private func startPrefetching(
@@ -2070,7 +2070,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.phase, .resolving)
     }
 
-    // MARK: PERF-08: a start takes over a prefetch that is still running
+    // MARK: A start takes over a prefetch that is still running
 
     func testPlayingTheEpisodeBeingPrefetchedStartsOnItsFirstLinkWithoutWaitingForTheRest() async {
         let vm = PlayerViewModel()
@@ -2099,7 +2099,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(resolutions, 0, "no second resolution")
     }
 
-    /// PERF-12: a play of the episode whose links the show's page began
+    /// A play of the episode whose links the show's page began
     /// finding starts from that search, without a second one.
     func testPlayingTheEpisodeThePageBeganFindingStartsFromThoseLinks() async {
         let vm = PlayerViewModel()

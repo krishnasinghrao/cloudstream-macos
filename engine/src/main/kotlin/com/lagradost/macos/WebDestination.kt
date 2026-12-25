@@ -4,7 +4,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.InetAddress
 
 /**
- * Where an extension may ask the app's WebKit to go (security audit 2026-11, H1).
+ * Where an extension may ask the app's WebKit to go.
  *
  * An extension can load pages in the app's WebKit (WebViewResolver, its own
  * WebViews, challenge solves) and read what they return. WebKit runs in the

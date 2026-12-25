@@ -10,7 +10,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import kotlin.test.*
 
-/** Plan RT-13: the compiled resource table reader is correct on aapt2 output and refuses malformed input. */
+/** The compiled resource table reader is correct on aapt2 output and refuses malformed input. */
 class ResourceTableTest {
     private fun entry(name: String): ByteArray = ZipInputStream(ExtensionTestSupport.extension("android-resources").inputStream()).use { zip ->
         generateSequence { zip.nextEntry }.first { it.name == name }.let { zip.readBytes() }

@@ -21,7 +21,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * ENG-05: a site whose name doesn't resolve is reported as a DNS failure, not
+ * A site whose name doesn't resolve is reported as a DNS failure, not
  * as "no data", even when the extension swallows the error. The egress proxy
  * answers "host unreachable" only for a name that didn't resolve; the worker
  * counts those refusals, and a call that saw one reports `dns_failure`.

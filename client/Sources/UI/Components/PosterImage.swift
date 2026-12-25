@@ -95,7 +95,7 @@ final class ImageMemoryBox: @unchecked Sendable {
         // A decoded image wraps one CGImage; count its pixels. The
         // representation of an `NSImage(cgImage:size:)` reports pixels at the
         // screen's backing scale (twice each side on Retina), which counted
-        // every poster four times over (PERF-06).
+        // every poster four times over.
         if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             return cgImage.width * cgImage.height * 4
         }
@@ -148,8 +148,7 @@ final class ImageCache {
     private var memoryPressure: (any DispatchSourceMemoryPressure)?
 
     /// Decoded pixels kept while the app is in use; in the background half of
-    /// it, because thumbnails on disk make the rest cheap to bring back
-    /// (decision D3).
+    /// it, because thumbnails on disk make the rest cheap to bring back.
     ///
     /// Core Animation keeps a second copy of every picture it has drawn for
     /// as long as the picture is kept, so the app grows by twice this budget:
@@ -158,22 +157,23 @@ final class ImageCache {
     nonisolated static func memoryBudget(physicalMemory: UInt64) -> Int {
         (physicalMemory < 12 << 30 ? 128 : 256) * 1024 * 1024
     }
-    /// Kept when macOS reports memory pressure (decision D3).
+    /// Kept when macOS reports memory pressure.
     nonisolated static let pressureMemoryBudget = 48 * 1024 * 1024
 
-    /// Default disk cache ceiling (decision D2).
+    /// Default disk cache ceiling.
     nonisolated static let defaultMaxDiskBytes: Int64 = UserPreferences.defaultArtworkCacheLimitBytes
     /// Disk cache ceiling, enforced least-recently-used first on launch and while running.
     private(set) var maxDiskBytes: Int64
-    /// The limits Settings ▸ Storage offers (decision D2).
+    /// The limits Settings ▸ Storage offers.
     nonisolated static let diskLimitOptions: [Int64] = UserPreferences.artworkCacheLimitOptions
     /// Bytes written between runtime prunes; keeps directory scans rare.
     nonisolated static let pruneIntervalBytes: Int64 = 20_000_000
 
     /// Network loads beyond this wait their turn; memory hits are not limited.
     /// A load keeps its turn until its image is decoded, so no more than
-    /// this many response bodies are ever held.
-    nonisolated static let maxConcurrentLoads = 6
+    /// this many response bodies are ever held. A poster is mostly waiting
+    /// for its host, so a row of cards loads together.
+    nonisolated static let maxConcurrentLoads = 12
     nonisolated private static let loads = AsyncLimiter(limit: maxConcurrentLoads)
     /// The page's own hero artwork and title logo load in a lane of their
     /// own: on a show's page they used to queue behind every cast photo and
@@ -187,11 +187,6 @@ final class ImageCache {
     nonisolated private static let diskLoads = AsyncLimiter(limit: maxConcurrentDiskLoads)
     /// Extension of a card-sized copy stored beside its original.
     nonisolated private static let thumbnailExtension = "thumb"
-    /// Source pixels being decoded at once, network and disk together. A
-    /// decode can need four bytes per source pixel before it is downsampled,
-    /// so this is what bounds decode memory when many large images arrive:
-    /// about 96 MB, i.e. a dozen 1080p backdrops or two 12-megapixel ones.
-    /// A larger image (up to the source limit) is decoded alone.
     /// Artwork loaded ahead of being shown (`prefetch`) takes at most this
     /// many of the network turns, so cards already on screen keep the rest.
     nonisolated static let maxConcurrentPrefetches = 2
@@ -199,6 +194,11 @@ final class ImageCache {
     /// How many cards of a shelf are loaded ahead: more than a wide window
     /// shows, so the next ones are ready as it scrolls.
     nonisolated static let shelfPrefetchCount = 12
+    /// Source pixels being decoded at once, network and disk together. A
+    /// decode can need four bytes per source pixel before it is downsampled,
+    /// so this is what bounds decode memory when many large images arrive:
+    /// about 96 MB, i.e. a dozen 1080p backdrops or two 12-megapixel ones.
+    /// A larger image (up to the source limit) is decoded alone.
     nonisolated static let maxConcurrentDecodePixels = 24_000_000
     nonisolated private static let decodes = AsyncLimiter(limit: maxConcurrentDecodePixels)
     /// nil: through the engine's proxy (`ArtworkEgress`).
@@ -207,7 +207,7 @@ final class ImageCache {
 
     nonisolated private static let bytesSincePrune = Mutex<Int64>(0)
 
-    /// Settings ▸ Storage (PERF-05): a new limit applies at once.
+    /// Settings ▸ Storage: a new limit applies at once.
     func setMaxDiskBytes(_ limit: Int64) async {
         guard limit > 0, limit != maxDiskBytes else { return }
         maxDiskBytes = limit
@@ -224,7 +224,7 @@ final class ImageCache {
         self.maxDiskBytes = maxDiskBytes
         geometries.countLimit = 2000
         memory.cache.countLimit = 600
-        // Phase 10 memory budget: large backdrops cost far more than posters.
+        // By size, not number: large backdrops cost far more than posters.
         memory.cache.totalCostLimit = memoryBudget
         // While the app is in the background, keep what the screens in use
         // need; under memory pressure keep only the idle budget's share. The
@@ -250,7 +250,7 @@ final class ImageCache {
     }
 
     /// Called when macOS reports memory pressure: artwork then counts
-    /// against the idle budget (decision D3).
+    /// against the idle budget.
     nonisolated func trimForMemoryPressure() {
         memory.trim(to: Self.pressureMemoryBudget)
     }
@@ -262,8 +262,6 @@ final class ImageCache {
         return source
     }
 
-    /// Cache identity: the URL plus the request headers that select what the
-    /// host returns, so one credential's artwork is never served for another.
     /// Memory identity: one entry per rendition of a file. On disk the
     /// original serves `.full` and `.large`; standard cards read a small
     /// thumbnail file beside it.
@@ -272,6 +270,8 @@ final class ImageCache {
         return rendition == .full ? key : key + "\n@\(rendition.maxDimension)"
     }
 
+    /// Cache identity: the URL plus the request headers that select what the
+    /// host returns, so one credential's artwork is never served for another.
     nonisolated static func cacheKey(for urlString: String, headers: [String: String]?) -> String {
         let scoped = sanitizedHeaders(headers)
         guard !scoped.isEmpty else { return urlString }

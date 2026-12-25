@@ -43,7 +43,7 @@ internal class FileSharedPreferences private constructor(private val file: File)
     }
 
     private fun get(key: String?): Any? = synchronized(lock) {
-        // Which keys the extension reads from this file (RT-15): lets native settings store a key where it is read.
+        // Which keys the extension reads from this file: lets native settings store a key where it is read.
         if (key != null && observed.size < MAX_OBSERVED) observed.add(key)
         key?.let { values[it] }
     }

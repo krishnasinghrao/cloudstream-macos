@@ -19,7 +19,7 @@ import java.nio.file.Files
 import kotlin.test.*
 
 /**
- * Audit A33 in a real isolated worker process: the compiled fixture provider
+ * In a real isolated worker process: the compiled fixture provider
  * reports the address and credential its live instance holds, so each
  * assertion is about what the running extension was actually left with.
  */

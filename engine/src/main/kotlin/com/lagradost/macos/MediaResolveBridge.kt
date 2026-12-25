@@ -14,7 +14,7 @@ import java.util.regex.Pattern
 @Serializable
 data class PatternSpec(val pattern: String, val flags: Int = 0)
 
-/** What an extension's `WebViewResolver` asked to load (plan RT-11). Crosses the worker protocol. */
+/** What an extension's `WebViewResolver` asked to load. Crosses the worker protocol. */
 @Serializable
 data class MediaResolveSpec(
     val url: String,
@@ -70,7 +70,7 @@ data class MediaCompleteRequestDto(
 )
 
 /**
- * Native JavaScript media resolution (plan RT-11). An extension's
+ * Native JavaScript media resolution. An extension's
  * `WebViewResolver` becomes a task the macOS app runs in an offscreen WebKit
  * view with ephemeral website data. The app reports every request the page
  * makes; the engine matches them against the extension's patterns (so the
@@ -115,7 +115,7 @@ internal object MediaResolveBridge {
         require(spec.url.length <= MAX_URL && target?.scheme?.lowercase() in setOf("http", "https") && target?.host != null) {
             "WebViewResolver needs an http(s) URL"
         }
-        // Loaded in the app's WebKit, outside the worker sandbox (H1).
+        // Loaded in the app's WebKit, outside the worker sandbox.
         WebDestination.requireRemote(spec.url, "WebViewResolver URL")
         require(spec.method.uppercase() in setOf("GET", "POST")) { "Unsupported WebViewResolver method" }
         require(spec.additional.size <= MAX_PATTERNS && spec.headers.size <= 32) { "Too many WebViewResolver patterns or headers" }

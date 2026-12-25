@@ -6,7 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.*
 
-/** N2: the opt-in jsDelivr mirror for GitHub-hosted repositories. */
+/** The opt-in jsDelivr mirror for GitHub-hosted repositories. */
 class GitHubMirrorTest {
     @BeforeTest fun before() { ExtensionTestSupport.resetHome(); NetworkSetup.apply(DaemonState.NetworkSettings()) }
     @AfterTest fun after() { NetworkSetup.apply(DaemonState.NetworkSettings()); ExtensionTestSupport.resetHome() }

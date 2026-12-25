@@ -2238,17 +2238,8 @@ struct MCPToolDispatcher: Sendable {
             type: item.mediaType,
             posterUrl: item.posterURL,
             backgroundPosterUrl: item.bannerURL,
-            logoUrl: nil,
-            plot: nil,
             year: item.releaseYear,
             durationMinutes: item.runtimeMinutes,
-            score: nil,
-            tags: [],
-            actors: [],
-            contentRating: nil,
-            comingSoon: false,
-            episodes: [],
-            movieData: nil,
             localDownloadID: item.downloadRecordID
         )
     }

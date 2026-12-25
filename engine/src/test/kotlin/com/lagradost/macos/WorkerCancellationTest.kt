@@ -27,7 +27,7 @@ import kotlin.system.measureTimeMillis
 import kotlin.test.*
 
 /**
- * ENG-01: a call its caller cancels (the player closed, the episode changed,
+ * A call its caller cancels (the player closed, the episode changed,
  * a search was left) is asked to stop and left to finish. The worker is not
  * killed for it, its other calls carry on, and nothing counts towards
  * quarantine. A call that overruns its own deadline is still killed.
@@ -184,7 +184,7 @@ class WorkerCancellationTest {
     }
 
     /**
-     * PLAY-13: a first link's wait includes the extension's own start. The
+     * A first link's wait includes the extension's own start. The
      * start is logged with how long it took and how much of that was spent
      * waiting for a free slot, so the log can tell the two apart.
      */
@@ -217,7 +217,7 @@ class WorkerCancellationTest {
     }
 
     /**
-     * ENG-19: the user skipped on while the call's challenge was parked. With
+     * The user skipped on while the call's challenge was parked. With
      * no caller left, the challenge is withdrawn (the app's solver slot goes
      * free) and the worker hears "unsolved" at once; while another caller
      * still waits on the worker, it is left alone.

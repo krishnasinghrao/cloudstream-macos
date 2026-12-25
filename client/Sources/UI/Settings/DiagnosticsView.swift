@@ -71,7 +71,7 @@ enum LogTail {
     }
 }
 
-/// Settings ▸ Diagnostics (Offline-Features-Plan Phase 8): provider test
+/// Settings ▸ Diagnostics: provider test
 /// runner, provider health, engine status and logs.
 struct DiagnosticsView: View {
     @Environment(AppState.self) private var appState

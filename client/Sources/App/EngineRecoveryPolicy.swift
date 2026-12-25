@@ -29,7 +29,7 @@ struct EngineLaunchConfiguration: Sendable {
     let process: Process
     /// For the bundled engine the port is 0 until [announcement] supplies the one it bound.
     let endpoint: DaemonEndpoint
-    /// The engine's stdout pipe reader that learns its port (audit M1); nil
+    /// The engine's stdout pipe reader that learns its port; nil
     /// for a launch whose endpoint is known up front (tests).
     var announcement: EnginePortAnnouncement? = nil
     /// Also require the announced port to be one of the child's own listening sockets.

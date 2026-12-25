@@ -97,7 +97,7 @@ internal class RepositoryTransport(
     override suspend fun fetch(url: String, maxBytes: Int): RepositoryDocument {
         require(maxBytes in 1..MAX_RESPONSE_BYTES)
         val client = clientForPolicy()
-        // The optional jsDelivr mirror (N2) changes only where bytes come from:
+        // The optional jsDelivr mirror changes only where bytes come from:
         // the document keeps its original address as its identity.
         val mirror = if (com.lagradost.macos.network.GitHubMirror.enabled) com.lagradost.macos.network.GitHubMirror.mirrorOf(url) else null
         return withTimeout(60_000) {
@@ -142,7 +142,7 @@ internal class RepositoryTransport(
             // identical. Unexpected content encodings are rejected, not inflated.
              .header("Accept-Encoding", "identity").apply {
                 // Only clearance the user's own challenge solve produced for this origin;
-                // no host gets a hard-coded header or cookie (RT-09).
+                // no host gets a hard-coded header or cookie.
                 // The clearance holds only for the browser that earned it.
                 if (cookie != null) header("Cookie", cookie).header("User-Agent", SolveBridge.SOLVER_USER_AGENT)
             }.build()
@@ -193,7 +193,7 @@ internal class RepositoryTransport(
 
     private fun checkedUrl(raw: String): HttpUrl {
         val url = requireHttpsUrl(raw)
-        // Every hop, including redirect targets, is held to the blocklist (M5).
+        // Every hop, including redirect targets, is held to the blocklist.
         DaemonRuntime.policy.requireAddressNotBlocked(url.toString())
         // OkHttp skips Dns.lookup for literals; enforce the same policy here.
         if (url.host.contains(':') || url.host.all { it in '0'..'9' || it == '.' }) {

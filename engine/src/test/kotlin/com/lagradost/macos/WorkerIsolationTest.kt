@@ -98,7 +98,7 @@ class WorkerIsolationTest {
         assertIs<com.lagradost.macos.worker.WorkerPlugin>(PluginBridge.loadedInstallation(record.id)!!.plugin)
     }
 
-    /** PERF-04 (D8): each worker keeps the configured HTTP cache in its own home; Clear empties every worker's. */
+    /** Each worker keeps the configured HTTP cache in its own home; Clear empties every worker's. */
     @Test fun `a worker keeps the configured HTTP cache in its own home, and Clear empties every worker's`() = runBlocking<Unit> {
         NetworkSetup.apply(DaemonState.NetworkSettings(httpCacheMb = 50))
         try {
@@ -224,7 +224,7 @@ class WorkerIsolationTest {
         assertNotEquals(first, resolve(), "found over the old connection settings")
     }
 
-    /** PERF-04 on a Mac: the sandbox profile already lets the worker write its cache in its home; nothing is widened. */
+    /** On a Mac, the sandbox profile already lets the worker write its cache in its home; nothing is widened. */
     @Test fun `a sandboxed worker keeps its HTTP cache in its own home`() = runBlocking<Unit> {
         assumeTrue("macOS sandbox required", WorkerLauncher.SANDBOX_AVAILABLE)
         val (record, _) = install(sandboxed = true)
@@ -268,7 +268,7 @@ class WorkerIsolationTest {
         assertTrue(RepositoryService.installedPlugin(record.id)!!.compatibility!!.current)
     }
 
-    /** RT-13: compiled resources work inside the sandbox, read from the verified archive only. */
+    /** Compiled resources work inside the sandbox, read from the verified archive only. */
     @Test fun `an extension with compiled Android resources operates in a sandboxed worker`() = runBlocking<Unit> {
         assumeTrue("macOS sandbox required", WorkerLauncher.SANDBOX_AVAILABLE)
         val fetcher = repo.publish(mapOf("AndroidResources" to ExtensionTestSupport.extension("android-resources")), revision = 1)

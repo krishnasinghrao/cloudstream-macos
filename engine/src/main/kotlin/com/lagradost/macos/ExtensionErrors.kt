@@ -25,7 +25,7 @@ class ExtensionException(val code: Code, message: String, cause: Throwable? = nu
     companion object {
         /**
          * GitHub's raw file host is blocked on some networks; the jsDelivr
-         * setting (N2) is the remedy, so name it — never automatically.
+         * setting is the remedy, so name it — never automatically.
          */
         private fun githubHint(where: String?): String =
             if (where != null && isGitHubAddress(where) && !com.lagradost.macos.network.GitHubMirror.enabled)

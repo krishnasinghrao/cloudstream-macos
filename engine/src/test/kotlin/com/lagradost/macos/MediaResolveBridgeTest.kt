@@ -11,7 +11,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 /**
- * Plan RT-11: an extension's WebViewResolver runs as a page the app loads in
+ * An extension's WebViewResolver runs as a page the app loads in
  * WebKit. These tests play the app's part (poll, report requests, complete).
  */
 class MediaResolveBridgeTest {

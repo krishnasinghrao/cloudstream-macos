@@ -25,9 +25,9 @@ actor DaemonClient {
         /// Typed extension failure (IPC v4); `message` is user-presentable.
         case extensionFailure(code: String, message: String)
         case operationFailure(OperationFailureDto)
-        /// An NDJSON stream closed before its `done` event (audit M1).
+        /// An NDJSON stream closed before its `done` event.
         case streamEnded
-        /// The listener could not prove it holds this launch's token (audit M1).
+        /// The listener could not prove it holds this launch's token.
         case untrustedEngine
 
         var errorDescription: String? {
@@ -79,7 +79,7 @@ actor DaemonClient {
     }
 
     /// Connects and validates the IPC version handshake. The engine proves it
-    /// holds the token; the token itself is not sent to /health (audit M1).
+    /// holds the token; the token itself is not sent to /health.
     /// Throws on version mismatch, an unproven listener or daemon unavailability.
     func connectAndVerify() async throws -> HealthDto {
         guard let endpoint else { throw DaemonError.notReady }
@@ -100,7 +100,7 @@ actor DaemonClient {
         return health
     }
 
-    /// Engine traffic uses its own cacheless, cookieless, proxy-free pool (audit A1, M3).
+    /// Engine traffic uses its own cacheless, cookieless, proxy-free pool.
     nonisolated static var session: URLSession { EngineTransport.ipcSession }
 
     // MARK: - Public API
@@ -309,9 +309,7 @@ actor DaemonClient {
         ])
     }
 
-    /// Page 1 of a homepage, section by section (`GET /home/stream`). An
-    /// engine without the endpoint (404/405) answers through `/home` as one
-    /// `done` event.
+    /// Page 1 of a homepage, section by section (`GET /home/stream`).
     nonisolated func homeStream(provider: String, page: Int = 1) -> AsyncThrowingStream<HomeStreamEventDto, Error> {
         eventStream(path: "home/stream") { client, continuation in
             let request = try await client.makeRequest("home/stream", queryItems: [
@@ -319,11 +317,6 @@ actor DaemonClient {
                 URLQueryItem(name: "page", value: String(page)),
             ])
             let (bytes, response) = try await Self.session.bytes(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode == 404 || http.statusCode == 405 {
-                let home = try await client.home(provider: provider, page: page)
-                continuation.yield(HomeStreamEventDto(type: "done", home: home))
-                return
-            }
             try Self.validate(response, data: nil)
             try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" || $0.type == "error" })
         }
@@ -391,15 +384,15 @@ actor DaemonClient {
         let _: Acknowledgement? = try? await post("links/verify/stop", body: VerifierStopRequestDto(jobId: jobId))
     }
 
-    /// Keeps `provider`'s extension worker running while the player uses it
-    /// (ENG-02). Returns the pin's ID, or nil when nothing was pinned.
+    /// Keeps `provider`'s extension worker running while the player uses it.
+    /// Returns the pin's ID, or nil when nothing was pinned.
     func pinWorker(provider: String) async throws -> String? {
         let response: WorkerPinResponseDto = try await post("workers/pin", body: WorkerPinRequestDto(provider: provider))
         return response.pinId
     }
 
     /// Starts `provider`'s extension worker in the background so the first
-    /// Home request finds it running (PERF-02). Failures are irrelevant: the
+    /// Home request finds it running. Failures are irrelevant: the
     /// request itself starts the worker as before.
     func warmWorker(provider: String) async {
         let _: Acknowledgement? = try? await post("workers/warm", body: WorkerPinRequestDto(provider: provider))
@@ -429,7 +422,7 @@ actor DaemonClient {
     }
 
     /// Registers the resources of one split stream so each is fetched with
-    /// its own headers (audit A35).
+    /// its own headers.
     func registerMediaRelay(_ resources: [MediaRelayResourceDto]) async throws -> MediaRelaySession {
         guard let endpoint else { throw DaemonError.notReady }
         let response: MediaRelayResponseDto = try await post("media/relay", body: MediaRelayRequestDto(resources: resources))
@@ -458,23 +451,11 @@ actor DaemonClient {
     }
 
     /// Progressive link resolution over NDJSON `POST /links/stream`.
-    /// Engines without this endpoint (404/405) fall back to batch `/links`.
     nonisolated func linksStream(provider: String, data: String, refresh: Bool = false, budgetMs: Int? = nil) -> AsyncThrowingStream<LinksStreamEventDto, Error> {
         eventStream(path: "links/stream") { client, continuation in
             let body = try JSONEncoder().encode(LinksRequestDto(plugin: provider, data: data, refresh: refresh, budgetMs: budgetMs))
             let request = try await client.makeRequest("links/stream", body: body)
             let (bytes, response) = try await Self.session.bytes(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode == 404 || http.statusCode == 405 {
-                let batch = try await client.links(provider: provider, data: data, refresh: refresh, budgetMs: budgetMs)
-                for link in batch.links {
-                    continuation.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil))
-                }
-                for subtitle in batch.subtitles {
-                    continuation.yield(LinksStreamEventDto(type: "subtitle", link: nil, subtitle: subtitle, error: nil))
-                }
-                continuation.yield(LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil))
-                return
-            }
             try Self.validate(response, data: nil)
             try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" })
         }
@@ -495,13 +476,13 @@ actor DaemonClient {
         )
     }
 
-    /// The solver gave up on a task: the engine ends its parked request now
-    /// (ENG-16). Failures are irrelevant: the engine's own deadline still ends it.
+    /// The solver gave up on a task: the engine ends its parked request now.
+    /// Failures are irrelevant: the engine's own deadline still ends it.
     func solveFailed(taskId: String) async {
         let _: Acknowledgement? = try? await post("solve-failed", body: ["taskId": taskId])
     }
 
-    // MARK: - Native JavaScript media resolution (plan RT-11)
+    // MARK: - Native JavaScript media resolution
 
     /// - Parameter waitMs: long poll, as for `pendingSolves`.
     func pendingMedia(waitMs: Int = 0) async throws -> [MediaPendingDto] {
@@ -577,7 +558,7 @@ actor DaemonClient {
     }
 
     /// Yields every decodable event line; true when the stream's `done` event
-    /// arrived. A stream that closes without it is incomplete (audit M1).
+    /// arrived. A stream that closes without it is incomplete.
     nonisolated static func consumeEvents<Event: Decodable & Sendable, Lines: AsyncSequence>(
         _ lines: Lines,
         into continuation: AsyncThrowingStream<Event, Error>.Continuation,
@@ -735,7 +716,7 @@ extension DaemonClient: WebViewSessionClient {
         let _: Acknowledgement = try await post("webview/event", body: event)
     }
 
-    /// The proxy every extension-driven WebKit page must use (H1).
+    /// The proxy every extension-driven WebKit page must use.
     func webContentEgress() async throws -> WebContentEgressDto {
         try await get("webview/egress")
     }

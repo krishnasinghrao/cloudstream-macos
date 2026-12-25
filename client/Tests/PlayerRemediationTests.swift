@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Pure-logic coverage for docs/archive/plans/Player-Remediation-Plan.md.
+/// Pure-logic coverage for the player.
 @MainActor
 final class PlayerRemediationTests: XCTestCase {
     // MARK: - A1: render sizing
@@ -91,7 +91,7 @@ final class PlayerRemediationTests: XCTestCase {
             isPlaylist: true,
             playlist: ["https://a.example/1.ts?x=1;y", "https://a.example/2.ts"],
         )
-        let url = try PlayerViewModel.playableURL(for: link)
+        let url = try PlayerViewModel.loadPlan(for: link).url
         XCTAssertEqual(
             url,
             "edl://%28%https://a.example/1.ts?x=1;y;%22%https://a.example/2.ts",
@@ -101,7 +101,7 @@ final class PlayerRemediationTests: XCTestCase {
 
     func testPlayableURLPassesThroughRegularLinks() throws {
         let link = StreamLinkDto(url: "https://cdn.example/v.m3u8", name: "HLS", source: "x", quality: 1080, type: "M3U8")
-        XCTAssertEqual(try PlayerViewModel.playableURL(for: link), "https://cdn.example/v.m3u8")
+        XCTAssertEqual(try PlayerViewModel.loadPlan(for: link).url, "https://cdn.example/v.m3u8")
     }
 
     // MARK: - T10 / engine projection
@@ -192,7 +192,7 @@ final class PlayerRemediationTests: XCTestCase {
     }
 }
 
-/// U2: progress writes during playback must not re-render the library.
+/// Progress writes during playback must not re-render the library.
 @MainActor
 final class QuietProgressPersistenceTests: XCTestCase {
     private func details() -> DetailsDto {
@@ -239,8 +239,7 @@ final class QuietProgressPersistenceTests: XCTestCase {
     }
 }
 
-/// Split-stream merging, audio preference, and metadata sanity
-/// (Player-Remediation-Plan phase 6).
+/// Split-stream merging, audio preference, and metadata sanity.
 @MainActor
 final class SplitStreamPlanTests: XCTestCase {
     private let video = "https://cdn.example/v.mp4?sparams=a,b;c"
@@ -281,8 +280,8 @@ final class SplitStreamPlanTests: XCTestCase {
     }
 
     func testAudioCodecGuess() {
-        XCTAssertEqual(PlayerViewModel.audioCodecGuess(opus), "opus")
-        XCTAssertEqual(PlayerViewModel.audioCodecGuess(aacLow), "aac")
-        XCTAssertEqual(PlayerViewModel.audioCodecGuess(AudioTrackDto(url: "https://x/y.webm")), "opus")
+        XCTAssertEqual(PlaybackResource.audioCodecGuess(opus), "opus")
+        XCTAssertEqual(PlaybackResource.audioCodecGuess(aacLow), "aac")
+        XCTAssertEqual(PlaybackResource.audioCodecGuess(AudioTrackDto(url: "https://x/y.webm")), "opus")
     }
 }

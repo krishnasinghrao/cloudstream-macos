@@ -1,6 +1,6 @@
 import Foundation
 
-/// URL-scheme routing (Offline-Features-Plan Phase 9). Pure: parses a URL
+/// URL-scheme routing. Pure: parses a URL
 /// into a route; `AppState.handleDeepLink` performs it.
 ///
 /// * `cloudstreamrepo://`, `cloudstream://`, `cs.repo://`, `cs3://` → add a repository
@@ -55,18 +55,5 @@ enum DeepLinkRouter {
             let legacy = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).removingPercentEncoding ?? ""
             return legacy.isEmpty ? .navigate(.search) : .search(String(legacy.prefix(200)))
         }
-    }
-
-    /// The link that `route` opens as this title. Nothing in the app hands
-    /// one out yet; the tests use it to check that both directions agree.
-    static func titleURL(provider: String, providerID: String? = nil, url: String) -> URL? {
-        var components = URLComponents()
-        components.scheme = "cloudstreamapp"
-        components.host = "open"
-        components.queryItems = [URLQueryItem(name: "provider", value: provider), URLQueryItem(name: "url", value: url)]
-        if let providerID, !providerID.isEmpty {
-            components.queryItems?.append(URLQueryItem(name: "providerId", value: providerID))
-        }
-        return components.url
     }
 }

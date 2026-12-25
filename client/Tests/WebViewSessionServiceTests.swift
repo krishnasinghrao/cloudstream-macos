@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Plan RT-14: extension-created WebViews run in real WebKit. The engine side
+/// Extension-created WebViews run in real WebKit. The engine side
 /// is a fake that records what the app reports.
 @MainActor
 final class WebViewSessionServiceTests: XCTestCase {

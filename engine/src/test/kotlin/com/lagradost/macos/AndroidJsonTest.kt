@@ -6,7 +6,7 @@ import org.json.JSONObject
 import kotlin.test.*
 
 /**
- * A1: extensions compiled for Android call Android's org.json. JSON-java
+ * Extensions compiled for Android call Android's org.json. JSON-java
  * (what NiceHttp pulls in) throws where Android coerces, so the engine ships
  * AOSP's implementation instead. These are Android's documented behaviours.
  */

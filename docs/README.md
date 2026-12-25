@@ -2,8 +2,9 @@
 
 Start with the [project README](../README.md) for building and running. This
 page says which document answers which question. Everything listed here
-describes the app as it is now. Finished plans, status trackers and audit
-reports are kept for history in [archive/](archive/README.md).
+describes the app as it is now. Finished plans and audit reports are not kept
+here; those written until December 2026 are under `docs/archive/` at the tag
+`v1.5.0`.
 
 ## Reference
 
@@ -31,21 +32,9 @@ reports are kept for history in [archive/](archive/README.md).
 ## Decisions
 
 Architecture decision records live in [adr/](adr/), numbered in the order they
-were taken (0001 mpv render backend … 0023 Delete CloudStream). Add a new
+were taken (0001 mpv render backend … 0027 on-device recommendations). Add a new
 record rather than editing an accepted one.
 
 ## Open work
 
-[Remaining-Work](Remaining-Work.md) is the single list of what is left to do,
-in order. Active working plans stay at the root until finished:
-- [Compatibility-Fix-Plan](Compatibility-Fix-Plan.md): compatibility, playback
-  and UI fixes
-
-A new piece of work gets a plan while it is in progress, and the plan moves to
-the archive when it is done.
-
-## Archive
-
-[archive/](archive/README.md) holds the dated plans, status trackers and audit
-reports this app was built from. They are read-only records of one point in
-time; paths and line numbers in them can differ from today's layout.
+[Remaining-Work](Remaining-Work.md) is the single list of what is left to do.

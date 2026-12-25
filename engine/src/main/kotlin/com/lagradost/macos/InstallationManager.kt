@@ -30,9 +30,9 @@ internal interface PreparedExtension {
     val jarHashes: List<String>
     val unsupportedFeatures: List<String>
     val providerDescriptors: List<com.lagradost.macos.worker.ProviderDescriptor>
-    /** Static host-compatibility evidence (RT-05), when assessed. */
+    /** Static host-compatibility evidence, when assessed. */
     val compatibility: CapabilityReport? get() = null
-    /** Extractors the extension registered (RT-12 routing). */
+    /** Extractors the extension registered. */
     val extractorDescriptors: List<com.lagradost.macos.worker.ExtractorDescriptor> get() = emptyList()
     /** The same start, published with [extra] providers it did not register and that may only be out of reach. */
     fun withProviders(extra: List<com.lagradost.macos.worker.ProviderDescriptor>): PreparedExtension = this
@@ -194,7 +194,7 @@ internal class InstallationManager(
         currentCoroutineContext().ensureActive()
         val hash = downloaded.hash
         val artifact = downloaded.file
-        // RT-08: without a publisher digest the catalog cannot say whether the
+        // Without a publisher digest the catalog cannot say whether the
         // bytes changed, so an update or recheck downloads and compares. The
         // same bytes under the same entry keep the committed generation.
         if (old != null && mode == DaemonState.ArtifactVerification.LOCAL_OBSERVATION && old.artifactHash == hash &&
@@ -258,7 +258,7 @@ internal class InstallationManager(
     }
 
     /**
-     * Developer mode (plan D5): imports a local `.cs3`. A new import is never
+     * Developer mode: imports a local `.cs3`. A new import is never
      * enabled automatically; re-importing an existing one replaces its version
      * and keeps its enabled state. Blocked by policy and by allow-lists.
      */
@@ -667,7 +667,7 @@ internal class InstallationManager(
 
     /**
      * Applies available updates. Automatic runs are conservative for hashless
-     * entries (RT-08): only a higher catalog version is applied; an
+     * entries: only a higher catalog version is applied; an
      * always-update (-1) or republished entry stays offered to the user. So
      * does one this engine can't run: it is not downloaded again and again.
      */

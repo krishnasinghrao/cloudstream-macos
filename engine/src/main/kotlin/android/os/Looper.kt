@@ -4,7 +4,7 @@ import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Android's per-thread message loop (plan RT-14). The engine has no UI
+ * Android's per-thread message loop. The engine has no UI
  * thread: the "main" looper is a worker-owned daemon thread that runs posted
  * callbacks in time order, never Swift UI. Other threads get a looper only
  * through [prepare] and [loop], as on Android. Callbacks never outlive their

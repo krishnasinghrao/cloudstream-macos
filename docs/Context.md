@@ -44,8 +44,7 @@ This exact scenario occurred with **Tachiyomi** (the premier Android manga reade
 
 ### Principle 1: The "Fort Knox" Security Posture
 Free streaming hosts and video mirrors are fraught with aggressive ad networks, fingerprinting scripts, tracking pixels, and malicious redirects.
-* The macOS app **never runs a browser context directly on untrusted pages**.
-* The scraper engine strips away 100% of website DOM/scripts and extracts solely the raw video manifests (`.m3u8` or `.mp4`).
+* Extensions read pages in a sandboxed worker process and hand over only the video address (`.m3u8` or `.mp4`). A page opens in a web view only when a site asks for a check or an extension needs its script, cut off from the app and the local network ([Security](Security.md)).
 * Zero outgoing telemetry, zero user tracking, and strictly local SwiftData storage.
 * Sandboxed filesystem permissions: writes occur only to the user-selected download directory.
 
@@ -55,7 +54,7 @@ Free streaming hosts and video mirrors are fraught with aggressive ad networks, 
 
 ### Principle 3: Desktop-First Workstation Ergonomics
 * No account and no cloud recommendations. Home suggests titles from the user's own library, worked out on the Mac ([ADR-0027](adr/0027-on-device-recommendations.md)).
-* Instant cold startup (< 1 second).
+* Starts in a moment, with the saved library on screen before the engine is up.
 * Keyboard shortcuts (Space for pause, `Cmd+F` for search, Left/Right for seek, `Cmd+D` for download).
 * Deep macOS system integration (Finder reveal, native notifications on download completion, system menu bar controls, Dark Mode vibrancy).
 

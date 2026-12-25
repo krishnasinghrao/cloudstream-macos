@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Offline-Features-Plan Phase 4 overlays: Skip pill, Up Next card and the
+// Overlays: Skip pill, Up Next card and the
 // player tools menu. They sit above the video independent of the HUD's
 // auto-hide, like the streaming apps users know.
 

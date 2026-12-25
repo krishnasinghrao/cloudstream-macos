@@ -49,7 +49,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     }
 
     /// Up to this many challenges are solved at once, instead of one after
-    /// another behind a 30 s timeout (PERF-10).
+    /// another behind a 30 s timeout.
     var maxConcurrent = 3
     private var attempts: [UUID: Attempt] = [:]
     /// True while any attempt runs.
@@ -59,25 +59,25 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     /// Whether `taskId` is being solved now (the engine keeps listing it).
     func isSolving(taskId: String) -> Bool { attempts.values.contains { $0.taskId == taskId } }
     /// Attempts started (not reused clearances): a start counts the
-    /// challenges it waited through (PLAY-13).
+    /// challenges it waited through.
     private(set) var startedCount = 0
     /// Hosts that gave a clearance before, in this run of the app. An
-    /// attempt is logged by class, never by host (PLAY-13).
+    /// attempt is logged by class, never by host.
     private var passedHosts: Set<String> = []
     /// An attempt at a site that has not given a clearance in this run is
-    /// cut short: nearly all such attempts time out (PERF-09). The one
+    /// cut short: nearly all such attempts time out. The one
     /// clearance in the maintainer's log took 15 s, hence 18 s, not less.
     var firstAttemptTimeout: TimeInterval = 18
     /// A site that cleared before gets the full time.
     var knownSiteTimeout: TimeInterval = 30
     /// Tells the engine an attempt ended without a clearance, so the parked
     /// request ends now instead of waiting out the engine's own 90 s deadline
-    /// and being handed back for another 30 s attempt (ENG-16). Tests replace it.
+    /// and being handed back for another 30 s attempt. Tests replace it.
     var reportFailure: @MainActor (_ taskId: String) -> Void = { taskId in
         Task { await DaemonClient.shared.solveFailed(taskId: taskId) }
     }
     /// False while offline or just after waking from sleep: an attempt that
-    /// fails then says nothing about the site (PLAY-17). Tests replace it.
+    /// fails then says nothing about the site. Tests replace it.
     var networkTrusted: @MainActor () -> Bool = { ConnectivityMonitor.shared.isOnline && ConnectivityMonitor.shared.isSettled }
     /// Fresh clearances by "host|agent", reused instead of a new page load.
     private var clearances: [String: (cookies: String, until: Date)] = [:]
@@ -118,7 +118,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         // finish within the attempt. It runs at full speed instead.
         configuration.preferences.inactiveSchedulingPolicy = .none
 
-        // The page loads only through the confined network (H1); the attempt
+        // The page loads only through the confined network; the attempt
         // ends at once when that is unavailable.
         pollForClearance(attempt)
         Task { [weak self] in
@@ -187,7 +187,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     }
 
     /// Stops attempts whose task the engine no longer lists: nobody waits for
-    /// them any more (ENG-19). Only attempts started before the list was
+    /// them any more. Only attempts started before the list was
     /// asked for, so one started from a newer list is never stopped. Not a
     /// failure: nothing is reported.
     func withdraw(notListedIn listed: Set<String>, askedAt: Date) {
@@ -201,7 +201,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         attempts.first { $0.value.webView === webView }?.key
     }
 
-    /// How long an attempt at `host` may take (PERF-09).
+    /// How long an attempt at `host` may take.
     nonisolated static func attemptTimeout(_ host: String, passed: Set<String>, first: TimeInterval, known: TimeInterval) -> TimeInterval {
         passed.contains(host) ? known : first
     }
@@ -236,7 +236,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         MainActor.assumeIsolated {
             let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
             // SEC-05: Offscreen challenge solver may only navigate to HTTPS or about: URLs, preventing external app handoffs,
-            // and never to this Mac or the local network (H1).
+            // and never to this Mac or the local network.
             decisionHandler(["https", "about"].contains(scheme) &&
                 WebContentNetworkPolicy.shared.allowsNavigation(to: navigationAction.request.url) ? .allow : .cancel)
         }

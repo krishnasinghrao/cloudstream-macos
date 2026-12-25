@@ -168,18 +168,18 @@ internal object Op {
     const val EXTRACT = "extract"
     const val VERIFY = "verify"
     const val CONFIGURE = "configure"
-    /** Read / edit the extension's own preferences (RT-15). */
+    /** Read / edit the extension's own preferences. */
     const val PREFS_GET = "prefs_get"
     const val PREFS_SET = "prefs_set"
     const val NETWORK = "network"
-    /** Empties the worker's HTTP cache; answers the cache's limit in bytes (PERF-04). */
+    /** Empties the worker's HTTP cache; answers the cache's limit in bytes. */
     const val HTTP_CACHE_CLEAR = "http_cache_clear"
     const val CANCEL = "cancel"
     const val SHUTDOWN = "shutdown"
     const val SOLVE = "solve"
-    /** Worker-initiated WebViewResolver page load (RT-11). */
+    /** Worker-initiated WebViewResolver page load. */
     const val MEDIA = "resolve_media"
-    /** Worker-initiated operation on an extension-created WebView (RT-14). */
+    /** Worker-initiated operation on an extension-created WebView. */
     const val WEBVIEW = "webview"
     const val RESULT = "result"
     const val EVENT = "event"
@@ -203,7 +203,7 @@ data class ProviderDescriptor(
     val mainPageTimeoutMs: Long? = null,
 )
 
-/** An extractor an extension registered; lets the control plane route hosts to it without running it (RT-12). */
+/** An extractor an extension registered; lets the control plane route hosts to it without running it. */
 @Serializable
 data class ExtractorDescriptor(
     val name: String,
@@ -249,7 +249,7 @@ internal data class InitResult(
 @Serializable internal data class DetailsRequest(val provider: String, val url: String)
 @Serializable internal data class LinksRequest(val provider: String, val data: String, val refresh: Boolean = false, val budgetMs: Long? = null)
 /**
- * Runs extractors on one URL. For routed extraction (RT-12) [visited] holds the
+ * Runs extractors on one URL. For routed extraction [visited] holds the
  * installations already on the route, [hops] its depth and [budgetMs] the time
  * left; the control plane re-checks all three.
  */

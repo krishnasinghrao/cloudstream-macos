@@ -192,7 +192,7 @@ tasks.jar {
 }
 
 /**
- * Software bill of materials for daemon.jar (plan T8.4): CycloneDX 1.5 JSON
+ * Software bill of materials for daemon.jar: CycloneDX 1.5 JSON
  * listing every resolved runtime dependency packed into the jar, with package
  * URL and SHA-256 of the exact artifact. `./gradlew :engine:sbom`.
  */

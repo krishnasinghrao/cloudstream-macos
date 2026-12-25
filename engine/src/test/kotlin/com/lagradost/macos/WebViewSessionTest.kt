@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 /**
- * RT-14: an extension's android.webkit.WebView is a handle onto a WebKit
+ * An extension's android.webkit.WebView is a handle onto a WebKit
  * session in the app. Here the "app" is a coroutine serving the same pending
  * and complete calls the routes expose; the WebView is the real class.
  */

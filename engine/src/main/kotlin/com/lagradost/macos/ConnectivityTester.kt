@@ -32,7 +32,7 @@ object ConnectivityTester {
             .cache(null)
             // A site URL is whatever an extension declares. The engine is not
             // sandboxed, so it never follows one to this Mac or the local
-            // network (audit 2026-11, L2): not by spelling (below, and on every
+            // network: not by spelling (below, and on every
             // redirect hop) and not through DNS.
             .dns { host ->
                 resolver.lookup(host).also { addresses ->

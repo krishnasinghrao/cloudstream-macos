@@ -32,7 +32,7 @@ internal object WorkerEgress {
         installed = settings
     }
 
-    /** Connections the proxy refused because their name didn't resolve, since this worker started (ENG-05). */
+    /** Connections the proxy refused because their name didn't resolve, since this worker started. */
     val unresolved = java.util.concurrent.atomic.AtomicLong()
 
     /** Sends every connection to [proxy]. OkHttp and URLConnection report each failed connect here. */
@@ -52,7 +52,7 @@ internal object WorkerEgress {
         failure is java.net.SocketException && failure.message == "SOCKS: Host unreachable"
 }
 
-/** Whether a name failed to resolve since this watch began: one per worker call (ENG-05). */
+/** Whether a name failed to resolve since this watch began: one per worker call. */
 internal class EgressWatch {
     private val start = WorkerEgress.unresolved.get()
     val unresolved: Boolean get() = WorkerEgress.unresolved.get() != start

@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class PlayerAudioPipelineTests: XCTestCase {
     /// The mpv-engine tests need a real libmpv (and the /tmp fixture file);
-    /// skip instead of flaking when CS_MPV_ENGINE_TESTS != 1 (P2-16).
+    /// skip instead of flaking when CS_MPV_ENGINE_TESTS != 1.
     private func requireMpvEngine() throws {
         guard ProcessInfo.processInfo.environment["CS_MPV_ENGINE_TESTS"] == "1" else {
             throw XCTSkip("Set CS_MPV_ENGINE_TESTS=1 to run live mpv engine tests")

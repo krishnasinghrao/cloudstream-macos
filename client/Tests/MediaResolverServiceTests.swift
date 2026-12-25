@@ -2,7 +2,7 @@ import Network
 import XCTest
 @testable import CloudStream
 
-/// Plan RT-11: the capture script and navigation delegate report the requests real
+/// The capture script and navigation delegate report the requests real
 /// WebKit pages make, served deterministically from a loopback HTTP server.
 @MainActor
 final class MediaResolverServiceTests: XCTestCase {

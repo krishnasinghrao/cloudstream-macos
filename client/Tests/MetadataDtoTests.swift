@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// IPC v3 metadata passthrough (Offline-Features-Plan Phase 2).
+/// IPC v3 metadata passthrough.
 final class MetadataDtoTests: XCTestCase {
     private let v2Payload = """
     {"provider":"p","url":"u","name":"N","type":"Movie","tags":[],"actors":[],"comingSoon":false,"episodes":[],"movieData":"d"}

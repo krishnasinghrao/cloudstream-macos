@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// 3.5 (PLAY-21): learned source ranking per show, its rules and its store.
+/// 3.5: learned source ranking per show, its rules and its store.
 @MainActor
 final class SourceLearningTests: XCTestCase {
     private let day: TimeInterval = 24 * 60 * 60
@@ -133,7 +133,7 @@ final class SourceLearningTests: XCTestCase {
         XCTAssertTrue(try store.learnedSources(details: second).isEmpty)
     }
 
-    // MARK: What the player counts (PLAY-21)
+    // MARK: What the player counts
 
     private func player(learning: Bool = true) -> (PlayerViewModel, () -> [String]) {
         let vm = PlayerViewModel()
@@ -180,7 +180,7 @@ final class SourceLearningTests: XCTestCase {
         vm.networkSettled = { false }
         vm.wakeRetryDelay = .zero
         start(vm, ["src-a", "src-b"])
-        vm.handlePlaybackError(reason: "loading_failed") // retried once (PLAY-17)
+        vm.handlePlaybackError(reason: "loading_failed") // retried once
         vm.handlePlaybackError(reason: "loading_failed") // then the next mirror
         vm.handlePlaybackRestart()
         XCTAssertFalse(events().contains { $0.hasPrefix("failed") }, "\(events())")
@@ -282,7 +282,7 @@ final class SourceLearningTests: XCTestCase {
         XCTAssertEqual(events(), [])
     }
 
-    // MARK: Using what was learned (PLAY-22)
+    // MARK: Using what was learned
 
     func testTheTrustOrderIsHandPickThenTheUsersOrderThenQualityThenLearned() {
         let links = [link("src-a"), link("src-b"), link("src-c")]
@@ -349,7 +349,7 @@ final class SourceLearningTests: XCTestCase {
         }
     }
 
-    // MARK: What the user sees (PLAY-23)
+    // MARK: What the user sees
 
     func testThePickerLabelsASourceAndATitleCanBeReset() {
         for learning in [true, false] {

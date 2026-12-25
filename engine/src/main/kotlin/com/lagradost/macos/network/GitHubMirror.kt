@@ -3,7 +3,7 @@ package com.lagradost.macos.network
 import com.lagradost.macos.NetworkSetup
 
 /**
- * Optional jsDelivr mirror for GitHub-hosted repositories (N2), like Android's
+ * Optional jsDelivr mirror for GitHub-hosted repositories, like Android's
  * `convertRawGitUrl` setting: some networks block `raw.githubusercontent.com`
  * while jsDelivr stays reachable. The mirror is a transport detail only. The
  * repository transport keeps the original address as the document's

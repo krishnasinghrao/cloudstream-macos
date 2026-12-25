@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// Recovers from an orphaned engine that still holds the data-root lock after
-/// the app that started it went away (Remediation 1.4). The lock is an OS file
+/// the app that started it went away. The lock is an OS file
 /// lock, so it is only ever held by a live process; the engine writes its pid
 /// into `daemon.lock`. That process is stopped only when everything about it
 /// says it is an engine for this exact data root that nothing owns any more:

@@ -8,7 +8,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 
-/** RT-11: a provider whose stream URL only appears when a browser runs the embed page. */
+/** A provider whose stream URL only appears when a browser runs the embed page. */
 class WebViewPlugin : Plugin() {
     override fun load(context: Context) {
         registerMainAPI(WebViewProvider())

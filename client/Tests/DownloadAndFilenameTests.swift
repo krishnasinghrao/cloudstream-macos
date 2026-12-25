@@ -119,22 +119,22 @@ final class DownloadProgressTests: XCTestCase {
 
     func testFailureClassification() {
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "HTTP error 403 Forbidden"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "HTTP error 403 Forbidden"),
             .forbidden,
         )
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "Server returned 404 Not Found"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "Server returned 404 Not Found"),
             .notFound,
         )
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "No space left on device"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "No space left on device"),
             .diskFull,
         )
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "Protocol not found"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "Protocol not found"),
             .protocolUnsupported,
         )
-        if case .unknown = DownloadService.classifyFailure(exitStatus: 23, stderrTail: "something else") {
+        if case .unknown = DownloadPolicy.classifyFFmpegFailure(exitStatus: 23, stderrTail: "something else") {
             // expected
         } else {
             XCTFail("unclassified failure must fall through to .unknown")

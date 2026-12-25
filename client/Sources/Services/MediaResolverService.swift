@@ -1,7 +1,7 @@
 import Foundation
 import WebKit
 
-/// Native JavaScript media resolution (plan RT-11). An extension's
+/// Native JavaScript media resolution. An extension's
 /// `WebViewResolver` asks the engine for a page load; the engine parks it and
 /// this service runs it in an offscreen `WKWebView`:
 ///
@@ -99,7 +99,7 @@ final class MediaResolverService {
             Task { [weak self] in await self?.load() }
         }
 
-        /// The page loads only once its network is confined (H1); otherwise
+        /// The page loads only once its network is confined; otherwise
         /// the engine hears at once that nothing was found.
         private func load() async {
             let configuration = WKWebViewConfiguration()
@@ -208,7 +208,7 @@ final class MediaResolverService {
                 let scheme = url?.scheme?.lowercased() ?? ""
                 if let url { self.observe(url.absoluteString, method: method) }
                 // Pages may not hand off to other apps or local files, nor
-                // navigate to this Mac or the local network (H1).
+                // navigate to this Mac or the local network.
                 decisionHandler(["http", "https", "about", "blob", "data"].contains(scheme) &&
                     WebContentNetworkPolicy.shared.allowsNavigation(to: url) ? .allow : .cancel)
             }

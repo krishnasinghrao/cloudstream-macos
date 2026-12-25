@@ -24,7 +24,7 @@ abstract class Uri : Comparable<Uri> {
         companion object {
             fun from(raw: String): Impl {
                 var rest = raw
-                // DOT_MATCHES_ALL: a trailing line break must not drop the scheme (ENG-11).
+                // DOT_MATCHES_ALL: a trailing line break must not drop the scheme.
                 val schemeMatch = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(rest)
                 val scheme = schemeMatch?.groupValues?.get(1)
                 if (scheme != null) rest = schemeMatch.groupValues[2]

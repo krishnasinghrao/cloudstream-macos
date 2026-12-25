@@ -49,7 +49,7 @@ private var stdinToken: String? = null
 private var stdinOptions: String? = null
 
 /**
- * ENG-10: some libraries log through SLF4J, which the engine doesn't use
+ * Some libraries log through SLF4J, which the engine doesn't use
  * (it writes DaemonLog). With no provider on the class path SLF4J warns on
  * stderr at every launch, in the engine and in each worker. Name its own
  * no-op provider, and keep its notices to warnings and errors. A value set
@@ -125,7 +125,7 @@ fun main(args: Array<String>) {
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
         com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
         com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
-        // Extractors of one extension serve every extension's providers (RT-12).
+        // Extractors of one extension serve every extension's providers.
         ExtractorRouter.install()
         MediaResolveBridge.install()
         DaemonLog.info("extensions.isolation", mapOf("mode" to "worker", "sandboxed" to runtime.sandboxed))
@@ -147,7 +147,7 @@ fun main(args: Array<String>) {
     val boundPort = kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().single().port }
     DaemonLog.info("daemon.listening", mapOf("port" to boundPort))
     // The app starts the engine on port 0 and learns the port from this line
-    // on the engine's own stdout pipe (audit M1): nothing else can announce it.
+    // on the engine's own stdout pipe: nothing else can announce it.
     EngineHandshake.announce(boundPort)
     Thread({
         kotlinx.coroutines.runBlocking {
@@ -165,7 +165,7 @@ fun main(args: Array<String>) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 DaemonLog.error("extensions.restore_failed", mapOf("error" to failure.javaClass.simpleName))
             }
-            // Periodic catalog refresh: revocations and automatic updates (plan T3.9).
+            // Periodic catalog refresh: revocations and automatic updates.
             BackgroundRefresh.loop()
         }
     }, "extension-restore").apply { isDaemon = true }.start()
@@ -184,9 +184,9 @@ fun Application.module() {
     // SEC-02: bearer authentication on every endpoint except /health.
     intercept(ApplicationCallPipeline.Plugins) {
         // Nothing the engine answers may be kept in an HTTP cache: responses
-        // carry links, per-link headers, keys and viewing history (audit M3).
+        // carry links, per-link headers, keys and viewing history.
         call.response.headers.append(io.ktor.http.HttpHeaders.CacheControl, "no-store")
-        // DNS rebinding (security audit 2026-11, L1): a web page whose name
+        // DNS rebinding: a web page whose name
         // re-resolves to 127.0.0.1 reaches this listener as a same-origin
         // request, with its own name in Host. Only loopback names are answered,
         // before anything (including /health and relay reads) is served.
@@ -382,7 +382,7 @@ internal object LoopbackHost {
 }
 
 /**
- * How the app authenticates its engine (audit M1). The engine binds port 0 and
+ * How the app authenticates its engine. The engine binds port 0 and
  * prints [announcement] on its stdout pipe, which only the app reads; the app
  * then sends a fresh nonce to /health and accepts the listener only when it
  * answers with [proof], computed from the launch token. The token never goes

@@ -3,7 +3,7 @@ package android.widget
 import android.content.Context
 
 /**
- * Android `android.widget.Toast` (A2). There is no Android UI on macOS: a
+ * Android `android.widget.Toast`. There is no Android UI on macOS: a
  * toast is recorded in the engine log, like `CommonActivity.showToast`, with
  * the extension's text length-bounded. Descriptors follow API 35.
  */

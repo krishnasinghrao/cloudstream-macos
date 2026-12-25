@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Settings ▸ Playback (Offline-Features-Plan Phase 4).
+/// Settings ▸ Playback.
 struct PlaybackSettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var showSourceEditor = false
@@ -294,7 +294,7 @@ struct SourcePriorityEditor: View {
         avoided.removeAll { keys.contains($0.key) }
         selection.subtract(keys)
         // Applies at once, with their Preferred and Avoided entries; Cancel
-        // keeps it (DATA-05).
+        // keeps it.
         preferences.removeSources(keys)
     }
 
@@ -397,7 +397,7 @@ struct SourceCleanupSheet: View {
     }
 }
 
-/// Settings ▸ Subtitles (Offline-Features-Plan Phase 5).
+/// Settings ▸ Subtitles.
 struct SubtitleSettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var newLanguage = ""

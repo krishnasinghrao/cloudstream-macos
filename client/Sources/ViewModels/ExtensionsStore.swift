@@ -22,7 +22,7 @@ protocol ExtensionsAPI: Sendable {
     func setDeveloperMode(_ enabled: Bool) async throws -> ExtensionSettingsDto
     func installExtensionFile(path: String) async throws -> PluginDto
     func dismissLegacyExtensions() async throws -> ExtensionSettingsDto
-    /// Runs home → search → details → links for these providers (RT-16 diagnostic).
+    /// Runs home → search → details → links for these providers.
     func testProviders(_ providerIds: [String]) async throws -> [ProviderTestResultDto]
 }
 
@@ -70,7 +70,7 @@ final class ExtensionsStore {
     @ObservationIgnored var onProvidersChanged: (@MainActor () -> Void)?
     /// Called after an uninstall or a repository removal took extensions
     /// away, with the provider IDs and names they registered and those of
-    /// the extensions still installed (DATA-05).
+    /// the extensions still installed.
     @ObservationIgnored var onExtensionsRemoved: (@MainActor (_ removed: Set<String>, _ installed: Set<String>) -> Void)?
 
     /// Posts the automatic-update summary; replaceable in tests.
@@ -246,7 +246,7 @@ final class ExtensionsStore {
         await perform(key: plugin.id, activity: "Updating…") { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
-    /// User-requested diagnostic (RT-16): runs every stage for this extension's providers. Each stage's
+    /// User-requested diagnostic: runs every stage for this extension's providers. Each stage's
     /// outcome is recorded by the engine and shown on the row; failures are summarized here too.
     func diagnose(_ plugin: PluginDto) async {
         let ids = plugin.providerIds ?? []

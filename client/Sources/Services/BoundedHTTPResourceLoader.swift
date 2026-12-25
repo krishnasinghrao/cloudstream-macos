@@ -29,7 +29,7 @@ enum BoundedHTTPResource {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.httpMaximumConnectionsPerHost = 6
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 60
         return configuration
@@ -66,7 +66,7 @@ enum BoundedHTTPResource {
     }
 
     /// Artwork and subtitle addresses come from extensions: never this Mac
-    /// or the local network (security audit 2026-11, L2), checked again on
+    /// or the local network, checked again on
     /// every redirect.
     static func isAllowed(_ url: URL) -> Bool {
         (try? MediaResourcePolicy.remoteURL(url.absoluteString)) != nil && !LocalDestination.isLocal(url)

@@ -3,7 +3,7 @@ package android.net
 import android.os.Handler
 import android.os.Looper
 
-/** Android's network objects, as far as extensions use them (RT-14). */
+/** Android's network objects, as far as extensions use them. */
 open class Network internal constructor()
 
 open class NetworkRequest internal constructor(private val capabilities: Set<Int>) {

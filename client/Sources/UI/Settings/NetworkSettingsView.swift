@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Settings ▸ Network (Offline-Features-Plan Phase 3): DNS-over-HTTPS
+/// Settings ▸ Network: DNS-over-HTTPS
 /// resolver and retries — all applied inside the daemon, where every
 /// provider request is made — plus a per-provider reachability test. The
-/// HTTP cache is in Settings ▸ Storage (PERF-05).
+/// HTTP cache is in Settings ▸ Storage.
 struct NetworkSettingsView: View {
     @Environment(AppState.self) private var appState
 
@@ -169,7 +169,7 @@ struct NetworkSettingsView: View {
         return draft.dns != "custom" || Self.isValidDoHURL(customURL)
     }
 
-    /// The picker row: filtering resolvers say so (ENG-04).
+    /// The picker row: filtering resolvers say so.
     static func resolverLabel(_ option: ResolverOptionDto) -> String {
         if option.id == "system" { return "System Default" }
         return option.filtering == true ? "\(option.label) (may block streaming sites)" : option.label
@@ -219,7 +219,7 @@ struct NetworkSettingsView: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            // The HTTP cache size is set in Storage (PERF-05): keep the current one.
+            // The HTTP cache size is set in Storage: keep the current one.
             request.httpCacheMb = try await DaemonClient.shared.networkSettings().httpCacheMb
             let applied = try await DaemonClient.shared.updateNetworkSettings(request)
             saved = applied

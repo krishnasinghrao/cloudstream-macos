@@ -150,7 +150,7 @@ internal class WorkerHandle(
         val known = initResult
         val current = if (known == null) record
             else record.copy(jarHashes = known.jarHashes, compatibility = known.compatibility ?: record.compatibility)
-        // How much of a first request is the extension's own start (PLAY-13).
+        // How much of a first request is the extension's own start.
         val begun = System.nanoTime()
         try {
             currentCoroutineContext().ensureActive()
@@ -434,14 +434,12 @@ internal object WorkerPool {
     const val DEFAULT_WARM_IDLE_STOP_MS = 3 * 60 * 60_000L
     /** How many of the best-ranked workers [warmIdleStopMs] covers, by this Mac's memory. */
     @Volatile var keepWarm = WorkerWarmth.keepWarmCount(physicalMemoryBytes, defaultLimits.first)
-    const val DEFAULT_KEEP_WARM = 2
     /**
-     * An idle worker whose resident memory has grown past this is restarted
-     * (Remediation 5.2): long sessions with many loaded classes and caches
+     * An idle worker whose resident memory has grown past this is restarted:
+     * long sessions with many loaded classes and caches
      * otherwise keep it. Never while a call is running or waiting, nor within
      * [RECYCLE_GRACE_MS] of its last call. A JVM worker that has done any work
-     * holds 260–360 MB, so the old 256 MB stopped it after almost every use
-     * (ENG-02, D4).
+     * holds 260–360 MB, so the old 256 MB stopped it after almost every use.
      */
     @Volatile var maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
     const val DEFAULT_MAX_IDLE_RESIDENT_BYTES = 512L * 1024 * 1024
@@ -553,7 +551,7 @@ internal object WorkerPool {
     /**
      * Admits a starting worker. Past [maxRunning] the least recently used idle
      * worker is stopped; when all are busy (e.g. a provider waiting on a routed
-     * extractor, RT-12) up to [overflow] more may run. Beyond that the start
+     * extractor) up to [overflow] more may run. Beyond that the start
      * waits up to [maxWaitMs] for a worker to become idle or exit, and only
      * then is refused with a retryable capacity failure. A [maxWaitMs] of 0
      * refuses immediately (nested extraction: the caller is the busy capacity).
@@ -658,7 +656,7 @@ internal object WorkerPool {
 
     /**
      * A worker marked for recycling (callers left too many calls running in
-     * it, ENG-01; the cache size changed) stops as soon as it is idle: a
+     * it; the cache size changed) stops as soon as it is idle: a
      * planned stop, never a kill, so it is not counted against the extension.
      */
     fun recycleIfIdle(handle: WorkerHandle) {
@@ -682,7 +680,7 @@ internal object WorkerPool {
 
     fun runningCount(): Int = snapshot().count { it.client?.alive == true }
 
-    /** Every worker home's HTTP cache directory (PERF-04, D8: each worker keeps the configured size). */
+    /** Every worker home's HTTP cache directory (each worker keeps the configured size). */
     private fun httpCacheDirs(): List<File> = homesWithCache().map { File(it, "cache/http") }.filter(SafeFiles::isRealDirectory)
 
     /** Homes whose `cache` is a folder of their own: a link an extension put in place of either is not followed. */
@@ -715,7 +713,7 @@ internal object WorkerPool {
 
     /**
      * Pins keep the worker of the extension the player is using running while
-     * the player is open (ENG-02): a pinned worker is never idle-stopped,
+     * the player is open: a pinned worker is never idle-stopped,
      * recycled or evicted. Each pin lasts at most [PIN_LIFETIME_MS], at most
      * [MAX_PINS] exist, and locking the app drops them all (the player closes).
      */
@@ -743,7 +741,7 @@ internal object WorkerPool {
 
     /**
      * Starts [handle]'s worker in the background so the first request finds it
-     * running (PERF-02: the Home provider while the app starts). A retired
+     * running (the Home provider while the app starts). A retired
      * handle, a running worker or a pool that is shutting down is left alone.
      */
     fun warm(handle: WorkerHandle): Boolean {
@@ -767,7 +765,7 @@ internal object WorkerPool {
         fun idle(it: Reservation) = isIdle(it) && !isPinned(it.handle, now)
         // Measured outside the pool lock: a process probe may take a moment.
         val candidates = synchronized(poolLock) { reservations.values.filter(::idle).map { it to it.client?.pid } }
-        // One probe for every idle worker past its grace period (ENG-09).
+        // One probe for every idle worker past its grace period.
         val due = candidates.mapNotNull { (slot, pid) ->
             if (pid == null || now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) null else slot to pid
         }
@@ -798,7 +796,7 @@ internal object WorkerPool {
     }
 
     /**
-     * `ps` reports resident size in KiB; one call covers every PID (ENG-09),
+     * `ps` reports resident size in KiB; one call covers every PID,
      * instead of a process per worker each minute. The engine itself is not
      * sandboxed. PIDs that are gone are absent from the result.
      */
@@ -839,7 +837,7 @@ internal object WorkerPool {
     /** How long engine shutdown waits for workers to finish their own shutdown. */
     const val SHUTDOWN_WAIT_MS = 1_500L
 
-    /** Installations whose worker ran out of memory this session: they restart with [WorkerLauncher.RAISED_HEAP_MB] (W2). */
+    /** Installations whose worker ran out of memory this session: they restart with [WorkerLauncher.RAISED_HEAP_MB]. */
     private val raisedHeap = ConcurrentHashMap.newKeySet<String>()
 
     /** The heap cap for [installationId]'s next start, or null for the launcher's default. */
@@ -1084,7 +1082,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
 
         /**
          * Reject before cleanup: trimming cannot grant a malformed URL authority.
-         * URLs are normalised first (PLAY-06), which encodes characters in their
+         * URLs are normalised first, which encodes characters in their
          * path, query and fragment and never touches scheme or host.
          */
         fun cleanLink(raw: StreamLinkDto): StreamLinkDto {
@@ -1165,7 +1163,7 @@ internal class WorkerExtensionRuntime(private val launcher: WorkerLauncher = Wor
     override fun prepare(record: DaemonState.InstalledExtension, artifact: File, reuseTranslation: Boolean): PreparedExtension {
         val handle = WorkerHandle(record, artifact, launcher, reuseTranslation)
         // Known metadata: register now, start the worker on first use.
-        // Receipts written before RT-12 lack extractor descriptors: learn them once.
+        // Older receipts lack extractor descriptors: learn them once.
         val extractorsKnown = record.extractorCount == 0 || record.extractorDescriptors.isNotEmpty()
         if (reuseTranslation && (record.providerDescriptors.isNotEmpty() || record.extractorDescriptors.isNotEmpty()) &&
             extractorsKnown && record.jarHashes.isNotEmpty()) {

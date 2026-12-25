@@ -73,7 +73,7 @@ object M3u8Helper2 {
     }
 
     private val ENCRYPTION_DETECTION_REGEX = Regex("#EXT-X-KEY:METHOD=([^,]+),")
-    // Group 3 is the rest of the key line; the IV is read from it (LIB-05).
+    // Group 3 is the rest of the key line; the IV is read from it.
     private val ENCRYPTION_URL_IV_REGEX =
         Regex("#EXT-X-KEY:METHOD=([^,]+),URI=\"([^\"]+)\"(.*)")
     private val IV_REGEX = Regex("""(?:^|,)IV=0[xX]([0-9a-fA-F]+)""")
@@ -102,7 +102,7 @@ object M3u8Helper2 {
         return toBytes16Big(index + 1)
     }
 
-    /** RFC 8216 §5.2: without an IV, a segment's media sequence number, big-endian in 16 bytes (LIB-05). */
+    /** RFC 8216 §5.2: without an IV, a segment's media sequence number, big-endian in 16 bytes. */
     private fun sequenceIv(sequence: Long): ByteArray =
         ByteArray(16) { i -> if (i < 8) 0 else (sequence ushr (8 * (15 - i))).toByte() }
 
@@ -197,7 +197,7 @@ object M3u8Helper2 {
 
         val size get() = allTsLinks.size
 
-        /** The playlist's EXT-X-MEDIA-SEQUENCE: segment `index` uses `mediaSequence + index` when there is no IV (LIB-05). */
+        /** The playlist's EXT-X-MEDIA-SEQUENCE: segment `index` uses `mediaSequence + index` when there is no IV. */
         internal var mediaSequence: Long = 0L
 
         suspend fun resolveLinkWhileSafe(
@@ -341,7 +341,7 @@ object M3u8Helper2 {
             encryptionState = true
             val encryptionUrl = resolveUrl(playlistStream.streamUrl, match[2])
 
-            // Only the hex after IV=, whatever follows it, left-padded to 16 bytes (LIB-05).
+            // Only the hex after IV=, whatever follows it, left-padded to 16 bytes.
             val ivHex = IV_REGEX.find(match[3])?.groupValues?.get(1)?.trimStart('0')
             encryptionIv = if (ivHex != null && ivHex.length <= 32) {
                 val padded = ivHex.padStart(32, '0')

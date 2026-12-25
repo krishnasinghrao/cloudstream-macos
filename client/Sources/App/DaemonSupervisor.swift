@@ -43,7 +43,7 @@ final class DaemonSupervisor {
     private final class Launch {
         let id = UUID()
         let configuration: EngineLaunchConfiguration
-        /// The port becomes known when the engine announces it (audit M1).
+        /// The port becomes known when the engine announces it.
         var endpoint: DaemonEndpoint
         var stopping = false
         init(_ configuration: EngineLaunchConfiguration) {
@@ -53,16 +53,10 @@ final class DaemonSupervisor {
     }
 
     private(set) var state: DaemonState = .initializing {
-        didSet {
-            stateSubscribers.values.forEach { $0.yield(state) }
-            publishConnectionSnapshot()
-        }
+        didSet { publishConnectionSnapshot() }
     }
     private(set) var endpoint: DaemonEndpoint? {
-        didSet {
-            if let endpoint { endpointSubscribers.values.forEach { $0.yield(endpoint) } }
-            publishConnectionSnapshot()
-        }
+        didSet { publishConnectionSnapshot() }
     }
     private(set) var launchID: UUID?
     private(set) var restartCount = 0
@@ -76,15 +70,13 @@ final class DaemonSupervisor {
     @ObservationIgnored private let healthProbe: @Sendable (DaemonEndpoint) async -> Bool
     @ObservationIgnored private let now: @Sendable () -> TimeInterval
     @ObservationIgnored private let sleep: @Sendable (TimeInterval) async throws -> Void
-    /// Stops an orphaned engine that holds the data-root lock (Remediation 1.4).
+    /// Stops an orphaned engine that holds the data-root lock.
     @ObservationIgnored private let reapOrphan: @Sendable () async -> StaleEngineReaper.Outcome
     /// Stops a process (terminate, then kill); true once it has exited. Tests replace it.
     @ObservationIgnored private let terminateProcess: @Sendable (Process, TimeInterval, TimeInterval) async -> Bool
     /// One reap per start request, so a lock held by something else cannot loop.
     private var orphanReapAttempted = false
     private let activitiesEnabled: Bool
-    @ObservationIgnored private var stateSubscribers: [UUID: AsyncStream<DaemonState>.Continuation] = [:]
-    @ObservationIgnored private var endpointSubscribers: [UUID: AsyncStream<DaemonEndpoint>.Continuation] = [:]
     @ObservationIgnored private var connectionSubscribers: [UUID: AsyncStream<ConnectionSnapshot>.Continuation] = [:]
 
     struct ConnectionSnapshot: Equatable, Sendable {
@@ -99,6 +91,8 @@ final class DaemonSupervisor {
 
     /// State and endpoint travel together, including disconnection. Consumers
     /// can reject a queued older snapshot against the current launch snapshot.
+    /// Every access is a subscription of its own that starts with the current
+    /// one; cancelling a window's cannot end another's.
     var connectionChanges: AsyncStream<ConnectionSnapshot> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
@@ -113,29 +107,6 @@ final class DaemonSupervisor {
     private func publishConnectionSnapshot() {
         let snapshot = connectionSnapshot
         connectionSubscribers.values.forEach { $0.yield(snapshot) }
-    }
-
-    /// Every access creates an independent subscription and replays current
-    /// state. Cancelling one window/consumer cannot terminate another's stream.
-    var stateChanges: AsyncStream<DaemonState> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            stateSubscribers[id] = continuation
-            continuation.yield(state)
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor in self?.stateSubscribers.removeValue(forKey: id) }
-            }
-        }
-    }
-    var endpointChanges: AsyncStream<DaemonEndpoint> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            endpointSubscribers[id] = continuation
-            if let endpoint { continuation.yield(endpoint) }
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor in self?.endpointSubscribers.removeValue(forKey: id) }
-            }
-        }
     }
 
     private var launch: Launch?
@@ -484,9 +455,9 @@ final class DaemonSupervisor {
         }.value
     }
 
-    /// Healthy only when the listener proves it holds this launch's token
-    /// (audit M1); the token is never sent. Uses its own connection pool, so
-    /// application traffic cannot delay it into a false restart (audit A1).
+    /// Healthy only when the listener proves it holds this launch's token;
+    /// the token is never sent. Uses its own connection pool, so
+    /// application traffic cannot delay it into a false restart.
     nonisolated static func isHealthy(_ endpoint: DaemonEndpoint) async -> Bool {
         let clock = ContinuousClock()
         let started = clock.now
@@ -514,7 +485,7 @@ final class DaemonSupervisor {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: java)
         // Nothing from the app's own environment reaches the engine, and so its
-        // extension workers: no agent sockets, credentials or JVM options (H1).
+        // extension workers: no agent sockets, credentials or JVM options.
         process.environment = Self.engineEnvironment(temporary: temporary)
         // JDK 17 matches an AppCDS archive against the class path as written.
         // The packaged archive is recorded as `tools/daemon.jar` relative to
@@ -544,10 +515,10 @@ final class DaemonSupervisor {
             if let verified { arguments.append("-XX:SharedArchiveFile=\(verified.path)") }
         }
         // Follow the Mac's proxy settings (System Settings ▸ Network ▸ Proxies),
-        // as Android traffic follows a VPN; workers inherit it (N1).
+        // as Android traffic follows a VPN; workers inherit it.
         arguments += ["-Djava.net.useSystemProxies=true",
                       "-Dcs.cloudstream.home=\(root.path)", "-Djava.io.tmpdir=\(temporary.path)", "-jar", bundledJar ? "tools/daemon.jar" : jar,
-                      // The OS picks a free port; the engine reports it on stdout (audit M1).
+                      // The OS picks a free port; the engine reports it on stdout.
                       "0"]
         process.arguments = arguments
         let input = Pipe()

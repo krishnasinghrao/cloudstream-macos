@@ -3,7 +3,7 @@ package com.lagradost.macos
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
-/** Organization policy matching (audit M5) and the fail-closed sandbox default (L6). */
+/** Organization policy matching and the fail-closed sandbox default. */
 class ExtensionPolicyTest {
     @AfterTest fun after() = DaemonRuntime.resetForTest()
 

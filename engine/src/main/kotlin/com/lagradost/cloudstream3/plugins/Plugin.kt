@@ -28,7 +28,7 @@ abstract class Plugin : BasePlugin() {
 
     /**
      * The extension's own compiled resources and assets, set before load as on
-     * Android (RT-13); null when the archive has none.
+     * Android; null when the archive has none.
      */
     var resources: Resources? = null
 

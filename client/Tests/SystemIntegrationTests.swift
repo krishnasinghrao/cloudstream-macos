@@ -4,7 +4,7 @@ import CoreSpotlight
 import MediaPlayer
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 9: deep links, external players, Spotlight.
+/// Deep links, external players, Spotlight.
 @MainActor
 final class SystemIntegrationTests: XCTestCase {
     private func route(_ string: String) -> DeepLinkRoute {
@@ -32,16 +32,15 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(route("https://example.com"), .ignored)
     }
 
-    func testTitleURLRoundTrips() throws {
-        let url = try XCTUnwrap(DeepLinkRouter.titleURL(provider: "P & Q", url: "https://s/a?b=c&d=e"))
-        XCTAssertEqual(DeepLinkRouter.route(url), .openTitle(provider: "P & Q", url: "https://s/a?b=c&d=e"))
+    func testATitleLinkKeepsAnAddressWithItsOwnQuery() {
+        XCTAssertEqual(route("cloudstreamapp://open?provider=P%20%26%20Q&url=https://s/a?b%3Dc%26d%3De"), .openTitle(provider: "P & Q", url: "https://s/a?b=c&d=e"))
     }
 
     func testOverlongLinksAreIgnored() {
         XCTAssertEqual(route("cloudstreamapp://search?q=" + String(repeating: "a", count: 5000)), .ignored)
     }
 
-    /// Audit-Fix M8: Keychain reads can block, so resending credentials after
+    /// Keychain reads can block, so resending credentials after
     /// an engine start never reads them on the main actor.
     func testCredentialResendReadsTheKeychainOffTheMainActor() async throws {
         let provider = "m8-\(UUID().uuidString):Provider"
@@ -57,7 +56,7 @@ final class SystemIntegrationTests: XCTestCase {
     }
 
     func testLegacyImportFailureIsShownOncePerEngineGeneration() {
-        // Q8: retried silently on later bootstrap passes, shown again only for a new engine.
+        // Retried silently on later bootstrap passes, shown again only for a new engine.
         var notice = OncePerGeneration()
         XCTAssertTrue(notice.shouldShow(generation: 4))
         XCTAssertFalse(notice.shouldShow(generation: 4))
@@ -83,8 +82,6 @@ final class SystemIntegrationTests: XCTestCase {
         // A remote stream handed to an mpv-based player may only pull remote resources.
         XCTAssertTrue(iina.contains("--mpv-load-unsafe-playlists=no"))
         XCTAssertTrue(iina.contains("--mpv-demuxer-lavf-o=" + whitelist))
-        XCTAssertTrue(ExternalPlayer.mpv.confinesNestedResources && ExternalPlayer.iina.confinesNestedResources)
-        XCTAssertFalse(ExternalPlayer.vlc.confinesNestedResources || ExternalPlayer.quickTime.confinesNestedResources)
         // A file the user chose is theirs to open: no remote-only limits.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("external-\(UUID().uuidString).mp4")
         try Data([0]).write(to: file)

@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phases 4–5: pure playback policies.
+/// Pure playback policies.
 final class PlaybackPolicyTests: XCTestCase {
     @MainActor
     func testTimelineFormattingRejectsUnsafeNativeTimestampsWithoutTruncatingHours() {
@@ -406,7 +406,7 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(store.version, before, "playback memory must not re-render library views")
     }
 
-    // MARK: Playback sequence (audit A34)
+    // MARK: Playback sequence
 
     private func sequenceEpisode(_ number: Int?, season: Int? = 1, audio: String? = nil, data: String? = nil) -> EpisodeDto {
         EpisodeDto(data: data ?? "s\(season ?? -1)e\(number ?? -1)\(audio ?? "")", name: nil, season: season, episode: number,
@@ -512,7 +512,7 @@ final class PlaybackPolicyTests: XCTestCase {
     }
 }
 
-/// DATA-05: the source list remembers when and where each source was used,
+/// The source list remembers when and where each source was used,
 /// and can forget.
 @MainActor
 final class SourceListTests: XCTestCase {

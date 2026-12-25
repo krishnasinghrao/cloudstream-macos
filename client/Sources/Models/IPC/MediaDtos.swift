@@ -46,7 +46,6 @@ struct ActorDto: Codable, Sendable, Hashable {
     let role: String?
     let image: String?
     var voiceActor: String? = nil
-    var voiceActorImage: String? = nil
 }
 
 struct DetailsDto: Codable, Sendable, Identifiable {
@@ -55,22 +54,21 @@ struct DetailsDto: Codable, Sendable, Identifiable {
     let url: String
     let name: String
     let type: String
-    let posterUrl: String?
-    let backgroundPosterUrl: String?
-    let logoUrl: String?
-    let plot: String?
-    let year: Int?
-    let durationMinutes: Int?
-    let score: Int?
-    let tags: [String]
-    let actors: [ActorDto]
-    let contentRating: String?
-    let comingSoon: Bool
-    let episodes: [EpisodeDto]
-    let movieData: String?
+    var posterUrl: String? = nil
+    var backgroundPosterUrl: String? = nil
+    var logoUrl: String? = nil
+    var plot: String? = nil
+    var year: Int? = nil
+    var durationMinutes: Int? = nil
+    var score: Int? = nil
+    var tags: [String] = []
+    var actors: [ActorDto] = []
+    var contentRating: String? = nil
+    var comingSoon = false
+    var episodes: [EpisodeDto] = []
+    var movieData: String? = nil
 
-    // IPC v3 (Offline-Features-Plan Phase 2) — all optional so the memberwise
-    // initialiser and older payloads stay valid.
+    // Optional, so older payloads stay valid.
     var recommendations: [SearchResultDto]? = nil
     var trailers: [TrailerDto]? = nil
     /// "Ongoing" | "Completed"
@@ -128,7 +126,7 @@ struct StreamLinkDto: Codable, Sendable, Identifiable, Hashable {
     let isPlaylist: Bool
     let playlist: [String]
     let audioTracks: [AudioTrackDto]
-    /// ClearKey content key for an encrypted stream (L4); nil when unencrypted.
+    /// ClearKey content key for an encrypted stream; nil when unencrypted.
     let drm: ClearKeyDto?
 
     var id: String { "\(source)|\(url)" }
@@ -214,7 +212,7 @@ struct LinksResponseDto: Codable, Sendable {
     var outcome: String? = nil
 }
 
-/// One NDJSON line of POST /links/stream (Player-Remediation-Plan A2).
+/// One NDJSON line of POST /links/stream.
 struct LinksStreamEventDto: Codable, Sendable {
     let type: String // "link" | "subtitle" | "done" | "error"
     let link: StreamLinkDto?
@@ -253,7 +251,7 @@ struct VerifierStopRequestDto: Encodable, Sendable {
 }
 
 /// POST /workers/pin — keeps the provider's extension worker running while
-/// the player uses it (ENG-02).
+/// the player uses it.
 /// POST /workers/library — library titles by provider name.
 struct WorkerLibraryRequestDto: Encodable, Sendable {
     let titles: [String: Int]
@@ -272,7 +270,7 @@ struct WorkerUnpinRequestDto: Encodable, Sendable {
     let pinId: String
 }
 
-/// One resource of a relayed split stream (audit A35): the headers reach
+/// One resource of a relayed split stream: the headers reach
 /// this URL only.
 struct MediaRelayResourceDto: Encodable, Sendable, Equatable {
     let url: String
@@ -358,7 +356,7 @@ struct HomePageDto: Codable, Sendable {
     let lists: [HomePageListDto]
     var failures: [OperationFailureDto]? = nil
     var outcome: String? = nil
-    /// Names of the sections that did not load, in the provider's order (PERF-02).
+    /// Names of the sections that did not load, in the provider's order.
     var failedSections: [String]? = nil
 }
 

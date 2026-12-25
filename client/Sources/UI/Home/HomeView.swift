@@ -350,7 +350,7 @@ struct DiscoverSection: View {
 
             content
         }
-        // The saved page shows at once, also while the engine starts (PERF-02).
+        // The saved page shows at once, also while the engine starts.
         .task { await store.showSaved(provider: appState.preferences.discoverProvider) }
         .task(id: appState.isEngineBootstrapped) {
             guard appState.isEngineBootstrapped else { return }
@@ -397,7 +397,7 @@ struct DiscoverSection: View {
     }
 
     /// The shown page: its age or why it could not be refreshed, its
-    /// sections, and each section that did not load (PERF-02).
+    /// sections, and each section that did not load.
     private var shelves: some View {
         LazyVStack(alignment: .leading, spacing: 28) {
             status
@@ -536,7 +536,7 @@ struct DiscoverItemMenu: View {
 
 /// Placeholder shelves while the homepage loads (no spinners on Home). The pulse is driven by a
 /// task that exists only while this view is on screen in an active window,
-/// and it settles after `maximumPulses` (Remediation 1.1): a load that never
+/// and it settles after `maximumPulses`: a load that never
 /// finishes, or a window in the background, no longer repaints forever.
 struct SkeletonShelves: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

@@ -48,7 +48,7 @@ enum ProviderCredentialStore {
     static func resendAll(availableProviderIds: Set<String>? = nil) async -> [String: String] {
         var failures: [String: String] = [:]
         // Keychain reads can block (a locked keychain, an access prompt):
-        // they never run on the caller's actor, which is the main one (audit M8).
+        // they never run on the caller's actor, which is the main one.
         let stored = await Task.detached(priority: .utility) { storedProviderIds().sorted() }.value
         for providerId in stored {
             guard !Task.isCancelled else { break }

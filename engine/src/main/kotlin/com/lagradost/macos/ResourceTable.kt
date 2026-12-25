@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Reader for a compiled Android resource table (`resources.arsc`, plan RT-13).
+ * Reader for a compiled Android resource table (`resources.arsc`).
  * Bounded and defensive: every offset is checked against its chunk, counts and
  * sizes are capped, and a malformed table fails as a whole instead of yielding
  * partial values. It resolves what extensions read outside Android UI —

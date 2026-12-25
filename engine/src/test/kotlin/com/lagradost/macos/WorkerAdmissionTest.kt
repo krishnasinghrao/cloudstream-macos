@@ -141,7 +141,7 @@ class WorkerAdmissionTest {
         busy.awaitAll()
     }
 
-    @Test fun `an idle worker grown past its memory budget is recycled, a busy one never (Remediation 5_2)`() = runBlocking<Unit> {
+    @Test fun `an idle worker grown past its memory budget is recycled, a busy one never`() = runBlocking<Unit> {
         allow(1); allow(2)
         val idle = handle(1)
         val busy = handle(2)
@@ -150,7 +150,7 @@ class WorkerAdmissionTest {
         until { File(home(2), "call-active").isFile }
         WorkerPool.maxIdleResidentBytes = 1024
         WorkerPool.residentBytes = { pids -> pids.associateWith { 10L * 1024 * 1024 * 1024 } } // Every worker "uses" 10 GB.
-        WorkerPool.reapIdle(inThreeMinutes()) // past the grace after its last call (ENG-02)
+        WorkerPool.reapIdle(inThreeMinutes()) // past the grace after its last call
         until { !alive(1) }
         assertTrue(alive(2), "a worker with a call in progress is never recycled")
         File(home(2), "allow-call").writeText("ready")
@@ -164,7 +164,7 @@ class WorkerAdmissionTest {
     private fun mb(n: Long) = n * 1024 * 1024
     private fun inThreeMinutes() = System.currentTimeMillis() + 3 * 60_000
 
-    @Test fun `an idle worker under 512 MB is kept, and none is recycled within two minutes of its last call (ENG-02)`() = runBlocking<Unit> {
+    @Test fun `an idle worker under 512 MB is kept, and none is recycled within two minutes of its last call`() = runBlocking<Unit> {
         allow(1)
         val worker = handle(1)
         worker.ensure()
@@ -176,7 +176,7 @@ class WorkerAdmissionTest {
         until { !alive(1) }
     }
 
-    @Test fun `a pinned worker is never idle-stopped, recycled or evicted, and unpinning restores reaping (ENG-02)`() = runBlocking<Unit> {
+    @Test fun `a pinned worker is never idle-stopped, recycled or evicted, and unpinning restores reaping`() = runBlocking<Unit> {
         WorkerPool.maxRunning = 1
         allow(1); allow(2)
         val playback = handle(1)
@@ -223,7 +223,7 @@ class WorkerAdmissionTest {
         assertFalse(WorkerPool.isInUse("not-installed", recentMs = 15 * 60_000L))
     }
 
-    @Test fun `warming starts a worker in the background once, and never a retired one (PERF-02)`() = runBlocking<Unit> {
+    @Test fun `warming starts a worker in the background once, and never a retired one`() = runBlocking<Unit> {
         val home = handle(1)
         assertTrue(WorkerPool.warm(home), "a stopped worker is started")
         until { alive(1) }
@@ -238,7 +238,7 @@ class WorkerAdmissionTest {
         assertNull(pid(2))
     }
 
-    @Test fun `pins are bounded in number and lifetime, and locking the app drops them (ENG-02)`() = runBlocking<Unit> {
+    @Test fun `pins are bounded in number and lifetime, and locking the app drops them`() = runBlocking<Unit> {
         allow(1)
         val playback = handle(1)
         playback.ensure()
@@ -276,7 +276,7 @@ class WorkerAdmissionTest {
         }
     }
 
-    /** ENG-09: one probe per reap for every idle worker, not a process per worker. */
+    /** One probe per reap for every idle worker, not a process per worker. */
     @Test fun `the idle reaper measures every idle worker with one probe`() = runBlocking<Unit> {
         allow(1); allow(2)
         val workers = listOf(handle(1), handle(2)).onEach { it.ensure() }
@@ -355,7 +355,7 @@ class WorkerAdmissionTest {
         assertEquals(0, provider.awaitingOrActiveCalls)
     }
 
-    /** ENG-03, D5: a search across 13 extensions starts at most four workers at once and stays within maxRunning. */
+    /** A search across 13 extensions starts at most four workers at once and stays within maxRunning. */
     @Test fun `a search fan-out starts at most four workers at once and never reserves more than maxRunning`() = runBlocking<Unit> {
         WorkerPool.maxRunning = 8
         // A worker busy outside the search, as the player's provider is.

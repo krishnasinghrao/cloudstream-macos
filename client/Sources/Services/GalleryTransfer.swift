@@ -161,7 +161,7 @@ enum GalleryTransfer {
     }
 
     /// Largest manifest an import reads: a real one is about 1 MB for 1,000
-    /// stills (review 2026-12, L-6). It also bounds how many stills one
+    /// stills. It also bounds how many stills one
     /// export can bring back.
     static let maxManifestBytes = 16 * 1_048_576
 
@@ -237,7 +237,7 @@ enum GalleryTransfer {
     static func parseScreenshotName(_ base: String) -> ScreenshotName {
         let trimmed = base.trimmingCharacters(in: .whitespaces)
         // Hours, seasons and episodes have a few digits at most, so a name
-        // full of digits can't overflow the sums below (review 2026-12, M-4).
+        // full of digits can't overflow the sums below.
         let pattern = #"^(.+?)\s+(?:S(\d{1,4}), E(\d{1,5})\s+|Episode (\d{1,5})\s+)?(?:(\d{1,3})\.)?(\d{1,2})\.(\d{2})(?: \d+)?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) else {
@@ -266,7 +266,7 @@ enum GalleryTransfer {
     ///
     /// The folder is built under a hidden name and renamed only once every
     /// image and the manifest are in it, so a failure (a full disk, a name
-    /// clash) or a cancel leaves nothing behind (review 2026-12, L-1).
+    /// clash) or a cancel leaves nothing behind.
     /// - Parameter isCancelled: checked before each image; true stops the
     ///   export with `CancellationError`.
     /// - Parameter progress: the number of stills handled so far.

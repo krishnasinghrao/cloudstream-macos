@@ -1,6 +1,6 @@
 import Foundation
 
-/// CloudStream for Mac backup file (Offline-Features-Plan Phase 7).
+/// CloudStream for Mac backup file.
 ///
 /// Versioned JSON: library entries, per-episode history, per-title playback
 /// memory, non-sensitive preferences, and the extension setup (repository

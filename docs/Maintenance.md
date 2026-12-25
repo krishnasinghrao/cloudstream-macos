@@ -15,16 +15,14 @@
   `client/project.yml` (see Releasing).
 - `client/Sources/Services/DaemonClient.swift` owns authenticated loopback
   requests, endpoint wrappers and NDJSON streams. All streams share completion,
-  cancellation and line decoding. Only unsupported link-stream endpoints
-  (404/405) fall back to batch extraction; authorization errors propagate.
+  cancellation and line decoding. Every error propagates.
 - `client/Sources/Services/EngineDemand.swift` owns bridge-poll activity.
   Health and bridge polls are passive. Provider diagnostics retain their
   existing passive accounting.
 - `client/Sources/Models/WatchType.swift`, `LibraryViewOptions.swift` and
   `GalleryViewOptions.swift` contain library values used by preferences,
   persistence and UI. They do not require constructing a view or a SwiftData
-  container, and must not use other app types: the isolated preferences
-  tests (`scripts/test_swift_core.sh backup`) compile them alone.
+  container.
 - `client/Sources/Models/MediaPresentation.swift` owns media categories and
   display formatting without SwiftUI. `DesignSystem.swift` contains palette,
   button styling and loading UI; detail components live beside `MediaDetailView`.
@@ -48,8 +46,7 @@
   observable.
 - `engine/src/main/kotlin/com/lagradost/macos/ArtifactDigest.kt` owns artifact
   SHA-256 identity. File hashing streams through a bounded buffer and both
-  overloads emit lowercase hexadecimal. RepositoryService retains deprecated
-  forwarding entry points because frozen audit probes call them.
+  overloads emit lowercase hexadecimal.
 
 ## Compatibility constraints
 
@@ -126,17 +123,11 @@ generated from `Icons/Cloudstream MacOS icon.png`; after changing the artwork,
 run `swift scripts/generate-app-icon.swift` from the repository root and commit
 the regenerated images.
 
-Audit reports and source snapshots under `docs/archive/audit/` describe the recorded
-revision. Preserve them; correct current reference documentation and add a new
-record for changed decisions. Historical line numbers and paths can differ
-from today's layout.
-
 ## Local checks
 
 From the repository root:
 
 ```sh
-make test-core       # isolated Swift extension and backup tests
 make test-scripts    # build, staging, publication and smoke tooling
 make test-library    # extension library tests and ABI check (api/library.api)
 make test-engine     # engine, ABI, worker and repository tests
@@ -145,10 +136,7 @@ make test-live-player # live libmpv rendering tests; generates /tmp fixtures (sc
 shellcheck -S warning *.sh scripts/*.sh scripts/tests/*.sh
 ```
 
-`make test` includes scripts, library, engine and client suites. The isolated
-Swift harness is shared by the existing `test_extensions_core.sh` and
-`test_backup_core.sh` entry points; update its source lists when introducing
-new dependencies. It creates and removes its own temporary package and caches.
+`make test` runs the scripts, library, engine and client suites.
 
 Full client checks need Xcode, staged native libraries/runtime and permission
 to run compiler macro plugins. GUI tests need a logged-in desktop and testing

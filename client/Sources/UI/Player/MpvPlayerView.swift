@@ -2,11 +2,11 @@ import SwiftUI
 
 /// SwiftUI binding to the MetalVideoView libmpv viewport.
 ///
-/// The single load path (Player-Remediation-Plan T3): the engine loads a
+/// The single load path: the engine loads a
 /// stream exactly once per `StreamLoadRequest.id` — at creation, or when the
 /// view model issues a new request (episode change, mirror failover). Engine
 /// state flows back into the view model through read-only handlers; there is
-/// no binding that writes it back to mpv (T2).
+/// no binding that writes it back to mpv.
 struct MpvPlayerView: NSViewRepresentable {
     let player: PlayerViewModel
     let request: StreamLoadRequest

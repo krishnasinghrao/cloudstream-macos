@@ -67,7 +67,7 @@ final class DownloadPolicyTests: XCTestCase {
         // Untyped responses keep their existing classification.
         XCTAssertEqual(DownloadService.classifyResolutionError(DaemonClient.DaemonError.http(statusCode: 503, detail: nil)), .transient("HTTP 503"))
         XCTAssertEqual(DownloadService.classifyResolutionError(DaemonClient.DaemonError.http(statusCode: 422, detail: nil)), .providerMissing(nil))
-        // The engine's reason (E2) reaches the download list instead of a generic sentence.
+        // The engine's reason reaches the download list instead of a generic sentence.
         let reason = "The extension “Sample” is turned off. Turn it on in Settings ▸ Extensions."
         XCTAssertEqual(DownloadService.classifyResolutionError(DaemonClient.DaemonError.http(statusCode: 422, detail: reason)), .providerMissing(reason))
         XCTAssertEqual(DownloadPolicy.FailureReason.providerUnavailable(provider: "Sample", reason: reason).label, reason)
@@ -422,7 +422,7 @@ final class DownloadPolicyTests: XCTestCase {
     }
 
     func testCredentialedLinksNeverPutHeadersInFFmpegArgv() throws {
-        // Any same-user process can read argv (security M2), so credentials go through the relay (A2).
+        // Any same-user process can read argv, so credentials go through the relay.
         for (headers, audio) in [(["Cookie": "c=1"], [String: String]()), (["Authorization": "Bearer t"], [:]),
                                  (["Proxy-Authorization": "Basic x"], [:]), ([:], ["cookie": "a=2"])] {
             let link = StreamLinkDto(url: "https://cdn.example/master.m3u8", name: "n", source: "s", quality: 1080, type: "M3U8",
@@ -436,7 +436,7 @@ final class DownloadPolicyTests: XCTestCase {
     }
 
     func testRelayedInputsKeepTheirOriginalKindAndCarryNoHeaders() throws {
-        // A relay URL has no extension: the HLS options come from the original address (A2).
+        // A relay URL has no extension: the HLS options come from the original address.
         let relayed = StreamLinkDto(url: "http://127.0.0.1:50000/media/relay/\(String(repeating: "a", count: 64))", name: "n",
             source: "s", quality: 1080, type: "M3U8",
             audioTracks: [AudioTrackDto(url: "http://127.0.0.1:50000/media/relay/\(String(repeating: "b", count: 64))", label: "a", language: "en", headers: [:])])
@@ -1005,7 +1005,7 @@ final class DirectFileJobTests: XCTestCase {
     }
 
     func testDASHManifestServedAsFileIsHandedToFFmpeg() async throws {
-        // Q6: by content type, and by its first bytes when mislabelled.
+        // By content type, and by its first bytes when mislabelled.
         var mpd = Data(#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period/></MPD>"#.utf8)
         mpd.append(Data(repeating: 0x20, count: 600_000))
         server.set("/typed.mpd", .init(body: mpd, contentType: "application/dash+xml"))
@@ -1280,7 +1280,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: item.destinationURL), body, "A failed commit must not discard the playable final file")
     }
 
-    /// Credentialed downloads go through a real engine's relay (audit A2); the
+    /// Credentialed downloads go through a real engine's relay; the
     /// seam is restored afterwards.
     private func useRelay(of engine: LiveEngine) {
         let client = engine.client
@@ -1321,7 +1321,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
     }
 
     func testCredentialedHLSDownloadsThroughTheRelayWithoutCredentialsInArgv() async throws {
-        // A2: a cookie-protected playlist, its segments and key all come through the engine relay.
+        // A cookie-protected playlist, its segments and key all come through the engine relay.
         guard let binary = DownloadService.ffmpegBinaryPath() else { throw XCTSkip("ffmpeg not bundled") }
         let hls = try serveGeneratedHLS(ffmpeg: URL(fileURLWithPath: binary), in: directory, server: server, seconds: 8)
         for file in try FileManager.default.contentsOfDirectory(at: hls, includingPropertiesForKeys: nil) {
@@ -1363,7 +1363,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertTrue(server.requests.isEmpty, "the credentials were never sent anywhere without the relay")
     }
 
-    // MARK: Admission, finalization journal and deletion (audit A29–A31)
+    // MARK: Admission, finalization journal and deletion
 
     private func downloadingCount() -> Int { DownloadService.shared.queue.filter { $0.state == .downloading && $0.provider.hasPrefix("E2E") }.count }
 

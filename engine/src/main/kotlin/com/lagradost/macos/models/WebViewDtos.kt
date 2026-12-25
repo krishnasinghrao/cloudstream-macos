@@ -9,7 +9,7 @@ data class SolveCallbackRequestDto(
     val cookies: String,
 )
 
-/** POST /solve-failed: the app's solver gave up on this task (ENG-16). */
+/** POST /solve-failed: the app's solver gave up on this task. */
 @Serializable
 data class SolveFailedRequestDto(val taskId: String)
 

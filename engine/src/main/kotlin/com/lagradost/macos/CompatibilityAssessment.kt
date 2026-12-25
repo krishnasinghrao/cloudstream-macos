@@ -10,20 +10,20 @@ import java.io.ByteArrayInputStream
 import java.util.zip.ZipInputStream
 
 /**
- * The Android/CloudStream API surface this engine provides (plan RT-05). Bump
+ * The Android/CloudStream API surface this engine provides. Bump
  * [VERSION] whenever host compatibility types are added or change, so stored
  * assessments are recognizably stale.
  */
 object RuntimeProfile {
     const val VERSION = "cloudstream-macos-runtime-8"
 
-    // 2: android.os Handler/Looper/Message/SystemClock/Bundle and android.text.TextUtils (RT-14).
-    // 3: Android resources (RT-13), app types (Event, MainActivity, PluginManager, CommonActivity,
+    // 2: android.os Handler/Looper/Message/SystemClock/Bundle and android.text.TextUtils.
+    // 3: Android resources, app types (Event, MainActivity, PluginManager, CommonActivity,
     //    AniListApi, ActivityManager, ContextWrapper), the app's bundled libraries (Gson, fuzzywuzzy,
     //    juniversalchardet, kotlinx-collections-immutable); every unresolved reference is assessed.
     // 4: android.webkit types (inert WebView: configuration accepted, evaluateJavascript fails by name).
     // 5: Android's own org.json (AOSP) instead of JSON-java; Intent, Context.startActivity, Toast,
-    //    android.preference and androidx.preference PreferenceManager (A1, A2).
+    //    android.preference and androidx.preference PreferenceManager.
     // 6: android.content.DialogInterface and android.view.View with their listener interfaces (inert UI).
     // 7: android.graphics.Typeface, android.view.ViewGroup (+ LayoutParams), android.widget.TextView (inert UI),
     //    android.content.pm.PackageManager/PackageInfo and Context.getPackageManager (host package only) (#69).
@@ -75,7 +75,7 @@ internal object CompatibilityAssessment {
         val defined = HashSet<String>()
         val supers = HashMap<String, String?>()
         val references = HashMap<String, MutableSet<String>>() // host type -> referencing classes
-        // Members of host types the extension calls or reads (A3): owner.name+descriptor -> referencing classes.
+        // Members of host types the extension calls or reads: owner.name+descriptor -> referencing classes.
         val members = HashMap<MemberRef, MutableSet<String>>()
         var scanned = 0
         for (jar in jars) {
@@ -135,7 +135,7 @@ internal object CompatibilityAssessment {
 
     /**
      * Host types whose use from start-up or provider code means the extension
-     * cannot work on a Mac at all (X3). Said at install, before any of its
+     * cannot work on a Mac at all. Said at install, before any of its
      * code runs, instead of failing later with a missing-class error.
      */
     private val IMPOSSIBLE = listOf(

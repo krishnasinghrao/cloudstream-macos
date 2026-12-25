@@ -8,7 +8,7 @@
 #   make clean    - Purges build outputs, DerivedData and dist/
 #   make info     - Displays the current build manifest in dist/
 
-.PHONY: all help build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-core test-scripts package clean info
+.PHONY: all help build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-scripts package clean info
 
 SHELL := /bin/bash
 .SHELLFLAGS := -e -o pipefail -c
@@ -31,7 +31,6 @@ help:
 	@echo "  make build         Build full release stack -> dist/CloudStream.app"
 	@echo "  make run           Launch current release in dist/CloudStream.app"
 	@echo "  make test          Run tooling, library, engine and the full client suite"
-	@echo "  make test-core     Run isolated Swift extension and backup tests"
 	@echo "  make test-scripts  Run build/package tooling tests"
 	@echo "  make test-library  Run Kotlin extension-library tests + ABI check"
 	@echo "  make test-engine   Run Kotlin scraper engine tests"
@@ -54,10 +53,6 @@ test: test-scripts test-library test-engine test-client-full
 
 test-scripts:
 	@python3 -m unittest discover -s scripts/tests -p 'test_*.py'
-
-test-core:
-	@bash scripts/test_extensions_core.sh
-	@bash scripts/test_backup_core.sh
 
 test-library:
 	@echo "==> Running Kotlin library test suite and ABI check..."
@@ -85,7 +80,7 @@ test-client:
 test-client-full:
 	@./scripts/run_full_client_tests.sh
 
-# Live libmpv pipeline tests (Remediation 6.1): real decoding and rendering
+# Live libmpv pipeline tests: real decoding and rendering
 # on this Mac's GPU, with media fixtures generated into /tmp.
 test-live-player:
 	@./scripts/make_player_fixtures.sh

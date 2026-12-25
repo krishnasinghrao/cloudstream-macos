@@ -650,7 +650,7 @@ final class PersistenceBoundaryTests: XCTestCase {
     }
 }
 
-/// Measured large-library behavior (plan E01). Gated: set
+/// Measured large-library behavior. Gated: set
 /// CS_LARGE_LIBRARY_TESTS=1 to run; an ordinary unit run reports it as skipped.
 /// The bounds are generous regressions guards, not performance targets; the
 /// printed timings are the evidence.

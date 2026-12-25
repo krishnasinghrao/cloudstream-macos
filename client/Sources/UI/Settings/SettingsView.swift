@@ -237,7 +237,7 @@ struct SettingsView: View {
             }
 
             Section("Maintenance") {
-                // Clear Cache moved to Storage, with each cache's size and limit (PERF-05).
+                // Clear Cache moved to Storage, with each cache's size and limit.
                 LabeledContent("Caches") {
                     Button("Manage Storage…") { selectedTab = .storage }
                 }
@@ -480,7 +480,7 @@ struct SettingsView: View {
     }
 }
 
-/// Settings ▸ Storage (PERF-05): each cache's size, limit and Clear, and the
+/// Settings ▸ Storage: each cache's size, limit and Clear, and the
 /// sizes of what is kept (downloads, the library). Caches are rebuilt as
 /// you browse; clearing one never touches downloads, the library or
 /// extensions.

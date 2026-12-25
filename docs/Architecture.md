@@ -179,7 +179,7 @@ App/
     └── LibraryDatabase.swift        # SwiftData local persistence for history/bookmarks
 ```
 
-### 2.3 Local Data & Offline Features (Offline-Features-Plan, IPC v3)
+### 2.3 Local Data & Offline Features
 
 Everything the user owns lives on the Mac; nothing below talks to a
 service other than the providers themselves.
@@ -214,9 +214,7 @@ Failed playback writes retain the latest position per owned title/episode for
 explicit retry. Retried episodes commit in monotonic event order, preserving their
 original timestamps. Profile activation and backup refuse to proceed while these
 writes remain unsaved. Normal quit flushes after closing playback and offers to
-keep the app open if saving fails. These in-process guarantees do not imply
-crash-proof download finalization; the remaining durability gates are tracked in
-[Audit-Remediation-Status.md](archive/plans/Audit-Remediation-Status.md).
+keep the app open if saving fails.
 
 `cloudstreamapp://` routes: `search?q=`, `open?provider=&url=`, `continue`,
 `history`, `downloads`; the legacy `cloudstreamapp://<query>` form still
@@ -261,20 +259,7 @@ Startup serves `/health` first, then restores receipts in the background. `Backg
 ### 3.3 Daemon Endpoints (Ktor HTTP on `127.0.0.1:<port>`)
 Every request requires the `Authorization: Bearer <ephemeral_token>` header.
 
-> **The authoritative, current contract is [`ipc-api.md`](ipc-api.md) (v4).** The table below is the
-> original design sketch and is kept for history only.
-
-| Endpoint | Method | Parameters | Description |
-| :--- | :--- | :--- | :--- |
-| `/health` | `GET` | None | Heartbeat check; returns `{ "status": "ok", "version": "<engine version>", ... }` (full shape in [ipc-api.md](ipc-api.md)). |
-| `/repos` | `GET` | None | Returns list of configured repository URLs and their statuses. |
-| `/repos/sync` | `POST` | `{ "repoUrl": "..." }` | Syncs repo plugins, verifies hashes, and downloads updates. |
-| `/plugins` | `GET` | None | Returns list of loaded extensions with language, version, and type. |
-| `/search` | `GET` | `?q=<query>&plugins=<ids>` | Executes parallel search across plugins; returns list of `SearchResponse`. |
-| `/details` | `GET` | `?plugin=<id>&url=<url>` | Fetches seasons, episodes, plot, and cover art. |
-| `/links` | `GET` | `?plugin=<id>&data=<data>` | Resolves stream URLs, quality options, HTTP headers, and subtitles. |
-| `/solve-callback`| `POST` | `{ "taskId": "...", "cookies": "..." }` | Receives anti-bot solution from Swift's `WKWebView`. |
-| `/solve-failed`| `POST` | `{ "taskId": "..." }` | The `WKWebView` solver gave up; the parked request ends at once (ENG-16). |
+The contract is [`ipc-api.md`](ipc-api.md).
 
 ---
 

@@ -125,7 +125,7 @@ final class ProviderIdentityTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.id != oldKey }?.providerID, "identified")
     }
 
-    // DATA-02: a legacy backup names its provider by display name only.
+    // A legacy backup names its provider by display name only.
     func testALegacyBackupJoinsAnIdentifiedTitleOnlyWhenItIsTheOnlyOneWithThatNameAndURL() throws {
         let one = details("repository-one/provider"), two = details("repository-two/provider")
         let unknown = details(nil) // the same display name and URL as both
@@ -188,14 +188,12 @@ final class ProviderIdentityTests: XCTestCase {
         XCTAssertThrowsError(try backup.validate())
         backup.items = [item, entry(first, id: "different-legacy-key")]
         XCTAssertThrowsError(try backup.validate())
-        let link = try XCTUnwrap(DeepLinkRouter.titleURL(provider: first.provider, providerID: first.providerId, url: first.url))
-        XCTAssertEqual(DeepLinkRouter.route(link), .openTitle(provider: first.provider, providerID: first.providerId, url: first.url))
         XCTAssertEqual(DetailCoordinate.libraryItem(id: first.id, provider: first.provider, providerID: first.providerId, url: first.url).requestProvider, "stable")
     }
 }
 
 
-/// Audit A33: provider settings are unchanged / set / clear, and the Keychain
+/// Provider settings are unchanged / set / clear, and the Keychain
 /// and the engine must agree before success is reported.
 @MainActor
 final class ProviderConfigurationTests: XCTestCase {

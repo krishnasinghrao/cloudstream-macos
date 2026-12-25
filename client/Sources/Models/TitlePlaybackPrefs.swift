@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Per-title playback memory (Offline-Features-Plan Phase 4.3): the audio and
+/// Per-title playback memory: the audio and
 /// subtitle languages, subtitle offset and speed chosen for a show are
 /// re-applied to its next episode, plus a user-marked intro window for
 /// "Skip Intro" on files without chapters. Additive schema (ADR 0006).

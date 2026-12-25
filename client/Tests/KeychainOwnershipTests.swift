@@ -3,7 +3,7 @@ import Security
 import XCTest
 @testable import CloudStream
 
-/// Security audit L5 against the real keychain: an item another process
+/// Ownership checks against the real keychain: an item another process
 /// pre-created (and whose access control it therefore owns) is never written
 /// into. The app's save replaces it with an item this process creates.
 final class KeychainOwnershipTests: XCTestCase {

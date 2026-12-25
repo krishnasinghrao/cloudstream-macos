@@ -92,7 +92,7 @@ final class DownloadService {
     /// Tests stop finalization at a boundary, as a crash there would.
     enum FinalizationBoundary: CaseIterable { case intentSaved, renamed, completionSaved }
     @ObservationIgnored var finalizationFault: ((FinalizationBoundary) -> Bool)?
-    /// Test seam: an error the final rename fails with instead of running (audit M2).
+    /// Test seam: an error the final rename fails with instead of running.
     @ObservationIgnored var finalizationRenameFault: (() -> Error?)?
     @ObservationIgnored
     var engineFailure: () -> String? = {
@@ -110,7 +110,7 @@ final class DownloadService {
     @ObservationIgnored
     var linkResolver: (_ provider: String, _ data: String, _ refresh: Bool) async throws -> LinksResponseDto
 
-    /// Engine relay registration for credentialed streams (audit A2).
+    /// Engine relay registration for credentialed streams.
     /// Injectable so queue tests can run against a real engine they launch.
     @ObservationIgnored
     var relayRegistrar: @Sendable ([MediaRelayResourceDto]) async throws -> DaemonClient.MediaRelaySession = {
@@ -691,7 +691,7 @@ final class DownloadService {
         drainQueue()
     }
 
-    // MARK: - Connectivity (Offline-Features-Plan Phase 3)
+    // MARK: - Connectivity
 
     /// Network path lost: pause every running transfer (direct files keep
     /// their `.part` for a Range resume) and hold the queue. Items the user
@@ -1032,7 +1032,7 @@ final class DownloadService {
                 // stored as `finalizing` so the next launch (or Retry) goes
                 // through reconcileFinalizing and retries it; the finished
                 // part is never downloaded again. Older builds also reconcile
-                // `finalizing`, so no new persisted status exists (audit M2).
+                // `finalizing`, so no new persisted status exists.
                 statusRaw: Self.persistedStatus(for: item, heldByNetwork: networkPausedIDs.contains(item.id)).rawValue,
                 bytesWritten: item.bytesWritten,
                 durationSeconds: item.durationSeconds,
@@ -1632,7 +1632,7 @@ final class DownloadService {
         // Credentials never travel in ffmpeg's argv, where any same-user process
         // (an extension worker included) could read them: such a stream,
         // playlist or manifest included, is read through the engine relay,
-        // which adds each resource's headers itself (audit A2, security M2).
+        // which adds each resource's headers itself.
         if Self.needsRelay(link) {
             let resources = MediaResourcePolicy.relayResources(video: link.url, headers: link.headers, orderedAudio: link.audioTracks)
             let revoke = relayRevoker
@@ -1643,7 +1643,7 @@ final class DownloadService {
                 await revoke(session.sessionID)
                 return .failed(.relayUnavailable)
             }
-            // A pause or cancel during registration revokes the session instead of leaking it (audit M6b).
+            // A pause or cancel during registration revokes the session instead of leaking it.
             guard isCurrent(item, token), item.state == .downloading else {
                 // A request made by a cancelled task is never sent.
                 Task { await revoke(session.sessionID) }
@@ -1732,7 +1732,7 @@ final class DownloadService {
     nonisolated static func needsRelay(_ link: StreamLinkDto) -> Bool { MediaResourcePolicy.carriesCredentials(link) }
 
     /// Registration runs in its own task, so a cancelled caller still receives
-    /// the session and can revoke it, rather than abandoning a live one (M6b).
+    /// the session and can revoke it, rather than abandoning a live one.
     private func registerRelayShielded(_ resources: [MediaRelayResourceDto]) async -> DaemonClient.MediaRelaySession? {
         let register = relayRegistrar
         let registration = Task { try await register(resources) }
@@ -1748,7 +1748,7 @@ final class DownloadService {
     }
 
     /// An engine restart ends this keep-alive with the old engine. Unlike the
-    /// player (audit M7), a download does not restart it: a link that then
+    /// player, a download does not restart it: a link that then
     /// expires fails over and is resolved again, which also renews its job.
     private func startVerifierIfNeeded(for link: StreamLinkDto) async -> String? {
         guard let data = link.extractorData, !data.isEmpty else { return nil }
@@ -1802,7 +1802,7 @@ final class DownloadService {
         // 2. Rename within the folder (same filesystem). A name taken in the
         // meantime gets one more unique name; any other failure keeps the
         // finished part and the journal, so Retry or the next launch can
-        // complete the rename instead of downloading again (audit M2).
+        // complete the rename instead of downloading again.
         do {
             try renamePart(partURL, to: final)
         } catch let error as CocoaError where error.code == .fileWriteFileExists {
@@ -1937,7 +1937,7 @@ final class DownloadService {
         item.speedBytesPerSecond = 0
         // A remux partial is worthless; a direct partial stays so Retry can
         // resume it (its sidecar metadata proves which file it belongs to).
-        // A finished part whose rename failed is never deleted (audit M2).
+        // A finished part whose rename failed is never deleted.
         let finishedPart: Bool = { if case .finalizeFailed = reason { true } else { false } }()
         if !finishedPart, !FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: item.partURL).path) {
             try? FileManager.default.removeItem(at: item.partURL)
@@ -2033,13 +2033,7 @@ final class DownloadService {
         }
     }
 
-    // MARK: - Failure taxonomy (plan WS-3.6)
-
-    nonisolated static func classifyFailure(exitStatus: Int32, stderrTail: String) -> FailureReason {
-        DownloadPolicy.classifyFFmpegFailure(exitStatus: exitStatus, stderrTail: stderrTail)
-    }
-
-    // MARK: - Notifications (plan WS-3.6)
+    // MARK: - Notifications
 
     private func requestNotificationPermissionIfNeeded() {
         guard !notificationPermissionRequested else { return }

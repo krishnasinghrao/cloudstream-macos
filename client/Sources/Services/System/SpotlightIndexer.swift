@@ -96,7 +96,7 @@ final class SpotlightIndexer {
     deinit { pending?.cancel() }
 
     /// Indexing stops, and the domain is removed, whenever a lock applies: the
-    /// global app lock as well as a locked profile (audit L4).
+    /// global app lock as well as a locked profile.
     private var indexingAllowed: Bool {
         preferences.indexInSpotlight && !preferences.requireUnlock && !ProfileStore.shared.active.requiresUnlock
     }

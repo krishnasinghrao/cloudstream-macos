@@ -12,7 +12,7 @@ final class ProfileStore {
     @ObservationIgnored private let recordLocks: (Set<UUID>) -> Void
     /// Profiles locked only because the Keychain record couldn't be read at
     /// launch (fail-closed): enforced for this run, never saved, and
-    /// the record itself is not rewritten while it can't be read (DATA-03).
+    /// the record itself is not rewritten while it can't be read.
     @ObservationIgnored private var failClosed: Set<UUID> = []
     @ObservationIgnored private var lockRecordReadable = true
     nonisolated static let maxProfiles = 8

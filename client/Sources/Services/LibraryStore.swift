@@ -33,7 +33,7 @@ final class LibraryStore {
     /// The app-wide store: download records plus the default profile's
     /// library (the original single-user database, unchanged on disk).
     private(set) var container: ModelContainer?
-    /// A non-default profile's library store (Phase 7.2); nil = default.
+    /// A non-default profile's library store; nil = default.
     private var profileContainer: ModelContainer?
     private let inMemory: Bool
     @ObservationIgnored private let storeDirectory: URL?
@@ -147,7 +147,7 @@ final class LibraryStore {
 
     /// Bumped only when the gallery's stills, boards or filings change, or
     /// the store behind them does: the Gallery screen redraws on this, not
-    /// on every library change (review 2026-12, L-8).
+    /// on every library change.
     private(set) var galleryVersion: UInt64 = 0
 
     /// Unlike `version`, this changes only when the selected store's ownership
@@ -699,7 +699,7 @@ final class LibraryStore {
 
     /// Deletes a local download's history, playback settings and page
     /// entries: they belong to the file and go with it. Left behind, they
-    /// made every backup fail validation (DATA-01).
+    /// made every backup fail validation.
     private static func deleteLocalDownloadRows(itemID: String, in context: ModelContext) throws -> Int {
         var removed = 0
         for row in try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })) {
@@ -749,8 +749,8 @@ final class LibraryStore {
     }
 
     /// - Parameter notify: false for high-frequency, non-structural writes
-    ///   (playback progress) that must not re-render every library view
-    ///   (Player-Remediation-Plan U2). The next notifying save publishes them.
+    ///   (playback progress) that must not re-render every library view.
+    ///   The next notifying save publishes them.
     private func save(context: ModelContext, notify: Bool = true) throws {
         try persistenceFault?(.mutationCommit)
         let touchesGallery = context === libraryContext && Self.touchesGallery(context)
@@ -932,8 +932,7 @@ final class LibraryStore {
 
     /// Page cards keep their own copy of a title's artwork (ADR-0021). A
     /// poster or banner found after the title was put on a page fills the
-    /// copies that have none, its merged sources' included (review 2026-12,
-    /// M-3). Runs in the item's own context, saved with it.
+    /// copies that have none, its merged sources' included. Runs in the item's own context, saved with it.
     private func fillPageArtwork(of item: StoredMediaItem) {
         guard let context = item.modelContext else { return }
         let id: String? = item.id
@@ -965,7 +964,7 @@ final class LibraryStore {
     }
 
     /// Page entries left blank before their titles' posters were found
-    /// (review 2026-12, M-3) get them once, when the profile opens.
+    /// get them once, when the profile opens.
     private func repairPageArtworkLogged() {
         do {
             try withMutation(shared: false) { context in
@@ -1376,18 +1375,7 @@ final class LibraryStore {
             name: item.title,
             type: item.mediaType,
             posterUrl: item.posterURL,
-            backgroundPosterUrl: item.bannerURL,
-            logoUrl: nil,
-            plot: nil,
-            year: nil,
-            durationMinutes: nil,
-            score: nil,
-            tags: [],
-            actors: [],
-            contentRating: nil,
-            comingSoon: false,
-            episodes: [],
-            movieData: nil,
+            backgroundPosterUrl: item.bannerURL
         )
         details.localDownloadID = item.downloadRecordID
         return details
@@ -1403,18 +1391,8 @@ final class LibraryStore {
             name: result.name,
             type: result.type,
             posterUrl: result.posterUrl,
-            backgroundPosterUrl: nil,
-            logoUrl: nil,
-            plot: nil,
             year: result.year,
-            durationMinutes: nil,
-            score: result.score,
-            tags: [],
-            actors: [],
-            contentRating: nil,
-            comingSoon: false,
-            episodes: [],
-            movieData: nil,
+            score: result.score
         )
     }
 
@@ -1445,7 +1423,7 @@ final class LibraryStore {
 
     /// `watchType == nil` means "All": every entry with an explicit status.
     /// A source merged into another title (ADR-0020) is shown through its
-    /// primary, never as a card of its own (Remediation 4.1).
+    /// primary, never as a card of its own.
     func items(withWatchType watchType: WatchType?) throws -> [StoredMediaItem] {
         try titles(withWatchType: watchType).map(\.item)
     }
@@ -1718,7 +1696,7 @@ final class LibraryStore {
         throw ResumeError.episodeUnavailable
     }
 
-    // MARK: - Per-episode history (Offline-Features-Plan Phase 1)
+    // MARK: - Per-episode history
 
     /// A live channel has a visit, not a resumable movie position. Reuse the
     /// existing title-backed history identity so portable backups and old
@@ -1906,8 +1884,8 @@ final class LibraryStore {
         try withMutation(shared: false) { context in
             guard !episodes.isEmpty else { return }
             let item = try ensureItem(for: details, in: context)
-            // One fetch for the title's rows, not one per episode (Phase 10:
-            // "mark season watched" on 1 000-episode shows).
+            // One fetch for the title's rows, not one per episode
+            // ("mark season watched" on 1 000-episode shows).
             let itemID = item.id
             let existing = (try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })))
             let index = EpisodeHistory.Index(details.episodes.isEmpty ? episodes : details.episodes)
@@ -2164,7 +2142,7 @@ final class LibraryStore {
     }
 
     /// The installed provider catalog from the last identity reconcile; the
-    /// evidence for binding a legacy title when it is used (Remediation 4.3).
+    /// evidence for binding a legacy title when it is used.
     @ObservationIgnored var installedProviders: [LibraryIdentityMigration.Provider] = []
 
     /// A verified physical store copy precedes the one atomic rekey commit.
@@ -2224,7 +2202,7 @@ final class LibraryStore {
 
     /// Records which legacy rows the last pass could not resolve, so the state
     /// is visible in backups and diagnostics; a later pass that finds a single
-    /// candidate still resolves them (Remediation 4.3).
+    /// candidate still resolves them.
     private func markUnresolvedLegacy(_ ids: Set<String>) throws {
         guard !ids.isEmpty else { return }
         try withMutation(shared: false) { context in
@@ -2329,7 +2307,7 @@ final class LibraryStore {
         return batch
     }
 
-    /// Library titles that need a source (DATA-04): titles in a collection
+    /// Library titles that need a source: titles in a collection
     /// or Favorites whose provider is unknown or no longer installed,
     /// grouped like `reassignmentGroup` by the provider name and host they
     /// were saved from. A title one of whose merged sources still works is
@@ -2368,7 +2346,7 @@ final class LibraryStore {
     }
 
     /// Takes these titles out of every collection and Favorites in one
-    /// save; history, notes and settings stay (DATA-04's Remove).
+    /// save; history, notes and settings stay.
     func removeFromLibrary(itemIDs: [String]) throws {
         try withMutation(shared: false) { context in
             var changed = false
@@ -2507,7 +2485,7 @@ final class LibraryStore {
             preferenceOwners[itemID] = row
         }
         // Learned sources follow their title; one that would collide is
-        // dropped, as use relearns it (PLAY-21).
+        // dropped, as use relearns it.
         let learned = try transaction.fetch(FetchDescriptor<LearnedSource>())
         var learnedKeys = Set(learned.filter { mapping[$0.itemID] == nil }.map { "\($0.itemID)|\($0.sourceKey)" })
         for row in learned {
@@ -2693,7 +2671,7 @@ final class LibraryStore {
         // share a name and serve the same address. The legacy row for this
         // exact address is found only with the evidence the identity migration
         // accepts: exactly one installed provider has its name, and it is the
-        // one in use (Remediation 4.3); the next write to it binds it
+        // one in use; the next write to it binds it
         // (`bindLegacyOwner`). Otherwise a separate record is created; a title
         // with a known year is folded into one by the strong-match merge
         // (ADR-0020), and an explicit choice binds the row.
@@ -2796,7 +2774,7 @@ final class LibraryStore {
         }
     }
 
-    /// One-time cleanup per profile store (DATA-01): history, playback
+    /// One-time cleanup per profile store: history, playback
     /// settings and page entries of downloads that no longer exist, left
     /// behind before deleting a download deleted them too. Housekeeping: a
     /// failure is logged, retried at the next opening, and never blocks
@@ -2862,7 +2840,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Learned source ranking (3.5, PLAY-21)
+    // MARK: - Learned source ranking
 
     /// A title's learned sources.
     func learnedSources(details: DetailsDto) throws -> [SourceLearning.Record] {
@@ -2930,7 +2908,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Per-title playback memory (Phase 4.3)
+    // MARK: - Per-title playback memory
 
     func playbackPrefs(itemID: String) throws -> TitlePlaybackSnapshot? {
         guard let context else { throw ImportError.storeUnavailable }
@@ -2970,7 +2948,7 @@ final class LibraryStore {
     }
 
     /// Forgets the mirror remembered for every title of this profile; the
-    /// source order in Settings applies again (DATA-05). Audio, subtitles
+    /// source order in Settings applies again. Audio, subtitles
     /// and speed stay. Returns how many titles had one.
     @discardableResult
     func forgetRememberedSources() throws -> Int {
@@ -2988,7 +2966,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - New-episode tracking (Phase 6)
+    // MARK: - New-episode tracking
 
     /// Distinct episodes a provider lists (sub and dub of one episode count once).
     static func episodeCount(_ details: DetailsDto) -> Int {
@@ -3081,7 +3059,7 @@ final class LibraryStore {
         let onPages = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID))
         // Titles still without a poster ask their provider again once a week
         // (ADR-0025). An empty address counts as none, as `absorbMetadata`
-        // treats it (review 2026-12, L-10).
+        // treats it.
         let posterRecheck = now.addingTimeInterval(-Self.missingPosterRecheckInterval)
         let fetched = try titles(in: context)
             .filter { $0.mergedIntoID == nil && ($0.mayNeedProvider || (includeTMDb && $0.mayNeedTMDb)) }
@@ -3242,7 +3220,7 @@ final class LibraryStore {
             .map { $0 }
     }
 
-    // MARK: - Notes & rating (Phase 6)
+    // MARK: - Notes & rating
 
     func setUserNote(details: DetailsDto, note: String?) throws {
         try withMutation(shared: false) { context in
@@ -3313,7 +3291,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Bulk library edits (Phase 6)
+    // MARK: - Bulk library edits
 
     func setWatchType(itemIDs: Set<String>, watchType: WatchType?) throws {
         try withMutation(shared: false) { context in
@@ -3393,7 +3371,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Backup & restore (Phase 7)
+    // MARK: - Backup & restore
 
     struct LibrarySnapshot: Sendable {
         var items: [BackupDocument.Item]
@@ -3424,7 +3402,7 @@ final class LibraryStore {
     }
 
     /// History and settings of local downloads stay on this Mac with them,
-    /// including rows a deleted download left behind (DATA-01): not exported,
+    /// including rows a deleted download left behind: not exported,
     /// and not removed by a restore.
     /// - Parameter stored: IDs of the library's "Download" rows.
     nonisolated private static func isLocalDownload(_ itemID: String, stored: Set<String>) -> Bool {
@@ -3729,7 +3707,7 @@ final class LibraryStore {
         for entry in snapshot.items where !entry.id.isEmpty {
             // A legacy entry names its provider only by display name: it joins
             // an identified title only when exactly one has that name and URL.
-            // Otherwise it stays unresolved under its own key (DATA-02).
+            // Otherwise it stays unresolved under its own key.
             let candidates = entry.providerID == nil ? existingByProviderAndURL["\(entry.providerName)|\(entry.providerURL)"] ?? [] : []
             let legacyMatch = candidates.count == 1 ? candidates.first : nil
             let stableMatch = entry.providerID.flatMap {
@@ -4424,9 +4402,7 @@ extension LibraryStore {
                 guard keys.insert(key).inserted else { continue }
                 let row = LibraryPageEntry(pageID: page.id, itemID: itemID, details: DetailsDto(
                     provider: entry.providerName, providerId: entry.providerID, url: entry.providerURL, name: entry.title,
-                    type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL, logoUrl: nil,
-                    plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
-                    comingSoon: false, episodes: [], movieData: nil,
+                    type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL
                 ), episode: entry.episodeData.map {
                     EpisodeDto(data: $0, name: entry.episodeName, season: entry.season, episode: entry.episode,
                                posterUrl: entry.episodeThumbnailURL, description: nil, score: nil, date: nil,
@@ -4519,17 +4495,6 @@ extension LibraryStore {
                 entry.sortPosition = Double(index + 1)
             }
             guard context.hasChanges else { return }
-            try save(context: context)
-        }
-    }
-
-    /// Sets what the page is for; empty clears it.
-    func setPageDescription(id: String, to rawDescription: String) throws {
-        try withMutation(shared: false) { context in
-            guard let page = try pageRow(id: id, in: context) else { throw PageError.pageNotFound }
-            let description = LibraryPagePolicy.normalizedDescription(rawDescription)
-            guard description != page.pageDescription else { return }
-            page.pageDescription = description
             try save(context: context)
         }
     }
@@ -4640,9 +4605,7 @@ extension LibraryStore {
     func detailsPreview(for entry: LibraryPageEntry) -> DetailsDto {
         DetailsDto(
             provider: entry.providerName, providerId: entry.providerID, url: entry.providerURL, name: entry.title,
-            type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL, logoUrl: nil,
-            plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
-            comingSoon: false, episodes: [], movieData: nil,
+            type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL
         )
     }
 
@@ -4650,7 +4613,21 @@ extension LibraryStore {
     /// The player opens at once and the provider's episode list loads behind
     /// its spinner; a renamed episode is found again by season and number.
     func playPageEpisode(_ entry: LibraryPageEntry, appState: AppState) {
-        guard !AppLock.shared.isLocked, let data = entry.episodeData else { return }
+        guard let data = entry.episodeData else { return }
+        let (itemID, season, number, audio) = (entry.itemID, entry.season, entry.episode, entry.audio)
+        openAndPlay(entry.title, provider: entry.providerID ?? entry.providerName, url: entry.providerURL, appState: appState) { store, details in
+            let episode = try Self.resumeEpisode(in: details, data: data, season: season, episode: number, audio: audio)
+            let progress = try store.episodeProgress(itemID: itemID, episodes: details.episodes)[episode.data]
+            return (episode, progress?.isResumable == true ? progress?.positionSeconds : nil)
+        }
+    }
+
+    /// Opens the player at once and loads the title's page behind its
+    /// spinner; `start` picks the episode and position from the page. Locking,
+    /// switching profile, an engine restart or closing the window ends it.
+    private func openAndPlay(_ title: String, provider: String, url: String, appState: AppState,
+                             start: @escaping @MainActor (LibraryStore, DetailsDto) throws -> (episode: EpisodeDto?, position: Double?)) {
+        guard !AppLock.shared.isLocked else { return }
         guard appState.isEngineBootstrapped else {
             appState.presentError("The engine is still preparing providers. Try again when it is ready.")
             return
@@ -4658,8 +4635,6 @@ extension LibraryStore {
         let owner: ProfileOperationContext
         do { owner = try captureProfileOperation() }
         catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
-        let (title, provider, url, itemID) = (entry.title, entry.providerID ?? entry.providerName, entry.providerURL, entry.itemID)
-        let (season, number, audio) = (entry.season, entry.episode, entry.audio)
         let engine = appState.connection.generation
         let lock = AppLock.shared.generation
         let id = UUID()
@@ -4673,18 +4648,33 @@ extension LibraryStore {
             do {
                 let details = try await DaemonClient.shared.details(provider: provider, url: url)
                 guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
-                let episode = try Self.resumeEpisode(in: details, data: data, season: season, episode: number, audio: audio)
                 guard current() else { return }
-                let progress = try self.episodeProgress(itemID: itemID, episodes: details.episodes)[episode.data]
+                let (episode, position) = try start(self, details)
                 if let pending, !appState.player.isPending(pending) { return }
-                await appState.player.play(details: details, episode: episode,
-                    resumeAt: progress?.isResumable == true ? progress?.positionSeconds : nil, preferences: UserPreferences.shared)
+                await appState.player.play(details: details, episode: episode, resumeAt: position, preferences: UserPreferences.shared)
             } catch {
                 guard current(), !(error is CancellationError) else { return }
                 if let pending { appState.player.endPending(pending) }
                 appState.presentError("Couldn't play \(title): \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Plays a finished download from its file.
+    static func playLocalFile(_ record: DownloadRecord, resumeAt: Double?, appState: AppState) {
+        let details = details(ofDownload: record)
+        let file = record.destinationURL
+        Task {
+            await appState.player.play(details: details, episode: nil, resumeAt: resumeAt,
+                                       preferences: UserPreferences.shared, localMediaURL: file)
+        }
+    }
+
+    static func details(ofDownload record: DownloadRecord) -> DetailsDto {
+        var details = DetailsDto(provider: record.provider, url: record.destinationPath, name: record.title, type: "Download",
+                                 durationMinutes: record.durationSeconds.map { Int($0 / 60) })
+        details.localDownloadID = record.id
+        return details
     }
 
     private static var pageOrder: FetchDescriptor<LibraryPage> {
@@ -5097,7 +5087,7 @@ extension LibraryStore {
         galleryFiles.removeFiles(stillID: id, storeName: storeName)
     }
 
-    /// Removes gallery images no still points to (review 2026-12, M-2): a
+    /// Removes gallery images no still points to: a
     /// frame written as the player closed, or an import cut short by a quit.
     private func tidyGalleryFiles() {
         guard let context, !context.hasChanges else { return }
@@ -5121,52 +5111,12 @@ extension LibraryStore {
                 appState.presentError("The downloaded file of \(still.title) is no longer on this Mac.")
                 return
             }
-            var details = DetailsDto(provider: record.provider, url: record.destinationPath, name: record.title, type: "Download",
-                posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil,
-                durationMinutes: record.durationSeconds.map { Int($0 / 60) }, score: nil, tags: [], actors: [],
-                contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
-            details.localDownloadID = record.id
-            Task {
-                await appState.player.play(details: details, episode: nil, resumeAt: resumeAt,
-                                           preferences: UserPreferences.shared, localMediaURL: record.destinationURL)
-            }
+            Self.playLocalFile(record, resumeAt: resumeAt, appState: appState)
             return
         }
-        guard appState.isEngineBootstrapped else {
-            appState.presentError("The engine is still preparing providers. Try again when it is ready.")
-            return
-        }
-        let owner: ProfileOperationContext
-        do { owner = try captureProfileOperation() }
-        catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
-        let provider = still.providerID ?? still.providerName
-        let engine = appState.connection.generation
-        let lock = AppLock.shared.generation
-        let id = UUID()
-        let pending = appState.player.beginPending(title: still.title)
-        resumeTasks[id] = Task { [weak self] in
-            guard let self else { return }
-            defer { self.resumeTasks.removeValue(forKey: id) }
-            defer { if let pending { appState.player.endPending(pending) } }
-            let current = { !Task.isCancelled && self.owns(owner) && !AppLock.shared.isLocked && AppLock.shared.generation == lock
-                && appState.isEngineBootstrapped && appState.connection.generation == engine }
-            do {
-                let details = try await DaemonClient.shared.details(provider: provider, url: still.providerURL)
-                guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
-                var episode: EpisodeDto?
-                if still.episodeData != nil || still.episode != nil {
-                    episode = try Self.resumeEpisode(in: details, data: still.episodeData, season: still.season,
-                                                     episode: still.episode, audio: still.audio)
-                }
-                guard current() else { return }
-                if let pending, !appState.player.isPending(pending) { return }
-                await appState.player.play(details: details, episode: episode, resumeAt: resumeAt,
-                                           preferences: UserPreferences.shared)
-            } catch {
-                guard current(), !(error is CancellationError) else { return }
-                if let pending { appState.player.endPending(pending) }
-                appState.presentError("Couldn't play \(still.title): \(error.localizedDescription)")
-            }
+        openAndPlay(still.title, provider: still.providerID ?? still.providerName, url: still.providerURL, appState: appState) { _, details in
+            guard still.episodeData != nil || still.episode != nil else { return (nil, resumeAt) }
+            return (try Self.resumeEpisode(in: details, data: still.episodeData, season: still.season, episode: still.episode, audio: still.audio), resumeAt)
         }
     }
 
@@ -5257,8 +5207,7 @@ extension LibraryStore {
     /// What exporting `scope` writes: a board with the boards inside it as
     /// folders, Unsorted, or the whole gallery (each top-level board a
     /// folder, unfiled stills in "Unsorted"). Reads every still, board and
-    /// filing once, so a large gallery costs one pass, not one per board
-    /// (review 2026-12, L-7).
+    /// filing once, so a large gallery costs one pass, not one per board.
     func galleryExportPlan(_ scope: GalleryScope) throws -> GalleryTransfer.Plan {
         let context = context
         guard let context else { throw ImportError.storeUnavailable }
@@ -5397,7 +5346,7 @@ extension LibraryStore {
             report.added += 1
             if let target = board {
                 // A board deleted during the import: the rest go to Unsorted
-                // rather than failing the import (review 2026-12, L-2).
+                // rather than failing the import.
                 do { try setGalleryMembership(stillID: id, boardID: target, isMember: true) }
                 catch GalleryError.boardNotFound { board = nil; report.boardGone = true }
             }
@@ -5484,7 +5433,7 @@ extension LibraryStore {
             }
             for boardID in still.boardIDs.compactMap({ local[$0] }) {
                 // A board deleted during the import loses its stills, not
-                // the import (review 2026-12, L-2).
+                // the import.
                 do { try setGalleryMembership(stillID: still.id, boardID: boardID, isMember: true) }
                 catch GalleryError.boardNotFound { report.boardGone = true }
             }
@@ -6156,36 +6105,9 @@ extension LibraryStore {
     /// Plays a suggested title where it was left, or from its start. The
     /// player opens at once and the title's page loads behind its spinner.
     func playSuggestion(_ title: RecommendationTitle, appState: AppState) {
-        guard !AppLock.shared.isLocked, let source = title.sources.first else { return }
-        guard appState.isEngineBootstrapped else {
-            appState.presentError("The engine is still preparing providers. Try again when it is ready.")
-            return
-        }
-        let owner: ProfileOperationContext
-        do { owner = try captureProfileOperation() }
-        catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
-        let engine = appState.connection.generation
-        let lock = AppLock.shared.generation
-        let id = UUID()
-        let pending = appState.player.beginPending(title: title.name)
-        resumeTasks[id] = Task { [weak self] in
-            guard let self else { return }
-            defer { self.resumeTasks.removeValue(forKey: id) }
-            defer { if let pending { appState.player.endPending(pending) } }
-            let current = { !Task.isCancelled && self.owns(owner) && !AppLock.shared.isLocked && AppLock.shared.generation == lock
-                && appState.isEngineBootstrapped && appState.connection.generation == engine }
-            do {
-                let details = try await DaemonClient.shared.details(provider: source.providerID ?? source.providerName, url: source.url)
-                guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
-                guard current() else { return }
-                let start = try self.startingPoint(in: details, itemID: source.id)
-                if let pending, !appState.player.isPending(pending) { return }
-                await appState.player.play(details: details, episode: start.episode, resumeAt: start.position, preferences: UserPreferences.shared)
-            } catch {
-                guard current(), !(error is CancellationError) else { return }
-                if let pending { appState.player.endPending(pending) }
-                appState.presentError("Couldn't play \(title.name): \(error.localizedDescription)")
-            }
+        guard let source = title.sources.first else { return }
+        openAndPlay(title.name, provider: source.providerID ?? source.providerName, url: source.url, appState: appState) { store, details in
+            try store.startingPoint(in: details, itemID: source.id)
         }
     }
 

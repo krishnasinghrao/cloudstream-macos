@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * Android `android.preference.PreferenceManager` (A2): the default
+ * Android `android.preference.PreferenceManager`: the default
  * preferences are the extension's own `<package>_preferences` file, so the
  * Extension Settings sheet and the preference scanner see them like any
  * other SharedPreferences the extension keeps.

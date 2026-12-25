@@ -136,7 +136,7 @@ internal class DataRootLock private constructor(
                 val lock = try { channel.tryLock() } catch (_: OverlappingFileLockException) { null }
                 checkNotNull(lock) { "Another daemon owns this data root" }
                 // The owner's pid, so the app can identify an orphaned engine
-                // that still holds the lock after its app went away (Remediation 1.4).
+                // that still holds the lock after its app went away.
                 channel.truncate(0)
                 channel.write(ByteBuffer.wrap("${ProcessHandle.current().pid()}\n".toByteArray()), 0)
                 channel.force(false)

@@ -40,7 +40,7 @@ import kotlin.system.exitProcess
 internal object WorkerMain {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val calls = ConcurrentHashMap<Long, Job>()
-    /** Per call: whether a site name failed to resolve while it ran (ENG-05). */
+    /** Per call: whether a site name failed to resolve while it ran. */
     private val watches = ConcurrentHashMap<Long, EgressWatch>()
     /** Worker-initiated requests (`solve`, nested `extract`) awaiting the control plane's answer. */
     private val outbound = ConcurrentHashMap<Long, CompletableDeferred<Frame>>()
@@ -90,7 +90,7 @@ internal object WorkerMain {
 
     /**
      * A call during which a site name didn't resolve reports a DNS failure,
-     * whatever the extension made of it (ENG-05). Calls overlap in a worker,
+     * whatever the extension made of it. Calls overlap in a worker,
      * so a failing call that ran alongside another one's dead site is
      * reported the same way; a call that succeeded never is.
      */
@@ -169,7 +169,7 @@ internal object WorkerMain {
                 reply(frame.id, com.lagradost.macos.ExtensionPreferencesDto.serializer(), preferences().describe())
             }
             // The HTTP cache lives in the worker's own home, at the size the
-            // user chose (PERF-04, D8; Android parity).
+            // user chose (Android parity).
             Op.NETWORK -> handle(frame) {
                 NetworkSetup.apply(decode<com.lagradost.macos.DaemonState.NetworkSettings>(frame.payload))
                 ProviderExecutor.invalidateCaches()
@@ -199,7 +199,7 @@ internal object WorkerMain {
         val began = java.util.concurrent.atomic.AtomicBoolean()
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             began.set(true)
-            // Bodies left open when no operation is running are reclaimed (Remediation 5.1).
+            // Bodies left open when no operation is running are reclaimed.
             try { com.lagradost.macos.network.ResponseTracker.operation { block() } } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 runCatching { fail(frame, failure) }
@@ -296,7 +296,7 @@ internal object WorkerMain {
         return runCatching { decode<SolveResult>(answer.payload).cookies }.getOrNull()
     }
 
-    /** `WebViewResolver` (RT-11): the control plane has the app load the page in WebKit. */
+    /** `WebViewResolver`: the control plane has the app load the page in WebKit. */
     private suspend fun requestMedia(request: com.lagradost.cloudstream3.network.WebViewHostRequest): com.lagradost.cloudstream3.network.WebViewHostResult? {
         val spec = com.lagradost.macos.MediaResolveBridge.spec(request)
         val answer = request(Op.MEDIA, FrameCodec.json.encodeToJsonElement(com.lagradost.macos.MediaResolveSpec.serializer(), spec),
@@ -308,7 +308,7 @@ internal object WorkerMain {
         return com.lagradost.macos.MediaResolveBridge.hostResult(outcome)
     }
 
-    /** An extension-created `android.webkit.WebView` operation (RT-14), run by the app's WebKit. */
+    /** An extension-created `android.webkit.WebView` operation, run by the app's WebKit. */
     private suspend fun requestWebView(request: com.lagradost.macos.WebViewRequest): com.lagradost.macos.WebViewResponse {
         val wait = if (request.op == "poll") com.lagradost.macos.WebViewSessionBridge.POLL_MS else com.lagradost.macos.WebViewSessionBridge.COMMAND_TIMEOUT_MS
         val answer = request(Op.WEBVIEW, FrameCodec.json.encodeToJsonElement(com.lagradost.macos.WebViewRequest.serializer(), request),
@@ -318,7 +318,7 @@ internal object WorkerMain {
     }
 
     /**
-     * `loadExtractor` fallback (RT-12): no extractor in this process claims the
+     * `loadExtractor` fallback: no extractor in this process claims the
      * URL, so ask the control plane to route it to the extension that registered
      * one. Route state comes from the current call (a routed `extract`) or
      * starts here.

@@ -88,7 +88,7 @@ data class ExtensionSettingsDto(
     val legacyArtifactsPending: Int = 0,
     /** Outcome of the last periodic catalog refresh (null until one has run). */
     val lastBackgroundRefresh: BackgroundRefreshDto? = null,
-    /** Local `.cs3` imports are enabled (plan D5). */
+    /** Local `.cs3` imports are enabled. */
     val developerMode: Boolean = false,
     /** False when an organization policy forbids developer mode. */
     val developerModeAllowed: Boolean = true,
@@ -182,13 +182,13 @@ data class PluginDto(
     val extractorCount: Int = 0,
     val providerIds: List<String> = emptyList(),
     val unsupportedFeatures: List<String> = emptyList(),
-    /** Static host-compatibility evidence (RT-05); null until the extension has been translated. */
+    /** Static host-compatibility evidence; null until the extension has been translated. */
     val compatibility: CompatibilityDto? = null,
     /** Extension process: `not_started` (registered, starts on first use), `running`, or `in_process` (development isolation). */
     val process: String? = null,
-    /** Last outcome per provider and stage for the installed version (RT-16), newest first. */
+    /** Last outcome per provider and stage for the installed version, newest first. */
     val health: List<OperationHealthDto> = emptyList(),
-    /** Providers of this extension whose names other installed extensions also register (X2). */
+    /** Providers of this extension whose names other installed extensions also register. */
     val sharedProviderNames: List<SharedProviderNameDto> = emptyList(),
 )
 
@@ -200,7 +200,7 @@ data class SharedProviderNameDto(
     val alsoIn: List<String>,
 )
 
-/** RT-16: the last outcome of one provider operation stage. Never contains URLs or provider data. */
+/** The last outcome of one provider operation stage. Never contains URLs or provider data. */
 @Serializable
 data class OperationHealthDto(
     val provider: String,
@@ -222,7 +222,7 @@ data class OperationHealthDto(
     val remoteStatus: Int? = null,
 )
 
-/** RT-05: host APIs an extension references that this engine does not provide. */
+/** Host APIs an extension references that this engine does not provide. */
 @Serializable
 data class CompatibilityDto(
     /** Runtime profile the assessment was made against. */

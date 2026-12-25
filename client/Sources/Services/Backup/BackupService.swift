@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
-/// Export, restore and automatic backups (Offline-Features-Plan Phase 7).
+/// Export, restore and automatic backups.
 @MainActor
 @Observable
 final class BackupService {
@@ -40,7 +40,7 @@ final class BackupService {
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private weak var scheduledAppState: AppState?
     /// Automatic-backup failures in a row, per profile; the user is told once
-    /// per profile until its backups work again (DATA-01). Tests replace
+    /// per profile until its backups work again. Tests replace
     /// where the notice goes.
     @ObservationIgnored private var autoBackupFailures: [UUID: Int] = [:]
     @ObservationIgnored private var autoBackupFailureReported = Set<UUID>()
@@ -466,7 +466,7 @@ final class BackupService {
         return written
     }
 
-    /// Shown when a profile's automatic backups keep failing (DATA-01); they used to
+    /// Shown when a profile's automatic backups keep failing; they used to
     /// fail silently.
     static func autoBackupFailureNotice(_ error: Error) -> String {
         var reason = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)

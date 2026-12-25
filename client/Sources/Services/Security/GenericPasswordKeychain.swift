@@ -6,7 +6,7 @@ import Security
 ///
 /// Items live in the data protection keychain (`kSecUseDataProtectionKeychain`),
 /// scoped to this app's own access group, so no other app can pre-create an
-/// item and own its access control (audit L5). A build without a keychain
+/// item and own its access control. A build without a keychain
 /// access group (ad-hoc development and test builds) gets
 /// `errSecMissingEntitlement` there; it falls back to the file keychain, but
 /// never updates an existing item in place: it deletes and re-adds, so every

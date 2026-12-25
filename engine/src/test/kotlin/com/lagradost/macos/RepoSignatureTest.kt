@@ -14,7 +14,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * SEC-07 authenticity upgrade tests (plan WS-4.2): Ed25519 manifest
+ * SEC-07 authenticity upgrade tests: Ed25519 manifest
  * signatures with canonical-JSON bodies and TOFU pinning.
  */
 class RepoSignatureTest {

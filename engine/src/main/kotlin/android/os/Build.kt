@@ -2,7 +2,7 @@ package android.os
 
 /**
  * Android's Build identity, describing this Mac truthfully rather than
- * inventing an Android device (plan RT-14).
+ * inventing an Android device.
  */
 object Build {
     @JvmField val BRAND: String = "Apple"

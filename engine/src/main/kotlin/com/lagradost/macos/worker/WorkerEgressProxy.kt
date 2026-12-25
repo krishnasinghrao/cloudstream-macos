@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal data class EgressSettings(val host: String, val port: Int, val username: String, val password: String)
 
 /**
- * The only way out of a sandboxed worker (security audit H1, LAN follow-up).
+ * The only way out of a sandboxed worker.
  * The worker sandbox allows TCP to this one loopback port and nothing else;
  * inside, a ProxySelector sends every connection here. This SOCKS5 server
  * (RFC 1928, username/password RFC 1929, CONNECT only) resolves names with the
@@ -227,7 +227,7 @@ internal class WorkerEgressProxy(
                     }
                 }
                 try {
-                    // ENG-12: once the worker has sent everything (a half-close),
+                    // Once the worker has sent everything (a half-close),
                     // the origin may still be answering: wait for the reply,
                     // which ends at its EOF, an error or the idle timeout. A
                     // worker that gave up and closed its socket looks the same
@@ -295,7 +295,7 @@ internal class WorkerEgressProxy(
      * Resolves names with the engine's resolver; no socket unless every
      * address is public and one answers. The refusal's reply code: "host
      * unreachable" only for a name that didn't resolve, so the worker can tell
-     * a dead or blocked site from a refused address (ENG-05); "not allowed"
+     * a dead or blocked site from a refused address; "not allowed"
      * otherwise.
      */
     private fun connect(target: Target): Pair<Socket?, Int> {
@@ -406,8 +406,8 @@ internal class WorkerEgressProxy(
         val active: WorkerEgressProxy get() = testOverride ?: shared
 
         /**
-         * The proxy the app routes extension-driven WebKit content through
-         * (security audit 2026-11, H1): page loads an extension asks for run in
+         * The proxy the app routes extension-driven WebKit content through:
+         * page loads an extension asks for run in
          * the app, outside the worker sandbox, so they get the same public-only
          * address rule. Its own instance, so a busy page cannot use up the
          * workers' connection budget, with its own password (sent only to the

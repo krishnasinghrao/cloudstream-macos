@@ -56,7 +56,7 @@ object RepositoryService {
 
     /**
      * Android installs every catalog entry except status 0 (`PROVIDER_STATUS_DOWN`):
-     * 1 ok, 2 slow and 3 beta are all installable (A6). Unknown future values
+     * 1 ok, 2 slow and 3 beta are all installable. Unknown future values
      * follow the same rule.
      */
     internal const val STATUS_DOWN = 0
@@ -131,7 +131,7 @@ object RepositoryService {
 
     /**
      * Every repository whose key the organization has not pinned needs explicit
-     * consent before anything from it can be installed (M4): a signature only
+     * consent before anything from it can be installed: a signature only
      * shows the catalog came from whoever holds the key.
      */
     fun setConsent(repoUrl: String, allow: Boolean, actor: String = "user"): RepositoryDto {
@@ -350,7 +350,7 @@ object RepositoryService {
 
     private suspend fun syncCandidate(rawRepoUrl: String, rotateKey: Boolean, fetcher: RepositoryFetcher,
         depth: Int, visited: MutableSet<String>, userInitiated: Boolean, discoveredVia: String?,
-        /** Time this candidate may spend before it must commit (RT-10). */
+        /** Time this candidate may spend before it must commit. */
         budgetMs: Long): SyncOutcome {
         val startedAt = System.nanoTime()
         DaemonState.requireHealthy()
@@ -373,7 +373,7 @@ object RepositoryService {
         val anchor = DaemonState.snapshot().repositoryTrust[repoUrl]
         require(!rotateKey || persisted != null || anchor != null) { "Repository must have saved trust before re-trust" }
         val document = fetcher.fetch(repoUrl, RepositoryTransport.MAX_MANIFEST_BYTES)
-        // Where the address actually led is held to the blocklist too (M5).
+        // Where the address actually led is held to the blocklist too.
         policy.requireAddressNotBlocked(document.effectiveUrl)
         val manifestBody = document.text()
         val manifestBase = document.effectiveUrl
@@ -403,7 +403,7 @@ object RepositoryService {
             val loadedReposCount = java.util.concurrent.atomic.AtomicInteger(0)
             // One discovery deadline for the whole page, inside this candidate's
             // budget: children still queued when it passes are reported as
-            // skipped and the ones that loaded are committed (RT-10).
+            // skipped and the ones that loaded are committed.
             val discoveryDeadline = startedAt + budgetMs * 1_000_000
             fun remainingMs() = (discoveryDeadline - System.nanoTime()) / 1_000_000
 
@@ -674,7 +674,7 @@ object RepositoryService {
         }
     }
 
-    /** Whole sync, HTML discovery included (RT-10). */
+    /** Whole sync, HTML discovery included. */
     const val SYNC_TIMEOUT_MS = 120_000L
     /** Kept back from a candidate's budget to commit what it loaded. */
     const val COMMIT_RESERVE_MS = 10_000L
@@ -712,7 +712,7 @@ object RepositoryService {
         val latest = catalogs.entry(record.repositoryUrl, record.internalName)
         val updateState = latest?.let { UpdatePolicy.evaluate(record, it) } ?: UpdatePolicy.State.NONE
         val error = installations.lastError(record.id)
-        // Registration is not a running process: a worker starts on first use (RT-16).
+        // Registration is not a running process: a worker starts on first use.
         val handle = (loaded?.plugin as? com.lagradost.macos.worker.WorkerPlugin)?.handle
         val process = when {
             loaded == null -> null
@@ -768,7 +768,7 @@ object RepositoryService {
     }
 
     /**
-     * The tier as shown (M4): `verified` only for a signed catalog whose key the
+     * The tier as shown: `verified` only for a signed catalog whose key the
      * organization pinned; any other signed catalog is `signed` (trust on first
      * use, shown with its key fingerprint); then `community` and `developer`.
      */
@@ -836,11 +836,4 @@ object RepositoryService {
                 emptyList()
             }
     }
-
-    // Frozen audit probes call these entry points; keep their replay compatibility.
-    @Deprecated("Use ArtifactDigest.sha256")
-    fun sha256(bytes: ByteArray): String = ArtifactDigest.sha256(bytes)
-
-    @Deprecated("Use ArtifactDigest.sha256")
-    fun sha256(file: File): String = ArtifactDigest.sha256(file)
 }

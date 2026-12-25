@@ -1,7 +1,7 @@
 package android.os
 
 /**
- * Android's Handler (plan RT-14): posts runnables and messages to a [Looper]'s
+ * Android's Handler: posts runnables and messages to a [Looper]'s
  * queue. Times use [SystemClock.uptimeMillis], as on Android.
  */
 open class Handler @JvmOverloads constructor(looper: Looper? = null, private val callback: Callback? = null) {

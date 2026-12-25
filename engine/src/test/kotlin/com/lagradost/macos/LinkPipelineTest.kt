@@ -13,7 +13,7 @@ import com.lagradost.macos.models.StreamLinkDto
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
-/** L1–L4: what an extension hands its link callbacks never aborts it. */
+/** What an extension hands its link callbacks never aborts it. */
 class LinkPipelineTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
     @AfterTest fun after() = ExtensionTestSupport.resetHome()
@@ -45,7 +45,7 @@ class LinkPipelineTest {
         assertFalse(response.skipped.toString().contains("magnet:"), "skipped links never carry their URL")
     }
 
-    @Test fun `a file name with spaces and brackets is played, not skipped (PLAY-06)`() = runBlocking<Unit> {
+    @Test fun `a file name with spaces and brackets is played, not skipped`() = runBlocking<Unit> {
         val emitted = mutableListOf<StreamLinkDto>()
         val response = ProviderExecutor.loadLinksStreaming(provider { callback, subtitles ->
             callback(newExtractorLink("Host", "File", "https://files.invalid/[Group] Show - 01 (1080p).mkv"))

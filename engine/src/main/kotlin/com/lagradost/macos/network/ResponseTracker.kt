@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Reclaims response bodies extensions forget to close (Remediation 5.1).
+ * Reclaims response bodies extensions forget to close.
  * Scrapers often read a response's headers or part of its body and drop it;
  * OkHttp then holds the connection until the body is garbage collected and
  * logs "A connection to … was leaked", while the worker runs out of sockets.

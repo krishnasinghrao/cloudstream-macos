@@ -1,6 +1,6 @@
 package android.text
 
-/** Android's TextUtils: the string helpers scrapers use (plan RT-14). */
+/** Android's TextUtils: the string helpers scrapers use. */
 object TextUtils {
     @JvmStatic fun isEmpty(str: CharSequence?): Boolean = str == null || str.isEmpty()
     @JvmStatic fun isDigitsOnly(str: CharSequence): Boolean = str.all { Character.isDigit(it) }

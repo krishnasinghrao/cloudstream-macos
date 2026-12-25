@@ -31,7 +31,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Offline-Features-Plan Phase 3: resolver picker, HTTP cache, retries. */
+/** Resolver picker, HTTP cache, retries. */
 class NetworkSettingsTest {
 
     @AfterTest

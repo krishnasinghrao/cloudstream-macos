@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sums up how fast plays start, from the app's own logs (PLAY-13).
+"""Sums up how fast plays start, from the app's own logs.
 
 Reads player.start (a start that reached its first frame),
 player.start_ended (one that failed, was closed or was replaced first)

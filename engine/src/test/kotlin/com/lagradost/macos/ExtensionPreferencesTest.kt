@@ -9,7 +9,7 @@ import java.io.File
 import kotlin.test.*
 
 /**
- * Plan RT-15: an extension's settings are discovered from its own code and
+ * An extension's settings are discovered from its own code and
  * edited natively. The fixture cannot operate until its server is configured.
  */
 class ExtensionPreferencesTest {

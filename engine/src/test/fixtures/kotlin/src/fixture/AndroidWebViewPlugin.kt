@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /**
- * RT-14: a provider that runs its own script in a hidden android.webkit.WebView,
+ * A provider that runs its own script in a hidden android.webkit.WebView,
  * as real extensions' decryptors do: page-finished callback, a JavaScript
  * interface the page calls, and evaluateJavascript.
  */

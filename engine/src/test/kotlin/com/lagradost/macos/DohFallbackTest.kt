@@ -25,7 +25,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 /**
- * ENG-04: the system resolver answers only when the DNS-over-HTTPS resolver
+ * The system resolver answers only when the DNS-over-HTTPS resolver
  * cannot be reached. A resolver's own answer (no such name, a failed lookup,
  * no addresses, a blocked name) stands, so a filtering or encrypted resolver
  * is not quietly undone by the network's resolver.

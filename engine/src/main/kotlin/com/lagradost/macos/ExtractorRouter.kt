@@ -27,10 +27,10 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 /**
- * State of one routed extraction (RT-12), carried in the coroutine context:
+ * State of one routed extraction, carried in the coroutine context:
  * installations already on the route, its depth and its deadline. Absent when
  * a route starts. The deadline is monotonic and local to this process; across
- * processes only the remaining duration is sent (RT-10).
+ * processes only the remaining duration is sent.
  */
 internal class ExtractorRoute private constructor(
     val visited: Set<String>,
@@ -55,7 +55,7 @@ internal class ExtractorRoute private constructor(
 
 /**
  * Routes a URL that no in-process extractor claims to the worker whose
- * extension registered a matching extractor (RT-12). On Android every
+ * extension registered a matching extractor. On Android every
  * extension's extractors share one process; here each extension has its own,
  * so without routing a provider could only use built-ins and its own
  * extractors.

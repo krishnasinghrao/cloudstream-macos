@@ -15,7 +15,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Offline-Features-Plan Phase 8: provider end-to-end health check. */
+/** Provider end-to-end health check. */
 class ProviderTesterTest {
     private open class Fixture(override var name: String, val links: Int = 1, val results: Int = 1) : MainAPI() {
         override var mainUrl = "https://fixture.example"

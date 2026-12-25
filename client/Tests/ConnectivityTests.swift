@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 3: path debounce and the offline download hold.
+/// Path debounce and the offline download hold.
 @MainActor
 final class ConnectivityTests: XCTestCase {
     func testBriefDropIsIgnored() async throws {
@@ -55,7 +55,7 @@ final class ConnectivityTests: XCTestCase {
         XCTAssertEqual(settings.cacheSizeBytes, 1024)
     }
 
-    /// ENG-04: filtering resolvers are marked in the picker and the footer.
+    /// Filtering resolvers are marked in the picker and the footer.
     func testFilteringResolversAreMarked() throws {
         let json = #"[{"id":"system","label":"System","filtering":false},{"id":"cloudflare","label":"Cloudflare","filtering":false},{"id":"adguard","label":"AdGuard","filtering":true}]"#
         let options = try JSONDecoder().decode([ResolverOptionDto].self, from: Data(json.utf8))
@@ -71,7 +71,7 @@ final class ConnectivityTests: XCTestCase {
         XCTAssertFalse(NetworkSettingsView.resolverFooter(selected: nil).contains("blocks some sites"))
     }
 
-    /// PLAY-17: the network counts as settled again only a while after waking.
+    /// The network counts as settled again only a while after waking.
     @MainActor
     func testTheNetworkIsUnsettledForAWhileAfterWaking() {
         let monitor = ConnectivityMonitor()
