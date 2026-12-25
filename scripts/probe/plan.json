@@ -1,2 +1,2 @@
-{"versions":[{"label":"base","ref":"58dae5193a9acb84dfbd346bbfbb69828f505cf8"},{"label":"new","ref":"979fd1e5d8f7275fb1e0bf1ed15e5a081efc79e5"}],
- "runs":[{"titles":500,"repeat":2,"sample":""},{"titles":500,"repeat":1,"sample":"1"},{"titles":10000,"repeat":1,"sample":""}],"reuse":""}
+{"versions":[{"label":"base","ref":"58dae5193a9acb84dfbd346bbfbb69828f505cf8"},{"label":"new","ref":"19b4d19e117341203930c4e2073f182482d52cfe"}],
+ "runs":[{"titles":500,"repeat":3,"sample":""},{"titles":10000,"repeat":1,"sample":""}],"reuse":""}
