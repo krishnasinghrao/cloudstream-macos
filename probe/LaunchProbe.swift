@@ -33,6 +33,13 @@ final class LaunchProbe: NSObject {
         shared.swizzle()
         shared.link = NSScreen.main?.displayLink(target: shared, selector: #selector(step))
         shared.link?.add(to: .main, forMode: .common)
+        if environment["CS_PROBE_TABBAR"] == "1" {
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                NSApp.windows.first { $0.isVisible && $0.frame.width > 300 }?.toggleTabBar(nil)
+                log("toggled the tab bar")
+            }
+        }
     }
 
     private func note(_ key: String, _ value: String) {
@@ -148,8 +155,8 @@ final class LaunchProbe: NSObject {
         let second = ["Orbit", "Horizon", "Moon", "Tide", "Signal", "Lanterns", "Ledger", "Ferry", "Giants", "Sky", "Light", "Harvest", "Season", "Way", "Harbour", "Crown", "River", "Station", "Garden", "Engine"]
         let genres = [["Science Fiction", "Drama"], ["Crime", "Thriller"], ["Romance", "Comedy"], ["Adventure", "Family"], ["Horror", "Mystery"]]
         do {
-            let page = try store.createPage(named: "Friday Night"), page2 = try store.createPage(named: "With Dad")
-            for i in 0..<count {
+            let page = try store.pages().first?.id ?? store.createPage(named: "Friday Night"), page2 = try store.pages().dropFirst().first?.id ?? store.createPage(named: "With Dad")
+            for i in (environment["CS_PROBE_FROM"].flatMap(Int.init) ?? 0)..<count {
                 let date = Date().addingTimeInterval(-Double((i * 37) % 600 + 1) * 86_400)
                 store.mutationClock = { date }
                 let details = make(i, name: "\(first[i % 20]) \(second[(i / 20 + i) % 20])" + (i >= 400 ? " \(i / 400 + 1)" : ""), genres: genres[i % 5])
@@ -160,8 +167,8 @@ final class LaunchProbe: NSObject {
                 if i % 11 == 0 { try store.setPageMembership(pageID: i % 2 == 0 ? page : page2, details: details, isMember: true) }
                 if i < 60, i % 10 == 3 { try store.recordProgress(details: details, episode: nil, progressSeconds: 2000, totalDurationSeconds: 6000) }
             }
-            for i in 0..<min(count, 400) { art(i) }
-            for i in 1000..<1040 { art(i) }
+            if environment["CS_PROBE_FROM"] == nil { for i in 0..<min(count, 400) { art(i) } }
+            for i in 1000..<1040 where environment["CS_PROBE_FROM"] == nil { art(i) }
             print("SEEDED \(try store.counts())")
         } catch { print("SEED FAILED \(error)") }
     }

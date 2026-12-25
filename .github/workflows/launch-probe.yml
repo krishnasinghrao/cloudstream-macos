@@ -5,17 +5,12 @@ on:
 concurrency: {group: launch-probe, cancel-in-progress: true}
 permissions:
   contents: read
+  actions: read
 defaults:
   run:
     shell: bash
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: head, ref: 58dae51}
-          - {name: v150, ref: v1.5.0}
     runs-on: macos-15
     env:
       CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
@@ -24,16 +19,16 @@ jobs:
         with: {persist-credentials: false, fetch-depth: 0}
       - run: |
           rm -rf client/Sources client/MCPServer
-          git archive ${{ matrix.ref }} client/Sources client/MCPServer client/project.yml | tar x
+          git archive origin/claude/launch-flicker client/Sources client/MCPServer client/project.yml | tar x
+          git rev-parse origin/claude/launch-flicker
           python3 probe/patch.py client
       - uses: ./.github/actions/mac-toolchain
       - run: |
           (cd client && xcodegen generate)
           ./scripts/package_app.sh --development > pkg.log 2>&1 || { tail -5 pkg.log; grep -hE "error:" client/build/Release/logs/*.log | sort -u | head -40; exit 1; }
-          dmg="$(sed -n 's/^dmg=//p' pkg.log | tail -1)"; echo "$dmg"
-          cp "$dmg" "$RUNNER_TEMP/app.dmg"
+          cp "$(sed -n 's/^dmg=//p' pkg.log | tail -1)" "$RUNNER_TEMP/app.dmg"
       - uses: actions/upload-artifact@v7
-        with: {name: "app-${{ matrix.name }}", path: "${{ runner.temp }}/app.dmg", retention-days: 3}
+        with: {name: app-new, path: "${{ runner.temp }}/app.dmg", retention-days: 3}
   run:
     needs: build
     if: always()
@@ -41,29 +36,28 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
-        name: [head, v150]
+        name: [new, head]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
-      - uses: actions/download-artifact@v7
-        with: {name: "app-${{ matrix.name }}", path: dl}
+      - if: matrix.name == 'new'
+        uses: actions/download-artifact@v7
+        with: {name: app-new, path: dl}
+      - if: matrix.name == 'head'
+        uses: actions/download-artifact@v7
+        with: {name: app-head, path: dl, run-id: 51753527594, github-token: "${{ github.token }}"}
       - run: |
-          sw_vers; system_profiler SPDisplaysDataType | head -40
           brew install ffmpeg > /dev/null 2>&1; python3 -m venv v && v/bin/pip -q install numpy pillow
           mkdir mnt app; hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" dl/app.dmg > /dev/null; ditto mnt/CloudStream.app app/CloudStream.app; hdiutil detach mnt
           defaults write com.lagradost.CloudStreamMac onboardingComplete -bool true
           defaults write com.lagradost.CloudStreamMac discoverProvider preview
-          defaults write -g AppleInterfaceStyle Dark
-          CS_PROBE_SEED=400 app/CloudStream.app/Contents/MacOS/CloudStream 2>&1 | tail -3
-      - run: probe/capture.sh app/CloudStream.app out first 18
-      - run: probe/capture.sh app/CloudStream.app out second 18
-      - run: probe/capture.sh app/CloudStream.app out third 14
-      - name: result second
-        run: v/bin/python probe/analyze.py out second 28; echo TRACE; head -c 400000 out/second.trace
-      - name: result first
-        run: v/bin/python probe/analyze.py out first 28; echo TRACE; head -c 250000 out/first.trace; tail -5 out/first.err
-      - name: result third
-        run: v/bin/python probe/analyze.py out third 4
+          CS_PROBE_SEED=400 app/CloudStream.app/Contents/MacOS/CloudStream 2>&1 | tail -1
+      - run: ONLY_BEFORE=${{ matrix.name == 'head' && '1' || '0' }} probe/scenes.sh app/CloudStream.app out
+      - name: results
+        run: |
+          for m in out/*.mov; do n=$(basename $m .mov); (v/bin/python probe/analyze.py out $n 16 > out/$n.txt 2>&1) & while (( $(jobs -r | wc -l) >= 3 )); do sleep 0.2; done; done; wait
+          for n in $(ls -tr out/*.mov | xargs -n1 basename | sed 's/.mov//'); do echo "SCENE $n"; cat out/$n.txt; echo TRACE; head -c 60000 out/$n.trace; echo; echo ENDTRACE; tail -3 out/$n.err; done
       - uses: actions/upload-artifact@v7
+        if: always()
         with: {name: "out-${{ matrix.os }}-${{ matrix.name }}", path: out, retention-days: 5}
