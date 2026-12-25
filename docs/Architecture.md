@@ -520,8 +520,10 @@ decoded, so at most six response bodies from the network (and six from the
 disk cache, which has its own turns) are held. Decoding shares a budget of 24
 million source pixels across all loads — about 96 MB, a dozen 1080p backdrops
 or two 12-megapixel ones at once; a larger image is decoded alone. The memory
-cache keeps its own account of 256 MB and evicts oldest-first, because
-`NSCache` treats its cost limit as a hint. Measured with 24 simultaneous
+cache keeps its own account of 256 MB (128 MB on a Mac with less than 12 GB)
+and evicts oldest-first, because `NSCache` treats its cost limit as a hint.
+Core Animation keeps a second copy of every picture it has drawn while the
+picture lives, so the app's footprint grows by twice that account. Measured with 24 simultaneous
 4000x3000 JPEGs of 10 MB each (Debug, development Mac): peak process growth
 went from 914 MB (decodes unbounded) to 502 MB, 328 MB of it retained by the
 cache and the test itself, with no change in total time.

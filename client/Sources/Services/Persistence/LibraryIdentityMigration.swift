@@ -202,6 +202,10 @@ struct TitleAddress: Sendable {
         self.init(providerID: item.providerID, url: item.providerURL, title: item.title, year: item.releaseYear, mediaType: item.mediaType)
     }
 
+    init?(_ title: SavedTitle) {
+        self.init(providerID: title.providerID, url: title.providerURL, title: title.title, year: title.releaseYear, mediaType: title.mediaType)
+    }
+
     init?(_ details: DetailsDto) {
         self.init(providerID: details.providerId, url: details.url, title: details.name, year: details.year, mediaType: details.type)
     }

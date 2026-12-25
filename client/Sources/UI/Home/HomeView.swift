@@ -201,8 +201,8 @@ private struct HomeLibraryRow: View {
             // A deleted page (or one of another profile) shows the default row.
             let collection: LibraryCollection = if case .collection(let chosen) = preferences.homeShelf { chosen } else { HomeShelf.defaultCollection }
             shelf = .collection(collection)
-            content = .titles(collection, LibraryView.arranged(LibraryView.items(in: collection),
-                options: preferences.libraryViewOptions[collection.rawValue] ?? LibraryViewOptions(), collection: collection))
+            content = .titles(collection, LibraryView.arranged(LibraryView.titles(in: collection),
+                options: preferences.libraryViewOptions[collection.rawValue] ?? LibraryViewOptions(), collection: collection).map(\.item))
         }
 
         return VStack(alignment: .leading, spacing: 12) {

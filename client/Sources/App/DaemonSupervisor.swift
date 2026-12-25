@@ -531,6 +531,9 @@ final class DaemonSupervisor {
         // module (engine FullFsync.java); the CDS archive is recorded with it too.
         var arguments = ["--add-modules=jdk.incubator.foreign", "--enable-native-access=ALL-UNNAMED",
                          "-XX:TieredStopAtLevel=1", "-Xms16m", "-Xmx192m", "-XX:MaxDirectMemorySize=64m", "-XX:+UseSerialGC", "-XX:+ExitOnOutOfMemoryError",
+                         // Without it the JVM samples its own counters every 50 ms and writes them to a
+                         // shared file: 12 of an idle engine's 30 wakeups a second. Workers have it too.
+                         "-XX:-UsePerfData",
                          "-XX:ErrorFile=\(temporary.path)/hs_err_pid%p.log"]
         if let archivePath = bundledCDSArchivePath {
             let archive = URL(fileURLWithPath: archivePath)

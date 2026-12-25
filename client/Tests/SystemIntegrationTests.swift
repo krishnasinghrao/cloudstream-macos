@@ -121,10 +121,12 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(relayed.last, "http://127.0.0.1:50000/media/relay/" + String(repeating: "a", count: 64))
     }
 
-    func testSpotlightItemsSkipDownloadsAndDuplicates() {
+    func testSpotlightItemsSkipDownloadsAndMergedSources() {
         let item = StoredMediaItem(id: "P|u", title: "Show", providerName: "P", providerURL: "u", mediaType: "TvSeries", watchType: .watching)
         let download = StoredMediaItem(id: "P|local:/x", title: "File", providerName: "P", providerURL: "/x", mediaType: "Download")
-        let items = SpotlightIndexer.searchableItems(for: [item, item, download])
+        let source = StoredMediaItem(id: "Q|u", title: "Show", providerName: "Q", providerURL: "u", mediaType: "TvSeries", watchType: .watching)
+        source.mergedIntoID = item.id
+        let items = SpotlightIndexer.searchableItems(for: SpotlightIndexer.entries(for: [item, source, download].map(SavedTitle.init)))
         XCTAssertEqual(items.map(\.uniqueIdentifier), ["P|u"])
         XCTAssertEqual(items.first?.attributeSet.title, "Show")
         XCTAssertEqual(items.first?.attributeSet.contentDescription, "Watching · Series · P")
@@ -150,6 +152,53 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(client.titles, ["B"])
         XCTAssertEqual(client.events, ["remove", "index", "remove", "index"])
         XCTAssertNil(indexer.lastFailure)
+    }
+
+    func testSpotlightSendsOnlyWhatChangedAfterTheFirstPass() async throws {
+        let store = LibraryStore(inMemory: true)
+        try addSpotlightTitle("A", store: store)
+        try addSpotlightTitle("B", store: store)
+        let client = ControlledSpotlightIndex()
+        let indexer = SpotlightIndexer(library: store, preferences: spotlightPreferences(), client: client)
+        await indexer.reindex()
+        XCTAssertEqual(client.indexed, [["A", "B"]])
+
+        try addSpotlightTitle("C", store: store)
+        await indexer.reindex()
+        XCTAssertEqual(client.indexed.last, ["C"], "the titles already there are not sent again")
+        XCTAssertEqual(client.events, ["remove", "index", "index"], "the domain is not emptied and rebuilt")
+
+        let items = try store.allEntries()
+        let first = try XCTUnwrap(items.first { $0.title == "A" })
+        try store.setWatchType(itemIDs: [first.id], watchType: .completed)
+        await indexer.reindex()
+        XCTAssertEqual(client.indexed.last, ["A"], "a new status is part of the entry")
+
+        try store.setUserRating(details: store.detailsPreview(for: first), rating: 4)
+        let sent = client.events
+        await indexer.reindex()
+        XCTAssertEqual(client.events, sent, "nothing Spotlight shows changed")
+
+        try store.removeFromLibrary(itemIDs: [first.id])
+        await indexer.reindex()
+        XCTAssertEqual(client.removed, [[first.id]])
+        XCTAssertNil(indexer.lastFailure)
+    }
+
+    func testSpotlightRebuildsAfterAFailedPass() async throws {
+        let store = LibraryStore(inMemory: true)
+        try addSpotlightTitle("A", store: store)
+        let client = ControlledSpotlightIndex()
+        let indexer = SpotlightIndexer(library: store, preferences: spotlightPreferences(), client: client)
+        await indexer.reindex()
+        try addSpotlightTitle("B", store: store)
+        client.failIndex = true
+        await indexer.reindex()
+        XCTAssertNotNil(indexer.lastFailure)
+        client.failIndex = false
+        await indexer.retry()
+        XCTAssertEqual(client.titles, ["A", "B"])
+        XCTAssertEqual(client.events, ["remove", "index", "index", "remove", "index"], "what a failed call left behind is unknown")
     }
 
     func testGlobalAppLockRemovesAndSuppressesSpotlightIndex() async throws {
@@ -377,6 +426,9 @@ final class SystemIntegrationTests: XCTestCase {
 private final class ControlledSpotlightIndex: SpotlightIndexClient {
     var events: [String] = []
     var titles: Set<String> = []
+    /// Titles of each index call, and IDs of each single removal.
+    var indexed: [Set<String>] = []
+    var removed: [Set<String>] = []
     var holdIndex = false, holdRemoval = false
     var failIndex = false, failRemoval = false
     var indexPending: CheckedContinuation<Void, Error>?
@@ -387,8 +439,13 @@ private final class ControlledSpotlightIndex: SpotlightIndexClient {
         if failRemoval { throw URLError(.cannotRemoveFile) }
         titles.removeAll()
     }
+    func remove(_ ids: [String]) async throws {
+        events.append("remove some")
+        removed.append(Set(ids))
+    }
     func index(_ items: [CSSearchableItem]) async throws {
         events.append("index")
+        indexed.append(Set(items.compactMap { $0.attributeSet.title }))
         if holdIndex { try await withCheckedThrowingContinuation { indexPending = $0 } }
         titles.formUnion(items.compactMap { $0.attributeSet.title })
         if failIndex { throw URLError(.cannotWriteToFile) }

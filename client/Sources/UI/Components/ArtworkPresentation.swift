@@ -175,6 +175,15 @@ final class ArtworkLoader {
         guard !Task.isCancelled, generation == token else { return }
         completion = Completion(request: request, asset: image.flatMap { ArtworkAsset(image: $0) })
     }
+
+    /// Lets go of the picture of a card that is out of sight. A lazy grid can
+    /// keep scrolled-away cards for long, and each would hold its picture
+    /// outside the cache's budget. The card asks the cache again when it is
+    /// back, which usually still has it.
+    func release() {
+        generation = UUID()
+        completion = nil
+    }
 }
 
 /// The ratio placeholder owns layout; bitmap intrinsic size never participates
