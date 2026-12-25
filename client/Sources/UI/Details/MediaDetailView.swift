@@ -425,6 +425,13 @@ struct MediaDetailView: View {
             details.backgroundPosterUrl?.nonEmpty == nil ? (chosen ?? details.posterUrl?.nonEmpty) : nil
         }
 
+        /// What Save Backdrop to Gallery saves: nil when the hero shows the
+        /// poster, or nothing.
+        func backdropRequest(headers: [String: String]?) -> ArtworkRequest? {
+            guard case .backdrop(let url) = self else { return nil }
+            return ArtworkRequest(url: url, headers: headers, rendition: .full)
+        }
+
         var height: CGFloat {
             switch self {
             case .backdrop, .thumbnail: 580
@@ -438,20 +445,20 @@ struct MediaDetailView: View {
     private func heroArtwork(_ artwork: HeroArtwork, height: CGFloat) -> some View {
         switch artwork {
         case .backdrop(let url):
-            PosterImage(url: url, alignment: .top, headers: details.posterHeaders, rendition: .full, urgent: true)
+            PosterImage(url: url, alignment: .top, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .thumbnail(let url):
             // Centred rather than top-aligned: many video thumbnails carry
             // letterbox bars at the top and bottom.
-            PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+            PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .poster(let url):
             ZStack {
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+                PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
                     .blur(radius: 40, opaque: true)
@@ -459,7 +466,7 @@ struct MediaDetailView: View {
                     .background(colorScheme == .dark ? .clear : .black)
                     .clipped()
                     .accessibilityHidden(true)
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+                PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .aspectRatio(2 / 3, contentMode: .fit)
                     .frame(height: height - 120)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -515,7 +522,7 @@ struct MediaDetailView: View {
             // Content inside the hero pinned to the bottom: Title, Metadata, Action Buttons
             VStack(alignment: .leading, spacing: 10) {
                 // 1. Title: logo artwork when there is any, else text
-                HeroTitle(title: logoTitle, logoURL: details.logoUrl, headers: details.posterHeaders)
+                HeroTitle(title: logoTitle, logoURL: details.logoUrl, headers: details.posterHeaders, savesLogoOf: details)
 
                 // 2. Metadata Badges Row (Left badges, Right provider pill)
                 metadataBadges
@@ -531,8 +538,14 @@ struct MediaDetailView: View {
             .padding(.bottom, colorScheme == .dark ? 16 : 24)
         }
         .frame(height: heroHeight)
-        // Right-click the artwork; the buttons keep their own menus.
+        // Right-click the artwork; the logo and the buttons keep their own
+        // menus. The picture under the pointer comes first. The poster stays
+        // on offer over a backdrop, as the page shows it nowhere else then.
         .contextMenu {
+            if let backdrop = artwork.backdropRequest(headers: details.posterHeaders) {
+                SaveArtworkToGalleryButton(artwork: .backdrop, request: backdrop, details: details)
+                Divider()
+            }
             SavePosterToGalleryButton(details: details)
             ChangePosterMenuItems(details: details)
         }
@@ -1330,6 +1343,9 @@ struct HeroTitle: View {
     var keepsHeight = true
     /// The most room a logo takes; a text title is as high at most.
     var logoSize = CGSize(width: 380, height: 100)
+    /// Right-clicking the logo offers to save it to the Gallery, for this
+    /// title. nil leaves the logo without a menu of its own.
+    var savesLogoOf: DetailsDto? = nil
     @State private var loader = ArtworkLoader()
     /// The logo failed or is taking too long; the text is shown instead.
     @State private var fellBack = false
@@ -1351,9 +1367,7 @@ struct HeroTitle: View {
         let waitingForLogo = presentation == .waiting
         ZStack(alignment: .bottomLeading) {
             if let asset {
-                Image(nsImage: asset.image)
-                    .resizable()
-                    .scaledToFit()
+                logo(asset, request: request)
                     .frame(maxWidth: logoSize.width, maxHeight: logoSize.height, alignment: .bottomLeading)
                     .transition(.opacity)
             } else {
@@ -1377,6 +1391,18 @@ struct HeroTitle: View {
         .task(id: source) {
             try? await Task.sleep(for: Self.patience)
             if !Task.isCancelled { fellBack = true }
+        }
+    }
+
+    @ViewBuilder
+    private func logo(_ asset: ArtworkAsset, request: ArtworkRequest?) -> some View {
+        let image = Image(nsImage: asset.image).resizable().scaledToFit()
+        if let savesLogoOf, let request {
+            image
+                .contentShape(Rectangle())
+                .contextMenu { SaveArtworkToGalleryButton(artwork: .logo, request: request, details: savesLogoOf) }
+        } else {
+            image
         }
     }
 

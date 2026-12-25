@@ -57,6 +57,17 @@ final class DetailsHeroTests: XCTestCase {
         XCTAssertNil(Hero.posterToMeasure(in: details(banner: nil, poster: " ")))
     }
 
+    func testOnlyABackdropIsOfferedAsABackdrop() {
+        typealias Hero = MediaDetailView.HeroArtwork
+        let headers = ["Referer": "https://p.invalid/"]
+        let backdrop = Hero(details: details(banner: "https://img.invalid/b.jpg", poster: "https://img.invalid/p.jpg"))
+        XCTAssertEqual(backdrop.backdropRequest(headers: headers)?.url, "https://img.invalid/b.jpg", "what is shown, not the poster")
+        XCTAssertEqual(backdrop.backdropRequest(headers: headers)?.headers, headers)
+        for other: Hero in [.poster("https://img.invalid/p.jpg"), .thumbnail("https://img.invalid/p.jpg"), .none] {
+            XCTAssertNil(other.backdropRequest(headers: headers), "the poster is saved as the poster")
+        }
+    }
+
     // MARK: Loading and leaving a page
 
     func testALoadThatWasCutOffSaysNothing() {

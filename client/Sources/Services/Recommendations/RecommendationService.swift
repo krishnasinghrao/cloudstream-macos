@@ -33,6 +33,7 @@ final class RecommendationService {
         let profile: UInt64
         let installed: Set<String>?
         let homepage: Date?
+        let usesHomepage: Bool
         let day: Int
     }
 
@@ -83,9 +84,16 @@ final class RecommendationService {
     /// than saying there is nothing.
     var isReady: Bool { current?.profile == library.profileGeneration }
 
-    /// Home opened with a hero last time: its place is kept while the first
-    /// answer of this launch is worked out, so the page doesn't jump.
-    var expectsHero: Bool { !isReady && defaults.bool(forKey: Self.heroKey) }
+    /// Home will most likely open with a hero: its place is kept while the
+    /// first answer of this launch is worked out, so the page doesn't jump.
+    /// As last time; the first time ever, when there are titles to suggest.
+    /// Not once the library could not be read.
+    var expectsHero: Bool {
+        guard !isReady, failedProfile != library.profileGeneration else { return false }
+        return defaults.object(forKey: Self.heroKey) as? Bool ?? ((try? library.isEmptyLibrary()) == false)
+    }
+    /// The profile whose first answer failed.
+    private var failedProfile: UInt64?
     private static let heroKey = "recommendationsHadHero"
 
     private var engine: RecommendationEngine? {
@@ -104,6 +112,9 @@ final class RecommendationService {
         let enabled: Bool
         /// What changes behind the lock is caught up with when it opens.
         let locked: Bool
+        /// Home shows a provider's page, whose saved copy counts from the
+        /// first answer on: a small library's hero comes from it.
+        var usesHomepage = false
     }
 
     func trigger(appState: AppState) -> Trigger {
@@ -111,7 +122,8 @@ final class RecommendationService {
                 installed: appState.installedProviderKeys,
                 homepage: appState.preferences.showDiscoverOnHome ? DiscoverStore.shared.updatedAt : nil,
                 enabled: appState.preferences.showSuggestions,
-                locked: AppLock.shared.isLocked)
+                locked: AppLock.shared.isLocked,
+                usesHomepage: appState.preferences.showDiscoverOnHome)
     }
 
     // MARK: Working it out
@@ -137,6 +149,7 @@ final class RecommendationService {
         }
         let wanted = Stamp(library: library.version, facts: library.factsVersion, profile: library.profileGeneration,
                            installed: installedProviders(trigger.installed), homepage: trigger.homepage,
+                           usesHomepage: trigger.usesHomepage || trigger.homepage != nil,
                            day: RecommendationEngine.day(of: now(), calendar: calendar))
         guard wanted != stamp || computedRevision != revision else { return }
         // Ends its own turn: whoever waits for it must find the place free.
@@ -169,8 +182,11 @@ final class RecommendationService {
     }
 
     private func compute(_ wanted: Stamp, revision: UInt64) async {
-        guard let owner = try? library.captureProfileOperation(), let stores = library.recommendationStores else { return }
-        let candidates = wanted.homepage == nil ? [] : await homepage()
+        guard let owner = try? library.captureProfileOperation(), let stores = library.recommendationStores else {
+            failedProfile = library.profileGeneration
+            return
+        }
+        let candidates = wanted.usesHomepage ? await homepage() : []
         let date = now()
         let calendar = calendar
         let started = ContinuousClock.now
@@ -184,7 +200,11 @@ final class RecommendationService {
         }.value
         lastCost = ContinuousClock.now - started
         // A failed read keeps what is shown; the next change tries again.
-        guard let result, library.owns(owner) else { return }
+        guard library.owns(owner) else { return }
+        guard let result else {
+            failedProfile = library.profileGeneration
+            return
+        }
         computations += 1
         stamp = wanted
         computedRevision = revision
@@ -195,7 +215,7 @@ final class RecommendationService {
             .without(hidden)
         current = (wanted.profile, Result(plan: settled, engine: result.engine))
         if revision == self.revision { hidden = [] }
-        if defaults.bool(forKey: Self.heroKey) == settled.hero.isEmpty { defaults.set(!settled.hero.isEmpty, forKey: Self.heroKey) }
+        if defaults.object(forKey: Self.heroKey) as? Bool != !settled.hero.isEmpty { defaults.set(!settled.hero.isEmpty, forKey: Self.heroKey) }
     }
 
     /// The day turned while the app stayed open.

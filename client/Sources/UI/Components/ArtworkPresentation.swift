@@ -192,10 +192,11 @@ struct ArtworkSurface: View {
     let asset: ArtworkAsset?
     var contentMode: ContentMode = .fit
     var alignment: Alignment = .center
-    var placeholderIcon = "film"
+    var placeholderIcon: String? = "film"
+    var surface = Color.cardSurface
 
     var body: some View {
-        Color.cardSurface
+        surface
             .overlay(alignment: alignment) {
                 if let asset {
                     Image(nsImage: asset.image)
@@ -204,7 +205,7 @@ struct ArtworkSurface: View {
                 }
             }
             .overlay {
-                if asset == nil {
+                if asset == nil, let placeholderIcon {
                     Image(systemName: placeholderIcon)
                         .font(.title3)
                         .foregroundStyle(.tertiary)

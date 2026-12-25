@@ -336,9 +336,10 @@ final class HomeSuggestionsTests: XCTestCase {
         try fill(store)
         let service = try makeService(store)
         XCTAssertFalse(service.isReady)
-        XCTAssertFalse(service.expectsHero, "a first launch keeps no place")
+        XCTAssertTrue(service.expectsHero, "titles to suggest: the first launch keeps the hero's place too")
         await service.refresh(trigger(store, service))
         XCTAssertTrue(service.isReady)
+        XCTAssertFalse(service.expectsHero, "nothing left to wait for")
         let first = service.plan
         XCTAssertEqual(first.hero.count, RecommendationEngine.heroLimit)
         XCTAssertFalse(first.rows.isEmpty)
@@ -362,6 +363,38 @@ final class HomeSuggestionsTests: XCTestCase {
         try service.reset()
         await service.refresh(trigger(store, service))
         XCTAssertEqual(service.plan.hero.map(\.id), first.hero.map(\.id), "a reset starts from the same library")
+    }
+
+    /// The page must not make room for a hero that doesn't come.
+    func testAnEmptyOrUnreadableLibraryKeepsNoPlaceForAHero() async throws {
+        let store = makeStore()
+        let empty = try makeService(store)
+        XCTAssertFalse(empty.expectsHero)
+
+        try fill(store, count: 15)
+        let service = try makeService(store)
+        XCTAssertTrue(service.expectsHero)
+        store.suspendProfileAfterStartupFailure(URLError(.cannotOpenFile))
+        XCTAssertFalse(service.expectsHero, "not a single title can be read")
+        await service.refresh(trigger(store, service))
+        XCTAssertFalse(service.expectsHero)
+    }
+
+    /// A small library's hero comes from the provider's saved page: the first
+    /// answer must know it, or the hero's place closes and opens again.
+    func testTheFirstAnswerKnowsTheSavedHomepage() async throws {
+        let store = makeStore()
+        let page = (0..<12).map { index in
+            SearchResultDto(name: "Homepage \(index)", url: "https://a.test/home/\(index)", provider: "Fixture", providerId: "p1", type: "Movie",
+                            posterUrl: "https://a.test/\(index).jpg", quality: nil, score: 70, language: nil, episodes: nil, year: 2020, isMovie: true)
+        }
+        let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults("cloudstream-homepage-\(UUID().uuidString)"))
+        let service = RecommendationService(library: store, defaults: defaults, embed: { _ in nil }, homepage: { page },
+                                            now: { RecommendationFixtures.now }, calendar: RecommendationFixtures.calendar)
+        var trigger = trigger(store, service)
+        trigger.usesHomepage = true
+        await service.refresh(trigger)
+        XCTAssertFalse(service.plan.hero.isEmpty, "before the page itself is on screen")
     }
 
     func testAnAnswerThatDoesNotKnowOfARefusalYetDoesNotBringItBack() async throws {

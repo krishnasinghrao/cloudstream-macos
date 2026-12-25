@@ -56,6 +56,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Rating or marking a title on Home does not reshuffle the hero or the rows; a watched title leaves them.
 - [ ] Settings ▸ Library ▸ Suggest titles from my library off: no hero, no suggestion rows, and More Like This is the provider's list alone.
 - [ ] More Like This on a title whose provider lists nothing shows the user's own similar titles, or no row at all.
+- [ ] Open the app several times, also right after deleting its window settings: the sidebar never changes its width or cuts its names, and the hero appears once, with its picture.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
 - [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).
@@ -74,6 +75,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] A provider's horizontal homepage hint affects placeholders; actual image dimensions override it when artwork loads.
 - [ ] Open details with only a landscape (16:9) thumbnail: it fills the full-height 580 pt banner like a backdrop, whether the provider sent it as the poster, the backdrop, or both. A portrait or square poster is shown as before: a 2:3 poster on the right over a blurred copy of itself (440 pt banner); no artwork gives the compact banner.
 - [ ] Titles with a backdrop, or with a portrait/square poster, look exactly as before the artwork-aware cards. While a logo loads the title text stays hidden (up to 1.5 s) instead of flashing and swapping.
+- [ ] Right-click a title page's backdrop: Save Backdrop to Gallery comes first, then Save Poster to Gallery and Change Poster…. Right-click its logo: Save Title Logo to Gallery. With no logo the title text gives the backdrop's menu; with no backdrop only the poster is offered; the buttons keep their own menus. Each saves the picture clicked, and the logo is whole and readable in the Gallery in light and dark.
 - [ ] A failed backdrop uses working primary artwork. Failed image requests retain the reserved canvas; no supplied image URLs produce a compact header. Reload retries failed artwork.
 - [ ] At wide and narrow widths, the banner image reaches the trailing edge and fades smoothly into the page below; the upper half stays clear. Provider attribution stays with the metadata.
 - [ ] Narrow details wrap actions and metadata into readable rows; keyboard navigation retains the logical action order.

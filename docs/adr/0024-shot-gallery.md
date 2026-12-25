@@ -193,13 +193,20 @@ replaced by:
   are dropped.
 - **Save Poster to Gallery.** Right-clicking a title (Home, Library, pages,
   search and discover results, or the title page's artwork) saves its
-  poster as a gallery item of kind Poster (`GalleryPolicy.posterMediaType`).
+  poster as a gallery item of kind Poster (`TitleArtwork.poster`).
   The poster is fetched at the largest size its host is known to serve
   (TMDB's "original", IMDb-style images without their size suffix), then
   the address as given, through the same bounded loader as artwork, never
   from this Mac or the local network. Posters keep their borders, have no
   moment and nothing to play, sit with their film when grouped by film, and
   go on boards like stills.
+- **Save Backdrop and Save Title Logo.** A title page's top had one menu,
+  so it offered the poster wherever it was clicked. The backdrop's menu now
+  starts with Save Backdrop to Gallery and the logo has its own, Save Title
+  Logo to Gallery; each saves the picture the page shows, TMDB's stand-in
+  logo included, by the poster's rules. The kinds are `TitleArtwork`, and a
+  still of any of them remembers the title's poster. Cards show a logo
+  whole on a dark ground, and its palette skips see-through pixels.
 - **Exporting chosen stills.** ⌘-click picks a still and ⇧-click a run of
   them; while any are picked a click adds or removes one. A bar shows the
   count with Select All, Add to Board, Export and Done. Export Still… on a

@@ -33,7 +33,9 @@ enum ArtworkRendition: Hashable, Sendable, CaseIterable {
 struct PosterImage: View {
     let url: String?
     var alignment: Alignment = .center
-    var placeholderIcon: String = "film"
+    var placeholderIcon: String? = "film"
+    /// What shows until the picture is there.
+    var surface: Color = .cardSurface
     /// Referer/cookie headers some hosts require (provider `posterHeaders`).
     var headers: [String: String]? = nil
     var rendition: ArtworkRendition = .thumbnail
@@ -45,7 +47,7 @@ struct PosterImage: View {
     var body: some View {
         let request = ArtworkRequest(url: url, headers: headers, rendition: rendition)
         ArtworkSurface(asset: loader.phase(for: request).asset, contentMode: contentMode,
-                       alignment: alignment, placeholderIcon: placeholderIcon)
+                       alignment: alignment, placeholderIcon: placeholderIcon, surface: surface)
             .task(id: request) { await loader.load(request, urgent: urgent) }
     }
 }
