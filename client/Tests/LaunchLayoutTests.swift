@@ -30,7 +30,9 @@ final class LaunchLayoutTests: XCTestCase {
     /// Every width range the sidebar was ever given, however briefly.
     private final class Limits {
         private(set) var seen = Set<String>()
-        func note(_ item: NSSplitViewItem) { seen.insert("\(Int(item.minimumThickness))–\(Int(item.maximumThickness))") }
+        private let item: NSSplitViewItem
+        init(_ item: NSSplitViewItem) { self.item = item; note() }
+        func note() { seen.insert("\(Int(item.minimumThickness))–\(Int(item.maximumThickness))") }
     }
 
     private func sidebarItem(in window: NSWindow) -> NSSplitViewItem? {
@@ -59,10 +61,9 @@ final class LaunchLayoutTests: XCTestCase {
         let item = try XCTUnwrap(sidebarItem(in: window))
         try await Task.sleep(for: .milliseconds(200))
 
-        let limits = Limits()
-        limits.note(item)
-        let watching = [item.observe(\.minimumThickness) { item, _ in MainActor.assumeIsolated { limits.note(item) } },
-                        item.observe(\.maximumThickness) { item, _ in MainActor.assumeIsolated { limits.note(item) } }]
+        let limits = Limits(item)
+        let watching = [item.observe(\.minimumThickness) { _, _ in MainActor.assumeIsolated { limits.note() } },
+                        item.observe(\.maximumThickness) { _, _ in MainActor.assumeIsolated { limits.note() } }]
         defer { watching.forEach { $0.invalidate() } }
         var widths = Set<Int>()
         for _ in 0..<8 {
