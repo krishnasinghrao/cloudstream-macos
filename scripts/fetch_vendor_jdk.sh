@@ -7,8 +7,8 @@
 # Homebrew's OpenJDK, that runtime loads libraries from /opt/homebrew and
 # runs only on a Mac with the same Homebrew install ("native closure:
 # not-portable"). Temurin's JDK is self-contained and notarized, so a runtime
-# linked from it runs on every supported Mac. CI uses Temurin too
-# (actions/setup-java); this gives local release builds the same JDK.
+# linked from it runs on every supported Mac. The Mac jobs in
+# CI (.github/actions/mac-toolchain) and local builds both get it here.
 #
 # Usage:   ./scripts/fetch_vendor_jdk.sh        (make build runs it if needed)
 # Output:  client/build/vendor-jdk/<release>/ and vendor-jdk/java-home.txt,
