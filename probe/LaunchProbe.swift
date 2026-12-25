@@ -29,6 +29,7 @@ final class LaunchProbe: NSObject {
     static func launched() {
         if let count = environment["CS_PROBE_SEED"].flatMap(Int.init) { seed(count); exit(0) }
         guard on else { return }
+        log("reduceMotion \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) reduceTransparency \(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)")
         log("epoch \(Date().timeIntervalSince1970)")
         shared.swizzle()
         shared.link = NSScreen.main?.displayLink(target: shared, selector: #selector(step))
