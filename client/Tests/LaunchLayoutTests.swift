@@ -28,6 +28,7 @@ final class LaunchLayoutTests: XCTestCase {
     }
 
     /// Every width range the sidebar was ever given, however briefly.
+    @MainActor
     private final class Limits {
         private(set) var seen = Set<String>()
         private let item: NSSplitViewItem
