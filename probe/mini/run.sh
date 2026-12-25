@@ -12,7 +12,7 @@ codesign -s - -f $app
 for v in ${VARIANTS:-A B C D E F G H I J K}; do
   defaults delete probe.mini 2>/dev/null; rm -rf ~/Library/Saved\ Application\ State/probe.mini.savedState
   for pass in first again; do
-    echo "=== $v $pass"; V=$v timeout 20 $app/Contents/MacOS/Mini 2>/dev/null
+    echo "=== $v $pass"; V=$v $app/Contents/MacOS/Mini 2>/tmp/err & p=$!; (sleep 12; kill -9 $p 2>/dev/null) & wait $p; tail -2 /tmp/err
   done
 done
 true
