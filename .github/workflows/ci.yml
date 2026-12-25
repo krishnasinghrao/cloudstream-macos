@@ -170,7 +170,7 @@ jobs:
           brew install ffmpeg
           export CS_DAEMON_JAVA="$JAVA_HOME/bin/java" CS_FULL_ONLY_TESTING="CloudStreamMacTests/LargeLibraryMeasurementTests"
           top="$(git rev-parse HEAD)"
-          for ref in "$top" 04c1ba2 aef1998 "$top"; do
+          for ref in "$top" aef1998 04c1ba2; do
             echo "VERSION $ref"
             rm -rf client/Sources client/Tests; git checkout -q "$ref" -- client/Sources client/Tests
             (cd client && xcodegen generate -q)
