@@ -90,6 +90,7 @@ jobs:
           ./gradlew :engine:jar :engine:sbom --console=plain -q
           CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
           CS_MEDIA_MIN_OS="$target" scripts/bundle_media.sh
+          du -ck client/Resources/Frameworks/*.dylib client/Resources/Binaries/* | tail -1 | sed 's/total/KB of player libraries/'
           (cd client && xcodegen generate)
       # A sound device that hands back what is played into it. When it can't
       # be installed the rest is still measured and the report shows no

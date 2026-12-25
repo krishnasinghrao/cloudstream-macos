@@ -127,6 +127,7 @@ def good_run():
                 for entry in PLAN["connections"]]
     results += [{"kind": "start", "name": entry["name"], "played": True, "firstMs": 300, "aheadMs": 5, "longestGapMs": 50, "skipped": 0}
                 for entry in PLAN["starts"]]
+    results.append({"kind": "closing", "name": "The app's window", "played": True, "keptMB": 1.0, "alive": 0})
     return results
 
 
@@ -160,10 +161,11 @@ class ReportTests(unittest.TestCase):
         good = good_run()
         slow, line = PLAN["connections"][0]["name"], PLAN["starts"][0]["name"]
         for name, fields, worse in (
-            ("base", {}, False), ("h264-4k.mp4", {"firstMs": 900}, False), ("h264-4k.mp4", {"firstMs": 2500}, True),
+            ("base", {}, False), ("h264-4k.mp4", {"firstMs": 600}, False), ("h264-4k.mp4", {"firstMs": 900}, True),
             ("h264-4k.mp4", {"fps": 20.0}, False), ("h264-4k.mp4", {"fps": 8.0}, True), ("mpeg2.ts", {"subtitles": 1}, True),
             (slow, {"waitedSeconds": 5.0}, False), (slow, {"waitedSeconds": 9.0}, True), (slow, {"playedSeconds": 20.0}, True),
-            (line, {"aheadMs": -50}, False), (line, {"aheadMs": -90}, True), (line, {"skipped": 20}, True),
+            (line, {"aheadMs": -25}, False), (line, {"aheadMs": -45}, True), (line, {"skipped": 20}, True),
+            ("The app's window", {"keptMB": 4.0}, False), ("The app's window", {"keptMB": 20.0}, True), ("The app's window", {"alive": 1}, True),
         ):
             with self.subTest(name=name, fields=fields):
                 problems = report.compare(PLAN, changed(good, name, **fields), good)[1]

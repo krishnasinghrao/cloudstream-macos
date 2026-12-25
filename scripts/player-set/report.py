@@ -9,8 +9,9 @@
         prints both runs as Markdown and fails when the newer one plays less
         than clips.json asks for, or clearly less well than the older one
 
-The limits below are wide: GitHub's Macs draw without a graphics chip, and
-two of them differ by more than a player change does.
+The limits below leave room for two Macs of GitHub's: the same player on both
+differed by up to 0.5 s on a slow connection, 18 % in pictures a second at 4K
+and 2.5 s of waiting in 45 (25 December 2026).
 """
 import argparse
 import array
@@ -167,16 +168,18 @@ def expected_problems(plan, results):
 # (kind, field, factor, margin, words): worse when the newer value passes the
 # older one by the factor and by the margin. A negative factor means less is worse.
 LIMITS = [
-    ("clip", "firstMs", 2.0, 1500, "first picture later"),
-    ("clip", "seekMs", 2.0, 1500, "slower to jump"),
-    ("clip", "fps", -0.6, 5, "fewer pictures a second"),
-    ("clip", "memoryMB", 1.5, 300, "more memory"),
-    ("connection", "firstMs", 1.5, 2500, "first picture later"),
+    ("clip", "firstMs", 1.5, 500, "first picture later"),
+    ("clip", "seekMs", 1.5, 500, "slower to jump"),
+    ("clip", "fps", -0.75, 3, "fewer pictures a second"),
+    ("clip", "memoryMB", 1.3, 150, "more memory"),
+    ("connection", "firstMs", 1.3, 1500, "first picture later"),
     ("connection", "waitedSeconds", 1.2, 4, "waits longer"),
-    ("connection", "playedSeconds", -0.8, 4, "plays less"),
-    ("start", "firstMs", 2.0, 1500, "first picture later"),
-    ("start", "longestGapMs", 2.0, 150, "longer gap in the picture"),
-    ("start", "skipped", 1.0, 12, "more pictures skipped"),
+    ("connection", "playedSeconds", -0.8, 3, "plays less"),
+    ("start", "firstMs", 1.5, 500, "first picture later"),
+    ("start", "longestGapMs", 1.5, 100, "longer gap in the picture"),
+    ("start", "skipped", 1.0, 6, "more pictures skipped"),
+    ("closing", "keptMB", 1.5, 4, "a closed video leaves more memory taken"),
+    ("closing", "alive", 1.0, 0, "more closed players are never let go"),
 ]
 SAME = ("channels", "sounds", "subtitles", "height")
 
@@ -184,7 +187,7 @@ SAME = ("channels", "sounds", "subtitles", "height")
 def regressions(after, before):
     """What the older run did better, by more than two Macs differ."""
     problems = []
-    for kind in ("clip", "connection", "start", "encryption"):
+    for kind in ("clip", "connection", "start", "closing", "encryption"):
         old, new = by_name(before, kind), by_name(after, kind)
         for name in old.keys() & new.keys():
             was, now = old[name], new[name]
@@ -204,7 +207,7 @@ def regressions(after, before):
                 if worse:
                     problems.append(f"{name}: {words} ({a} before, {b} now)")
             if kind == "start" and was.get("aheadMs") is not None and now.get("aheadMs") is not None \
-                    and abs(now["aheadMs"]) - abs(was["aheadMs"]) > 60:
+                    and abs(now["aheadMs"]) - abs(was["aheadMs"]) > 30:
                 problems.append(f"{name}: sound and picture further apart ({was['aheadMs']} ms before, {now['aheadMs']} ms now)")
     return sorted(problems)
 
@@ -248,6 +251,8 @@ def compare(plan, after, before=None):
     text += table("The first seconds", after, before, "start",
                   [("firstMs", "First picture, ms"), ("soundMs", "First sound, ms"), ("aheadMs", "Picture ahead at first, ms"),
                    ("longestGapMs", "Longest gap, ms"), ("skipped", "Skipped")])
+    text += table("Ten videos opened and closed", after, before, "closing",
+                  [("keptMB", "Memory kept for each, MB"), ("alive", "Players still there"), ("memoryMB", "Memory at the end, MB")])
     text += table("Encryption", after, before, "encryption", [("played", "Plays"), ("firstMs", "ms")])
     text += table("Clips", after, before, "clip",
                   [("played", "Plays"), ("firstMs", "First picture, ms"), ("seekMs", "Jump, ms"), ("fps", "Pictures/s"), ("cpu", "CPU, %"),

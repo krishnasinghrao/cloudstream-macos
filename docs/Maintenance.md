@@ -204,6 +204,7 @@ should play doesn't, or when the change is clearly worse.
 | 46 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
 | 6 bad connections | A 15 Mbit/s video for 45 s from servers that are slow, refuse, hang up or fail: how much played, how long it waited |
 | 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |
+| Closing | Ten videos opened and closed: memory each leaves taken, players never let go |
 | Encryption | TLS 1.2, TLS 1.3 alone, and a certificate that no Mac trusts; reported, never a failure by itself |
 
 `scripts/player-set/` holds it: `clips.json` says what is played and what must
@@ -216,4 +217,4 @@ loopback device and a certificate that the Mac is told to trust.
 
 GitHub's Macs have no graphics chip for the app's drawing, so the numbers for
 4K are those of the software renderer, and two runs of the same player differ:
-the limits in `report.py` are wide on purpose.
+the limits in `report.py` leave room for that.

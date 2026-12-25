@@ -64,7 +64,7 @@ play() { # log, tests...
 }
 
 echo "==> Clips, bad connections and encryption"
-play "$work/set.log" testVersions testClips testBadConnections testEncryption
+play "$work/set.log" testVersions testClosing testClips testBadConnections testEncryption
 echo "==> The first seconds"
 if [[ -n "${CS_PLAYER_SET_SOUND:-}" ]]; then
     "$work/record_sound" record "$CS_PLAYER_SET_SOUND" "$work/sound" &
