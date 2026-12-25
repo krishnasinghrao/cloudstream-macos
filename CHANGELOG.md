@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.6.2
+
 ### Fixed
 
 - **Videos start cleanly**: the window changed to the video's shape while the
