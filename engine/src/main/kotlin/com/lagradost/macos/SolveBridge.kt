@@ -43,6 +43,8 @@ object SolveBridge {
          * repository requests read.
          */
         val shared: Boolean = true,
+        /** The installation whose worker asked, for the log; null for the engine's own requests. */
+        val installation: String? = null,
     ) {
         val ageMs: Long get() = System.currentTimeMillis() - createdAt
     }
@@ -116,11 +118,11 @@ object SolveBridge {
      * [SOLVER_USER_AGENT]: a worker cannot choose which browser the app's
      * WebKit claims to be.
      */
-    suspend fun solveForWorker(targetUrl: String): String? {
+    suspend fun solveForWorker(targetUrl: String, installation: String? = null): String? {
         // The app's WebKit opens the target outside the worker sandbox.
         WebDestination.requireRemote(targetUrl, "Challenge target")
-        if (recentlyFailed(targetUrl)) return null
-        val task = newTask(targetUrl, shared = false)
+        if (recentlyFailed(targetUrl, installation)) return null
+        val task = newTask(targetUrl, shared = false, installation)
         val solution = awaitSolution(task) ?: return null
         return solution.cookies
     }
@@ -133,15 +135,19 @@ object SolveBridge {
     private const val COOKIE_LIFETIME_MS = 5 * 60_000L
     private const val MAX_PENDING = 32
 
-    fun newTask(targetUrl: String, shared: Boolean = true): PendingTask = synchronized(pending) {
+    /** A log line's fields: the task, and whose request it was when a worker's. Never the site. */
+    private fun fields(taskId: String, installation: String?) =
+        mapOf("taskId" to taskId) + listOfNotNull(installation?.let { "installation" to it })
+
+    fun newTask(targetUrl: String, shared: Boolean = true, installation: String? = null): PendingTask = synchronized(pending) {
         require(origin(targetUrl) != null) { "Challenge target must be an HTTPS URL" }
         listPending()
         check(pending.size < MAX_PENDING) { "Too many pending challenges" }
         val taskId = UUID.randomUUID().toString()
-        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), SOLVER_USER_AGENT, shared)
+        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), SOLVER_USER_AGENT, shared, installation)
         pending[taskId] = task
         Metrics.recordSolveCreated()
-        DaemonLog.info("solve.parked", mapOf("taskId" to taskId))
+        DaemonLog.info("solve.parked", fields(taskId, installation))
         PendingSignal.parkedSolve()
         task
     }
@@ -165,7 +171,7 @@ object SolveBridge {
         if (!task.deferred.complete(SolvedChallenge(taskId, cookies))) return false
         pending.remove(taskId, task)
         Metrics.recordSolveSolved()
-        DaemonLog.info("solve.completed", mapOf("taskId" to taskId))
+        DaemonLog.info("solve.completed", fields(taskId, task.installation))
         true
     }
 
@@ -179,7 +185,7 @@ object SolveBridge {
         val task = pending[taskId] ?: return false
         cancel(task)
         origin(task.targetUrl)?.let { failedUntil[it] = System.currentTimeMillis() + failedForMs }
-        DaemonLog.info("solve.failed", mapOf("taskId" to taskId))
+        DaemonLog.info("solve.failed", fields(taskId, task.installation))
         true
     }
 
@@ -220,11 +226,12 @@ object SolveBridge {
     internal var failedForMs = 5 * 60_000L
 
     /** True while [url]'s origin is in its back-off after a failed challenge. */
-    fun recentlyFailed(url: String): Boolean {
+    fun recentlyFailed(url: String, installation: String? = null): Boolean {
         val key = origin(url) ?: return false
         val until = failedUntil[key] ?: return false
         if (until > System.currentTimeMillis()) {
-            DaemonLog.info("solve.skipped", mapOf("reason" to "failed_recently"))
+            DaemonLog.info("solve.skipped", mapOf("reason" to "failed_recently") +
+                listOfNotNull(installation?.let { "installation" to it }))
             return true
         }
         failedUntil.remove(key, until)

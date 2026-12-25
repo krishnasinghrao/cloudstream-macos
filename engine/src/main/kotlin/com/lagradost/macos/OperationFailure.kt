@@ -34,7 +34,7 @@ internal object OperationFailures {
         val code = when {
             causes.any { it is RejectedMediaResourceException } -> "rejected_media_resource"
             linkage != null -> linkageCode(linkage)
-            causes.any { it is PluginBridge.UnsupportedExtensionException || it is NotImplementedError } -> "unsupported_capability"
+            causes.any { it is PluginBridge.UnsupportedExtensionException || it is NotImplementedError || TranslationGuard.isUntranslated(it) } -> "unsupported_capability"
             thrown is TimeoutCancellationException || (thrown is WorkerFailure && thrown.kind == WorkerFailure.Kind.TIMEOUT) -> "timeout"
             thrown is WorkerFailure && thrown.kind == WorkerFailure.Kind.CRASHED ->
                 if (thrown.code == WorkerFailure.OUT_OF_MEMORY) "worker_out_of_memory" else "worker_terminated"
@@ -51,7 +51,11 @@ internal object OperationFailures {
             operation == "init" -> "initialization"
             else -> operation
         }
-        val message = when (code) {
+        // An extension may catch the failure of a part that was not converted; it then just finds nothing.
+        val partMissing = causes.any(TranslationGuard::isUntranslated) ||
+            (code == "provider_no_data" && operation in setOf("load", "loadLinks") &&
+                PluginBridge.partsTooLarge(provider?.let(PluginBridge::ownerOf)?.unsupportedFeatures.orEmpty()).isNotEmpty())
+        val message = if (partMissing) PART_MISSING_MESSAGE else when (code) {
             "rejected_media_resource" -> "The provider returned an unsupported or invalid media resource."
             "missing_host_class" -> "This extension needs part of Android or the CloudStream app that the Mac version does not provide."
             "missing_host_member" -> "This extension calls a function the Mac version of CloudStream does not provide."
@@ -108,6 +112,8 @@ internal object OperationFailures {
     }
 
     private const val MAX_DETAIL_CHARS = 300
+    private const val PART_MISSING_MESSAGE =
+        "Part of this extension is too large to convert for the Mac, so it can't do everything it does on Android. Try another provider."
 
     /**
      * What a TLS failure was, for logs and diagnostics, never the
@@ -172,6 +178,11 @@ internal object OperationFailures {
 
     private val UNRESOLVED_OVERRIDES = setOf("provider_no_data", "provider_failure", "network_failure")
     private const val DNS_FAILURE_MESSAGE = "The provider's site address couldn't be found. The site may be down, or blocked by your DNS; try another DNS server in Settings ▸ Network, or a VPN."
+
+    /** The engine was quitting and stopped the extension itself: that says nothing about the provider. */
+    fun stoppedByQuitting(failure: OperationFailureDto): Boolean =
+        // The code first: only the control plane sees it, and a worker has no pool to ask.
+        failure.code == "worker_terminated" && com.lagradost.macos.worker.WorkerPool.isShuttingDown
 
     fun status(failure: OperationFailureDto): Int = when (failure.code) {
         in INCOMPATIBLE, "unsupported_capability", "rejected_media_resource", "unsupported_sources" -> 422

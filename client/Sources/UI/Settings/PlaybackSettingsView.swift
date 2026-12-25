@@ -58,7 +58,7 @@ struct PlaybackSettingsView: View {
                 }
                 .help("Used when a file has no intro/credits chapters")
                 Toggle("Show thumbnail previews on the timeline", isOn: $preferences.showScrubPreviews)
-                    .help("Hovering over the timeline fetches small frames of the video over a second connection")
+                    .help("Hovering over the timeline fetches small frames of the video over a second connection. While the video has little buffered, only where the pointer rests")
             }
 
             Section {

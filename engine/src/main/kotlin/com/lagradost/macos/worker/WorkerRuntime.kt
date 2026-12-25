@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.VPNStatus
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.macos.ArtifactStore
+import com.lagradost.macos.AtomicFiles
 import com.lagradost.macos.CloudDirs
 import com.lagradost.macos.DaemonLog
 import com.lagradost.macos.DaemonState
@@ -62,7 +63,7 @@ internal class WorkerHandle(
     private val startupTimeoutMs: Long = INIT_TIMEOUT_MS + WorkerPool.DEFAULT_CAPACITY_WAIT_MS + 5_000,
     private val homePreparation: (() -> File)? = null,
     private val workerCommand: (File, File) -> List<String> = { home, file ->
-        WorkerPool.heapFor(record.id)?.let { launcher.command(home, file, it) } ?: launcher.command(home, file)
+        WorkerPool.heapFor(record.id, record.artifactHash)?.let { launcher.command(home, file, it) } ?: launcher.command(home, file)
     },
     private val initTimeoutMs: Long = INIT_TIMEOUT_MS,
 ) {
@@ -102,6 +103,8 @@ internal class WorkerHandle(
      * deadline never cancels (and kills) a worker that is still loading. */
     @Volatile private var starting: kotlinx.coroutines.Deferred<WorkerClient>? = null
 
+    private val partsReported = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /**
      * The running worker, starting it if needed. [waitForCapacity] false refuses
      * at once when the pool is full instead of waiting [WorkerPool.capacityWaitMs].
@@ -116,9 +119,7 @@ internal class WorkerHandle(
             check(!retired) { "This extension version was replaced or removed." }
             starting?.takeIf { !it.isCompleted } ?: run {
                 client?.takeIf { it.acceptingCalls }?.let { return it }
-                WorkerPool.scope.async {
-                    withTimeout(startupTimeoutMs) { start(waitForCapacity) }
-                }.also { starting = it }
+                WorkerPool.scope.async { startWithEnoughMemory(waitForCapacity) }.also { starting = it }
             }
         }
         return try { start.await() } catch (stopped: CancellationException) {
@@ -132,6 +133,22 @@ internal class WorkerHandle(
             } else {
                 WorkerFailure(WorkerFailure.Kind.CRASHED, "The extension was stopped while starting.")
             }
+        }
+    }
+
+    /**
+     * An extension that ran out of memory while loading is started once more at
+     * once with the raised cap: every start with the default one would end the
+     * same way, and nothing else would ask for it again.
+     */
+    private suspend fun startWithEnoughMemory(waitForCapacity: Boolean): WorkerClient {
+        val raisedBefore = WorkerPool.heapFor(record.id, record.artifactHash) != null
+        return try {
+            withTimeout(startupTimeoutMs) { start(waitForCapacity) }
+        } catch (failure: WorkerFailure) {
+            if (failure.code != WorkerFailure.OUT_OF_MEMORY || raisedBefore || retired) throw failure
+            // Admission waits for the old process's exit, which raises the cap.
+            withTimeout(startupTimeoutMs) { start(waitForCapacity) }
         }
     }
 
@@ -168,7 +185,7 @@ internal class WorkerHandle(
             val views = "${record.id}:${java.util.UUID.randomUUID()}"
             val worker = WorkerClient(record.id, workerCommand(home, artifact), launcher.workingDirectory(home), launcher.environment(home),
                 // The worker's agent is not used: the app's WebKit always solves as SolveBridge.SOLVER_USER_AGENT.
-                solve = { request -> SolveBridge.solveForWorker(request.targetUrl) },
+                solve = { request -> SolveBridge.solveForWorker(request.targetUrl, record.id) },
                 extract = { request -> com.lagradost.macos.ExtractorRouter.answer(record.id, request) },
                 resolveMedia = { spec -> com.lagradost.macos.MediaResolveBridge.resolve(spec) },
                 webView = { request -> com.lagradost.macos.WebViewSessionBridge.handle(views, request) },
@@ -178,9 +195,12 @@ internal class WorkerHandle(
                     proxy.revoke(egress)
                     exitedStderr = exited.recentStderr()
                     synchronized(lifecycleLock) { if (client === exited) client = null }
+                    // Before the slot is free: the next start reads it.
+                    val raised = exited.outOfMemory && WorkerPool.raiseHeap(record.id, record.artifactHash)
                     WorkerPool.release(slot)
-                    if (exited.outOfMemory) WorkerPool.raiseHeap(record.id)
-                    if (!expected && !retired) WorkerPool.recordCrash(record.id, record.generation, reason)
+                    // A first shortage while loading is answered with another start, so it doesn't count.
+                    val startsAgain = raised && !synchronized(lifecycleLock) { published }
+                    if (!expected && !retired && !startsAgain) WorkerPool.recordCrash(record.id, record.generation, reason)
                 },
                 onRecycleDue = { WorkerPool.recycleIfIdle(this) }).also { started = it }
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
@@ -212,7 +232,7 @@ internal class WorkerHandle(
                 published = true
             }
             val now = System.nanoTime()
-            DaemonLog.info("worker.started", mapOf("installation" to record.id, "pid" to worker.pid, "sandboxed" to launcher.sandboxed,
+            DaemonLog.info("worker.started", mapOf("installation" to record.id, "extension" to record.internalName, "pid" to worker.pid, "sandboxed" to launcher.sandboxed,
                 // ms: from the request for a worker to its first answer;
                 // waitMs: the part spent waiting for a free slot.
                 "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000,
@@ -223,6 +243,12 @@ internal class WorkerHandle(
                 "homeMs" to (prepared - admitted) / 1_000_000, "spawnMs" to (spawned - prepared) / 1_000_000,
                 "initMs" to (initialized - spawned) / 1_000_000) +
                 result.phasesMs.entries.associate { (name, ms) -> "${name}Ms" to ms })
+            // Said once for a version: every later start of it lacks the same parts.
+            val leftOut = PluginBridge.partsTooLarge(result.unsupportedFeatures)
+            if (leftOut.isNotEmpty() && partsReported.compareAndSet(false, true)) {
+                DaemonLog.warn("extension.parts_left_out", mapOf("installation" to record.id, "extension" to record.internalName,
+                    "reason" to "too_large_to_translate", "count" to leftOut.size, "parts" to leftOut.joinToString(", ")))
+            }
             val registered = result.providers.map { it.name }.toSet()
             val given = givenProviders
             if (given == null) {
@@ -837,17 +863,40 @@ internal object WorkerPool {
     /** How long engine shutdown waits for workers to finish their own shutdown. */
     const val SHUTDOWN_WAIT_MS = 1_500L
 
-    /** Installations whose worker ran out of memory this session: they restart with [WorkerLauncher.RAISED_HEAP_MB]. */
-    private val raisedHeap = ConcurrentHashMap.newKeySet<String>()
+    /**
+     * Extensions that ran out of memory, with the version (artifact hash) that
+     * did: it restarts with [WorkerLauncher.RAISED_HEAP_MB], also after the app
+     * was quit. Kept in the engine's own folder, where no extension can raise
+     * its own cap. An update starts with the default again.
+     */
+    private val raisedHeap = ConcurrentHashMap<String, String>()
+    private val raisedHeapDir: File get() = File(CloudDirs.stateDir, "raised-heap")
 
     /** The heap cap for [installationId]'s next start, or null for the launcher's default. */
-    fun heapFor(installationId: String): Int? = WorkerLauncher.RAISED_HEAP_MB.takeIf { installationId in raisedHeap }
-
-    fun raiseHeap(installationId: String) {
-        if (raisedHeap.add(installationId)) {
-            DaemonLog.warn("worker.heap_raised", mapOf("installation" to installationId, "heapMb" to WorkerLauncher.RAISED_HEAP_MB))
-        }
+    fun heapFor(installationId: String, artifactHash: String = ""): Int? {
+        val raisedFor = raisedHeap[installationId] ?: runCatching {
+            File(raisedHeapDir, installationId).takeIf { it.length() == ARTIFACT_HASH_CHARS }?.readText()
+        }.getOrNull()?.also { raisedHeap.putIfAbsent(installationId, it) }
+        return WorkerLauncher.RAISED_HEAP_MB.takeIf { raisedFor == artifactHash }
     }
+
+    /** Returns false when this version already had the raised cap. */
+    fun raiseHeap(installationId: String, artifactHash: String = ""): Boolean {
+        if (raisedHeap.put(installationId, artifactHash) == artifactHash) return false
+        if (artifactHash.isNotEmpty()) runCatching { AtomicFiles.write(File(raisedHeapDir, installationId).toPath(), artifactHash.toByteArray()) }
+        DaemonLog.warn("worker.heap_raised", mapOf("installation" to installationId, "heapMb" to WorkerLauncher.RAISED_HEAP_MB))
+        return true
+    }
+
+    /** Forgets extensions that are no longer installed. */
+    fun forgetRaisedHeaps(installed: Set<String>) {
+        raisedHeapDir.listFiles()?.filter { it.name !in installed }?.forEach { it.delete() }
+    }
+
+    /** As after an engine restart (tests). */
+    internal fun forgetRaisedHeapsInMemory() = raisedHeap.clear()
+
+    private const val ARTIFACT_HASH_CHARS = 64L
 
     private fun crashKey(installationId: String, generation: String) = "$installationId\u0000$generation"
 
@@ -881,6 +930,7 @@ internal object WorkerPool {
         runBlocking { withTimeout(10_000) { owned.forEach { it.released.await() } } }
         synchronized(crashes) { crashes.clear() }
         raisedHeap.clear()
+        forgetRaisedHeaps(emptySet())
         synchronized(poolLock) { pins.clear() }
         shuttingDown = false
         maxRunning = 8
@@ -1175,7 +1225,8 @@ internal class WorkerExtensionRuntime(private val launcher: WorkerLauncher = Wor
             // The worker's typed record names the stage and, for linkage errors, the missing class or member
             // (never URLs or data). Keep it: "failed to start" alone tells neither the user nor support why.
             val cause = failure.failure?.redactedCause?.take(240)
-            DaemonLog.warn("worker.init_failed", mapOf("installation" to record.id, "code" to (failure.failure?.code ?: failure.code),
+            DaemonLog.warn("worker.init_failed", mapOf("installation" to record.id, "extension" to record.internalName,
+                "code" to (failure.failure?.code ?: failure.code),
                 "cause" to cause))
             if (failure.code in setOf("unsupported", "unsupported_capability")) throw PluginBridge.UnsupportedExtensionException(failure.message.orEmpty())
             val incompatible = failure.failure?.code in com.lagradost.macos.OperationFailures.INCOMPATIBLE

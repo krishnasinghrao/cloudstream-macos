@@ -923,6 +923,7 @@ internal class InstallationManager(
                 runCatching { SafeFiles.dropUnlessRealDirectory(home) }
             }
         }
+        com.lagradost.macos.worker.WorkerPool.forgetRaisedHeaps(installed)
         try {
             val collected = ArtifactStore.collect(read(), proofs)
             if (collected != ArtifactStore.Collected(0, 0, 0)) DaemonLog.info("artifacts.collected", mapOf(

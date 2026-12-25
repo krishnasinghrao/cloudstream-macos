@@ -1,6 +1,5 @@
 package com.lagradost.macos
 
-import com.googlecode.d2j.dex.Dex2jar
 import com.lagradost.macos.models.ExtensionPreflightDto
 import com.lagradost.macos.models.PreflightMissingTypeDto
 import kotlinx.serialization.json.Json
@@ -140,22 +139,9 @@ internal object ExtensionPreflight {
         val oversized = mutableListOf<TranslationGuard.Oversized>()
         val jars = mutableListOf<ByteArray>()
         for (dex in dexEntries.values) {
-            val guarded = TranslationGuard.scan(dex)
-            oversized.addAll(guarded)
-            val temp = Files.createTempFile("cs-preflight-", ".jar")
-            try {
-                Dex2jar.from(TranslationGuard.guard(dex, guarded))
-                    .reUseReg(true)
-                    .topoLogicalSort()
-                    .optimizeSynchronized()
-                    .skipDebug()
-                    .to(temp)
-                val translated = Files.readAllBytes(temp)
-                require(translated.isNotEmpty()) { "DEX translation produced no output." }
-                jars.add(HostAbiAdapter.adaptJar(translated))
-            } finally {
-                Files.deleteIfExists(temp)
-            }
+            val translated = TranslationGuard.translate(dex)
+            oversized.addAll(translated.untranslated)
+            jars.add(HostAbiAdapter.adaptJar(translated.jar))
         }
 
         return inspectTranslated(

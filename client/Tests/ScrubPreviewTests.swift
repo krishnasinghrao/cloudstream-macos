@@ -81,6 +81,10 @@ final class ScrubPreviewTests: XCTestCase {
         store.configure(source: ScrubPreviewSource(id: 1, resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:]))
         XCTAssertTrue(store.isAvailable)
         store.preview(at: 1, duration: 3)
+        XCTAssertNil(store.requestedKey, "nothing is fetched before the player allows it")
+        // The pointer rests where it was: allowing previews fetches that frame.
+        store.setPace(.free)
+        XCTAssertNotNil(store.requestedKey)
 
         let deadline = ContinuousClock.now + .seconds(15)
         while store.image == nil, ContinuousClock.now < deadline {
@@ -96,6 +100,23 @@ final class ScrubPreviewTests: XCTestCase {
         XCTAssertLessThan(bottom, 50, "bottom half should be black")
     }
 
+    func testAShortBufferFetchesOnlyWhereThePointerRests() async throws {
+        let store = ScrubPreviewStore()
+        defer { store.shutdown() }
+        store.configure(source: ScrubPreviewSource(id: 1, resource: try .authorizedLocal(URL(fileURLWithPath: "/tmp/missing.mp4")), headers: [:]))
+        store.preview(at: 10, duration: 600)
+        XCTAssertNil(store.requestedKey, "nothing is fetched before the video shows")
+        store.setPace(.resting(.milliseconds(300)))
+        for second in stride(from: 20.0, through: 200, by: 20) { store.preview(at: second, duration: 600) }
+        XCTAssertNil(store.requestedKey, "a sweep fetches nothing")
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(store.requestedKey, 100, "the place where the pointer rests")
+        store.setPace(.held)
+        XCTAssertNil(store.requestedKey)
+        store.setPace(.free)
+        XCTAssertEqual(store.requestedKey, 100, "a pointer that never moved still gets its frame")
+    }
+
     func testFramesForAReplacedSourceAreDropped() async throws {
         guard ProcessInfo.processInfo.environment["CS_MPV_ENGINE_TESTS"] == "1" else {
             throw XCTSkip("Set CS_MPV_ENGINE_TESTS=1 to run live mpv engine tests")
@@ -104,6 +125,7 @@ final class ScrubPreviewTests: XCTestCase {
         let store = ScrubPreviewStore()
         defer { store.shutdown() }
         store.configure(source: ScrubPreviewSource(id: 1, resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:]))
+        store.setPace(.free)
         store.preview(at: 1, duration: 3)
         store.configure(source: nil)
         try await Task.sleep(for: .seconds(2))

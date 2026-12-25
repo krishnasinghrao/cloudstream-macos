@@ -203,6 +203,7 @@ class WorkerCancellationTest {
             val line = File(logs, "daemon.log").readLines().single { "\"worker.started\"" in it }
             val fields = kotlinx.serialization.json.Json.parseToJsonElement(line)
                 .let { it as kotlinx.serialization.json.JsonObject }["fields"] as kotlinx.serialization.json.JsonObject
+            assertEquals("start-fixture", (fields["extension"] as JsonPrimitive).content, "the extension by name")
             val ms = (fields["ms"] as JsonPrimitive).content.toLong()
             val waitMs = (fields["waitMs"] as JsonPrimitive).content.toLong()
             assertTrue(ms in 0..elapsed, "the start's own time ($ms ms of $elapsed ms)")
