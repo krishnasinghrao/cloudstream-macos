@@ -438,20 +438,20 @@ struct MediaDetailView: View {
     private func heroArtwork(_ artwork: HeroArtwork, height: CGFloat) -> some View {
         switch artwork {
         case .backdrop(let url):
-            PosterImage(url: url, alignment: .top, headers: details.posterHeaders, rendition: .full, urgent: true)
+            PosterImage(url: url, alignment: .top, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .thumbnail(let url):
             // Centred rather than top-aligned: many video thumbnails carry
             // letterbox bars at the top and bottom.
-            PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+            PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .poster(let url):
             ZStack {
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+                PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
                     .blur(radius: 40, opaque: true)
@@ -459,7 +459,7 @@ struct MediaDetailView: View {
                     .background(colorScheme == .dark ? .clear : .black)
                     .clipped()
                     .accessibilityHidden(true)
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+                PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .aspectRatio(2 / 3, contentMode: .fit)
                     .frame(height: height - 120)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
