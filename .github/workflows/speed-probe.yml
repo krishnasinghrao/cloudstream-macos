@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: speed-probe
+  group: speed-probe-${{ github.sha }}
   cancel-in-progress: true
 defaults:
   run:
