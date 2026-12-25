@@ -74,11 +74,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Faster with a real library**: CloudStream starts sooner, and opening,
   sorting and changing a list, Favorites or History no longer makes the window
   wait. It used to read every saved title again for each of these; now it reads
-  them once and keeps them up to date. Searching a very large list keeps up
-  with typing.
-- **Lighter on your Mac**: posters take up to half the memory on Macs with
-  8 GB, the engine wakes the processor a third less often while nothing
-  plays, and Spotlight is told only about the titles that changed.
+  them once and keeps them up to date. Jumping far down a very long list no
+  longer stalls it either.
+- **Lighter on your Mac**: scrolling through many posters takes about half the
+  memory on Macs with 8 GB, the engine wakes the processor a third less often
+  while nothing plays, and Spotlight is told only about the titles that
+  changed.
 
 ### Fixed
 
