@@ -77,11 +77,7 @@ internal object OperationFailures {
             "worker_storage_error" -> "The extension's files on this Mac were missing or could not be read. Try again."
             else -> "The extension failed during $stage."
         }
-        // Linkage messages can contain URLs or user data. Extract only the
-        // class/member token that identifies a missing ABI, then bound it.
-        val symbol = linkage?.message?.let {
-            Regex("[A-Za-z_$][A-Za-z0-9_$]*(?:[./][A-Za-z_$][A-Za-z0-9_$-]*)+").find(it)?.value?.take(240)
-        }
+        val symbol = linkage?.let(::missingSymbol)
         val providerId = provider?.let(PluginBridge::providerId)
         return OperationException(OperationFailureDto(code, stage, UUID.randomUUID().toString(), message,
             retryable = code in RETRYABLE || remote?.status?.let { it == 429 || it >= 500 } == true,
@@ -206,6 +202,29 @@ internal object OperationFailures {
     private fun isHostLinkage(error: LinkageError): Boolean =
         error !is ExceptionInInitializerError &&
             !(error is NoClassDefFoundError && error.message?.startsWith("Could not initialize class") == true)
+
+    /**
+     * The class or member a linkage error says is missing. The messages can
+     * hold URLs or user data, so only the identifier leaves here, bounded.
+     * Java names a missing field alone ("BOARD"), so the code that read it is
+     * added, and a missing method after its return type
+     * ("'java.lang.String a.B.c(int)'"), so the name before the bracket counts.
+     */
+    internal fun missingSymbol(error: LinkageError): String? {
+        val message = error.message ?: return null
+        val symbol = when {
+            error is NoSuchFieldError && FIELD_NAME.matches(message) -> "field $message" + error.stackTrace.firstOrNull()
+                ?.let { "${it.className}.${it.methodName}" }?.takeIf(READER_NAME::matches)?.let { " read in $it" }.orEmpty()
+            error is NoSuchMethodError -> CALLED_METHOD.find(message)?.groupValues?.get(1)
+            else -> null
+        }
+        return (symbol ?: QUALIFIED_NAME.find(message)?.value)?.take(240)
+    }
+
+    private val FIELD_NAME = Regex("[A-Za-z_$][A-Za-z0-9_$]*")
+    private val READER_NAME = Regex("[A-Za-z0-9_$.<>-]+")
+    private val CALLED_METHOD = Regex("""([A-Za-z_$][A-Za-z0-9_$]*(?:[./][A-Za-z_$][A-Za-z0-9_$-]*)*\.(?:<init>|[A-Za-z_$][A-Za-z0-9_$-]*))\(""")
+    private val QUALIFIED_NAME = Regex("[A-Za-z_$][A-Za-z0-9_$]*(?:[./][A-Za-z_$][A-Za-z0-9_$-]*)+")
 
     internal fun linkageCode(error: LinkageError): String = when (error) {
         is NoClassDefFoundError -> "missing_host_class"

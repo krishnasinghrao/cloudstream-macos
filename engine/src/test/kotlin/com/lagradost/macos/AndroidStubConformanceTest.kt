@@ -152,6 +152,50 @@ class AndroidStubConformanceTest {
         assertTrue(CompatibilityAssessment.hostProvides("android/os/Build\$VERSION"))
     }
 
+    /** A missing one stops an extension with NoSuchFieldError while it loads: many describe the device to themselves then. */
+    @Test fun `every field Android's Build declares can be read`() {
+        val build = android.os.Build::class.java
+        for (name in listOf("BOARD", "BOOTLOADER", "BRAND", "CPU_ABI", "CPU_ABI2", "DEVICE", "DISPLAY", "FINGERPRINT", "HARDWARE",
+            "HOST", "ID", "MANUFACTURER", "MODEL", "ODM_SKU", "PRODUCT", "RADIO", "SERIAL", "SKU", "SOC_MANUFACTURER", "SOC_MODEL",
+            "TAGS", "TYPE", "UNKNOWN", "USER")) {
+            val field = build.getField(name)
+            assertTrue(java.lang.reflect.Modifier.isStatic(field.modifiers), name)
+            assertEquals(String::class.java, field.type, name)
+            assertNotNull(field.get(null), name)
+        }
+        assertEquals(Long::class.javaPrimitiveType, build.getField("TIME").type)
+        for (name in listOf("SUPPORTED_ABIS", "SUPPORTED_32_BIT_ABIS", "SUPPORTED_64_BIT_ABIS")) {
+            assertEquals(Array<String>::class.java, build.getField(name).type, name)
+        }
+        assertEquals("unknown", build.getMethod("getSerial").invoke(null))
+    }
+
+    @Test fun `extensions that ask whether this is a TV learn that it isn't`() {
+        val service = Context().getSystemService("uimode") as android.app.UiModeManager
+        assertEquals(1, service.getCurrentModeType())
+    }
+
+    @Test fun `colors are the numbers Android computes`() {
+        val color = android.graphics.Color::class.java
+        assertEquals(0xFF336699.toInt(), color.getMethod("parseColor", String::class.java).invoke(null, "#336699"))
+        assertEquals(0x80336699.toInt(), android.graphics.Color.parseColor("#80336699"))
+        assertEquals(android.graphics.Color.CYAN, android.graphics.Color.parseColor("Aqua"))
+        assertEquals(0xFF010203.toInt(), android.graphics.Color.rgb(1, 2, 3))
+        assertEquals(android.graphics.Color.WHITE, android.graphics.Color.argb(1f, 1f, 1f, 1f))
+        assertEquals(0x80, android.graphics.Color.alpha(0x80336699.toInt()))
+        assertEquals(listOf(0x33, 0x66, 0x99), 0x80336699.toInt().let {
+            listOf(android.graphics.Color.red(it), android.graphics.Color.green(it), android.graphics.Color.blue(it))
+        })
+        for (malformed in listOf("", "#12345", "#zz3366", "no such color")) {
+            assertFailsWith<IllegalArgumentException>(malformed) { android.graphics.Color.parseColor(malformed) }
+        }
+    }
+
+    @Test fun `the browser's own user agent is there before any page`() {
+        val agent = android.webkit.WebSettings::class.java.getMethod("getDefaultUserAgent", Context::class.java).invoke(null, Context())
+        assertEquals(android.webkit.WebView(Context()).getSettings().getUserAgentString(), agent)
+    }
+
     /** #69: UI and package types that popular extensions reach while loading or searching. */
     @Test fun `typefaces keep family and style like Android`() {
         assertEquals(android.graphics.Typeface.NORMAL, android.graphics.Typeface.DEFAULT.getStyle())
