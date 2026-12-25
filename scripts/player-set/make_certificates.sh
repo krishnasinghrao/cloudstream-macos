@@ -21,6 +21,8 @@ subjectKeyIdentifier = hash
 basicConstraints = CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
 subjectAltName = IP:127.0.0.1, DNS:localhost
 CONF
 new_key=(-config openssl.conf -newkey rsa:2048 -nodes -sha256)
