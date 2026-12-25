@@ -37,5 +37,5 @@ jobs:
       - run: |
           cd client; xcodegen generate -q
           xcodebuild -project CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DD \
-            -only-testing:CloudStreamMacTests/LaunchLayoutTests -only-testing:CloudStreamMacTests/HomeSuggestionsTests test CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1 > t.log 2>&1 || echo FAILED
+            -only-testing:CloudStreamMacTests/LaunchLayoutTests -only-testing:CloudStreamMacTests/HomeSuggestionsTests -only-testing:CloudStreamMacTests/WindowSessionTests -only-testing:CloudStreamMacTests/LibraryDiscoveryTests test CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1 > t.log 2>&1 || echo FAILED
           grep -E "error:|Test Case.*(passed|failed)|Executed" t.log | sort -u | head -80
