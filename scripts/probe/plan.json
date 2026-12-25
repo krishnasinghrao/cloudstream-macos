@@ -1,26 +1,2 @@
-{
- "versions": [
-  {
-   "label": "base",
-   "ref": "58dae5193a9acb84dfbd346bbfbb69828f505cf8"
-  }
- ],
- "runs": [
-  {
-   "titles": 500,
-   "repeat": 1,
-   "sample": ""
-  },
-  {
-   "titles": 10000,
-   "repeat": 1,
-   "sample": ""
-  },
-  {
-   "titles": 10000,
-   "repeat": 1,
-   "sample": "1"
-  }
- ],
- "reuse": ""
-}
+{"versions":[{"label":"base","ref":"58dae5193a9acb84dfbd346bbfbb69828f505cf8"},{"label":"new","ref":"979fd1e5d8f7275fb1e0bf1ed15e5a081efc79e5"}],
+ "runs":[{"titles":500,"repeat":2,"sample":""},{"titles":500,"repeat":1,"sample":"1"},{"titles":10000,"repeat":1,"sample":""}],"reuse":""}

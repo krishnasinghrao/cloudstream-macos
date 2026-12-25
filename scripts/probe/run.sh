@@ -12,10 +12,10 @@ CS_PROBE=seed "$bin" 2>&1 | grep PROBE
 ls -la "$HOME/Library/Application Support/" | grep -i cloudstream
 log="$(mktemp)"
 if [[ -n "$samples" ]]; then mkdir -p "$samples"; export CS_PROBE_SAMPLE="$samples"; fi
-CS_PROBE=run "$bin" > "$log" 2>&1 &
+CS_PROBE="${CS_PROBE_MODE:-run}" "$bin" > "$log" 2>&1 &
 pid=$!
 if [[ "$titles" == 500 && "$label" == *1 ]]; then (sleep 14; screencapture -x "$RUNNER_TEMP/shot.png") & fi
-( sleep 900; kill -9 $pid 2>/dev/null ) & killer=$!
+( sleep 1500; kill -9 $pid 2>/dev/null ) & killer=$!
 wait $pid; echo "exit $?"
 kill $killer 2>/dev/null
 grep PROBE "$log" || tail -40 "$log"

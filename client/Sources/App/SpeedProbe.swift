@@ -9,6 +9,8 @@ import Synchronization
 enum SpeedProbe {
     nonisolated static let mode = ProcessInfo.processInfo.environment["CS_PROBE"] ?? ""
     static let titles = Int(ProcessInfo.processInfo.environment["CS_PROBE_TITLES"] ?? "") ?? 500
+    /// The fixture extension's provider, so that saved titles have a source.
+    static let provider = SHA256.hash(data: Data("15:developer:localfixture".utf8)).hexString + ":FixtureProvider"
     static let label = ProcessInfo.processInfo.environment["CS_PROBE_LABEL"] ?? "x"
     nonisolated static let samples = ProcessInfo.processInfo.environment["CS_PROBE_SAMPLE"]
     nonisolated static let beat = Atomic<UInt64>(0)
@@ -69,27 +71,30 @@ enum SpeedProbe {
             let use = usage(entry.pid)
             return "\(entry.name)=\(Int(use.footprint))MB(peak \(Int(use.peak)))"
         }
-        say("MEMORY \(when): " + parts.joined(separator: " "))
+        say("MEMORY \(when): " + parts.joined(separator: " ") + " images=\(ImageCache.shared.memory.totalCost / 1_048_576)MB")
     }
 
     // MARK: Phases
 
     /// Runs `action`, then waits until the main thread has been free for
     /// `quiet` ms, and says how long it was busy.
-    static func measure(_ name: String, limit: Double = 40_000, quiet: Double = 500, _ action: () -> Void) async {
+    static func measure(_ name: String, limit: Double = 20_000, quiet: Double = 500, _ action: () -> Void) async {
         phaseName.withLock { $0 = name }
         sampled.store(false, ordering: .relaxed)
         let cpu = mainCPU(), all = processCPU(), start = now()
         beat.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
         action()
-        var previous = start, busyUntil = start, longest = 0.0, hitches = 0
+        var previous = start, busyUntil = start, longest = 0.0, hitches = 0, spent = mainCPU()
         while previous - start < limit {
             try? await Task.sleep(for: .milliseconds(4))
             let time = now()
             beat.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
             let gap = time - previous - 4
-            if gap > 25 { busyUntil = time; hitches += 1 }
-            longest = max(longest, gap)
+            // A late timer is not a busy main thread: count what it worked.
+            let worked = mainCPU() - spent
+            spent += worked
+            if gap > 25, worked > 6 { busyUntil = time; hitches += 1 }
+            if worked > 6 { longest = max(longest, gap) }
             previous = time
             if time - busyUntil > quiet { break }
         }
@@ -128,6 +133,7 @@ enum SpeedProbe {
         guard let scroll = scrollView() else { say("SCROLL \(name): no scroll view"); return }
         phaseName.withLock { $0 = name }
         sampled.store(false, ordering: .relaxed)
+        if let samples { takeSample("scroll_" + name, samples) }
         let cpu = mainCPU(), all = processCPU()
         var times: [Double] = []
         for _ in 0..<frames {
@@ -183,17 +189,17 @@ enum SpeedProbe {
         var items: [BackupDocument.Item] = [], episodes: [BackupDocument.Episode] = []
         for index in 0..<titles {
             let url = "https://large.example/title/\(index)"
-            let id = LibraryIdentity.remote(providerID: "inst:Large", url: url)
+            let id = LibraryIdentity.remote(providerID: provider, url: url)
             // Half in Completed, a fifth in Plan to Watch, the rest shared.
             let status = index % 10 < 5 ? WatchType.completed : index % 10 < 7 ? .planToWatch : index % 10 == 7 ? .watching : index % 10 == 8 ? .onHold : .dropped
             let series = index % 3 != 0
             let used = stamp.addingTimeInterval(-Double(index) * 60)
             items.append(.init(id: id, title: "\(words[index % 16]) \(words[(index / 16) % 16]) \(index)", posterURL: "https://img.large.example/\(index).jpg", bannerURL: nil,
-                providerName: "Large", providerURL: url, mediaType: series ? "TvSeries" : "Movie", watchTypeRaw: status.rawValue, isFavorite: index % 7 == 0,
+                providerName: "FixtureProvider", providerURL: url, mediaType: series ? "TvSeries" : "Movie", watchTypeRaw: status.rawValue, isFavorite: index % 7 == 0,
                 lastEpisodeData: series ? "e-\(index)-0" : nil, lastSeason: series ? 1 : nil, lastEpisode: series ? 1 : nil,
-                progressSeconds: index % 40 == 7 ? 600 : 0, totalDurationSeconds: 1440, lastUpdated: used,
+                progressSeconds: index % 40 == 7 ? 600 : status == .completed ? 1430 : 0, totalDurationSeconds: 1440, lastUpdated: used,
                 createdAt: stamp.addingTimeInterval(-86_400 * 700 - Double(index) * 3600), knownEpisodeCount: 5, userNote: index % 50 == 0 ? "note" : nil, userRating: index % 6,
-                providerID: "inst:Large", identityVersion: LibraryIdentity.version, identityResolution: "resolved",
+                providerID: provider, identityVersion: LibraryIdentity.version, identityResolution: "resolved",
                 noteUpdatedAt: nil, ratingUpdatedAt: used, favoriteUpdatedAt: used, watchTypeUpdatedAt: used, progressUpdatedAt: used))
             for episode in 0..<(series ? 5 : 0) {
                 episodes.append(.init(itemID: id, episodeData: "e-\(index)-\(episode)", season: 1, episode: episode + 1, positionSeconds: 300, durationSeconds: 1440,
@@ -204,7 +210,7 @@ enum SpeedProbe {
         catch { say("SEED failed \(error)"); exit(3) }
         func details(_ index: Int, episodes: Int) -> DetailsDto {
             let series = index % 3 != 0
-            return DetailsDto(provider: "Large", providerId: "inst:Large", url: "https://large.example/title/\(index)", name: items[index].title,
+            return DetailsDto(provider: "FixtureProvider", providerId: provider, url: "https://large.example/title/\(index)", name: items[index].title,
                 type: series ? "TvSeries" : "Movie", posterUrl: "https://img.large.example/\(index).jpg", backgroundPosterUrl: "https://img.large.example/b\(index % 60).jpg", logoUrl: nil,
                 plot: "A \(words[index % 16].lowercased()) story of a \(words[(index / 3) % 16].lowercased()) family in a \(words[(index / 7) % 16].lowercased()) town, where everything changes when a stranger arrives with a secret that nobody was meant to know.",
                 year: 1980 + index % 45, durationMinutes: 45, score: 5000 + index % 5000, tags: [genres[index % 8], genres[(index / 8) % 8]],
@@ -271,13 +277,14 @@ enum SpeedProbe {
     // MARK: The run
 
     static func startIfAsked() {
-        guard mode == "run" else { return }
+        guard mode == "run" || mode == "memory" else { return }
         if let samples { startWatchdog(samples) }
         Task {
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "probe")
             await run()
-            NSApp.terminate(nil)
-            try? await Task.sleep(for: .seconds(8))
-            exit(0)
+            ProcessInfo.processInfo.endActivity(activity)
+            fflush(stdout)
+            _exit(0)
         }
     }
 
@@ -290,16 +297,20 @@ enum SpeedProbe {
                 guard last > 0, !sampled.load(ordering: .relaxed), DispatchTime.now().uptimeNanoseconds > last + 250_000_000 else { continue }
                 sampled.store(true, ordering: .relaxed)
                 let name = phaseName.withLock { $0 }.replacingOccurrences(of: " ", with: "_")
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
-                process.arguments = [String(getpid()), "2", "2", "-mayDie", "-file", "\(directory)/\(name).txt"]
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                try? process.run()
+                takeSample(name, directory)
             }
         }
         thread.qualityOfService = .userInteractive
         thread.start()
+    }
+
+    nonisolated static func takeSample(_ name: String, _ directory: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+        process.arguments = [String(getpid()), "3", "2", "-mayDie", "-file", "\(directory)/\(name.replacingOccurrences(of: " ", with: "_")).txt"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 
     static func run() async {
@@ -345,6 +356,8 @@ enum SpeedProbe {
         await jump("grid jump end", to: 1)
         await jump("grid jump top", to: 0)
         await memory("after grid")
+        if let samples { await Task.detached { tools(samples, "grid") }.value }
+        if mode == "memory" { return }
 
         for text in ["r", "ri", "riv", "rive", "river"] { await measure("filter \(text)", quiet: 250) { session.libraryFilter = text } }
         await measure("filter cleared") { session.libraryFilter = "" }
@@ -368,11 +381,11 @@ enum SpeedProbe {
 
         await measure("open History") { session.navigateTo(.history) }
         await scroll("history", step: 60, frames: 180)
-        await measure("open small title page") { session.openLibraryItem(id: LibraryIdentity.remote(providerID: "inst:Large", url: "https://large.example/title/1"), provider: "Large", providerID: "inst:Large", url: "https://large.example/title/1") }
+        await measure("open small title page") { session.openLibraryItem(id: LibraryIdentity.remote(providerID: provider, url: "https://large.example/title/1"), provider: "FixtureProvider", providerID: provider, url: "https://large.example/title/1") }
         await measure("back to History") { session.detailPath.removeAll() }
-        await measure("open 480-episode page") { session.openLibraryItem(id: LibraryIdentity.remote(providerID: "inst:Large", url: "https://large.example/title/5"), provider: "Large", providerID: "inst:Large", url: "https://large.example/title/5") }
+        await measure("open 480-episode page") { session.openLibraryItem(id: LibraryIdentity.remote(providerID: provider, url: "https://large.example/title/5"), provider: "FixtureProvider", providerID: provider, url: "https://large.example/title/5") }
         await scroll("480-episode page", step: 60, frames: 180)
-        if let item = try? store.item(id: LibraryIdentity.remote(providerID: "inst:Large", url: "https://large.example/title/5")) {
+        if let item = try? store.item(id: LibraryIdentity.remote(providerID: provider, url: "https://large.example/title/5")) {
             await measure("favourite on title page") { store.toggleFavorite(item) }
         }
         await measure("open Home from page") { session.navigateTo(.home) }
@@ -389,6 +402,7 @@ enum SpeedProbe {
         await memory("after everything")
         if samples == nil {
             await rest(40)
+            // Idle as the user has it: no activity assertion.
             await idle("home in front", seconds: 60)
             NSApp.hide(nil)
             await rest(5)
@@ -397,17 +411,21 @@ enum SpeedProbe {
         await memory("hidden")
         NSApp.unhide(nil)
         await rest(1)
-        if let samples { await Task.detached { vmmap(samples) }.value }
+        if let samples { await Task.detached { tools(samples, "end") }.value }
     }
 
-    nonisolated static func vmmap(_ directory: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/vmmap")
-        process.arguments = ["-summary", String(getpid())]
-        FileManager.default.createFile(atPath: "\(directory)/vmmap.out", contents: nil)
-        process.standardOutput = FileHandle(forWritingAtPath: "\(directory)/vmmap.out")
-        try? process.run()
-        process.waitUntilExit()
+    nonisolated static func tools(_ directory: String, _ when: String) {
+        for (tool, arguments) in [("vmmap", ["-summary", String(getpid())]), ("heap", ["-s", String(getpid())])] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/" + tool)
+            process.arguments = arguments
+            let path = "\(directory)/\(tool)-\(when).out"
+            FileManager.default.createFile(atPath: path, contents: nil)
+            process.standardOutput = FileHandle(forWritingAtPath: path)
+            process.standardError = FileHandle.nullDevice
+            try? process.run()
+            process.waitUntilExit()
+        }
     }
 
     static func installFixtures() async {
@@ -428,6 +446,7 @@ enum SpeedProbe {
                 guard let provider = plugin.providerIds?.first ?? plugin.providers.first else { continue }
                 let start = now()
                 await client.warmWorker(provider: provider)
+                say("PROVIDER \(provider == Self.provider) \(provider)")
                 say("WARM \(plugin.name) state=\(plugin.state ?? "") answered after \(Int(now() - start))ms")
             }
         } catch { say("EXTENSION failed: \(error)") }
