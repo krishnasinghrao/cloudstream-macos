@@ -768,8 +768,8 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertFalse(vm.isActive)
     }
 
-    private func link(_ name: String, verifier: String? = nil) -> StreamLinkDto {
-        StreamLinkDto(url: "https://cdn/\(name).mp4", name: name, source: "src-\(name)", quality: 1080, type: "video", extractorData: verifier)
+    private func link(_ name: String, quality: Int = 1080, verifier: String? = nil) -> StreamLinkDto {
+        StreamLinkDto(url: "https://cdn/\(name).mp4", name: name, source: "src-\(name)", quality: quality, type: "video", extractorData: verifier)
     }
 
     private func settle(_ condition: () -> Bool) async {
@@ -859,6 +859,37 @@ final class PlayerFeatureTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(vm.phase, .loading, "the last mirror keeps the full deadline")
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+    }
+
+    /// Splitting a file into 4 MiB requests is for googlevideo, which slows
+    /// one long request down. Other hosts answered 32 requests in a row with
+    /// "too many requests", and the download ended there.
+    func testOnlyGooglevideoIsReadInPieces() throws {
+        for url in ["https://cdn.example/film.mkv", "https://cdn.example/r?u=https%3A%2F%2Fx.googlevideo.com%2Fv",
+                    "https://googlevideo.com.example/v.mp4", "http://127.0.0.1:5000/media/relay/a"] {
+            XCTAssertFalse(MetalVideoView.httpStreamOptions(for: url).contains("request_size"), url)
+        }
+        let video = "https://rr3---sn-abc.googlevideo.com/videoplayback?id=1"
+        XCTAssertTrue(MetalVideoView.httpStreamOptions(for: video).contains("request_size=4194304"))
+        let split = try PlaybackResource.split(video: video, orderedAudio: [AudioTrackDto(url: video + "&itag=140", label: nil, language: nil)])
+        XCTAssertTrue(MetalVideoView.httpStreamOptions(for: split.url).contains("request_size=4194304"), "a merged stream names its parts")
+        for options in [MetalVideoView.httpStreamOptions, MetalVideoView.splitHTTPStreamOptions] {
+            XCTAssertTrue(options.contains("protocol_whitelist"), "every form keeps the protocol confinement")
+        }
+    }
+
+    /// 25 Dec 2026 log: a stalled 4K stream had reported 768 kbit/s, its
+    /// sound alone, so a source sending 2 Mbit/s "kept up" and was kept.
+    func testABitrateWithoutTheVideoSaysNothingAboutTheSource() async throws {
+        let (vm, fake) = startStarving(.init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100)))
+        defer { vm.close() }
+        vm.connectionSpeed = ConnectionSpeed()
+        vm.handleBitrate("audio-bitrate", 768_000)
+        vm.handleCacheSpeed(248_302)
+        XCTAssertTrue(fake.bufferPlans.isEmpty)
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "the starved source is left")
     }
 
     /// A silent last mirror keeps loading while fresh links are fetched
@@ -1468,6 +1499,37 @@ final class PlayerFeatureTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(30))
         }
         XCTAssertEqual(speed.rate(of: "cdn") ?? 0, 5e6, accuracy: 0.3e6, "read while fetching flat out")
+    }
+
+    /// A timeline preview downloads over its own connection. On a slow line
+    /// it took the data a starting or buffering video was waiting for.
+    func testPreviewsLeaveTheLineToAVideoThatNeedsIt() {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.playResolved(details: series(), episode: episode(1), links: [
+            StreamLinkDto(url: "https://cdn/a.mp4", name: "A", source: "a", quality: 1080, type: "video"),
+        ], persistsProgress: false)
+        vm.videoView = FakeTransport()
+        let previews = vm.scrubPreviews
+        vm.handleSeekableRanges([PlaybackRange(start: 0, end: 60)])
+        XCTAssertEqual(previews.pace, .held, "no first frame yet")
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 100, duration: 1440)
+        let paces: [(end: Double, pace: ScrubPreviewStore.Pace)] = [
+            (102, .resting(.seconds(2))), (105, .resting(.milliseconds(400))), (112, .free),
+        ]
+        for (end, pace) in paces {
+            vm.handleSeekableRanges([PlaybackRange(start: 90, end: end)])
+            XCTAssertEqual(previews.pace, pace, "\(end - 100) s in hand")
+        }
+        vm.handleBuffering(true)
+        XCTAssertEqual(previews.pace, .held, "a video that buffers needs the whole line")
+        vm.handleBuffering(false)
+        XCTAssertEqual(previews.pace, .free)
+        vm.seek(to: 900)
+        XCTAssertEqual(previews.pace, .resting(.seconds(2)), "nothing is known to be buffered at the new place")
+        vm.handleCacheIdle(true)
+        XCTAssertEqual(previews.pace, .free, "a full buffer leaves the line free, however short it is in seconds")
     }
 
     private func slowFit(_ vm: PlayerViewModel, otherHost: Double?) {

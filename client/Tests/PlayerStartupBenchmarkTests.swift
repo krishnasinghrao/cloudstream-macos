@@ -146,6 +146,20 @@ final class PlayerStartupBenchmarkTests: XCTestCase {
         _ = try await run("split-current resume600", url: "\(base)/v.mp4", audio: audio, start: 600)
     }
 
+    /// A resume point nine seconds after a keyframe. A source that sends
+    /// 250 KB/s took about half a minute to reach it exactly, while a timeline
+    /// preview, which needs the keyframe alone, showed at once.
+    func testResumeIsExactUnlessTheSourceIsTooSlow() async throws {
+        try requireBench()
+        let slow = ProcessInfo.processInfo.environment["CS_BENCH_BASE_SLOW"] ?? ""
+        guard !slow.isEmpty else { throw XCTSkip("CS_BENCH_BASE_SLOW not set") }
+        let exact = try await run("fast resume39", url: "\(base)/long_gop.mp4", start: 39, seconds: 4)
+        XCTAssertEqual(exact.firstPos ?? 0, 39, accuracy: 1)
+        let near = try await run("slow resume39", url: "\(slow)/long_gop.mp4", start: 39, seconds: 12)
+        XCTAssertLessThan(try XCTUnwrap(near.restartAt, "no picture within 12 s"), 8)
+        XCTAssertEqual(near.firstPos ?? 0, 30, accuracy: 1.5, "starts at the keyframe before the position")
+    }
+
     /// Sources mpv cannot seek: a server that ignores Range, and an MP4 whose
     /// index (moov) sits at the end of the file.
     func testUnseekableSourcesResume() async throws {

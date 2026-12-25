@@ -15,7 +15,7 @@ trap 'bench_cleanup' EXIT
 
 mkdir -p "$repo/client/build/test-results"
 result_dir="$(mktemp -d "$repo/client/build/test-results/bench.XXXXXX")"
-TEST_RUNNER_CS_MPV_BENCH=1 TEST_RUNNER_CS_BENCH_BASE="$base" TEST_RUNNER_CS_BENCH_BASE_NORANGE="$norange" \
+TEST_RUNNER_CS_MPV_BENCH=1 TEST_RUNNER_CS_BENCH_BASE="$base" TEST_RUNNER_CS_BENCH_BASE_NORANGE="$norange" TEST_RUNNER_CS_BENCH_BASE_SLOW="$slow" \
 TEST_RUNNER_CS_YT_DIR="$dir" TEST_RUNNER_CS_IN_MEMORY_DB=1 \
 "$repo/scripts/run_logged.sh" "$result_dir/xcodebuild.log" \
 xcodebuild -project "$repo/client/CloudStreamMac.xcodeproj" -scheme CloudStreamMac -destination 'platform=macOS' \
