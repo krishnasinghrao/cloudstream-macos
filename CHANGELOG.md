@@ -18,6 +18,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Videos with a chosen language start sooner**: the player opened the file's
   own default sound or subtitles, then switched to the language you picked and
   loaded the start again. It now opens with your language.
+- **More of Android for extensions**: some extensions look up what device they
+  run on while they load, and stopped because the app didn't provide every
+  detail that Android does. Those details are there now, along with a few other
+  small parts of Android that extensions use as they load.
+- **Diagnostics name what an extension misses**: when an extension needs
+  something the app doesn't have, the exported log now says what it is.
 - **Videos start sooner on slow sources**: when a video resumed or changed
   source, nothing showed until every second of video up to the exact spot had
   downloaded, although the timeline previews already worked. A video that

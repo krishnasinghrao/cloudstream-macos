@@ -30,5 +30,19 @@ object Log {
     }
 
     @JvmStatic
+    fun v(tag: String?, msg: String?, tr: Throwable?): Int = 0.also { println("VERBOSE: [$tag] $msg${reason(tr)}") }
+
+    @JvmStatic
+    fun d(tag: String?, msg: String?, tr: Throwable?): Int = 0.also { println("DEBUG:   [$tag] $msg${reason(tr)}") }
+
+    @JvmStatic
+    fun i(tag: String?, msg: String?, tr: Throwable?): Int = 0.also { println("INFO:    [$tag] $msg${reason(tr)}") }
+
+    @JvmStatic
+    fun w(tag: String?, msg: String?, tr: Throwable?): Int = 0.also { println("WARN:    [$tag] $msg${reason(tr)}") }
+
+    private fun reason(tr: Throwable?): String = tr?.let { ": $it" }.orEmpty()
+
+    @JvmStatic
     fun wtf(tag: String, msg: String): Int = 0.also { System.err.println("FATAL:   [$tag] $msg") }
 }

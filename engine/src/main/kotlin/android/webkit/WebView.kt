@@ -46,6 +46,11 @@ open class WebSettings internal constructor() {
     open fun setMixedContentMode(mode: Int) {}
     open fun setUserAgentString(ua: String?) { userAgent = ua ?: com.lagradost.cloudstream3.USER_AGENT }
     open fun getUserAgentString(): String = userAgent
+
+    companion object {
+        /** What a new WebView sends: the same as [getUserAgentString] before anything sets it. */
+        @JvmStatic fun getDefaultUserAgent(@Suppress("UNUSED_PARAMETER") context: Context?): String = com.lagradost.cloudstream3.USER_AGENT
+    }
 }
 
 open class WebViewClient {
@@ -103,6 +108,9 @@ open class WebView(context: Context?) {
     open fun loadDataWithBaseURL(baseUrl: String?, data: String, mimeType: String?, encoding: String?, historyUrl: String?) =
         load(html = data, baseUrl = baseUrl)
     open fun stopLoading() {}
+    /** Android pauses drawing and animations with these, never scripts: nothing is drawn here. */
+    open fun onPause() {}
+    open fun onResume() {}
     open fun clearCache(includeDiskFiles: Boolean) {}
     open fun clearHistory() {}
 
