@@ -174,7 +174,7 @@ final class GalleryTransferService {
 
     /// Fetches the picture `request` shows and adds it to the gallery.
     static func file(_ artwork: TitleArtwork, from request: ArtworkRequest, of details: DetailsDto,
-                     in store: LibraryStore, owner: ProfileOperationContext,
+                     in store: LibraryStore, owner: LibraryStore.ProfileOperationContext,
                      fetch: @Sendable ([String], [String: String]) async throws -> Data = {
                          try await GalleryTransferService.fetchPoster($0, headers: $1)
                      }) async throws -> GalleryStillSummary {
@@ -184,7 +184,7 @@ final class GalleryTransferService {
 
     /// Runs one save at a time per picture, and says how it went.
     private func save(_ artwork: TitleArtwork, address: String, of details: DetailsDto, appState: AppState,
-                      write: @escaping @MainActor (ProfileOperationContext) async throws -> Void) {
+                      write: @escaping @MainActor (LibraryStore.ProfileOperationContext) async throws -> Void) {
         let key = Self.savingKey(artwork, address)
         guard !AppLock.shared.isLocked, !saving.contains(key) else { return }
         let name = artwork.rawValue.lowercased()
