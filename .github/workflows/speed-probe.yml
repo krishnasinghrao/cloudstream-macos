@@ -4,6 +4,7 @@ on:
     branches: [claude/speed-probe]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: speed-probe
   cancel-in-progress: true
@@ -17,15 +18,18 @@ jobs:
       matrix: ${{ steps.v.outputs.matrix }}
       labels: ${{ steps.v.outputs.labels }}
       plan: ${{ steps.v.outputs.plan }}
+      reuse: ${{ steps.v.outputs.reuse }}
     steps:
       - uses: actions/checkout@v7
       - id: v
         run: |
           echo "matrix=$(jq -c .versions scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
           echo "labels=$(jq -r '[.versions[].label]|join(" ")' scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
+          echo "reuse=$(jq -r '.reuse // ""' scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
           echo "plan=$(jq -c .runs scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
   build:
     needs: versions
+    if: needs.versions.outputs.reuse == ''
     runs-on: macos-15
     strategy:
       matrix:
@@ -69,6 +73,7 @@ jobs:
           compression-level: 1
   measure:
     needs: [versions, build]
+    if: ${{ !cancelled() && needs.versions.result == 'success' && needs.build.result != 'failure' }}
     runs-on: macos-15
     strategy:
       fail-fast: false
@@ -79,6 +84,8 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           path: apps
+          run-id: ${{ needs.versions.outputs.reuse || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Measure
         env:
           LABELS: ${{ needs.versions.outputs.labels }}
@@ -88,7 +95,7 @@ jobs:
         run: |
           set -uo pipefail
           sysctl -n hw.memsize hw.ncpu; sw_vers -productVersion; csrutil status
-          for label in $LABELS; do mkdir -p "run/$label"; tar -C "run/$label" -xf "apps/app-$label/app.tar"; done
+          for label in $LABELS; do mkdir -p "run/$label"; tarball="apps/app-$label/app.tar"; [[ -f "$tarball" ]] || tarball=apps/app.tar; tar -C "run/$label" -xf "$tarball"; done
           for round in $(seq 1 "$REPEAT"); do
             for label in $LABELS; do
               scripts/probe/run.sh "$PWD/run/$label/CloudStream.app" "$label.$round" "$TITLES" ${SAMPLE:+$PWD/samples/$label}
