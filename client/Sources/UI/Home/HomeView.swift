@@ -47,7 +47,7 @@ struct HomeView: View {
                     if !inProgress.isEmpty || plan.isEmpty {
                         continueWatchingSection(inProgress)
                     }
-                    customCollectionSection
+                    HomeLibraryRow()
                 }
                 ForEach(plan.rows) { row in
                     HomeSuggestionRow(row: row, onShown: service.noteShown)
@@ -144,8 +144,16 @@ struct HomeView: View {
             }
         }
     }
+}
 
-    // MARK: - Library Shelf
+// MARK: - Library Shelf
+
+/// The library row the user picked. A view of its own, because it reads its
+/// whole collection: scrolling the hero away or new suggestions re-render
+/// Home, and at 10,000 titles each such read held the window up for a moment.
+private struct HomeLibraryRow: View {
+    @Environment(AppState.self) private var appState
+    @Environment(WindowSession.self) private var windowSession
 
     /// What the chosen row holds, read once per render.
     private enum ShelfContent {
@@ -160,8 +168,9 @@ struct HomeView: View {
         }
     }
 
-    private var customCollectionSection: some View {
-        let _ = storeVersion
+    var body: some View {
+        // Any change to the library reads the row again.
+        let _ = LibraryStore.shared.version
         let preferences = appState.preferences
         let store = LibraryStore.shared
         let pages = store.readForDisplay(or: [], { try store.pages() })

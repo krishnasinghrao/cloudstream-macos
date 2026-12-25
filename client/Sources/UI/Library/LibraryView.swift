@@ -47,8 +47,16 @@ struct LibraryView: View {
         private var cachedAll: [StoredMediaItem] = []
         private var key: Key?
         private(set) var all: [StoredMediaItem] = []
-        /// Read once per library change, as every render of a selection needs them.
-        private(set) var allIDs: Set<String> = []
+        /// Read at most once per library change, and only for a selection:
+        /// every render of one needs them.
+        var allIDs: Set<String> {
+            if let readIDs { return readIDs }
+            let ids = Set(cachedAll.map(\.id))
+            readIDs = ids
+            return ids
+        }
+
+        private var readIDs: Set<String>?
         private(set) var arranged: [StoredMediaItem] = []
         private(set) var artwork: [LibraryArtworkItem] = []
         private(set) var artworkByID: [String: LibraryArtworkItem] = [:]
@@ -69,7 +77,7 @@ struct LibraryView: View {
             let currentStoreKey = StoreKey(version: key.version, collection: key.collection)
             if currentStoreKey != self.storeKey {
                 cachedAll = unfiltered()
-                allIDs = Set(cachedAll.map(\.id))
+                readIDs = nil
                 categories = Set(cachedAll.map { MediaCategory.of($0.mediaType) })
                 providerNames = Set(cachedAll.map(\.providerName))
                 providers = providerNames.sorted()
