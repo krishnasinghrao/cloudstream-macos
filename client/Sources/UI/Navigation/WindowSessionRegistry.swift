@@ -178,9 +178,10 @@ struct WindowSessionAnchor: NSViewRepresentable {
             // Looked at right away, so that a window that opens with a tab bar
             // makes room for it in its first frame, and once more when the
             // change is through.
-            layoutObservation = window.observe(\.contentLayoutRect, options: .initial) { [weak self] _, _ in
-                if Thread.isMainThread { MainActor.assumeIsolated { self?.updateTabBar() } }
-                DispatchQueue.main.async { self?.updateTabBar() }
+            let look: @MainActor @Sendable () -> Void = { [weak self] in self?.updateTabBar() }
+            layoutObservation = window.observe(\.contentLayoutRect, options: .initial) { _, _ in
+                if Thread.isMainThread { MainActor.assumeIsolated { look() } }
+                DispatchQueue.main.async { look() }
             }
         }
 

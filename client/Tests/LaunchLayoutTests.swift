@@ -115,9 +115,10 @@ final class LaunchLayoutTests: XCTestCase {
                                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             .write(to: folder.appendingPathComponent(SHA256.hash(data: Data(url.utf8)).hexString + ".img"))
-        XCTAssertNil(cache.synchronousMemoryImage(for: url))
+        XCTAssertEqual(HomeHeroSlot.missing(for: title(url), in: cache).map(\.url), [url])
         await HomeHeroSlot.prepare(title(url), cache: cache, patience: .seconds(20))
         XCTAssertNotNil(cache.synchronousMemoryImage(for: url), "the hero's first frame has its picture")
+        XCTAssertTrue(HomeHeroSlot.missing(for: title(url), in: cache).isEmpty, "coming back to Home needs no waiting")
     }
 
     func testTheHeroShowsWithoutAPictureThatDoesNotCome() async throws {
