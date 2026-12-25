@@ -3163,6 +3163,12 @@ final class PlayerViewModel {
 
     func seek(to requested: Double) {
         guard session != nil, requested.isFinite else { return }
+        guard isLive || canSeek != false else {
+            // The clock would move and the picture wouldn't, and a kept
+            // position would be taken for one the user left.
+            showNotice("You can’t skip in this source")
+            return
+        }
         let seconds: Double
         if isLive {
             guard let target = PlaybackRange.clamped(requested, to: seekableRanges) else { return }

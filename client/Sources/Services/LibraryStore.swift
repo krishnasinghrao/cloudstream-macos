@@ -3993,7 +3993,7 @@ extension LibraryStore {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
         let titles = try mergeableTitles(itemIDs, in: context)
-        return titles.count > 1 ? Self.primary(of: titles, plays: try lastPlays(of: titles, in: context)) : nil
+        return titles.count > 1 ? primary(of: titles, plays: try lastPlays(of: titles, in: context)) : nil
     }
 
     private func mergeableTitles(_ itemIDs: [String], in context: ModelContext) throws -> [StoredMediaItem] {
@@ -4080,17 +4080,23 @@ extension LibraryStore {
     }
 
     /// The one of [titles] last played, so its position stays in sight; when
-    /// none was played, the one last changed.
-    private static func primary(of titles: [StoredMediaItem], plays: [String: Date]) -> StoredMediaItem? {
+    /// none was played, the one last changed. A source whose extension is gone
+    /// leads only when all are gone: the title's card opens the one in front.
+    private func primary(of titles: [StoredMediaItem], plays: [String: Date]) -> StoredMediaItem? {
         func activity(_ item: StoredMediaItem) -> Date { max(item.lastUpdated, item.progressUpdatedAt ?? .distantPast) }
-        let played = titles.filter { plays[$0.id] != nil }.max { (plays[$0.id] ?? .distantPast) < (plays[$1.id] ?? .distantPast) }
-        return played ?? titles.max { activity($0) < activity($1) }
+        // Empty until the engine has listed its providers.
+        let usable = titles.filter { title in
+            installedProviders.contains { title.providerID?.isEmpty == false ? $0.id == title.providerID : $0.name == title.providerName }
+        }
+        let candidates = usable.isEmpty ? titles : usable
+        let played = candidates.filter { plays[$0.id] != nil }.max { (plays[$0.id] ?? .distantPast) < (plays[$1.id] ?? .distantPast) }
+        return played ?? candidates.max { activity($0) < activity($1) }
     }
 
     /// Folds [titles] (each a primary) into the `primary(of:plays:)` of them, and returns it.
     @discardableResult
     private func merge(_ titles: [StoredMediaItem], plays: [String: Date], in context: ModelContext) throws -> StoredMediaItem? {
-        guard let primary = Self.primary(of: titles, plays: plays) else { return nil }
+        guard let primary = self.primary(of: titles, plays: plays) else { return nil }
         for source in titles where source.id != primary.id {
             Self.absorbTitleState(of: source, into: primary)
             for field: ReferenceWritableKeyPath<StoredMediaItem, Date?> in [\.watchTypeUpdatedAt, \.favoriteUpdatedAt, \.ratingUpdatedAt, \.noteUpdatedAt] {

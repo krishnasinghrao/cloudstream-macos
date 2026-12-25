@@ -1304,7 +1304,7 @@ struct MCPToolDispatcher: Sendable {
                 if let preview = await gateTier2(
                     def: def, args: args, context: context,
                     title: "Merge library titles?",
-                    detail: "Merge \(itemIds.count) titles into one:\n\(names)\nIn front stays \(quoted(kept)), itemId \(MCPConfirmationRequest.clean(kept.id, keepNewlines: false, limit: 200)): the one played last, or changed last when none was."
+                    detail: "Merge \(itemIds.count) titles into one:\n\(names)\nIn front stays \(quoted(kept)), itemId \(MCPConfirmationRequest.clean(kept.id, keepNewlines: false, limit: 200)): the one played last, or changed last when none was, among those whose extension is installed."
                 ) { return preview }
                 let snapshot = try recoverySnapshot(def, deps: deps)
                 guard let primaryID = try store.mergeTitles(itemIDs: itemIds) else {

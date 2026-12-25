@@ -438,6 +438,11 @@ class WorkerAdmissionTest {
             assertEquals(listOf("extension" to "new"), quarantined.toList())
             repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("other", "old", "fixture") }
             assertEquals(listOf("extension" to "new", "other" to "old"), quarantined.toList(), "another extension's crashes are its own")
+            // An update that crashes while it is tried out leaves the record of the version in use.
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("tried", "old", "fixture") }
+            WorkerPool.recordCrash("tried", "new", "fixture")
+            WorkerPool.recordCrash("tried", "old", "fixture")
+            assertEquals("tried" to "old", quarantined.last())
         } finally { WorkerPool.onQuarantine = previous }
     }
 

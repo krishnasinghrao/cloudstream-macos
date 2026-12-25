@@ -184,6 +184,19 @@ final class MergedTitlesTests: XCTestCase {
         }
     }
 
+    func testASourceWhoseExtensionIsGoneDoesNotLead() throws {
+        let store = LibraryStore(inMemory: true)
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        store.mutationClock = { clock }
+        let a = details(provider: "A"), b = details(provider: "B")
+        try store.recordProgress(details: a, episode: nil, progressSeconds: 600, totalDurationSeconds: 1200)
+        try store.upsertLibraryEntry(details: a, watchType: .watching)
+        store.installedProviders = [.init(id: "b", name: "B")]
+        clock += 60
+        try store.upsertLibraryEntry(details: b, watchType: .planToWatch)
+        XCTAssertEqual(try store.titleSources(details: b).map(\.id), [id(b), id(a)], "its card opens a source that works")
+    }
+
     func testAClearedPositionIsNoPlay() throws {
         let store = LibraryStore(inMemory: true)
         var clock = Date(timeIntervalSince1970: 1_700_000_000)

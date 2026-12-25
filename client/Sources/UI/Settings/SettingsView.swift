@@ -95,7 +95,10 @@ struct SettingsView: View {
         // CloudStream ▸ Check for Updates… shows its result here.
         .onChange(of: SoftwareUpdater.shared.settingsFocusRequest) { selectedTab = .general }
         // Settings can export the library and manage profiles, so it sits
-        // behind the same lock as the main window (ADR-0014).
+        // behind the same lock as the main window (ADR-0014). The overlay
+        // alone would leave its controls to the keyboard and VoiceOver.
+        .disabled(AppLock.shared.isLocked)
+        .accessibilityHidden(AppLock.shared.isLocked)
         .overlay {
             if AppLock.shared.isLocked { LockView() }
         }

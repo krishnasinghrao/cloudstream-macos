@@ -627,7 +627,9 @@ internal object MediaRelay {
                 ManifestRewriter.rewrite(kind, text, manifestUrl) { url ->
                     keys += directoryKey(url, resource.headers, resource.url)
                     if (keys.size > MAX_DIRECTORIES) throw RejectedMediaResourceException("directories")
-                    url
+                    // Nobody is sent this text: full addresses would only
+                    // count against the size a rewritten manifest may have.
+                    url.substringAfterLast('/')
                 }
                 // A stable requested playlist may redirect to a new directory
                 // on every refresh. Its owner is the requested resource;

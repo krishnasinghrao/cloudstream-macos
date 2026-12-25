@@ -183,7 +183,7 @@ Before the library, page, note and gallery tools added in 1.5.0 change anything 
 | `player_open` | `itemId`, `season?`, `episode?`, `positionSeconds?`, `providerId?` (a source of a merged title). Plays the episode given, else the one left unfinished, else the next one to watch; resumes at `positionSeconds` or the saved position, and starts a finished film or show over. Downloaded files play from Downloads |
 | `gallery_update_still` | `stillId`, `boardId?` (adds it to that board), `tags?` (replaces them; ≤ 30), `note?` (≤ 4,000; empty clears) |
 | `gallery_capture_frame` | `boardId?`, `tags?`, `note?`. Saves the frame the open player shows and returns `stillId` and the still with its `filePath` |
-| `library_reassign_or_merge` | `action` (`merge`, `reassign`), `itemIds`, `providerId` for `reassign`. A merge keeps the title played last in front, or the one changed last when none was played: the preview names it, and the result carries its `itemId` |
+| `library_reassign_or_merge` | `action` (`merge`, `reassign`), `itemIds`, `providerId` for `reassign`. A merge keeps the title played last in front, or the one changed last when none was played (one whose extension is gone only when all are): the preview names it, and the result carries its `itemId` |
 | `extension_set_enabled` | `installationId`, `enabled`; warns past the worker budget |
 | `player_control` | `action` (`toggle_play_pause`, `seek_by`, `seek_to`, `next_episode`, `previous_episode`, `close`), `seconds?`. `unavailable` when no player is open or there is no such episode |
 

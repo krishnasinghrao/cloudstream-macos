@@ -1005,7 +1005,8 @@ struct MediaDetailView: View {
     /// since. Then both are kept.
     nonisolated static func noteToSave(draft: String, loaded: String, stored: String) -> String? {
         let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard typed != loaded.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        guard typed != loaded.trimmingCharacters(in: .whitespacesAndNewlines),
+              typed != stored.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         let note: String
         if stored == loaded || stored.isEmpty {
             note = typed

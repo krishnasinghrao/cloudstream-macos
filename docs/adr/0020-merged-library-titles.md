@@ -34,7 +34,8 @@ lightweight migration). The row it points to is the title's **primary**.
   then resumes exactly where the user stopped. Merging keeps to the same
   rule: the source with the latest play becomes the primary, and only when
   none was played the one changed last. A source added to a title being
-  watched therefore joins behind it.
+  watched therefore joins behind it. A source whose extension is no longer
+  installed leads only when none of the sources has one.
 - **Edits go to the title.** Status, favourite, rating and note set from any
   source's details page apply to the primary.
 - **Merging.** Automatic only on a strong match: the same normalised title,

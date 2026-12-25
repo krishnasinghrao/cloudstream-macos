@@ -227,7 +227,7 @@ enum MCPToolCatalog {
             ], required: ["pageId", "orderedEntryIds"])),
         MCPToolDefinition(
             name: "library_reassign_or_merge",
-            description: "Merge duplicate titles into one, or point unresolved titles at an installed provider (the library keeps a recovery snapshot). In a merge the title played last stays in front, or the one changed last when none was played; the preview and the answer name it, playing another source later puts that one in front, and entries on pages follow. Previews unless dryRun is false.",
+            description: "Merge duplicate titles into one, or point unresolved titles at an installed provider (the library keeps a recovery snapshot). In a merge the title played last stays in front, or the one changed last when none was played (one whose extension is gone only when all are); the preview and the answer name it, playing another source later puts that one in front, and entries on pages follow. Previews unless dryRun is false.",
             tier: .reversibleWrite, inputSchema: schema([
                 "action": enumProp(["merge", "reassign"], "merge joins titles; reassign moves unresolved titles to providerId."),
                 "itemIds": .object([
