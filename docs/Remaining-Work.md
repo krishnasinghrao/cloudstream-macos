@@ -6,7 +6,7 @@ it is in the commit history and the [changelog](../CHANGELOG.md).
 ## Parked
 
 - macOS 14 and Intel support.
-- The larger library updates (mpv, FFmpeg, jsoup, Gson, Ktor).
+- The larger library updates (jsoup, Gson, Ktor).
 
 ## Needs the maintainer's Mac or network
 
