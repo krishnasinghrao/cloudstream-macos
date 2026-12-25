@@ -175,8 +175,13 @@ struct WindowSessionAnchor: NSViewRepresentable {
             // The tab bar comes and goes with tabs, View ▸ Show Tab Bar and
             // windows merged or moved out. AppKit announces none of these, but
             // each one resizes the area below the title bar.
-            layoutObservation = window.observe(\.contentLayoutRect, options: .initial) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.updateTabBar() }
+            // Looked at right away, so that a window that opens with a tab bar
+            // makes room for it in its first frame, and once more when the
+            // change is through.
+            let look: @MainActor @Sendable () -> Void = { [weak self] in self?.updateTabBar() }
+            layoutObservation = window.observe(\.contentLayoutRect, options: .initial) { _, _ in
+                if Thread.isMainThread { MainActor.assumeIsolated { look() } }
+                DispatchQueue.main.async { look() }
             }
         }
 

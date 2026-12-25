@@ -193,6 +193,7 @@ struct CloudStreamMacApp: App {
     var body: some Scene {
         WindowGroup(id: MainWindow.id) {
             RootView()
+                .equatable()
                 .environment(appState)
                 .frame(minWidth: 980, minHeight: 600)
                 // In full screen the toolbar stays put on a solid background,

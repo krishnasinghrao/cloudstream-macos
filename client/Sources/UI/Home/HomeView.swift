@@ -4,10 +4,14 @@ import SwiftUI
 /// Continue Watching, a library row the user picks (a watch status, Favorites
 /// or one of their pages, in the same order as its own Library screen), a few
 /// rows of suggestions, then the provider's homepage.
-struct HomeView: View {
+struct HomeView: View, Equatable {
+    /// The window's passes make this view anew; only another service is news.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.service === rhs.service }
+
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var service: RecommendationService = .shared
     /// The page's size; only the hero reads it, so resizing the window does
     /// not read the library again.
@@ -34,11 +38,8 @@ struct HomeView: View {
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 32) {
-                if !plan.hero.isEmpty {
-                    HomeHero(picks: plan.hero, page: page, onShown: service.noteShown)
-                        .padding(.bottom, -8)
-                } else if hasHero {
-                    HomeHeroPlaceholder(page: page)
+                if hasHero {
+                    HomeHeroSlot(picks: plan.hero, page: page, onShown: service.noteShown)
                         .padding(.bottom, -8)
                 }
                 if isNew {
@@ -60,6 +61,9 @@ struct HomeView: View {
             }
             .padding(.top, hasHero ? 0 : 24)
             .padding(.bottom, 24)
+            // A hero nobody made room for (the first titles of a new library)
+            // slides the page down instead of making it jump.
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: hasHero)
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { page.size = $0 }
         .onScrollGeometryChange(for: Bool.self) {
@@ -71,13 +75,7 @@ struct HomeView: View {
         // empty title keeps its place, so the search field doesn't move.
         .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
         .navigationTitle(clearToolbar ? "" : "Home")
-        .task(id: service.trigger(appState: appState)) {
-            await service.refresh(service.trigger(appState: appState))
-            LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
-            service.dayChanged()
-        }
+        .background(SuggestionsRefresh(service: service))
     }
 
     /// About the title bar and toolbar together.
@@ -143,6 +141,25 @@ struct HomeView: View {
                 .scrollIndicators(.hidden)
             }
         }
+    }
+}
+
+/// Keeps the suggestions up to date while Home is open. A view of its own,
+/// because it follows the engine and the provider's page: read by Home, each
+/// of their changes read the library and laid the page out again.
+private struct SuggestionsRefresh: View {
+    @Environment(AppState.self) private var appState
+    let service: RecommendationService
+
+    var body: some View {
+        Color.clear
+            .task(id: service.trigger(appState: appState)) {
+                await service.refresh(service.trigger(appState: appState))
+                LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+                service.dayChanged()
+            }
     }
 }
 
@@ -351,7 +368,7 @@ struct DiscoverSection: View {
 
     @ViewBuilder
     private var content: some View {
-        if !appState.isEngineBootstrapped {
+        if !appState.isEngineBootstrapped || !store.askedForProviders {
             if store.rows.isEmpty { SkeletonShelves() } else { shelves }
         } else if store.homepageProviders.isEmpty {
             ContentUnavailableView {
@@ -362,7 +379,7 @@ struct DiscoverSection: View {
                 Button("Browse Extensions") { windowSession.navigateTo(.extensions) }
             }
             .frame(height: 200)
-        } else if store.rows.isEmpty, store.state == .loading {
+        } else if store.rows.isEmpty, store.state == .loading || store.state == .idle {
             SkeletonShelves()
         } else if store.rows.isEmpty, case .failed(let message) = store.state {
             ContentUnavailableView {

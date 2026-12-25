@@ -184,9 +184,11 @@ final class LibraryDiscoveryTests: XCTestCase {
         let store = DiscoverStore(savedPages: HomePageStore(file: nil), loadProviders: { await list.value })
         preferences.discoverProvider = "id-B"
         XCTAssertEqual(store.effectiveProvider(preferences), "id-B", "the choice stands until the engine has answered")
+        XCTAssertFalse(store.askedForProviders, "Home doesn't say there are no homepages before it knows")
 
         // Safe Mode: no provider is loaded.
         await store.refreshProviders(preferences: preferences)
+        XCTAssertTrue(store.askedForProviders)
         XCTAssertEqual(preferences.discoverProvider, "id-B")
         XCTAssertEqual(store.effectiveProvider(preferences), "")
 

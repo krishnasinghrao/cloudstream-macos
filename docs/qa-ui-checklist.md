@@ -56,6 +56,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Rating or marking a title on Home does not reshuffle the hero or the rows; a watched title leaves them.
 - [ ] Settings ▸ Library ▸ Suggest titles from my library off: no hero, no suggestion rows, and More Like This is the provider's list alone.
 - [ ] More Like This on a title whose provider lists nothing shows the user's own similar titles, or no row at all.
+- [ ] Open the app several times, also right after deleting its window settings: the sidebar never changes its width or cuts its names, and the hero appears once, with its picture.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
 - [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).
