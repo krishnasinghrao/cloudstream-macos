@@ -116,6 +116,16 @@ final class GalleryBoardEntry {
     static func key(boardID: String, stillID: String) -> String { boardID + "|" + stillID }
 }
 
+/// The pictures of a title that go in the gallery beside its frames. The
+/// raw value is the still's media type and what the gallery calls it.
+enum TitleArtwork: String, CaseIterable, Sendable {
+    case poster = "Poster"
+    /// The wide picture behind a title page's top.
+    case backdrop = "Backdrop"
+    /// The title drawn as artwork, usually on a transparent ground.
+    case logo = "Title Logo"
+}
+
 /// What the player knows about a frame when it is saved: plain values, taken
 /// at the key press, so a later episode change cannot mislabel the still.
 struct GalleryCapture: Equatable, Sendable {
@@ -155,10 +165,17 @@ struct GalleryCapture: Equatable, Sendable {
 
     /// A title's poster: its name, year and provider, nothing to play.
     init(poster details: DetailsDto, imageURL: String) {
+        self.init(artwork: .poster, of: details)
+        posterURL = imageURL
+    }
+
+    /// A picture of a title. Whichever it is, the still remembers the
+    /// title's poster, which stands for the title beside it.
+    init(artwork: TitleArtwork, of details: DetailsDto) {
         self.init(importedTitle: details.name)
         year = details.year
-        mediaType = GalleryPolicy.posterMediaType
-        posterURL = imageURL
+        mediaType = artwork.rawValue
+        posterURL = details.posterUrl
         providerName = details.provider
         providerID = details.providerId
     }
@@ -272,11 +289,12 @@ struct GalleryStillSummary: Identifiable, Hashable, Sendable {
     /// "1:02:15" or "4:05".
     var timestamp: String { GalleryPolicy.timestamp(positionSeconds) }
 
-    /// A title's poster rather than a frame: it has no moment.
-    var isPoster: Bool { mediaType == GalleryPolicy.posterMediaType }
+    /// Which picture of its title this is; nil for a frame or an import.
+    var artwork: TitleArtwork? { TitleArtwork(rawValue: mediaType) }
 
-    /// "1:02:15" for a frame, "Poster" for a poster.
-    var momentLabel: String { isPoster ? "Poster" : timestamp }
+    /// "1:02:15" for a frame; "Poster", "Backdrop" or "Title Logo" for a
+    /// title's picture, which has no moment.
+    var momentLabel: String { artwork?.rawValue ?? timestamp }
 
     /// "Arrival (2016)", "Dark · S1 · E4".
     var caption: String {
@@ -368,10 +386,8 @@ enum GalleryPolicy {
 
     /// The media type of an image imported from outside the gallery.
     static let importedMediaType = "Image"
-    /// The media type of a title's poster saved to the gallery.
-    static let posterMediaType = "Poster"
 
-    /// Where to fetch a poster from, best first: the largest copy the host
+    /// Where to fetch a title's picture from, best first: the largest copy the host
     /// is known to serve, then the address as given. TMDB's sized paths
     /// ("/t/p/w500/") have an "original"; IMDb-style Amazon images drop
     /// their size suffix ("._V1_SX300.jpg" to "._V1_.jpg").

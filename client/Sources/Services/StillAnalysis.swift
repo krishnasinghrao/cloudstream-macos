@@ -225,7 +225,8 @@ enum StillAnalysis {
     }
 
     /// The main colours of an image, read from a copy at most
-    /// `sampleDimension` pixels on its longest side.
+    /// `sampleDimension` pixels on its longest side. See-through parts (a
+    /// title logo's ground) don't count.
     static func palette(of image: CGImage, count: Int = 5, sampleDimension: Int = 64) -> [UInt32] {
         let longest = max(image.width, image.height)
         guard longest > 0 else { return [] }
@@ -237,7 +238,7 @@ enum StillAnalysis {
             guard let space = CGColorSpace(name: CGColorSpace.sRGB),
                   let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
                                           bytesPerRow: width * 4, space: space,
-                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
             context.interpolationQuality = .medium
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
@@ -246,9 +247,11 @@ enum StillAnalysis {
         var rgb = [UInt8]()
         rgb.reserveCapacity(width * height * 3)
         for pixel in 0..<(width * height) {
-            rgb.append(buffer[pixel * 4])
-            rgb.append(buffer[pixel * 4 + 1])
-            rgb.append(buffer[pixel * 4 + 2])
+            let alpha = Int(buffer[pixel * 4 + 3])
+            guard alpha >= 128 else { continue }
+            for channel in 0..<3 {
+                rgb.append(UInt8(min(255, Int(buffer[pixel * 4 + channel]) * 255 / alpha)))
+            }
         }
         return palette(rgb: rgb, count: count)
     }

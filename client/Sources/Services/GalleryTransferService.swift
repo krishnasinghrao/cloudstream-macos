@@ -127,10 +127,15 @@ final class GalleryTransferService {
         transfer = nil
     }
 
-    // MARK: - Posters
+    // MARK: - Posters, backdrops and title logos
 
-    /// Posters being saved, by address, so a second click waits for the first.
-    private(set) var savingPosters: Set<String> = []
+    /// Pictures being saved, so a second click waits for the first. By kind
+    /// as well as address: a provider can give one address for two of them.
+    private var saving: Set<String> = []
+
+    private static func savingKey(_ artwork: TitleArtwork, _ address: String) -> String { artwork.rawValue + "|" + address }
+
+    func isSaving(_ artwork: TitleArtwork, address: String) -> Bool { saving.contains(Self.savingKey(artwork, address)) }
 
     /// The poster Save Poster to Gallery saves: the one the user chose
     /// (ADR-0025), else the provider's. nil when the title has neither.
@@ -143,33 +148,60 @@ final class GalleryTransferService {
     /// Saves a title's poster to the gallery at the largest size its host
     /// offers: the poster the user chose, when there is one.
     func savePoster(of details: DetailsDto, appState: AppState) {
-        guard !AppLock.shared.isLocked, let address = Self.posterKey(of: details),
-              !savingPosters.contains(address) else { return }
+        guard let address = Self.posterKey(of: details) else { return }
+        save(.poster, address: address, of: details, appState: appState) { owner in
+            let data: Data
+            let imageURL: String
+            if let chosen = try await LibraryStore.shared.chosenPosterForGallery(details) {
+                data = chosen.data
+                imageURL = chosen.imageURL
+            } else {
+                data = try await Self.fetchPoster(GalleryPolicy.posterCandidates(address), headers: details.posterHeaders)
+                imageURL = address
+            }
+            _ = try await LibraryStore.shared.addGalleryPoster(data, capture: GalleryCapture(poster: details, imageURL: imageURL),
+                                                               owner: owner)
+        }
+    }
+
+    /// Saves a title's backdrop or logo, as a title page shows it, at the
+    /// largest size its host offers.
+    func save(_ artwork: TitleArtwork, from request: ArtworkRequest, of details: DetailsDto, appState: AppState) {
+        save(artwork, address: request.url, of: details, appState: appState) { owner in
+            _ = try await Self.file(artwork, from: request, of: details, in: .shared, owner: owner)
+        }
+    }
+
+    /// Fetches the picture `request` shows and adds it to the gallery.
+    static func file(_ artwork: TitleArtwork, from request: ArtworkRequest, of details: DetailsDto,
+                     in store: LibraryStore, owner: ProfileOperationContext,
+                     fetch: @Sendable ([String], [String: String]) async throws -> Data = {
+                         try await GalleryTransferService.fetchPoster($0, headers: $1)
+                     }) async throws -> GalleryStillSummary {
+        let data = try await fetch(GalleryPolicy.posterCandidates(request.url), request.headers)
+        return try await store.addGalleryPoster(data, capture: GalleryCapture(artwork: artwork, of: details), owner: owner)
+    }
+
+    /// Runs one save at a time per picture, and says how it went.
+    private func save(_ artwork: TitleArtwork, address: String, of details: DetailsDto, appState: AppState,
+                      write: @escaping @MainActor (ProfileOperationContext) async throws -> Void) {
+        let key = Self.savingKey(artwork, address)
+        guard !AppLock.shared.isLocked, !saving.contains(key) else { return }
+        let name = artwork.rawValue.lowercased()
         guard let owner = try? LibraryStore.shared.captureProfileOperation() else {
-            appState.presentError("Couldn’t save the poster: the library isn’t available.")
+            appState.presentError("Couldn’t save the \(name): the library isn’t available.")
             return
         }
-        savingPosters.insert(address)
-        let headers = details.posterHeaders
+        saving.insert(key)
         Task {
-            defer { savingPosters.remove(address) }
+            defer { saving.remove(key) }
             do {
-                let data: Data
-                let imageURL: String
-                if let chosen = try await LibraryStore.shared.chosenPosterForGallery(details) {
-                    data = chosen.data
-                    imageURL = chosen.imageURL
-                } else {
-                    data = try await Self.fetchPoster(GalleryPolicy.posterCandidates(address), headers: headers)
-                    imageURL = address
-                }
-                _ = try await LibraryStore.shared.addGalleryPoster(data, capture: GalleryCapture(poster: details, imageURL: imageURL),
-                                                                   owner: owner)
-                appState.presentNotice("Poster of \(details.name) saved to the Gallery")
+                try await write(owner)
+                appState.presentNotice("\(name.prefix(1).uppercased() + name.dropFirst()) of \(details.name) saved to the Gallery")
             } catch is CancellationError {
                 return
             } catch {
-                appState.presentError("Couldn’t save the poster of \(details.name). Check your connection and try again.")
+                appState.presentError("Couldn’t save the \(name) of \(details.name). Check your connection and try again.")
             }
         }
     }

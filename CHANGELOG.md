@@ -38,6 +38,11 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   Watching row and choose **More Info** to open the title's page instead of
   resuming it. A file played from Downloads has no title page, so its card
   doesn't offer it.
+- **Save the backdrop or the title logo**: on a title's page, right-click the
+  backdrop and choose **Save Backdrop to Gallery**, or right-click the title's
+  logo and choose **Save Title Logo to Gallery**. Before, the menu only had the
+  poster, whatever you clicked. Each is saved at its largest size, a logo keeps
+  its transparent background, and the Gallery's Kind filter lists both.
 
 ### Changed
 

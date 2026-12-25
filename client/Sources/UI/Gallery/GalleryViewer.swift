@@ -407,7 +407,7 @@ struct StillInfoPanel: View {
                         }
                     }
                 }
-                if !still.isPoster {
+                if still.artwork == nil {
                     section("Moment") {
                         HStack {
                             Text(still.timestamp).font(.body.monospacedDigit())
