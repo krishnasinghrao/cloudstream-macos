@@ -1,0 +1,69 @@
+name: launch-probe
+on:
+  push:
+    branches: [claude/launch-probe]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: head, ref: 58dae51}
+          - {name: v150, ref: v1.5.0}
+    runs-on: macos-15
+    env:
+      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false, fetch-depth: 0}
+      - run: |
+          rm -rf client/Sources
+          git archive ${{ matrix.ref }} client/Sources | tar x
+          python3 probe/patch.py client
+      - uses: ./.github/actions/mac-toolchain
+      - run: |
+          (cd client && xcodegen generate)
+          ./scripts/package_app.sh --development 2>&1 | tail -60
+          grep -hE "error:" client/build/Release/logs/*.log | sort -u | head -40 || true
+          dmg="$(ls dist/*.dmg client/build/Release/*/*.dmg 2>/dev/null | head -1)"; echo "$dmg"
+          cp "$dmg" "$RUNNER_TEMP/app.dmg"
+      - uses: actions/upload-artifact@v7
+        with: {name: "app-${{ matrix.name }}", path: "${{ runner.temp }}/app.dmg", retention-days: 3}
+  run:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        name: [head, v150]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v7
+        with: {name: "app-${{ matrix.name }}", path: dl}
+      - run: |
+          sw_vers; system_profiler SPDisplaysDataType | head -40
+          brew install ffmpeg > /dev/null 2>&1; python3 -m venv v && v/bin/pip -q install numpy pillow
+          mkdir mnt app; hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" dl/app.dmg > /dev/null; ditto mnt/CloudStream.app app/CloudStream.app; hdiutil detach mnt
+          defaults write com.lagradost.CloudStreamMac onboardingComplete -bool true
+          defaults write com.lagradost.CloudStreamMac discoverProvider preview
+          defaults write -g AppleInterfaceStyle Dark
+          CS_PROBE_SEED=400 app/CloudStream.app/Contents/MacOS/CloudStream 2>&1 | tail -3
+      - run: probe/capture.sh app/CloudStream.app out first 18
+      - run: probe/capture.sh app/CloudStream.app out second 18
+      - run: probe/capture.sh app/CloudStream.app out third 14
+      - name: result second
+        run: v/bin/python probe/analyze.py out second 28; echo TRACE; head -c 400000 out/second.trace
+      - name: result first
+        run: v/bin/python probe/analyze.py out first 28; echo TRACE; head -c 250000 out/first.trace; tail -5 out/first.err
+      - name: result third
+        run: v/bin/python probe/analyze.py out third 4
+      - uses: actions/upload-artifact@v7
+        with: {name: "out-${{ matrix.os }}-${{ matrix.name }}", path: out, retention-days: 5}
