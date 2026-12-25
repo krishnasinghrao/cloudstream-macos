@@ -1,57 +1,27 @@
 name: format-matrix
-# Throwaway: plays a generated set of formats through the app's player on a Mac. Never merge.
+# Throwaway: decoder speed on a Mac. Never merge.
 on:
   push:
     branches: [claude/format-matrix]
 permissions:
   contents: read
 jobs:
-  matrix:
+  decode:
     runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/mac-toolchain
-      - name: Prepare engine jar, runtime, media closure and clips
+      - name: Decoder speed
         run: |
-          set -euo pipefail
-          target="$(awk -F'"' '/MACOSX_DEPLOYMENT_TARGET:/ {print $2; exit}' client/project.yml)"
-          ./gradlew :engine:jar :engine:sbom --console=plain -q
-          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
-          CS_MEDIA_MIN_OS="$target" scripts/bundle_media.sh
-          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
-          bash scripts/gen_matrix.sh /tmp/matrix
-          cd client && xcodegen generate
-      - name: Decoder speed and TLS
-        run: |
-          set +e; set -uo pipefail
-          f="$CS_MEDIA_PREFIX/bin/ffmpeg"; cd /tmp/matrix
-          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
-          for v in v01_h264_4k8.mp4 v02_h264_4k10.mkv v03_hevc_4k10_hdr10.mkv v04_hevc_4k60_60M.mkv v06_av1_4k10.mkv v07_vp9_4k8.webm v09_hevc_422.mkv; do
-            for hw in none videotoolbox; do
-              r=$( { /usr/bin/time -p "$f" -hide_banner -v info -hwaccel $hw -i $v -map 0:v -f null - ; } 2>&1 | tr '\r' '\n' | grep -E 'speed=|^user|Failed setup' | tail -3 | tr '\n' ' ')
-              echo "DECODE|$v|$hw|$r"
-            done
-          done
-          openssl version; openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 2 -subj /CN=127.0.0.1 2>/dev/null
-          for t in tls1_2 tls1_3; do
-            openssl s_server -accept 4433 -cert c.pem -key k.pem -$t -WWW -quiet >/dev/null 2>&1 & p=$!
-            sleep 1; echo "TLS|$t|$("$f" -hide_banner -v error -tls_verify 0 -i https://127.0.0.1:4433/base.mkv -t 1 -f null - 2>&1 | tail -2 | tr '\n' ' ') exit ${PIPESTATUS[0]}"
-            kill $p; wait $p 2>/dev/null
-          done
-          "$f" -hide_banner -decoders 2>/dev/null | grep -E 'pgssub|dvdsub|ttml|webvtt|ass |truehd|dca|eac3|vvc|av1|vc1|prores|theora|rv40|ac4' | sed 's/^/DEC|/'
-      - name: Matrix
-        run: |
-          set +e; set -uo pipefail
-          python3 -I scripts/bench_cdn.py /tmp/matrix > /tmp/port & sleep 1
-          cd /tmp/matrix
-          list="$(ls v*.* a0* s0* c0* b0* b10* | tr '\n' ' ') hls/i.m3u8 hlsf/i.m3u8 dash/i.mpd hlsa/i.m3u8 hlsp/i.m3u8 hlsm/i.m3u8"
-          cd "$GITHUB_WORKSPACE"
-          TEST_RUNNER_CS_IN_MEMORY_DB=1 TEST_RUNNER_CS_MATRIX_BASE="http://127.0.0.1:$(head -1 /tmp/port)" TEST_RUNNER_CS_MATRIX_LIST="$list" \
-          xcodebuild -project client/CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS' test \
-            -only-testing:CloudStreamMacTests/FormatMatrixTests 2>&1 | tee /tmp/live.log | grep -E "^(MATRIX|HW|SCREEN)|Test Case|error:|Executed|\*\* TEST"
-          grep -E "\[mpv:(error|warn)" /tmp/live.log | sed -E 's/^.*\[mpv/[mpv/' | sort | uniq -c | sort -rn | head -80
+          set +e
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg >/dev/null 2>&1
+          mkdir m; cd m; s="testsrc2=size=3840x2160:rate=24,noise=alls=14:allf=t"
+          e() { o=$1; shift; ffmpeg -v error -nostdin -y -f lavfi -i "$s" -t 5 "$@" $o; }
+          e h264_8.mkv -c:v libx264 -preset ultrafast -b:v 25M -pix_fmt yuv420p
+          e h264_10.mkv -c:v libx264 -preset ultrafast -b:v 25M -pix_fmt yuv420p10le
+          e hevc_10.mkv -c:v libx265 -preset ultrafast -b:v 25M -pix_fmt yuv420p10le -x265-params log-level=error
+          e av1_10.mkv -c:v libsvtav1 -preset 12 -b:v 20M -pix_fmt yuv420p10le
+          e vp9_8.mkv -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -row-mt 1 -b:v 20M
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          for f in *.mkv; do for hw in none videotoolbox; do
+            echo "DECODE|$f|$hw|$(ffmpeg -hide_banner -nostdin -benchmark -hwaccel $hw -i $f -f null - 2>&1 | tr '\r' '\n' | grep -E 'frame=|bench: utime|Failed setup' | tail -3 | tr '\n' ' ')"
+          done; done
