@@ -1,0 +1,84 @@
+name: start-probe
+# Throwaway: measures the first seconds of playback on a Mac. Never merge.
+on:
+  push:
+    branches: [claude/start-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 50
+    env:
+      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mac-toolchain
+      - name: Prepare
+        run: |
+          set -euo pipefail
+          target="$(awk -F'"' '/MACOSX_DEPLOYMENT_TARGET:/ {print $2; exit}' client/project.yml)"
+          ./gradlew :engine:jar :engine:sbom --console=plain -q
+          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
+          CS_MEDIA_MIN_OS="$target" scripts/bundle_media.sh
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          brew install --cask blackhole-2ch || true
+          sudo killall coreaudiod || true
+          sleep 3
+          swiftc -O scripts/probe_rec.swift -o /tmp/rec
+          /tmp/rec set BlackHole || true
+          mkdir -p /tmp/p
+          mk() { ffmpeg -v error -y -f lavfi -i "testsrc2=size=1280x$2:rate=24" -f lavfi -i "color=black:size=16x1:rate=24,format=gray,geq=lum='if(eq(X,15),255,255*mod(floor(N/pow(2,X)),2))',scale=1280:$3:flags=neighbor" \
+            -f lavfi -i "aevalsrc='0.8*sin(2*PI*1000*t)*lt(mod(t,0.5),0.05)+0.06*sin(2*PI*3000*t)':s=48000:c=stereo" -filter_complex "[0][1]overlay=0:0" -t 90 \
+            -c:v libx264 -preset veryfast -b:v 3M -maxrate 3M -bufsize 3M -g 120 -keyint_min 120 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -b:a 128k /tmp/p/$1; }
+          mk wide.mkv 536 54 & mk full.mkv 720 72 & wait
+          cd /tmp/p
+          for d in 0.005 0.030 0.080; do ffmpeg -v error -y -i wide.mkv -itsoffset $d -i wide.mkv -map 0:v -map 1:a -c copy late$d.wide.mkv; done
+          ffmpeg -v error -y -i wide.mkv -c copy -f hls -hls_time 5 -hls_playlist_type vod -hls_segment_filename 'widehls%d.ts' widehls.m3u8
+          printf '1\n00:00:01,000 --> 00:01:20,000\nHello\n' > s.srt
+          ffmpeg -v error -y -i wide.mkv -i s.srt -map 0 -map 1 -c copy -c:s srt -metadata:s:s:0 language=eng -disposition:s:0 0 subs.wide.mkv
+          ffmpeg -v error -y -f lavfi -i testsrc2=size=480x640:rate=24 -f lavfi -i "sine=1000:sample_rate=48000" -t 40 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac tall.mkv
+          ffmpeg -v error -y -t 40 -i wide.mkv -vf scale=640:268 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:max-cll=1000,400:master-display="G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)" -c:a copy hdr.wide.mkv
+          ls -la /tmp/p; ffprobe -v error -show_entries stream=codec_type,start_time -of csv late0.005.wide.mkv; cd "$GITHUB_WORKSPACE"
+          cd client && xcodegen generate
+      - name: Build
+        run: |
+          xcodebuild -project client/CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS' -derivedDataPath /tmp/dd build-for-testing > /tmp/build.log 2>&1 || { grep -E "error:" /tmp/build.log | head -20; tail -5 /tmp/build.log; exit 1; }
+      - name: Patched players
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/v; /tmp/v/bin/pip -q install -r scripts/media-build-requirements.txt
+          export PATH="/tmp/v/bin:$CS_MEDIA_PREFIX/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=15.0 PKG_CONFIG_LIBDIR="$CS_MEDIA_PREFIX/lib/pkgconfig"
+          export CFLAGS="-arch arm64 -mmacosx-version-min=15.0 -O2"; export OBJCFLAGS="$CFLAGS" LDFLAGS="$CFLAGS -Wl,-headerpad_max_install_names"
+          git -c advice.detachedHead=false clone -q --depth 1 --branch v0.41.0 https://github.com/mpv-player/mpv.git /tmp/mpv
+          flags="$(sed -n '/^meson_build mpv/,/^$/p' scripts/build_media_stack.sh | tr '\\' ' ' | tr '\n' ' ' | sed 's/^meson_build mpv//')"
+          for v in before; do
+            rm -rf /tmp/mpv/_b
+            meson setup /tmp/mpv/_b /tmp/mpv --prefix=/tmp/pre-$v --libdir=lib --buildtype=release --default-library=shared --wrap-mode=nodownload -Db_ndebug=true $flags > /tmp/m.log 2>&1 || { tail -30 /tmp/m.log; exit 1; }
+            ninja -C /tmp/mpv/_b install > /tmp/n.log 2>&1 || { tail -30 /tmp/n.log; exit 1; }
+            mkdir -p /tmp/st-$v; install_name_tool -add_rpath "$CS_MEDIA_PREFIX/lib" /tmp/pre-$v/lib/libmpv.2.dylib 2>/dev/null || true
+            scripts/bundle_media.sh "$CS_MEDIA_PREFIX/bin/ffmpeg" /tmp/pre-$v/lib/libmpv.2.dylib /tmp/st-$v
+          done
+      - name: Measure
+        run: |
+          set +e
+          python3 -I scripts/bench_cdn.py /tmp/p > /tmp/port1 & python3 -I scripts/bench_cdn.py /tmp/p --rate 450000 > /tmp/port2 & sleep 1
+          export TEST_RUNNER_CS_IN_MEMORY_DB=1 TEST_RUNNER_CS_PROBE_BASE="http://127.0.0.1:$(head -1 /tmp/port1)" TEST_RUNNER_CS_PROBE_SLOW="http://127.0.0.1:$(head -1 /tmp/port2)" TEST_RUNNER_CS_PROBE_LOG=v
+          find /tmp/dd -name 'libmpv*.dylib' | head
+          go() { # label, list, extra env...
+            n=$1; list="$2"; shift 2
+            /tmp/rec rec BlackHole /tmp/$n.raw > /tmp/rec.log 2>&1 & r=$!
+            env "$@" TEST_RUNNER_CS_PROBE_LIST="$list" xcodebuild -project client/CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS' -derivedDataPath /tmp/dd \
+              test-without-building -only-testing:CloudStreamMacTests/StartProbeTests > /tmp/$n.log 2>&1
+            kill $r; sleep 1; echo "######## $n"; cat /tmp/rec.log; python3 -I scripts/probe_read.py /tmp/$n.log /tmp/$n.raw
+            grep -E "error:|\*\* TEST|crashed" /tmp/$n.log | head -5; grep -E "^(PACE|RESIZE|PROBE.*t0)" /tmp/$n.log
+            grep -E "\[mpv:" /tmp/$n.log | sed -E 's/^.*\[mpv/[mpv/' | grep -iE "refresh seek|execute seek|delaying audio|starting audio|restart complete|desync|renderer|buffer: |underrun|audio device|AO:|starting AO|late|Invalid" | awk 'c[$0]++<3' | head -50
+          }
+          swap() { for f in $(find /tmp/dd -name 'libmpv.dylib' -not -type l); do cp -f /tmp/st-$1/Binaries/libmpv.dylib "$f"; codesign -f -s - "$f"; a="${f%%.app/*}.app"; codesign -f -s - --deep "$a" 2>/dev/null; done; }
+          L="z:wide.mkv:fast:0:OPT b:late0.030.wide.mkv:fast:0:OPT b2:late0.030.wide.mkv:fast:0:OPT c:late0.080.wide.mkv:fast:0:OPT c2:late0.080.wide.mkv:fast:0:OPT h:widehls.m3u8:fast:0:OPT h2:widehls.m3u8:fast:0:OPT t:tall.mkv:fast:0:OPT t2:tall.mkv:fast:0:OPT s:late0.030.wide.mkv:slow:0:OPT r:late0.030.wide.mkv:fast:37.3:OPT"
+          go after "${L//OPT/new}"
+          go gl "g:wide.mkv:fast:0:new g2:wide.mkv:fast:0:new hdr:hdr.wide.mkv:fast:0:new hdr2:hdr.wide.mkv:fast:0:new" TEST_RUNNER_CS_GL_ANY=1
+          swap before
+          go before "${L//OPT/old}"

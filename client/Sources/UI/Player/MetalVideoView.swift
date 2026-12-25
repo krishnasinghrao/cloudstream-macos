@@ -57,6 +57,7 @@ final class MetalVideoView: NSView {
     /// Which renderer this view uses, for diagnostics and the stream info line.
     nonisolated(unsafe) private(set) var rendererName = "none"
     /// Tests only: receives each rendered frame on the render queue. Set before `setup`.
+    nonisolated(unsafe) static var probeFrame: (@Sendable (CVPixelBuffer) -> Void)?
     nonisolated(unsafe) var renderedFrameObserverForTesting: (@Sendable (CVPixelBuffer) -> Void)?
 
     // Metal blit pipeline (render queue)
@@ -180,6 +181,7 @@ final class MetalVideoView: NSView {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             guard let self else { return }
             let pace = self.renderLock.withLock { self.startPace }
+            print("PACE|pictures \(pace.pictures) longest gap \(Int(pace.longestGap / .milliseconds(1))) ms, slowest draw \(Int(pace.slowestDraw / .milliseconds(1))) ms, \(self.rendererName)")
             DaemonLog.client("player.start_pace", fields: [
                 "pictures": String(pace.pictures), "longest_gap_ms": String(Int(pace.longestGap / .milliseconds(1))),
                 "slowest_draw_ms": String(Int(pace.slowestDraw / .milliseconds(1))), "renderer": self.rendererName,
@@ -357,7 +359,7 @@ final class MetalVideoView: NSView {
         // Log dispatch: every message crosses into NSLog, so keep the volume
         // low even in DEBUG.
         #if DEBUG
-        _ = mpv_request_log_messages(mpv, "info")
+        _ = mpv_request_log_messages(mpv, ProcessInfo.processInfo.environment["CS_PROBE_LOG"] ?? "info")
         #else
         _ = mpv_request_log_messages(mpv, "warn")
         #endif
@@ -1315,6 +1317,7 @@ final class MetalVideoView: NSView {
             if !frameSubmitted { inFlightFrames.signal() }
         }
         renderedFrameObserverForTesting?(buffer)
+        Self.probeFrame?(buffer)
         guard let textureCache = target.buffers.textureCache else { return }
         CVMetalTextureCacheFlush(textureCache, 0)
 

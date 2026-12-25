@@ -26,9 +26,10 @@ struct cs_gl_context {
 };
 
 cs_gl_context *cs_gl_create(void) {
+    int any = getenv("CS_GL_ANY") != NULL;
     CGLPixelFormatAttribute attributes[] = {
         kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_GL4_Core,
-        kCGLPFAAccelerated,
+        any ? kCGLPFAAllowOfflineRenderers : kCGLPFAAccelerated,
         kCGLPFAAllowOfflineRenderers,
         (CGLPixelFormatAttribute)0,
     };

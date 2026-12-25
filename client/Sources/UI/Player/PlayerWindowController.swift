@@ -12,6 +12,7 @@ import SwiftUI
 final class PlayerWindowController: NSObject, NSWindowDelegate {
     static let shared = PlayerWindowController()
 
+    nonisolated(unsafe) static var probeOld = false
     private var window: NSWindow?
     private var inputMonitor: PlayerInputMonitor?
     private weak var player: PlayerViewModel?
@@ -82,7 +83,9 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
         )
         // At once: an animated change holds the main thread, and with it every
         // frame, for its whole length, just as the video starts.
-        window.setFrame(window.frameRect(forContentRect: target), display: true)
+        let probeAt = mach_absolute_time(), probeClock = ContinuousClock.now, probeFrom = window.frame.size
+        window.setFrame(window.frameRect(forContentRect: target), display: true, animate: Self.probeOld && window.isVisible)
+        print("RESIZE|\(probeAt)|took \(Int((ContinuousClock.now - probeClock) / .milliseconds(1))) ms, visible \(window.isVisible), \(Int(probeFrom.width))x\(Int(probeFrom.height)) to \(Int(window.frame.width))x\(Int(window.frame.height)), would animate \(Int(window.animationResizeTime(NSRect(origin: window.frame.origin, size: probeFrom)) * 1000)) ms, reduce motion \(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)")
     }
 
     // MARK: - Window geometry
