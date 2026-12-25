@@ -148,6 +148,7 @@ jobs:
     permissions:
       contents: write        # create or move the back-merge/main branch
       pull-requests: write
+      actions: write         # start ci after merging main into the branch
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ needs.plan.outputs.sha }}
@@ -175,6 +176,9 @@ jobs:
             elif gh api -X POST "repos/$GITHUB_REPOSITORY/merges" -f base="$BRANCH" -f head="$SHA" \
                 -f commit_message="Merge main into $BRANCH" > /dev/null; then
               echo "Merged the latest main into $BRANCH, which has commits of its own."
+              # GitHub starts no workflows for a commit made with this token,
+              # and that commit is new, without main's ci-ok check.
+              gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
             else
               echo "::warning::$BRANCH has commits of its own and the latest main conflicts with them. Merge main into $BRANCH by hand, or delete the branch and run this job again."
               included=false

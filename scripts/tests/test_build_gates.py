@@ -85,6 +85,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("runs-on: macos-", client)
         self.assertIn("run: ./gradlew :engine:test --tests '*WorkerIsolationTest*'", client)
 
+    def test_ci_is_started_for_commits_made_with_the_workflows_own_token(self):
+        # GitHub starts nothing for them, and the pull request would wait for ci-ok forever.
+        job = self.workflow("release.yml").split("\n  back-merge:\n", 1)[1]
+        self.assertIn("\n      actions: write", job.split("\n    steps:\n", 1)[0])
+        merged = job.split('/merges"', 1)[1].split("\n            else\n", 1)[0]
+        self.assertIn('gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"', merged)
+
     def test_packaging_runs_for_every_file_the_package_is_made_with(self):
         listed = re.search(r"\n    paths:\n((?:      - .*\n)+)", self.workflow("package.yml")).group(1)
         patterns = [line.strip()[2:] for line in listed.splitlines()]

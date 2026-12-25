@@ -43,6 +43,11 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Library "Date Added" differs from "Recent Activity" for old entries; "Release Date" orders titles of one year by day, then name, and keeps titles with no date or year last in both directions; Pages offer the same sort.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
+- [ ] With an order made by hand, sort by Name and drag a card: "Custom order replaced" shows with Undo, and Undo brings back the old order and the Name sort.
+- [ ] Favorites ▸ Select ▸ Remove…, and Remove from Favorites in the card menu: the titles leave Favorites and stay in Watching, Plan to Watch and so on.
+- [ ] Type a private note on a title page and, with the cursor still in it, quit with ⌘Q (or switch profile, or lock): the note is there afterwards.
+- [ ] Press ⌘R on a title page and go back at once: no error banner.
+- [ ] Close every window, then use the menu bar's Open CloudStream, Search… and Show Downloads, a Go command and File ▸ New Library Page…: each opens a window that shows what was asked. The same with the window in the Dock.
 - [ ] Home's hero: Play starts the title (or resumes it at the place the button names), a click anywhere else on the hero opens its page (More ▸ More Info too, and VoiceOver on the title), the dots and arrows turn it, it stops turning while pointed at and after one round, and its text reads well in light and dark appearance.
 - [ ] Home's hero runs edge to edge behind the toolbar. In dark appearance it fades into the page, in light it ends in a clean edge, and the same goes for a title's page; its text, badges and buttons read well in both. The whole backdrop shows in a normal window; in a very wide one it keeps its shape on the right. Scrolling the rows under the toolbar brings its background and title back, and in full screen the hero starts below it.
 - [ ] Window tabs (⌘N windows merged, or View ▸ Show Tab Bar): every tab names its screen (Home, the title, the page), also the ones behind; on Home and a title's page the artwork starts below the bar. Closing the last extra tab or hiding the bar brings the artwork back behind the toolbar. The same in full screen.
@@ -138,6 +143,7 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Profiles: create, rename, change icon, switch — each has its own library; downloads are shared.
 - [ ] Lock on: relaunch shows the lock screen; Touch ID/password unlocks; cancelling stays locked.
 - [ ] While locked: Settings window is covered, menu bar shows "CloudStream is locked", Dock menu is empty, a `cloudstreamapp://continue` link does nothing.
+- [ ] Open a title page, a sheet (Change Poster, Extension Settings), a question (Clear History) or leave an Undo notice up, then lock with ⌃⌘L: only the lock screen shows, without a toolbar, and the window (and its tab, and Mission Control) is called "CloudStream". Go menu items are disabled, and VoiceOver reads only the lock screen. The same in full screen. After unlocking the toolbar is back and the layout doesn't jump.
 
 ## Diagnostics (Phase 8)
 

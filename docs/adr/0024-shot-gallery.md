@@ -159,7 +159,8 @@ replaced by:
   slider. `GalleryArrangement` does the filtering, sorting and grouping
   without SwiftUI. The Gallery page and each board remember their own
   view (`UserPreferences.galleryViewOptions`, keyed "all" or
-  "board:<id>"), and an unknown value falls back to its default.
+  "board:<id>", for every profile's boards), and an unknown value falls back
+  to its default. Deleting a board forgets its view and no other.
 - **Colour sort** orders by the hue of a still's first clearly coloured
   swatch, red to violet, then grey stills light to dark, then stills with
   no palette.

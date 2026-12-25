@@ -56,7 +56,9 @@ prefers variety: near copies and films of one series do not stand side by
 side. The engine is pure: same input, same answer, no clock and no network.
 
 Every suggestion has a reason that is true and can be shown ("Because you
-liked Arrival", "You left off at S2 · E4", "Saved 8 months ago").
+liked Arrival", "You left off at S2 · E4", "Saved 8 months ago"). A title that
+was played anywhere, from a downloaded file too, is never called unwatched. A
+download counts for the title of its name from its own provider.
 
 ### Where they are shown
 
@@ -70,7 +72,9 @@ liked Arrival", "You left off at S2 · E4", "Saved 8 months ago").
   own that are like this one. Titles both know come first, then two of the
   provider's to one of the user's. Dropped and turned-down titles are left
   out, finished ones go last. Without a provider list the user's own stand
-  alone when there are at least three.
+  alone when there are at least three. The row is worked out again when the
+  library changed since the last answer, not for the visit the page itself
+  records.
 - **Logos**: the hero and title pages show the provider's logo artwork. Most
   providers list none, so `TitleLogos` then asks TMDB, by the same certain
   match and over the same routes as release dates, for that one title when it
@@ -84,15 +88,17 @@ Nowhere else. A small library is helped out by saved provider homepages.
 ### Staying calm
 
 A day's arrangement is kept: titles leave when they are watched, removed or
-turned down and new ones fill the gaps, but nothing reshuffles while the app
-is used (`HomePlan.settled`). `RecommendationService` reads the store and
-ranks off the main thread, only while a screen needs it, and waits at least
+turned down, or are no longer what their row says (no new episodes, off the
+page), and new ones fill the gaps, but nothing reshuffles while the app is used
+(`HomePlan.settled`). A shown reason stays as long as it is true.
+`RecommendationService` reads the store and ranks off the main thread, only while a screen needs it, and waits at least
 twenty times as long as the last answer took before the next (0.4 to 12
 seconds). 10,000 titles take about 1.7 s in a release build, off the main
 thread; a few hundred take a few hundredths.
 
 **Settings ▸ Library ▸ Home** turns suggestions off, which also stops
-remembering opened pages, and resets them.
+remembering opened pages, and resets them: visits, refusals and what was kept
+about titles that aren't saved.
 
 ## Alternatives
 
