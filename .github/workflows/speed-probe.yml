@@ -92,6 +92,7 @@ jobs:
           TITLES: ${{ matrix.run.titles }}
           REPEAT: ${{ matrix.run.repeat }}
           SAMPLE: ${{ matrix.run.sample }}
+          CS_PROBE_MODE: ${{ matrix.run.mode || 'run' }}
         run: |
           set -uo pipefail
           sysctl -n hw.memsize hw.ncpu; sw_vers -productVersion; csrutil status

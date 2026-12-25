@@ -350,14 +350,27 @@ enum SpeedProbe {
         await measure("open Completed 2") { session.navigateTo(.completed) }
         await scroll("grid slow", step: 25, frames: 240)
         await scroll("grid fast", step: 120, frames: 180)
+        await memory("after grid fast")
         await measure("after grid scroll") {}
         await jump("grid jump middle", to: 0.5)
         await scroll("grid from middle", step: 60, frames: 120)
+        await memory("after grid middle")
         await jump("grid jump end", to: 1)
+        await memory("after jump end")
         await jump("grid jump top", to: 0)
         await memory("after grid")
         if let samples { await Task.detached { tools(samples, "grid") }.value }
-        if mode == "memory" { return }
+        if mode == "memory" {
+            await rest(8)
+            await memory("after grid, 8 s later")
+            await measure("mem back Home") { session.navigateTo(.home) }
+            await rest(3)
+            await memory("home after grid")
+            await measure("mem list again") { session.navigateTo(.completed) }
+            await rest(3)
+            await memory("list again")
+            return
+        }
 
         for text in ["r", "ri", "riv", "rive", "river"] { await measure("filter \(text)", quiet: 250) { session.libraryFilter = text } }
         await measure("filter cleared") { session.libraryFilter = "" }
@@ -434,7 +447,7 @@ enum SpeedProbe {
             let client = DaemonClient.shared
             if try await client.plugins().isEmpty {
                 _ = try await client.setDeveloperMode(true)
-                for name in ["fixture", "configurable"] {
+                for name in mode == "memory" ? [] : ["fixture", "configurable"] {
                     let start = now()
                     let plugin = try await client.installExtensionFile(path: "\(folder)/\(name).cs3")
                     _ = try await client.setPluginEnabled(plugin.id, enabled: true)
