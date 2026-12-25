@@ -1,17 +1,12 @@
 {
  "versions": [
-  {
-   "label": "base",
-   "ref": "9449d5cfda683fbea6a6ce5cad514681d8dc0c59"
-  }
+  {"label": "base", "ref": "9449d5cfda683fbea6a6ce5cad514681d8dc0c59"},
+  {"label": "new", "ref": "12cd79fe549246cd0286b51b7a0a0f0ed2e7a3ab"}
  ],
  "runs": [
-  {
-   "titles": 500,
-   "repeat": 1,
-   "sample": "",
-   "mode": "first"
-  }
+  {"titles": 500, "repeat": 3, "sample": "", "mode": "launch"},
+  {"titles": 500, "repeat": 2, "sample": "", "mode": "quick"},
+  {"titles": 500, "repeat": 1, "sample": "", "mode": "first"}
  ],
  "reuse": ""
 }
