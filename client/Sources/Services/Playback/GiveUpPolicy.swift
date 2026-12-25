@@ -22,6 +22,10 @@ struct GiveUpPolicy: Sendable {
     /// A link whose stream has not opened by now gives way to the next one
     /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
+    /// A stream that opened but shows no picture this long after gives way
+    /// to a lower quality, once per play: its first seconds are too much for
+    /// what the source sends. Without a lower quality it keeps loading.
+    var slowStart: Duration = .seconds(15)
     /// How long one load may stay without a first frame before it counts as
     /// failed. Longer than the engine's own 20 s network timeout, so that
     /// timeout normally reports first. Extended once while buffering.

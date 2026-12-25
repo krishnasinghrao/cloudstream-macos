@@ -81,6 +81,10 @@ final class ScrubPreviewTests: XCTestCase {
         store.configure(source: ScrubPreviewSource(id: 1, resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:]))
         XCTAssertTrue(store.isAvailable)
         store.preview(at: 1, duration: 3)
+        XCTAssertNil(store.requestedKey, "nothing is fetched before the player allows it")
+        // The pointer rests where it was: allowing previews fetches that frame.
+        store.setFetching(true)
+        XCTAssertNotNil(store.requestedKey)
 
         let deadline = ContinuousClock.now + .seconds(15)
         while store.image == nil, ContinuousClock.now < deadline {
@@ -104,6 +108,7 @@ final class ScrubPreviewTests: XCTestCase {
         let store = ScrubPreviewStore()
         defer { store.shutdown() }
         store.configure(source: ScrubPreviewSource(id: 1, resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:]))
+        store.setFetching(true)
         store.preview(at: 1, duration: 3)
         store.configure(source: nil)
         try await Task.sleep(for: .seconds(2))

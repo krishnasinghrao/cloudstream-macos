@@ -7,6 +7,23 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Fixed
+
+- **A 4K source that is too slow no longer keeps you waiting**: when a video
+  has opened but shows no picture after 15 seconds, the player moves to the next
+  lower quality and says so. It used to wait 45 seconds or more. A source you
+  picked yourself stays, and so does every source when "When a source keeps
+  buffering" is set to Do Nothing.
+- **A source that sends too little is recognized from the start**: in a video's
+  first seconds the player compared the download with the sound alone, so it
+  could stay on a source far too slow for the picture.
+- **Timeline previews no longer hold up the video**: the small pictures you see
+  when hovering over the timeline load over a connection of their own, and on a
+  slow connection they took the data the video was waiting for. They now load
+  only once the video has 20 seconds buffered or its buffer is full.
+- **Diagnostics show why a video buffers**: the exported log says how long each
+  stop took, how fast the source was and how much the video needs.
+
 ## 1.6.0
 
 ### Added

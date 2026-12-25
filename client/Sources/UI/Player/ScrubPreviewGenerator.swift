@@ -108,6 +108,11 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
         }
     }
 
+    /// Forgets the request still waiting; one already decoding finishes.
+    func cancelPending() {
+        mailbox.withLock { $0.target = nil }
+    }
+
     func close() {
         mailbox.withLock { box in
             box.isClosed = true
@@ -369,6 +374,12 @@ final class ScrubPreviewStore {
 
     nonisolated static let cacheLimit = 96
 
+    /// Whether new frames may be fetched. A preview reads the video over a
+    /// connection of its own, so on a line that barely carries the video it
+    /// takes what the player is waiting for; the player allows it only while
+    /// it has video to spare. Frames already decoded show either way.
+    @ObservationIgnored private(set) var isFetching = false
+
     @ObservationIgnored private var source: ScrubPreviewSource?
     @ObservationIgnored private var cache: [Int: CGImage] = [:]
     @ObservationIgnored private var cacheOrder: [Int] = []
@@ -393,8 +404,21 @@ final class ScrubPreviewStore {
         hoveredKey = nil
         lastRequestedKey = nil
         image = nil
+        isFetching = false
         isAvailable = source != nil
         decoder.setSource(source)
+    }
+
+    func setFetching(_ allowed: Bool) {
+        guard allowed != isFetching else { return }
+        isFetching = allowed
+        if allowed {
+            // The pointer may have been resting on the timeline all along.
+            if let hoveredKey, cache[hoveredKey] == nil { fetch(hoveredKey) }
+        } else {
+            lastRequestedKey = nil
+            decoder.cancelPending()
+        }
     }
 
     /// The pointer is over (or dragging) the timeline at `seconds`.
@@ -417,10 +441,17 @@ final class ScrubPreviewStore {
         if let nearest = Self.nearestKey(to: key, in: cache.keys), let fallback = cache[nearest], image !== fallback {
             image = fallback
         }
-        guard lastRequestedKey != key else { return }
-        lastRequestedKey = key
-        decoder.request(key: key, seconds: Double(key) * bucket)
+        fetch(key)
     }
+
+    private func fetch(_ key: Int) {
+        guard isFetching, lastRequestedKey != key else { return }
+        lastRequestedKey = key
+        decoder.request(key: key, seconds: Double(key) * interval)
+    }
+
+    /// The frame being fetched for the hovered position, if any (tests).
+    var requestedKey: Int? { lastRequestedKey }
 
     /// The pointer left the timeline. The cache stays for the next hover.
     func endPreview() {

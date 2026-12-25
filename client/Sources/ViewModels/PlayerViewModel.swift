@@ -1015,6 +1015,37 @@ final class PlayerViewModel {
         guard phase == .loading else { return }
         openedLoad = loadRequestCounter
         startTimeline?.mark(.streamOpened)
+        armSlowStartStep(for: loadRequestCounter)
+    }
+
+    /// The play request whose slow start already stepped down.
+    @ObservationIgnored private var slowStartStep = -1
+
+    /// An opened stream was left to the whole load deadline, 45 s or more:
+    /// a 4K source sending a tenth of what 4K needs showed nothing that long.
+    /// A quality the user picked, or asked never to be switched, stays.
+    private func armSlowStartStep(for requestID: Int) {
+        silentSourceTask?.cancel() // it opened, so it isn't silent
+        guard !isLive, slowStartStep != playGeneration, preferences.stallAction != .never,
+              learningLoad.map({ $0.load == requestID && $0.manual }) != true else { return }
+        let wait = giveUp.slowStart
+        silentSourceTask = Task { [weak self] in
+            do { try await Task.sleep(for: wait) } catch { return }
+            guard let self, self.phase == .loading, self.loadRequestCounter == requestID, self.isOnline(),
+                  let session = self.session, session.localResource == nil,
+                  let lower = StreamFit.lowerQualityIndex(in: session.links, current: session.selectedLinkIndex,
+                                                          excluding: self.failedLinkURLs, bitrate: nil, networkRate: nil)
+            else { return }
+            self.slowStartStep = self.playGeneration
+            let (slow, target) = (session.links[session.selectedLinkIndex], session.links[lower])
+            DaemonLog.client("player.slow_start_step_down", fields: [
+                "mirror": String(lower + 1), "from": String(slow.quality), "to": String(target.quality),
+            ])
+            self.learn(.slowStart, slow)
+            guard self.failover(to: lower) else { return }
+            self.showNotice("\(slow.qualityLabel) was too slow to start here, so it's now playing in \(target.qualityLabel). "
+                            + "You can switch back in Quality & Sources.")
+        }
     }
 
     /// Before the first frame, within `startSwitchWindow` of the start, a
@@ -1284,12 +1315,14 @@ final class PlayerViewModel {
         // timeline to preview.
         scrubPreviews.configure(source: isLive ? nil : ScrubPreviewSource(
             id: loadRequestCounter, resource: resource, headers: headers ?? link.headers, decryption: link.drm))
+        bufferedAhead = 0
         pendingResumeCheck = startAt
         phase = .loading
         isBuffering = false
         bufferingPercent = nil
         resetStallTracking()
         noteDisruption()
+        updatePreviewFetching()
         armLoadDeadline(for: loadRequestCounter)
         // The keep-alive belongs to this link only: a mirror switch or a new
         // episode replaces it. Trailers and local files have none.
@@ -2387,9 +2420,30 @@ final class PlayerViewModel {
             silentSourceTask?.cancel()
             applySubtitleStyle()
             recordLiveVisitIfNeeded()
+            updatePreviewFetching()
         }
         seekTarget = nil
         noteDisruption()
+    }
+
+    /// Video already downloaded past the playing position, in seconds.
+    @ObservationIgnored private var bufferedAhead: Double = 0
+    /// Timeline previews are fetched only with this much video in hand.
+    static let previewHeadroom: Double = 20
+
+    /// The video comes first: while it is still starting, buffering or
+    /// short of data, a preview's own download would only hold it up more.
+    /// A file on this Mac shares no connection with anything.
+    private func updatePreviewFetching() {
+        let hasSpare = phase == .ready && !isBuffering && (cacheIdle == true || bufferedAhead >= Self.previewHeadroom)
+        scrubPreviews.setFetching(session?.localResource != nil || hasSpare)
+    }
+
+    private func noteBufferedRanges(_ ranges: [PlaybackRange]) {
+        let position = seekTarget ?? elapsed
+        let current = ranges.first { $0.start.isFinite && $0.end.isFinite && $0.start - 1 <= position && position <= $0.end }
+        bufferedAhead = current.map { $0.end - position } ?? 0
+        updatePreviewFetching()
     }
 
     func handleEnginePause(_ paused: Bool) {
@@ -2448,6 +2502,7 @@ final class PlayerViewModel {
         if buffering { liveHealth.interrupt() }
         if isBuffering != buffering { isBuffering = buffering }
         if !buffering { bufferingPercent = nil }
+        updatePreviewFetching()
         trackStall(buffering)
     }
 
@@ -2568,6 +2623,7 @@ final class PlayerViewModel {
             cacheBusySince = .now
         }
         cacheIdle = idle
+        updatePreviewFetching()
     }
 
     /// Whether a rate read now says what the line can carry: the reader has
@@ -2614,11 +2670,15 @@ final class PlayerViewModel {
         connectionSpeed.record(host: host, bytesPerSecond: moving.reduce(0) { $0 + $1.bytesPerSecond } / Double(moving.count), now: now)
     }
 
+    /// What the stream plays; nil until the video's own share is known. mpv
+    /// measures that between keyframes, so a video that stalls at its start
+    /// has reported its sound alone, and any source keeps up with that.
+    private var streamBitrate: Double? { videoBitrate > 0 ? videoBitrate + audioBitrate : nil }
+
     /// The stream as the starvation rules see it: what it plays, what this
     /// source delivers now, and the best any other host delivered.
     private var currentFit: StreamFit {
-        let bitrate = videoBitrate + audioBitrate
-        return StreamFit(bitrate: bitrate > 0 ? bitrate : nil, sourceRate: averageInputRate(),
+        StreamFit(bitrate: streamBitrate, sourceRate: averageInputRate(),
                          networkRate: connectionSpeed.bestRate(excluding: activeHost))
     }
 
@@ -2629,8 +2689,7 @@ final class PlayerViewModel {
     /// steps, so the engine hears of it only when a step changes.
     private func updateBufferPlan() {
         guard phase == .ready, !isLive, let host = activeHost else { return }
-        let bitrate = videoBitrate + audioBitrate
-        let plan = StreamFit(bitrate: bitrate > 0 ? bitrate : nil, sourceRate: connectionSpeed.rate(of: host)).bufferPlan()
+        let plan = StreamFit(bitrate: streamBitrate, sourceRate: connectionSpeed.rate(of: host)).bufferPlan()
         guard plan != appliedBufferPlan else { return }
         appliedBufferPlan = plan
         DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds)])
@@ -2705,11 +2764,23 @@ final class PlayerViewModel {
             stallStartedAt = nil
             starvationCheckTask?.cancel()
             let now = ContinuousClock.now
+            logStall(now - started)
             let start = countedStart(started)
             if now > start { starvedSpans.append((start: start, end: now)) }
             starvedSpans.removeAll { now - $0.end > starvationPolicy.window }
             evaluateStarvation(now: now)
         }
+    }
+
+    /// A stop of two seconds or more to buffer: how long it took, what the
+    /// source delivered and what the video needs. Numbers only.
+    private func logStall(_ length: Duration) {
+        guard length >= .seconds(2) else { return }
+        let fit = currentFit
+        var fields = ["ms": String(Int(length / .milliseconds(1))), "cacheSpeed": String(Int(fit.sourceRate ?? 0)),
+                      "verdict": fit.verdict.rawValue]
+        if let bitrate = fit.bitrate { fields["kbps"] = String(Int(bitrate / 1000)) }
+        DaemonLog.client("player.stalled", fields: fields)
     }
 
     /// Stalled time within the window (the stall in progress included), and
@@ -3169,6 +3240,9 @@ final class PlayerViewModel {
         seekTarget = seconds
         clock.elapsed = seconds
         noteDisruption()
+        // How much is buffered there is not known yet.
+        bufferedAhead = 0
+        updatePreviewFetching()
         videoView?.seek(to: seconds)
         updateNowPlaying()
     }
@@ -4166,9 +4240,13 @@ extension PlayerViewModel {
 // MARK: - Live playback (ADR-0022)
 
 extension PlayerViewModel {
-    /// mpv's cached seekable ranges. Only a live stream's timeline is drawn from them.
+    /// mpv's cached seekable ranges. Only a live stream's timeline is drawn
+    /// from them; for a video they say how much is buffered.
     func handleSeekableRanges(_ ranges: [PlaybackRange]) {
-        guard isLive else { return }
+        guard isLive else {
+            noteBufferedRanges(ranges)
+            return
+        }
         let wasAllowed = allowsSeeking
         let valid = ranges.filter { $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }
         if valid != seekableRanges { seekableRanges = valid }

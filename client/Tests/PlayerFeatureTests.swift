@@ -768,8 +768,8 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertFalse(vm.isActive)
     }
 
-    private func link(_ name: String, verifier: String? = nil) -> StreamLinkDto {
-        StreamLinkDto(url: "https://cdn/\(name).mp4", name: name, source: "src-\(name)", quality: 1080, type: "video", extractorData: verifier)
+    private func link(_ name: String, quality: Int = 1080, verifier: String? = nil) -> StreamLinkDto {
+        StreamLinkDto(url: "https://cdn/\(name).mp4", name: name, source: "src-\(name)", quality: quality, type: "video", extractorData: verifier)
     }
 
     private func settle(_ condition: () -> Bool) async {
@@ -852,13 +852,61 @@ final class PlayerFeatureTests: XCTestCase {
         // The second one's stream opens: it is slow, not silent.
         vm.handleStreamOpened()
         try? await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "an opened stream is not given up on early")
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "an opened stream is not silent")
         XCTAssertEqual(vm.phase, .loading)
 
         vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: false)
         try? await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(vm.phase, .loading, "the last mirror keeps the full deadline")
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
+    }
+
+    /// 25 Dec 2026 log: 4K streams opened within 10 to 18 s, then showed
+    /// nothing for up to 42 s more.
+    func testAnOpenedStreamWithoutAPictureStepsDownAQualityOnce() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        let action = vm.preferences.stallAction
+        defer { vm.preferences.stallAction = action }
+        vm.preferences.stallAction = .switchAutomatically
+        vm.isOnline = { true }
+        vm.loadDeadline = .seconds(30)
+        vm.giveUp.slowStart = .milliseconds(40)
+        let links = [link("a", quality: 2160), link("b", quality: 2160), link("c", quality: 1080), link("d", quality: 720)]
+        vm.playResolved(details: series(), episode: episode(1), links: links, persistsProgress: false)
+        vm.handleStreamOpened()
+        await settle { vm.session?.selectedLinkIndex == 2 }
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertTrue(vm.notice?.contains("too slow to start") == true, vm.notice ?? "no notice")
+        vm.handleStreamOpened()
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 2, "once per play: a slow line isn't walked down source by source")
+
+        vm.preferences.stallAction = .never
+        vm.playResolved(details: series(), episode: episode(1), links: links, persistsProgress: false)
+        vm.handleStreamOpened()
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the user asked for no switching")
+
+        vm.preferences.stallAction = .switchAutomatically
+        vm.selectMirror(1)
+        vm.handleStreamOpened()
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "a source picked by hand stays")
+    }
+
+    /// 25 Dec 2026 log: a stalled 4K stream had reported 768 kbit/s, its
+    /// sound alone, so a source sending 2 Mbit/s "kept up" and was kept.
+    func testABitrateWithoutTheVideoSaysNothingAboutTheSource() async throws {
+        let (vm, fake) = startStarving(.init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(100)))
+        defer { vm.close() }
+        vm.connectionSpeed = ConnectionSpeed()
+        vm.handleBitrate("audio-bitrate", 768_000)
+        vm.handleCacheSpeed(248_302)
+        XCTAssertTrue(fake.bufferPlans.isEmpty)
+        vm.handleBuffering(true)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "the starved source is left")
     }
 
     /// A silent last mirror keeps loading while fresh links are fetched
@@ -1468,6 +1516,40 @@ final class PlayerFeatureTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(30))
         }
         XCTAssertEqual(speed.rate(of: "cdn") ?? 0, 5e6, accuracy: 0.3e6, "read while fetching flat out")
+    }
+
+    /// A timeline preview downloads over its own connection. On a slow line
+    /// it took the data a starting or buffering video was waiting for.
+    func testPreviewsWaitUntilTheVideoHasDataToSpare() {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.playResolved(details: series(), episode: episode(1), links: [
+            StreamLinkDto(url: "https://cdn/a.mp4", name: "A", source: "a", quality: 1080, type: "video"),
+        ], persistsProgress: false)
+        vm.videoView = FakeTransport()
+        let previews = vm.scrubPreviews
+        vm.handleSeekableRanges([PlaybackRange(start: 0, end: 60)])
+        XCTAssertFalse(previews.isFetching, "no first frame yet")
+        previews.preview(at: 300, duration: 1440)
+        XCTAssertNil(previews.requestedKey)
+        previews.endPreview()
+
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 100, duration: 1440)
+        vm.handleSeekableRanges([PlaybackRange(start: 90, end: 110)])
+        XCTAssertFalse(previews.isFetching, "ten seconds in hand are not enough")
+        vm.handleSeekableRanges([PlaybackRange(start: 90, end: 125)])
+        XCTAssertTrue(previews.isFetching)
+        vm.handleBuffering(true)
+        XCTAssertFalse(previews.isFetching, "a video that buffers needs the whole line")
+        vm.handleBuffering(false)
+        XCTAssertTrue(previews.isFetching)
+        vm.seek(to: 900)
+        XCTAssertFalse(previews.isFetching, "nothing is known to be buffered at the new place")
+        vm.handleCacheIdle(true)
+        XCTAssertTrue(previews.isFetching, "a full buffer leaves the line free, however short it is in seconds")
+        vm.handleCacheIdle(false)
+        XCTAssertFalse(previews.isFetching)
     }
 
     private func slowFit(_ vm: PlayerViewModel, otherHost: Double?) {
