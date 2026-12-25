@@ -118,6 +118,35 @@ class WorkerAdmissionTest {
         busy.awaitAll()
     }
 
+    @Test fun `an extension that runs out of memory while loading is started again with more, also after a restart`() = runBlocking<Unit> {
+        val heaps = CopyOnWriteArrayList<Int?>()
+        lateinit var hungry: WorkerHandle
+        hungry = handle(1, command = { _, _ ->
+            val heap = WorkerPool.heapFor(hungry.record.id, hungry.record.artifactHash).also { heaps += it }
+            // The JVM exits with status 3 when it runs out (-XX:+ExitOnOutOfMemoryError), with INIT unanswered.
+            if (heap == null || heaps.size > 2) listOf("/bin/sh", "-c", "sleep 0.2; exit 3")
+            else listOf("/usr/bin/python3", script.path, home(1).path, "normal")
+        })
+        allow(1)
+        withTimeout(10_000) { hungry.ensure() }
+        assertEquals(listOf(null, WorkerLauncher.RAISED_HEAP_MB), heaps.toList(), "one try with the default, one with more")
+        hungry.stop()
+        until { WorkerPool.reservedCount() == 0 }
+
+        // With the raised cap a further shortage is the extension's own failure: no third try.
+        val failure = assertFailsWith<WorkerFailure> { withTimeout(10_000) { hungry.ensure() } }
+        assertEquals(WorkerFailure.OUT_OF_MEMORY, failure.code)
+        assertEquals(3, heaps.size)
+
+        // Remembered for this version only, and until the extension is removed.
+        WorkerPool.forgetRaisedHeapsInMemory()
+        assertEquals(WorkerLauncher.RAISED_HEAP_MB, WorkerPool.heapFor(hungry.record.id, hungry.record.artifactHash))
+        assertNull(WorkerPool.heapFor(hungry.record.id, "c".repeat(64)), "an update starts with the default")
+        WorkerPool.forgetRaisedHeapsInMemory()
+        WorkerPool.forgetRaisedHeaps(emptySet())
+        assertNull(WorkerPool.heapFor(hungry.record.id, hungry.record.artifactHash))
+    }
+
     @Test fun `the running cap and overflow follow the Mac's memory`() {
         val gib = 1024L * 1024 * 1024
         assertEquals(4 to 2, WorkerPool.limitsFor(8 * gib), "an 8 GB Mac")

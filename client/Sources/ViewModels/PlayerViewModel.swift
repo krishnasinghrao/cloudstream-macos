@@ -188,6 +188,10 @@ final class PlayerViewModel {
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private var liveHealth = PlaybackHealthWindow()
     @ObservationIgnored private var liveVisitRecorded = false
+    /// Whether this channel showed a picture since it was opened.
+    @ObservationIgnored private var livePlayed = false
+    /// How this channel's last load failed, for the message when reconnecting ends.
+    @ObservationIgnored private var liveFailure: GiveUpPolicy.FailureKind?
     /// The profile that started the session: a visit is never written into another one.
     @ObservationIgnored private var liveHistoryOwner: LibraryStore.ProfileOperationContext?
     /// The profile active when playback started; aborts progress persistence if active profile changed.
@@ -1098,6 +1102,8 @@ final class PlayerViewModel {
         // Trailers, extras and downloaded files are finite whatever the title is.
         playbackKind = localResource == nil && persistsProgress ? PlaybackKind.catalogue(details.type) : .vod
         liveVisitRecorded = false
+        livePlayed = false
+        liveFailure = nil
         liveHistoryOwner = isLive ? try? LibraryStore.shared.captureProfileOperation() : nil
         sessionProfileID = ProfileStore.shared.activeID
         seekableRanges = []
@@ -1278,6 +1284,7 @@ final class PlayerViewModel {
             hlsBitrate: hlsBitrateCap(for: link),
         )
         appliedBufferPlan = .standard
+        loggedBufferBytes = appliedBufferPlan.maxBytes
         // Exactly what the player loads: a relayed stream's resource is the
         // relay and its headers are empty, so credentials never reach the
         // preview decoder's direct connection. A live stream has no fixed
@@ -1785,6 +1792,14 @@ final class PlayerViewModel {
         return live ? "This channel isn't available right now." : "This video can't play right now."
     }
 
+    /// What the details behind the card and the log say when a live stream is
+    /// given up on. One that never showed a picture didn't "keep stopping".
+    static func liveGiveUpDetail(played: Bool, failure: GiveUpPolicy.FailureKind?) -> String {
+        if played { return "This live stream keeps stopping. Retry, or choose another source." }
+        if failure == .gone { return "This channel’s stream is no longer at its address (not found). Choose another source or channel." }
+        return "This live stream didn’t start. Retry, or choose another source."
+    }
+
     private func fail(_ detail: String, awaitingCandidate: Bool = false, sparesSource: Bool = false) {
         // Every source failed, or the start was given up: none is to blame.
         pendingFailures = []
@@ -1966,6 +1981,7 @@ final class PlayerViewModel {
         let countsAgainstSource: Bool
         switch GiveUpPolicy.afterFailure(facts) {
         case .reconnectLive:
+            liveFailure = kind
             recoverLive(reason: "stream_error")
             return
         case .waitForNetwork:
@@ -2377,6 +2393,7 @@ final class PlayerViewModel {
             }
             phase = .ready
             showedPlayback = true
+            livePlayed = true
             // mpv says nothing about a chapter list that stays empty, so a
             // file without chapters gets the show's saved intro here.
             rebuildSkipSegments()
@@ -2663,6 +2680,8 @@ final class PlayerViewModel {
     }
 
     @ObservationIgnored private var appliedBufferPlan = StreamFit.BufferPlan.standard
+    /// The largest buffer the log has for this load.
+    @ObservationIgnored private var loggedBufferBytes = StreamFit.BufferPlan.standard.maxBytes
 
     /// Sizes the buffer for the playing stream from its bitrate and this
     /// host's sustained rate. Driven by mpv's own reports; the plan moves in
@@ -2672,7 +2691,12 @@ final class PlayerViewModel {
         let plan = StreamFit(bitrate: streamBitrate, sourceRate: connectionSpeed.rate(of: host)).bufferPlan()
         guard plan != appliedBufferPlan else { return }
         appliedBufferPlan = plan
-        DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds)])
+        // The plan follows the stream's bitrate every few seconds. Only a
+        // buffer larger than any before in this load is worth a line.
+        if plan.maxBytes > loggedBufferBytes {
+            loggedBufferBytes = plan.maxBytes
+            DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds)])
+        }
         videoView?.setBufferPlan(plan)
     }
 
@@ -4296,7 +4320,7 @@ extension PlayerViewModel {
         recoveryBudget.begin()
         guard let deadline = recoveryBudget.deadline, ContinuousClock.now < deadline,
               recoveryBudget.loads < recoveryBudget.maximumLoads else {
-            fail("This live stream keeps stopping. Retry, or choose another source.")
+            fail(Self.liveGiveUpDetail(played: livePlayed, failure: liveFailure))
             return
         }
         let generation = playGeneration

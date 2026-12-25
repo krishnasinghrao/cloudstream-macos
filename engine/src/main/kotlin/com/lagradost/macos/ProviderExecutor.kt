@@ -74,34 +74,46 @@ object ProviderExecutor {
         PluginBridge.findProvider(idOrName)?.takeIf { DaemonState.isProviderEnabled(PluginBridge.providerId(it)) }
 
     /** Why [findProvider] returned nothing, as a sentence the client can show. */
-    fun unavailableReason(idOrName: String): String {
+    fun unavailableReason(idOrName: String): String = unavailable(idOrName).message
+
+    /** [unavailableReason] for a request that is refused with it, which the log then shows, with a code for the reason. */
+    fun refuseUnavailable(idOrName: String): String {
+        val why = unavailable(idOrName)
+        // An ID or a name from an old record, so bounded; never a title.
+        DaemonLog.info("provider.unavailable", mapOf("provider" to idOrName.trim().take(200), "reason" to why.code))
+        return why.message
+    }
+
+    private class Unavailable(val code: String, val message: String)
+
+    private fun unavailable(idOrName: String): Unavailable {
         val needle = idOrName.trim()
-        if (needle.isEmpty()) return "No provider was given for this title."
+        if (needle.isEmpty()) return Unavailable("not_given", "No provider was given for this title.")
         val loaded = PluginBridge.allProviders()
         if (loaded.count { it.name == needle } > 1) {
-            return "More than one installed provider is named “$needle”. Choose which one owns this title (Library ▸ Choose Provider…)."
+            return Unavailable("ambiguous", "More than one installed provider is named “$needle”. Choose which one owns this title (Library ▸ Choose Provider…).")
         }
         // An ID is `<installationId>:<name>`; a bare name comes from older or imported records.
         val installationId = needle.substringBefore(':', "").takeIf { it.length == 64 }
         val name = if (installationId != null) needle.substringAfter(':') else needle
         loaded.firstOrNull { PluginBridge.providerId(it) == needle || it.name == name }?.let {
-            return "The provider “${it.name}” is turned off. Turn it on in Settings ▸ Extensions."
+            return Unavailable("provider_off", "The provider “${it.name}” is turned off. Turn it on in Settings ▸ Extensions.")
         }
         val installations = DaemonState.snapshot().installations.values
         val owner = installations.firstOrNull { it.id == installationId }
             ?: installations.firstOrNull { name in it.providerNames }
-            ?: return "No installed extension provides “$name”. Install it from Settings ▸ Extensions."
+            ?: return Unavailable("not_installed", "No installed extension provides “$name”. Install it from Settings ▸ Extensions.")
         val extension = owner.metadata.name.ifBlank { owner.internalName }
         val manager = RepositoryService.installations
         return when {
-            owner.revokedReason != null -> "The extension “$extension” is disabled: ${owner.revokedReason}"
-            owner.quarantinedReason != null -> "The extension “$extension” was stopped: ${owner.quarantinedReason}"
-            !owner.enabled -> "The extension “$extension” is turned off. Turn it on in Settings ▸ Extensions."
-            name !in owner.providerNames && owner.providerNames.isNotEmpty() ->
-                "The extension “$extension” no longer provides “$name” (it now provides ${owner.providerNames.joinToString { "“$it”" }}). Choose another provider for this title."
-            manager.lastError(owner.id) != null -> "The extension “$extension” could not start: ${manager.lastError(owner.id)}"
-            manager.restoreState.phase == "restoring" -> "The extension “$extension” is still starting. Try again in a moment."
-            else -> "The extension “$extension” is installed but did not load “$name”. Retry it in Settings ▸ Extensions."
+            owner.revokedReason != null -> Unavailable("revoked", "The extension “$extension” is disabled: ${owner.revokedReason}")
+            owner.quarantinedReason != null -> Unavailable("quarantined", "The extension “$extension” was stopped: ${owner.quarantinedReason}")
+            !owner.enabled -> Unavailable("extension_off", "The extension “$extension” is turned off. Turn it on in Settings ▸ Extensions.")
+            name !in owner.providerNames && owner.providerNames.isNotEmpty() -> Unavailable("no_longer_provided",
+                "The extension “$extension” no longer provides “$name” (it now provides ${owner.providerNames.joinToString { "“$it”" }}). Choose another provider for this title.")
+            manager.lastError(owner.id) != null -> Unavailable("could_not_start", "The extension “$extension” could not start: ${manager.lastError(owner.id)}")
+            manager.restoreState.phase == "restoring" -> Unavailable("starting", "The extension “$extension” is still starting. Try again in a moment.")
+            else -> Unavailable("not_loaded", "The extension “$extension” is installed but did not load “$name”. Retry it in Settings ▸ Extensions.")
         }
     }
 
@@ -793,6 +805,7 @@ object ProviderExecutor {
 
         val failures = mutableListOf<OperationFailureDto>()
         var remote: LinksResponseDto? = null
+        var thrown = false
         try {
             safeProvider(provider, "loadLinks") {
                 val budget = minOf(OperationBudget.forHint(provider.loadLinksTimeoutMs), budgetMs?.coerceIn(1_000L, 45_000L) ?: Long.MAX_VALUE)
@@ -821,7 +834,10 @@ object ProviderExecutor {
                     if (!success) throw ProviderNoDataException()
                 }
             }
-        } catch (failure: OperationException) { failures.add(failure.failure) }
+        } catch (failure: OperationException) {
+            failures.add(failure.failure)
+            thrown = true
+        }
         val finalLinks = remote?.links ?: synchronized(links) { links.sortedByDescending { it.quality } }
         val skipped = remote?.skipped ?: synchronized(intake) { intake.skipped.toList() }
         if (finalLinks.isEmpty() && failures.isEmpty()) {
@@ -831,6 +847,8 @@ object ProviderExecutor {
         if (failures.isEmpty()) Metrics.recordProviderSuccess(provider.name, System.currentTimeMillis() - start)
         else Metrics.recordProviderFailure(provider.name, failures.first().code)
         recordHealth(provider, OperationHealth.Stage.LINKS, failures, produced = finalLinks.isNotEmpty())
+        // A failure of the whole call has its own line already ([safeProvider]).
+        if (!thrown) logLinks(provider, finalLinks.size, failures, skipped, System.currentTimeMillis() - start)
         val response = LinksResponseDto(provider = provider.name, providerId = PluginBridge.providerId(provider),
             links = finalLinks, subtitles = remote?.subtitles ?: synchronized(subtitles) { subtitles.values.toList() },
             failures = failures, outcome = if (failures.isEmpty()) "success" else if (finalLinks.isEmpty()) "failure" else "partial",
@@ -838,6 +856,25 @@ object ProviderExecutor {
         storeLinks(provider, data, response, revision)
         return response
     }
+
+    /**
+     * A lookup that found no source, or lost some on the way, says so and why:
+     * the extension usually swallows the reason, so without this line such a
+     * failure left no trace. Names the provider, codes and counts, never the
+     * title, its data or a site.
+     */
+    private fun logLinks(provider: MainAPI, found: Int, failures: List<OperationFailureDto>,
+        skipped: List<com.lagradost.macos.models.SkippedLinkDto>, ms: Long) {
+        if (failures.isEmpty()) return
+        val fields = mapOf("provider" to PluginBridge.providerId(provider), "links" to found, "failures" to failures.size,
+            "codes" to failures.map { it.code }.distinct().take(MAX_LOGGED_REASONS).joinToString(","),
+            "causes" to failures.mapNotNull { it.redactedCause }.distinct().take(MAX_LOGGED_REASONS).joinToString(",").ifEmpty { null },
+            "skipped" to skipped.map { it.reason }.distinct().take(MAX_LOGGED_REASONS).joinToString(",").ifEmpty { null },
+            "ms" to ms).filterValues { it != null }
+        if (found == 0) DaemonLog.warn("provider.links_empty", fields) else DaemonLog.info("provider.links_partial", fields)
+    }
+
+    private const val MAX_LOGGED_REASONS = 6
 
     // -------------------------------------------------------------------------
     // Mapping: CloudStream object graph -> stable IPC DTOs
@@ -965,7 +1002,9 @@ object ProviderExecutor {
             PluginBridge.withLease(provider) { block() }
         } catch (thrown: Throwable) {
             val failure = OperationFailures.capture(provider, operation, thrown, (System.nanoTime() - start) / 1_000_000)
-            DaemonLog.warn("provider.operation_failed", mapOf("provider" to failure.failure.providerId,
+            if (OperationFailures.stoppedByQuitting(failure.failure)) DaemonLog.info("provider.stopped_at_shutdown", mapOf("provider" to failure.failure.providerId,
+                "stage" to failure.failure.stage))
+            else DaemonLog.warn("provider.operation_failed", mapOf("provider" to failure.failure.providerId,
                 "request" to failure.failure.requestId, "stage" to failure.failure.stage,
                 "code" to failure.failure.code, "cause" to failure.failure.redactedCause))
             throw failure
