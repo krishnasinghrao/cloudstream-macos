@@ -263,6 +263,19 @@ struct LibraryLayoutPicker: View {
     }
 }
 
+/// One card, built when it is shown. A type of its own tells the lazy grid
+/// that every entry is exactly one view: with the card's closure inline it
+/// built every card up to the place scrolled to just to count them, and
+/// observed each title it met, which took seconds in a list of thousands.
+private struct LibraryArtworkCell<Card: View>: View {
+    let entry: LibraryArtworkItem
+    let catalog: LibraryArtworkCatalog
+    let usesCatalog: Bool
+    let card: (LibraryArtworkItem, ArtworkGeometry?, LibraryArtworkCatalog) -> Card
+
+    var body: some View { card(entry, usesCatalog ? catalog.geometry(for: entry) : nil, catalog) }
+}
+
 /// Shared by watch-state collections and the titles on custom pages. The
 /// gallery's rows are lazy; ten thousand titles do not instantiate ten
 /// thousand image loaders. The card owns loading and reports its measured geometry.
@@ -323,7 +336,10 @@ struct LibraryArtworkCollection<Card: View>: View {
     private func grid(_ items: [LibraryArtworkItem], columns: LibraryArtworkCategory) -> some View {
         let widths = columns.columnWidths(scale: UserPreferences.shared.posterScale)
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: widths.lowerBound, maximum: widths.upperBound), spacing: 20, alignment: .top)], spacing: 24) {
-            ForEach(items) { entry in card(entry, catalog.geometry(for: entry), catalog) }
+            // In the plain grid a card's own artwork decides its shape. Asking
+            // the catalog there would draw every card again for each few
+            // pictures that finish loading.
+            ForEach(items) { entry in LibraryArtworkCell(entry: entry, catalog: catalog, usesCatalog: mode != .grid, card: card) }
         }
     }
 
@@ -355,7 +371,7 @@ struct LibraryArtworkCollection<Card: View>: View {
                 HStack(alignment: .top, spacing: LibraryGalleryLayout.spacing) {
                     ForEach(row.slots) { slot in
                         if let entry = byID[slot.id] {
-                            card(entry, catalog.geometry(for: entry), catalog)
+                            LibraryArtworkCell(entry: entry, catalog: catalog, usesCatalog: true, card: card)
                                 .frame(width: slot.width)
                                 .environment(\.artworkCardShape, .natural)
                         }
