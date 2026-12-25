@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.6.1
+
 ### Fixed
 
 - **Videos start sooner on slow sources**: when a video resumed or changed
