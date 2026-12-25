@@ -153,7 +153,7 @@ daemon's existing Netty engine and must be revalidated on engine upgrades.
 keeps an object per local variable and statement in its last two passes, which
 took over a gigabyte for one large method with many exception handlers. The
 engine replaces those passes (`com.lagradost.macos.dex`) with ones that keep a
-bit per local at each label, so the largest extension seen (StreamPlay) needs
+bit per local at each label, so the largest extension seen needs
 about 160 MB in all, and most need under 50 MB. The same code comes out, except
 that in large methods copies between variables are joined, which cuts their size
 to about a third: the JVM refuses a method over 64 KB. Only a method over that

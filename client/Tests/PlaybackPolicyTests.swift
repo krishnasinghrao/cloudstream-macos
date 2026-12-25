@@ -165,7 +165,7 @@ final class PlaybackPolicyTests: XCTestCase {
     }
 
     func testSourceKeyIsCaseAndWhitespaceInsensitive() {
-        XCTAssertEqual(LinkRanker.sourceKey("  VidPlay "), "vidplay")
+        XCTAssertEqual(LinkRanker.sourceKey("  MirrorOne "), "mirrorone")
     }
 
     func testDownloadsUseTheSameSourcePriority() {
@@ -268,6 +268,21 @@ final class PlaybackPolicyTests: XCTestCase {
             autoSelectSubtitles: false,
         )
         XCTAssertEqual(plan, .init(audioTrack: 2, subtitleTrack: 4, isComplete: true))
+    }
+
+    func testAFileOpensWithTheLanguagesThePlanWillPick() {
+        var remembered = TitlePlaybackSnapshot()
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: nil, preferredSubtitleLanguages: ["en"], autoSelectSubtitles: false), .init(),
+                       "Nothing asked for: the file's own default tracks")
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: remembered, preferredSubtitleLanguages: ["en", "spa"], autoSelectSubtitles: true),
+                       .init(subtitles: ["en", "es"]))
+        remembered.audioLanguage = "jpn"
+        remembered.subtitleLanguage = "English (CC)"
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: remembered, preferredSubtitleLanguages: ["es"], autoSelectSubtitles: true),
+                       .init(audio: ["ja"], subtitles: ["en"]))
+        remembered.subtitlesOff = true
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: remembered, preferredSubtitleLanguages: ["es"], autoSelectSubtitles: true),
+                       .init(audio: ["ja"]))
     }
 
     func testNonmatchingAudioKeepsWaitingAndMainDefaultWinsOverCommentary() {
@@ -400,8 +415,8 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(prefs?.audioLanguage, "ja")
         XCTAssertEqual(prefs?.subtitleDelay, -0.4)
         XCTAssertNil(prefs?.rememberedSource)
-        try store.updatePlaybackPrefs(itemID: "p|u") { $0.source = "vidplay"; $0.sourceQuality = 720 }
-        XCTAssertEqual(try store.playbackPrefs(itemID: "p|u")?.rememberedSource, RememberedSource(key: "vidplay", quality: 720))
+        try store.updatePlaybackPrefs(itemID: "p|u") { $0.source = "mirrorone"; $0.sourceQuality = 720 }
+        XCTAssertEqual(try store.playbackPrefs(itemID: "p|u")?.rememberedSource, RememberedSource(key: "mirrorone", quality: 720))
         XCTAssertEqual(try store.playbackPrefs(itemID: "p|u")?.speed, 1.5)
         XCTAssertEqual(store.version, before, "playback memory must not re-render library views")
     }

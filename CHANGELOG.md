@@ -7,6 +7,58 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.6.2
+
+### Fixed
+
+- **Videos start cleanly**: the window changed to the video's shape while the
+  first pictures were already playing. It now has its shape before the video
+  starts.
+- **Sound and picture are in step sooner**: when a video's sound begins a moment
+  after its picture, the picture ran ahead and took a second or two to come
+  back in step. Now it takes about half a second.
+- **Videos with a chosen language start sooner**: the player opened the file's
+  own default sound or subtitles, then switched to the language you picked and
+  loaded the start again. It now opens with your language.
+- **More of Android for extensions**: some extensions look up what device they
+  run on while they load, and stopped because the app didn't provide every
+  detail that Android does. Those details are there now, along with a few other
+  small parts of Android that extensions use as they load.
+- **Diagnostics name what an extension misses**: when an extension needs
+  something the app doesn't have, the exported log now says what it is.
+- **Videos start sooner on slow sources**: when a video resumed or changed
+  source, nothing showed until every second of video up to the exact spot had
+  downloaded, although the timeline previews already worked. A video that
+  isn't showing 1.5 seconds after it opens now starts at the nearest full
+  picture before your place, usually a few seconds earlier. On a fast source
+  it still starts at the exact spot.
+- **Fewer "too many requests" refusals**: the player asked for each video in
+  many small pieces, which some servers refuse after a while, and the video
+  then stopped. It now asks once, except on servers that need the pieces.
+- **Timeline previews no longer hold up the video**: they load over a
+  connection of their own, and on a slow source they took the data the video
+  was waiting for. The video now comes first: previews load as you move once
+  it has 10 seconds buffered, and before that where the pointer rests.
+- **A source that sends too little is recognized from the start**: in a
+  video's first seconds the player compared the download with the sound alone,
+  so it could stay on a source far too slow for the picture.
+- **Diagnostics show why a video buffers**: the exported log says how long
+  each stop took, how fast the source was and how much the video needs.
+- **Large extensions work again**: some had grown past a size limit, so the
+  app left out the parts that open titles and find sources. Extensions now
+  convert whole, in far less memory, and have room to keep growing. Ones you
+  already have are converted again the first time they start.
+- **Extensions that need more memory**: one that runs out of memory while
+  loading is started again right away with more, and the app remembers that.
+- **More extensions load**: extensions that use Android's own JSON reader
+  (`android.util.JsonReader`) no longer stop with an error when you install
+  them.
+- **Diagnostics say which extension failed and why**: the exported log names
+  the extension behind a search for sources that found nothing, a site check,
+  a refused connection and a title whose extension is missing. It no longer
+  counts quitting as a provider's failure, has far fewer repeated lines, and
+  still holds no titles and no websites.
+
 ## 1.6.1
 
 ### Fixed

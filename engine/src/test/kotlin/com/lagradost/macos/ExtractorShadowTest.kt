@@ -21,7 +21,7 @@ class ExtractorShadowTest {
         assertEquals(emptyList(), hidden)
     }
 
-    @Test fun `vidnest links are resolved`() {
+    @Test fun `a host that once had a placeholder is resolved`() {
         assertIs<JWPlayer>(extractorApis.first { it.mainUrl == "https://vidnest.io" })
     }
 }

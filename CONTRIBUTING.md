@@ -112,6 +112,7 @@ All pull requests must respect the project's security and performance invariants
 
 * Branch from `Development` and open the pull request into `Development`. `main` only changes when a release is made.
 * Add a line under `## Unreleased` at the top of [CHANGELOG.md](CHANGELOG.md) for any change a user would notice. Release notes are built from that section only.
+* Never name an extension, its provider or a video host in the changelog, documents, comments, tests, commits or pull requests. Say what the change does instead.
 * A pull request merges once the `ci-ok` check passes. Its branch is deleted after the merge.
 
 For questions, open an Issue.

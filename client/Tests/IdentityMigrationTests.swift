@@ -1036,21 +1036,21 @@ final class IdentityMigrationTests: XCTestCase {
 /// answered, and libraries doubled by that are put right (ADR-0020).
 @MainActor
 final class MirroredTitlesTests: XCTestCase {
-    private static let provider = "install:MovieBoxProvider"
+    private static let provider = "install:MirroredProvider"
     private static let dexter = "4622284752710778936"
-    private let old = "https://api3.aoneroom.com", new = "https://apig.inmoviebox.com"
+    private let old = "https://api3.first-host.test", new = "https://apig.second-host.test"
 
     /// The three ways the provider has written one episode.
     private enum Format { case first, slug, bare }
     private func data(_ format: Format, _ season: Int, _ number: Int, id: String = dexter) -> String {
         switch format {
         case .first: "\(old)/\(id)|\(season)|\(number)"
-        case .slug: "\(new)/\(id)|\(season)|\(number)|dexter-resurrection-abc|https://movie-box.co"
+        case .slug: "\(new)/\(id)|\(season)|\(number)|dexter-resurrection-abc|https://site.test"
         case .bare: "\(new)/\(id)|\(season)|\(number)||"
         }
     }
 
-    private func address(_ host: String, _ id: String = dexter) -> String { "\(host)/wefeed-mobile-bff/subject-api/get?subjectId=\(id)" }
+    private func address(_ host: String, _ id: String = dexter) -> String { "\(host)/mobile/subject/get?subjectId=\(id)" }
 
     private func episode(_ data: String, _ season: Int?, _ number: Int?, audio: String? = nil) -> EpisodeDto {
         EpisodeDto(data: data, name: nil, season: season, episode: number, posterUrl: nil, description: nil, score: nil,
@@ -1059,7 +1059,7 @@ final class MirroredTitlesTests: XCTestCase {
 
     private func details(_ url: String, name: String = "Dexter: Resurrection", year: Int? = 2025, type: String = "TvSeries",
                          providerID: String = provider, episodes: [EpisodeDto] = []) -> DetailsDto {
-        DetailsDto(provider: "MovieBoxProvider", providerId: providerID, url: url, name: name, type: type,
+        DetailsDto(provider: "MirroredProvider", providerId: providerID, url: url, name: name, type: type,
             posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: year, durationMinutes: nil,
             score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false, episodes: episodes, movieData: nil)
     }
@@ -1140,7 +1140,7 @@ final class MirroredTitlesTests: XCTestCase {
         try store.upsertLibraryEntry(details: saved, watchType: .watching)
         try store.setFavorite(details: saved, isFavorite: true)
 
-        for host in [new, "https://api.inmoviebox.com", "http://api3.aoneroom.com"] {
+        for host in [new, "https://api.second-host.test", "http://api3.first-host.test"] {
             let opened = details(address(host), episodes: [episode(data(.bare, 1, 1), 1, 1), episode(data(.bare, 1, 2), 1, 2)])
             XCTAssertEqual(try store.watchType(details: opened), .watching, host)
             XCTAssertTrue(try store.isFavorite(details: opened), host)
@@ -1270,7 +1270,7 @@ final class MirroredTitlesTests: XCTestCase {
         // One of them is a source of another provider's title: that title keeps both.
         let merged = LibraryStore(inMemory: true)
         let other = merged.container!.mainContext
-        let primary = insert(details("https://eclipsia.test/dexter", providerID: "install:Eclipsia"), at: 300, into: other) { $0.watchType = .onHold }
+        let primary = insert(details("https://another.test/dexter", providerID: "install:Another"), at: 300, into: other) { $0.watchType = .onHold }
         let source = insert(details(address(old)), at: 100, into: other) { $0.mergedIntoID = primary.id }
         insert(details(address(new)), at: 200, into: other) { $0.isFavorite = true }
         try other.save()
@@ -1289,7 +1289,7 @@ final class MirroredTitlesTests: XCTestCase {
         XCTAssertEqual(backup.items.count, 2)
         try before.migrateProviderIdentities(providers: [])
         // Changed since, at a third mirror.
-        let third = details(address("https://api.inmoviebox.com"), episodes: live().episodes)
+        let third = details(address("https://api.second-host.test"), episodes: live().episodes)
         try before.setWatchType(details: third, watchType: .completed)
         try before.importSnapshot(backup, mode: .merge)
         XCTAssertEqual(try before.items(withWatchType: nil).count, 1)
@@ -1371,26 +1371,26 @@ final class MirroredTitlesTests: XCTestCase {
             details("https://\(provider).test/mr-robot", name: "Mr. Robot", year: 2015, providerID: "install:\(provider)",
                     episodes: (1...4).map { episode(data($0), 1, $0) })
         }
-        let eclipsia = show("Eclipsia") { "{\"season\":1,\"episode\":\($0)}" }, movieBox = show("MovieBox") { "https://m.test/7|1|\($0)||" }
-        try store.upsertLibraryEntry(details: eclipsia, watchType: .watching)
-        try store.setEpisodesWatched(details: eclipsia, episodes: Array(eclipsia.episodes[..<3]), watched: true)
-        try store.upsertLibraryEntry(details: movieBox, watchType: .watching)
-        XCTAssertEqual(try store.titleSources(details: movieBox).count, 2)
+        let first = show("First") { "{\"season\":1,\"episode\":\($0)}" }, second = show("Second") { "https://m.test/7|1|\($0)||" }
+        try store.upsertLibraryEntry(details: first, watchType: .watching)
+        try store.setEpisodesWatched(details: first, episodes: Array(first.episodes[..<3]), watched: true)
+        try store.upsertLibraryEntry(details: second, watchType: .watching)
+        XCTAssertEqual(try store.titleSources(details: second).count, 2)
 
-        var progress = try store.episodeProgress(details: movieBox)
-        XCTAssertEqual(movieBox.episodes.map { progress[$0.data]?.watched == true }, [true, true, true, false])
-        XCTAssertEqual(NextEpisodeResolver.pick(episodes: movieBox.episodes, progress: progress, lastEpisodeData: nil)?.episode.episode, 4)
+        var progress = try store.episodeProgress(details: second)
+        XCTAssertEqual(second.episodes.map { progress[$0.data]?.watched == true }, [true, true, true, false])
+        XCTAssertEqual(NextEpisodeResolver.pick(episodes: second.episodes, progress: progress, lastEpisodeData: nil)?.episode.episode, 4)
 
-        try store.setEpisodesWatched(details: movieBox, episodes: [movieBox.episodes[2]], watched: false)
-        progress = try store.episodeProgress(details: movieBox)
-        XCTAssertEqual(progress[movieBox.episodes[2].data]?.watched, false, "unwatched wherever it shows")
-        XCTAssertEqual(try store.episodeProgress(details: eclipsia)[eclipsia.episodes[2].data]?.watched, false)
-        XCTAssertEqual(try store.episodeProgress(details: eclipsia)[eclipsia.episodes[1].data]?.watched, true)
+        try store.setEpisodesWatched(details: second, episodes: [second.episodes[2]], watched: false)
+        progress = try store.episodeProgress(details: second)
+        XCTAssertEqual(progress[second.episodes[2].data]?.watched, false, "unwatched wherever it shows")
+        XCTAssertEqual(try store.episodeProgress(details: first)[first.episodes[2].data]?.watched, false)
+        XCTAssertEqual(try store.episodeProgress(details: first)[first.episodes[1].data]?.watched, true)
 
-        try store.clearWatchHistory(details: movieBox)
-        XCTAssertTrue(try store.episodeProgress(details: movieBox).isEmpty)
+        try store.clearWatchHistory(details: second)
+        XCTAssertTrue(try store.episodeProgress(details: second).isEmpty)
         XCTAssertTrue(try store.watchHistory().isEmpty)
-        XCTAssertEqual(try store.titleSources(details: movieBox).count, 2, "the title and its sources stay")
+        XCTAssertEqual(try store.titleSources(details: second).count, 2, "the title and its sources stay")
     }
 
     // MARK: Duplicates, merging and pages

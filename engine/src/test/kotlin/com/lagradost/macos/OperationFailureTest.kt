@@ -115,6 +115,37 @@ class OperationFailureTest {
         }
     }
 
+    /** Java's own errors, from generated code that uses what the host lacks. */
+    @Test fun `a missing field or method is named`() {
+        val writer = org.objectweb.asm.ClassWriter(org.objectweb.asm.ClassWriter.COMPUTE_MAXS)
+        writer.visit(52, org.objectweb.asm.Opcodes.ACC_PUBLIC, "sample/Reader", null, "java/lang/Object", null)
+        fun method(name: String, body: org.objectweb.asm.MethodVisitor.() -> Unit) =
+            writer.visitMethod(org.objectweb.asm.Opcodes.ACC_PUBLIC or org.objectweb.asm.Opcodes.ACC_STATIC, name, "()V", null, null).run {
+                visitCode(); body(); visitInsn(org.objectweb.asm.Opcodes.POP); visitInsn(org.objectweb.asm.Opcodes.RETURN)
+                visitMaxs(0, 0); visitEnd()
+            }
+        method("field") { visitFieldInsn(org.objectweb.asm.Opcodes.GETSTATIC, "android/os/Build", "NOT_THERE", "Ljava/lang/String;") }
+        method("call") {
+            visitInsn(org.objectweb.asm.Opcodes.ACONST_NULL)
+            visitMethodInsn(org.objectweb.asm.Opcodes.INVOKESTATIC, "android/os/Build", "notThere", "(Ljava/lang/String;)Ljava/lang/String;", false)
+        }
+        writer.visitEnd()
+        val bytes = writer.toByteArray()
+        val reader = object : ClassLoader(OperationFailureTest::class.java.classLoader) {
+            fun define(): Class<*> = defineClass("sample.Reader", bytes, 0, bytes.size)
+        }.define()
+        fun cause(method: String): String? {
+            val thrown = assertFailsWith<java.lang.reflect.InvocationTargetException> { reader.getMethod(method).invoke(null) }.targetException
+            return OperationFailures.capture(null, "init", thrown).failure.also { assertEquals("missing_host_member", it.code) }.redactedCause
+        }
+        assertEquals("field NOT_THERE read in sample.Reader.field", cause("field"))
+        assertEquals("android.os.Build.notThere", cause("call"))
+        assertEquals("a.B.<init>", OperationFailures.missingSymbol(NoSuchMethodError("'void a.B.<init>(java.lang.String)'")))
+        assertEquals("android/content/Intent", OperationFailures.missingSymbol(NoClassDefFoundError("android/content/Intent")))
+        // Anything that isn't an identifier stays out.
+        assertNull(OperationFailures.missingSymbol(NoSuchFieldError("a secret value")))
+    }
+
     @Test fun `a TLS failure records its causes and the server's alert, never the host`() {
         fun cause(error: Throwable) = OperationFailures.capture(null, "load", error).failure.also {
             assertEquals("tls_failure", it.code)

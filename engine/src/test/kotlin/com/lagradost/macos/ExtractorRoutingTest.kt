@@ -113,14 +113,14 @@ class ExtractorRoutingTest {
             return ExtractorRouter.candidates(url, emptySet()).isNotEmpty()
         }
         try {
-            for (mainUrl in listOf("", "https://", "http://", "https://www.", "https://a", "https://a.b", "https://.sx")) {
-                assertFalse(claims(mainUrl, "https://filemoon.sx/e/x"), "'$mainUrl' names no host that could match")
+            for (mainUrl in listOf("", "https://", "http://", "https://www.", "https://a", "https://a.b", "https://.test")) {
+                assertFalse(claims(mainUrl, "https://videohost.test/e/x"), "'$mainUrl' names no host that could match")
             }
-            assertFalse(claims("https://f.sh", "https://fsst.online/e"), "the shared scheme alone is no likeness")
-            assertTrue(claims("https://filemoon.sx", "https://filemoon.sx/e/x"))
-            assertTrue(claims("https://www.filemoon.sx/", "https://filemoon.sx/e/x"))
-            assertTrue(claims("http://filemoon.sx", "http://filemoon.sx/e/x"))
-            assertTrue(claims("https://dood.la", "https://dood.so/e/x"), "a mirror under another ending")
+            assertFalse(claims("https://a.bc", "https://abxy.test/e"), "the shared scheme alone is no likeness")
+            assertTrue(claims("https://videohost.test", "https://videohost.test/e/x"))
+            assertTrue(claims("https://www.videohost.test/", "https://videohost.test/e/x"))
+            assertTrue(claims("http://videohost.test", "http://videohost.test/e/x"))
+            assertTrue(claims("https://videohost.test", "https://videohost.example/e/x"), "a mirror under another ending")
         } finally { ExtractorRouter.registrations = original }
     }
 
