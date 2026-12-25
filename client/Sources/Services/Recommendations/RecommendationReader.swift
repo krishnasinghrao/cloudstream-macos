@@ -45,8 +45,18 @@ enum RecommendationReader {
         for still in try context.fetch(FetchDescriptor<GalleryStill>()) where still.localDownloadID == nil && !still.providerURL.isEmpty {
             stills[LibraryIdentity.key(providerID: still.providerID, providerName: still.providerName, url: still.providerURL), default: 0] += 1
         }
-        let downloaded = Set(try downloads.fetch(FetchDescriptor<DownloadRecord>()).filter { $0.statusRaw == 4 }
-            .map { TitleKey.normalized($0.title) })
+        // Names alone would take one "Dune" for another: the provider has to
+        // agree too, and a film's file is not one of a show's.
+        func fileKey(_ name: String) -> TitleKey { TitleKey(name: name, mediaType: "", year: nil) }
+        let files = Dictionary(grouping: try downloads.fetch(FetchDescriptor<DownloadRecord>()).filter { $0.statusRaw == 4 }) { fileKey($0.title).text }
+        func isFile(_ record: DownloadRecord, of row: StoredMediaItem) -> Bool {
+            let type = row.mediaType.lowercased()
+            let isShow = row.knownEpisodeCount > 0 || type == "tvseries" || type == "asiandrama"
+            let isMovie = row.knownEpisodeCount == 0 && TitleKey.family(of: type) == "movie"
+            guard fileKey(record.title).matches(fileKey(row.title)), !(record.isFilm ? isShow : isMovie) else { return false }
+            guard let id = record.providerID, !id.isEmpty, let own = row.providerID, !own.isEmpty else { return record.provider == row.providerName }
+            return id == own
+        }
         let today = RecommendationEngine.day(of: now, calendar: calendar)
 
         func isInstalled(_ id: String?, _ name: String) -> Bool {
@@ -99,17 +109,33 @@ enum RecommendationReader {
                 title.startedEpisodes = max(title.startedEpisodes, played?.started ?? 0)
                 title.filmWatched = title.filmWatched || played?.filmWatched == true
                 if let date = played?.last { last.append(date) }
+                for file in files.isEmpty ? [] : files[fileKey(row.title).text] ?? [] where isFile(file, of: row) {
+                    title.isDownloaded = true
+                    // Played from Downloads, it has a history of its own.
+                    guard let played = history.byItem[LibraryIdentity.localDownload(file.id)] else { continue }
+                    title.playedElsewhere = true
+                    title.filmWatched = title.filmWatched || (file.isFilm && played.filmWatched)
+                    if let date = played.last { last.append(date) }
+                }
                 title.stills += stills[row.id] ?? 0
                 if row.knownEpisodeCount > 0, let watched = played?.watched, watched >= row.knownEpisodeCount { title.isCaughtUp = true }
             }
-            if let latest = all.filter({ $0.progressSeconds > 10 }).max(by: { ($0.progressUpdatedAt ?? $0.lastUpdated) < ($1.progressUpdatedAt ?? $1.lastUpdated) }) {
+            // Play starts the first source that can be opened, at that one's
+            // own position: another's would promise a place it doesn't know.
+            let opened = all.first { isInstalled($0.providerID, $0.providerName) }
+            let latest = all.filter { $0.progressSeconds > 10 }.max { ($0.progressUpdatedAt ?? $0.lastUpdated) < ($1.progressUpdatedAt ?? $1.lastUpdated) }
+            if let latest {
                 last.append(latest.progressUpdatedAt ?? latest.lastUpdated)
-                title.progress = latest.displayProgress
-                title.hasResumePoint = (latest.displayProgress ?? 0) < 0.95
+                if let opened, opened.id != latest.id { title.playedElsewhere = true }
             }
-            title.positionLabel = all.max { ($0.progressUpdatedAt ?? .distantPast) < ($1.progressUpdatedAt ?? .distantPast) }?.episodePositionLabel
+            if let row = opened ?? latest {
+                title.positionLabel = row.episodePositionLabel
+                if row.progressSeconds > 10 {
+                    title.progress = row.displayProgress
+                    title.hasResumePoint = !WatchProgressPolicy.isWatched(position: row.progressSeconds, duration: row.totalDurationSeconds)
+                }
+            }
             title.lastActivity = last.max()
-            title.isDownloaded = downloaded.contains(title.key.name)
 
             for row in all {
                 guard let signal = signals[row.id] else { continue }

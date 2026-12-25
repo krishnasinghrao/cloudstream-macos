@@ -164,13 +164,6 @@ open class SpeedoStream : ExtractorApi() {
     override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = null
 }
 
-open class FEmbed : ExtractorApi() {
-    override val name = "FEmbed"
-    override val mainUrl = "https://fembed.com"
-    override val requiresReferer = false
-    override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = null
-}
-
 open class Bigwarp : ExtractorApi() {
     override val name = "Bigwarp"
     override val mainUrl = "https://bigwarp.io"
@@ -192,31 +185,9 @@ open class MultiQuality : ExtractorApi() {
     override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = null
 }
 
-open class VidNest : ExtractorApi() {
-    override val name = "VidNest"
-    override val mainUrl = "https://vidnest.io"
-    override val requiresReferer = false
-    override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = null
-}
-
 open class Shiro : ExtractorApi() {
     override val name = "Shiro"
     override val mainUrl = "https://shiro.is"
     override val requiresReferer = false
     override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = null
 }
-
-open class FeHD : ExtractorApi() {
-    override val name = "FeHD"
-    override val mainUrl = "https://fehd.net"
-    override val requiresReferer = false
-    override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = null
-}
-
-open class Fplayer : ExtractorApi() {
-    override val name = "Fplayer"
-    override val mainUrl = "https://fplayer.info"
-    override val requiresReferer = false
-    override suspend fun getUrl(url: String, referer: String?): List<ExtractorLink>? = null
-}
-

@@ -168,6 +168,147 @@ final class MergedTitlesTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(store.item(id: source.id)).keptSeparate)
     }
 
+    func testTheSourceBeingWatchedStaysInFrontWhenAnotherIsAdded() throws {
+        for add in [{ store, title in try store.upsertLibraryEntry(details: title, watchType: .planToWatch) },
+                    { store, title in try store.toggleFavorite(details: title) }] as [@MainActor (LibraryStore, DetailsDto) throws -> Void] {
+            let store = LibraryStore(inMemory: true)
+            var clock = Date(timeIntervalSince1970: 1_700_000_000)
+            store.mutationClock = { clock }
+            let a = details(provider: "A"), b = details(provider: "B")
+            try store.recordProgress(details: a, episode: nil, progressSeconds: 600, totalDurationSeconds: 1200)
+            try store.upsertLibraryEntry(details: a, watchType: .watching)
+            clock += 60
+            try add(store, b)
+            XCTAssertEqual(try store.titleSources(details: b).map(\.id), [id(a), id(b)])
+            XCTAssertEqual(try store.continueWatching.map(\.id), [id(a)])
+        }
+    }
+
+    func testASourceWhoseExtensionIsGoneDoesNotLead() throws {
+        let store = LibraryStore(inMemory: true)
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        store.mutationClock = { clock }
+        let a = details(provider: "A"), b = details(provider: "B")
+        try store.recordProgress(details: a, episode: nil, progressSeconds: 600, totalDurationSeconds: 1200)
+        try store.upsertLibraryEntry(details: a, watchType: .watching)
+        store.installedProviders = [.init(id: "b", name: "B")]
+        clock += 60
+        try store.upsertLibraryEntry(details: b, watchType: .planToWatch)
+        XCTAssertEqual(try store.titleSources(details: b).map(\.id), [id(b), id(a)], "its card opens a source that works")
+    }
+
+    func testAClearedPositionIsNoPlay() throws {
+        let store = LibraryStore(inMemory: true)
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        store.mutationClock = { clock }
+        // Without a year they stay apart until merged by hand.
+        let a = details(provider: "A", year: nil), b = details(provider: "B", year: nil)
+        for (title, position) in [(a, 600.0), (b, 300.0)] {
+            clock += 60
+            try store.upsertLibraryEntry(details: title, watchType: .watching)
+            try store.recordProgress(details: title, episode: nil, progressSeconds: position, totalDurationSeconds: 1200)
+        }
+        clock += 60
+        try store.clearWatchHistory(itemID: id(b))
+        try store.mergeTitles(itemIDs: [id(a), id(b)])
+        XCTAssertEqual(try store.titleSources(details: a).first?.id, id(a))
+        XCTAssertEqual(try store.continueWatching.map(\.id), [id(a)])
+    }
+
+    func testMarkingTheLastEpisodesOfAnotherSourceCompletesTheTitle() throws {
+        let store = LibraryStore(inMemory: true)
+        store.autoUpdateLibraryStatusOverride = true
+        func show(_ provider: String) -> DetailsDto {
+            let episodes = (1...2).map {
+                EpisodeDto(data: "\(provider)-\($0)", name: nil, season: 1, episode: $0, posterUrl: nil, description: nil, score: nil,
+                           date: nil, runTimeMinutes: nil, audio: nil)
+            }
+            return DetailsDto(provider: provider, url: "https://\(provider).invalid/show", name: "Show", type: "TvSeries", posterUrl: nil,
+                backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: 2009, durationMinutes: nil, score: nil, tags: [], actors: [],
+                contentRating: nil, comingSoon: false, episodes: episodes, movieData: nil)
+        }
+        let a = show("A"), b = show("B")
+        try store.upsertLibraryEntry(details: a, watchType: .watching)
+        try store.upsertLibraryEntry(details: b, watchType: .watching)
+        let other = try store.titleSources(details: a).last?.id == id(a) ? a : b
+        try store.setEpisodesWatched(details: other, episodes: other.episodes, watched: true)
+        XCTAssertEqual(try store.watchType(details: a), .completed)
+        XCTAssertEqual(try store.items(withWatchType: .completed).count, 1)
+        XCTAssertNil(try store.item(id: id(other))?.watchType, "the status stays with the title")
+    }
+
+    // MARK: Merging a backup into titles that are here
+
+    /// A row whose title-level fields were changed at `time`.
+    private func edited(_ id: String, mergedInto primary: String? = nil, status: WatchType?, at time: TimeInterval) -> BackupDocument.Item {
+        var item = row(id, mergedInto: primary)
+        let date = Date(timeIntervalSince1970: time)
+        item.watchTypeRaw = status?.rawValue ?? -1
+        item.lastUpdated = date
+        item.watchTypeUpdatedAt = date
+        item.favoriteUpdatedAt = date
+        item.ratingUpdatedAt = date
+        item.noteUpdatedAt = date
+        return item
+    }
+
+    private func restoredStore(with items: [BackupDocument.Item]) throws -> LibraryStore {
+        let store = LibraryStore(inMemory: true)
+        try store.importSnapshot(.init(items: items, episodes: [], playback: []), mode: .replace)
+        return store
+    }
+
+    func testAMergedBackupAlsoMergesATitleThatIsHereAlready() throws {
+        var mine = edited("b", status: .watching, at: 100)
+        mine.userNote = "mine"
+        let store = try restoredStore(with: [mine])
+        try store.importSnapshot(.init(items: [edited("a", status: .planToWatch, at: 200), edited("b", mergedInto: "a", status: nil, at: 200)],
+                                       episodes: [], playback: []), mode: .merge)
+        XCTAssertEqual(try store.items(withWatchType: nil).map(\.id), ["a"], "one title, as in the backup")
+        XCTAssertEqual(try store.titleSources(itemID: "b").map(\.id), ["a", "b"])
+        let title = try XCTUnwrap(store.item(id: "a"))
+        XCTAssertEqual(title.watchType, .watching, "its status here isn't lost")
+        XCTAssertEqual(title.userNote, "mine")
+        XCTAssertNil(try store.item(id: "b")?.watchType)
+    }
+
+    func testABackupsNewerStatusReachesTheTitleItsSourceBelongsToHere() throws {
+        let store = try restoredStore(with: [edited("a", status: .watching, at: 100), edited("b", mergedInto: "a", status: nil, at: 100)])
+        var newer = edited("b", status: .completed, at: 200)
+        newer.userRating = 5
+        newer.userNote = "from the other Mac"
+        try store.importSnapshot(.init(items: [newer], episodes: [], playback: []), mode: .merge)
+        let title = try XCTUnwrap(store.item(id: "a"))
+        XCTAssertEqual(title.watchType, .completed)
+        XCTAssertEqual(title.userRating, 5)
+        XCTAssertEqual(title.userNote, "from the other Mac")
+        XCTAssertNil(try store.item(id: "b")?.watchType, "a source holds nothing of its own")
+        XCTAssertEqual(try store.item(id: "b")?.mergedIntoID, "a")
+    }
+
+    func testALinkOfTheBackupNeverHidesOrSplitsATitle() throws {
+        // Its title isn't in the backup.
+        let alone = try restoredStore(with: [edited("b", status: .watching, at: 100)])
+        try alone.importSnapshot(.init(items: [edited("b", mergedInto: "gone", status: nil, at: 200)], episodes: [], playback: []), mode: .merge)
+        XCTAssertEqual(try alone.items(withWatchType: .watching).map(\.id), ["b"])
+
+        // The same two sources, the other one in front.
+        let turned = try restoredStore(with: [edited("b", status: .watching, at: 100), edited("a", mergedInto: "b", status: nil, at: 100)])
+        try turned.importSnapshot(.init(items: [edited("a", status: .onHold, at: 200), edited("b", mergedInto: "a", status: nil, at: 200)],
+                                        episodes: [], playback: []), mode: .merge)
+        XCTAssertEqual(try turned.titleSources(itemID: "a").map(\.id), ["b", "a"])
+        XCTAssertEqual(try turned.items(withWatchType: nil).map(\.id), ["b"])
+        XCTAssertEqual(try turned.item(id: "b")?.watchType, .onHold, "the newer status counts for the title")
+
+        // The user took it apart here.
+        var apart = edited("b", status: .watching, at: 100)
+        apart.keptSeparate = true
+        let separated = try restoredStore(with: [apart, edited("a", status: .watching, at: 100)])
+        try separated.importSnapshot(.init(items: [edited("a", status: .watching, at: 100), edited("b", mergedInto: "a", status: nil, at: 200)],
+                                           episodes: [], playback: []), mode: .merge)
+        XCTAssertEqual(Set(try separated.items(withWatchType: .watching).map(\.id)), ["a", "b"])
+    }
+
     private func row(_ id: String, mergedInto primary: String?) -> BackupDocument.Item {
         var item = BackupDocument.Item(id: id, title: "Title \(id)", posterURL: nil, bannerURL: nil, providerName: "P",
             providerURL: "https://p.invalid/\(id)", mediaType: "TvSeries", watchTypeRaw: WatchType.watching.rawValue, isFavorite: false,

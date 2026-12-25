@@ -88,7 +88,7 @@ struct LibraryPageView: View {
             .padding(.top, 16)
             .padding(.bottom, 48)
         }
-        .navigationTitle(cache.page?.name ?? "Page")
+        .navigationTitle(AppLock.shared.isLocked ? "CloudStream" : cache.page?.name ?? "Page")
     }
 
     // MARK: - Layout

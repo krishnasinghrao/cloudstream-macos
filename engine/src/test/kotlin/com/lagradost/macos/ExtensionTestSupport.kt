@@ -74,6 +74,8 @@ internal class FakeRuntime : ExtensionRuntime {
         override val jarHashes = listOf("0".repeat(64))
         override val unsupportedFeatures = emptyList<String>()
         override val providerDescriptors = providerNames.map { com.lagradost.macos.worker.ProviderDescriptor(it, "https://fake.invalid") }
+        override fun withProviders(extra: List<com.lagradost.macos.worker.ProviderDescriptor>): PreparedExtension =
+            Prepared(generation, providerNames + extra.map { it.name })
     }
 
     @Synchronized override fun prepare(record: DaemonState.InstalledExtension, artifact: java.io.File, reuseTranslation: Boolean): PreparedExtension {

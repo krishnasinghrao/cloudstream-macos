@@ -30,7 +30,7 @@ struct MCPSettingsSection: View {
                             .font(.callout)
                             .foregroundStyle(.red)
                     } else {
-                        Text("Starting…")
+                        Text(bridge.tokenError == nil ? "Starting…" : "Not running")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -121,6 +121,7 @@ struct MCPSettingsSection: View {
         } message: {
             Text("Connected AI clients will immediately receive 401 Unauthorized until you rotate a new token and update their config.")
         }
+        .onLock { confirmRevoke = false }
         .sheet(isPresented: $showAuditLog) {
             MCPAuditLogSheet(auditLog: bridge.auditLog)
         }
@@ -173,9 +174,6 @@ private struct MCPAuditLogSheet: View {
         }
         .padding()
         .frame(width: 560, height: 420)
-        // A sheet stays above the lock screen, so it goes when the app locks.
-        .onChange(of: AppLock.shared.isLocked) { _, locked in
-            if locked { dismiss() }
-        }
+        .closesOnLock()
     }
 }

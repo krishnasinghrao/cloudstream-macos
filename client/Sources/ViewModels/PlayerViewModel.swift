@@ -130,6 +130,9 @@ final class PlayerViewModel {
     /// The user paused, or the sleep timer ran out, while the next session was
     /// being found: it opens paused.
     @ObservationIgnored private var startsPaused = false
+    /// `startsPaused` was chosen over the pending window: the `play()` that
+    /// takes the window over keeps it.
+    @ObservationIgnored private var keepsPendingChoice = false
 
     // MARK: Live playback (ADR-0022)
 
@@ -327,6 +330,12 @@ final class PlayerViewModel {
     /// This session has shown a picture or moved. Until then it has no
     /// position of its own to save over a stored one.
     @ObservationIgnored private var showedPlayback = false
+    /// Where the user moved on from the credits: every later save of this
+    /// session from there on is that of a finished episode too.
+    @ObservationIgnored private var creditsFinishedAt: Double?
+    /// The saved position this session could not go back to: it plays from
+    /// the start instead (see `restartKeepsPosition`).
+    @ObservationIgnored private var unreachedResume: Double?
     @ObservationIgnored private var prefetchIssued = false
     /// Prepared links that expired before the preload window were fetched again (once per file).
     @ObservationIgnored private var prefetchRenewed = false
@@ -411,6 +420,9 @@ final class PlayerViewModel {
         get { giveUp.startSwitchWindow }
         set { giveUp.startSwitchWindow = newValue }
     }
+    /// A session that had to start over leaves the saved position alone until
+    /// it has played this long: a short look must not cost the place.
+    static let restartKeepsPosition: Double = 300
     /// Progress persistence cadence (U2).
     static let progressPersistInterval: Double = 15
     /// Fraction of runtime after which the next episode's links are warmed (A3).
@@ -454,6 +466,10 @@ final class PlayerViewModel {
         error = nil
         pendingTitle = title
         phase = .resolving
+        // A pause pressed over this first spinner is for the title it opens.
+        awaitsSession = true
+        startsPaused = false
+        keepsPendingChoice = true
         PlayerWindowController.shared.present(player: self)
         return playGeneration
     }
@@ -503,7 +519,8 @@ final class PlayerViewModel {
         playGeneration += 1
         let generation = playGeneration
         awaitsSession = true
-        startsPaused = false
+        if !keepsPendingChoice { startsPaused = false }
+        keepsPendingChoice = false
         activatesWindow = activates
         lastTrailer = nil
         // Another title or episode: an earlier switch that failed is given up.
@@ -650,6 +667,9 @@ final class PlayerViewModel {
         guard !links.isEmpty else { return }
         playGeneration += 1
         awaitsSession = false
+        // Not the title a pending window was opened for.
+        if keepsPendingChoice { startsPaused = false }
+        keepsPendingChoice = false
         activatesWindow = true
         lastTrailer = nil
         // Links handed in directly (deep links, trailers): not a timed start.
@@ -714,6 +734,7 @@ final class PlayerViewModel {
             lastTrailer = (trailer, details)
             awaitsSession = true
             startsPaused = false
+            keepsPendingChoice = false
             pendingTitle = "\(details.name) — Trailer"
             phase = .resolving
             PlayerWindowController.shared.present(player: self)
@@ -1101,7 +1122,10 @@ final class PlayerViewModel {
             sequence: PlaybackSequence(details: details, containing: episode),
             episodeLabel: label,
             links: ordered,
-            subtitles: validatedSubtitles,
+            subtitles: SubtitleSelection.attachable(
+                remote: validatedSubtitles.filter { $0.resource.origin != .authorizedLocal },
+                local: validatedSubtitles.filter { $0.resource.origin == .authorizedLocal },
+                wanted: wantedSubtitleLanguages),
             selectedLinkIndex: 0,
             persistsProgress: persistsProgress,
             localResource: localResource,
@@ -1113,6 +1137,8 @@ final class PlayerViewModel {
         error = nil
         progressFailureShown = false
         showedPlayback = false
+        creditsFinishedAt = nil
+        unreachedResume = nil
         refreshEpisodeNeighbours()
 
         // A live channel is joined at its live position, never at a stored one.
@@ -1745,8 +1771,17 @@ final class PlayerViewModel {
     }
 
     private func appendLateSubtitle(_ subtitle: SubtitleDto) {
-        do { appendLateSubtitle(try .remote(subtitle)) }
-        catch { showNotice(error.localizedDescription) }
+        do {
+            let late = try PlaybackSubtitle.remote(subtitle)
+            guard let session, SubtitleSelection.acceptsLate(late, attached: session.subtitles, wanted: wantedSubtitleLanguages) else { return }
+            appendLateSubtitle(late)
+        } catch { showNotice(error.localizedDescription) }
+    }
+
+    /// Subtitle languages in the order the user wants them: the one
+    /// remembered for the title, then those in the settings.
+    private var wantedSubtitleLanguages: [String] {
+        [titlePrefs?.subtitleLanguage].compactMap { $0 } + preferences.preferredSubtitleLanguages
     }
 
     private func appendLateSubtitle(_ subtitle: PlaybackSubtitle) {
@@ -2405,6 +2440,8 @@ final class PlayerViewModel {
             }
         } else {
             DaemonLog.client("player.unseekable_start_over", fields: ["resumeAt": String(Int(resumeAt))])
+            // A later source may start over from a lower point: the saved one counts.
+            unreachedResume = max(unreachedResume ?? 0, resumeAt)
             showNotice("Starting from the beginning")
         }
     }
@@ -3126,6 +3163,12 @@ final class PlayerViewModel {
 
     func seek(to requested: Double) {
         guard session != nil, requested.isFinite else { return }
+        guard isLive || canSeek != false else {
+            // The clock would move and the picture wouldn't, and a kept
+            // position would be taken for one the user left.
+            showNotice("You can’t skip in this source")
+            return
+        }
         let seconds: Double
         if isLive {
             guard let target = PlaybackRange.clamped(requested, to: seekableRanges) else { return }
@@ -3135,6 +3178,9 @@ final class PlayerViewModel {
         } else {
             seconds = max(0, requested)
         }
+        // The user picks the position now.
+        unreachedResume = nil
+        if let point = creditsFinishedAt, seconds < point - 1 { creditsFinishedAt = nil }
         seekTarget = seconds
         clock.elapsed = seconds
         noteDisruption()
@@ -3421,6 +3467,7 @@ final class PlayerViewModel {
         guard session?.episode != nil, duration > 0, elapsed > duration * 0.5,
               upNext != nil || activeSkip?.kind == .credits else { return }
         persistProgress(notify: true, finished: true)
+        creditsFinishedAt = elapsed
     }
 
     /// "Cancel": keep watching the credits; the episode then ends normally.
@@ -3657,11 +3704,24 @@ final class PlayerViewModel {
         resetStallTracking()
         let position = savedPosition(of: episode, in: session)
         announcesResumeOf = position != nil && preferences.resumeBehavior == .ask ? episode.data : nil
+        let local = session.localResource != nil || !isOnline() ? localCopy(session.details, episode) : nil
         Task { [weak self] in
             guard let self, self.episodeTransition == transition else { return }
             await self.play(details: session.details, episode: episode, resumeAt: position, preferences: self.preferences,
-                            activates: false)
+                            localMediaURL: local, activates: false)
         }
+    }
+
+    /// The downloaded file of an episode, while it is on disk. A session
+    /// that plays from disk goes on from disk, and one that lost the network
+    /// falls back to it; a stream goes on streaming.
+    @ObservationIgnored var localCopy: @MainActor (DetailsDto, EpisodeDto) -> URL? = { details, episode in
+        DownloadService.shared.completedRecord(provider: details.provider, episodeData: episode.data)?.destinationURL
+    }
+
+    /// The next episode follows this one from disk: there are no links to look for.
+    private func followsFromDisk(_ next: EpisodeDto, in session: Session) -> Bool {
+        session.localResource != nil && localCopy(session.details, next) != nil
     }
 
     /// Where an episode opened from the player starts: where it was left,
@@ -3684,6 +3744,7 @@ final class PlayerViewModel {
     private func prefetchNextEpisodeLinks() {
         guard !prefetchIssued, let session, let next = nextEpisode(), !next.data.isEmpty else { return }
         prefetchIssued = true
+        guard !followsFromDisk(next, in: session) else { return }
         fetchNextEpisodeLinks(provider: session.details.providerKey, data: next.data, reason: "ahead")
     }
 
@@ -3748,8 +3809,9 @@ final class PlayerViewModel {
     private func renewPreparedEpisodeIfExpired(elapsed: Double) {
         guard !prefetchRenewed, let session, clock.duration > 0, clock.duration - elapsed <= Self.preloadLeadTime,
               let prepared = nextEpisodeLinks, ContinuousClock.now >= prepared.expiresAt,
-              nextEpisode()?.data == prepared.data else { return }
+              let next = nextEpisode(), next.data == prepared.data else { return }
         prefetchRenewed = true
+        guard !followsFromDisk(next, in: session) else { return }
         fetchNextEpisodeLinks(provider: session.details.providerKey, data: prepared.data, reason: "expired")
     }
 
@@ -3846,6 +3908,8 @@ final class PlayerViewModel {
         releaseWorker()
         releaseRelay(cancelPending: true)
         persistProgress(notify: true)
+        creditsFinishedAt = nil
+        unreachedResume = nil
         sessionProfileID = nil
         progressFailureShown = false
         NowPlayingService.shared.clearNowPlaying()
@@ -3858,6 +3922,7 @@ final class PlayerViewModel {
         lastTrailer = nil
         awaitsSession = false
         startsPaused = false
+        keepsPendingChoice = false
         failureSparesSource = false
         isFollowingLive = false
         seekableRanges = []
@@ -4028,6 +4093,11 @@ final class PlayerViewModel {
         guard let session, session.persistsProgress, !isLive, showedPlayback else { return }
         if let sessionProfileID, sessionProfileID != ProfileStore.shared.activeID {
             return
+        }
+        let finished = finished || creditsFinishedAt.map { elapsed >= $0 - 1 } == true
+        if let point = unreachedResume {
+            if !finished, elapsed < Self.restartKeepsPosition, elapsed < point { return }
+            unreachedResume = nil
         }
         let save = {
             try LibraryStore.shared.recordProgress(

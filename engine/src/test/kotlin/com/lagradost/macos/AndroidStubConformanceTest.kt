@@ -225,4 +225,51 @@ class AndroidStubConformanceTest {
         assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, packages.checkPermission("android.permission.INTERNET", "org.videolan.vlc"))
         assertEquals(context.getPackageName(), android.content.ContextWrapper(context).getPackageManager().getPackageInfo(context.getPackageName(), 0).packageName)
     }
+
+    @Test fun `uri tells a host from a path the way Android does`() {
+        val relative = Uri.parse("//cdn.example/x.mp4")
+        assertEquals("cdn.example", relative.getHost())
+        assertEquals("/x.mp4", relative.getPath())
+        assertNull(relative.getScheme())
+        assertEquals("//cdn.example/x.mp4?q=1", relative.buildUpon().appendQueryParameter("q", "1").build().toString())
+
+        val path = Uri.parse("watch/12")
+        assertNull(path.getHost())
+        assertNull(path.getAuthority())
+        assertEquals("watch/12", path.getPath())
+        assertEquals("fallback", path.getHost() ?: "fallback")
+        assertSame(path, path.normalizeScheme())
+
+        assertEquals("", Uri.parse("?q=1").getPath())
+        assertEquals("1", Uri.parse("?q=1").getQueryParameter("q"))
+        assertEquals("", Uri.parse("#part").getPath())
+
+        val opaque = Uri.parse("mailto:a@b.example")
+        assertNull(opaque.getHost())
+        assertEquals("mailto:a@b.example", opaque.buildUpon().build().toString())
+        assertEquals("https://x.example/a", Uri.parse("HTTPS://x.example/a").normalizeScheme().toString())
+        assertEquals("/tmp/a", Uri.parse("file:///tmp/a").buildUpon().build().getPath())
+    }
+
+    @Test fun `a path given to the uri builder never joins the host name`() {
+        fun built(path: String) = Uri.Builder().scheme("https").authority("x.com").path(path).build()
+        assertEquals("https://x.com/a/b", built("a/b").toString())
+        assertEquals("https://x.com/a/b", built("/a/b").toString())
+        assertEquals("https://x.com", built("").toString())
+        assertEquals("x.com", built("a/b").getHost())
+    }
+
+    @Test fun `a kept preferences editor starts empty after each commit`() {
+        val prefs = Context(File(CloudDirs.extensionDataDir, "kept-editor")).getSharedPreferences("s", 0)
+        val kept = prefs.edit()
+        kept.putString("token", "old").apply()
+        prefs.edit().putString("token", "new").apply()
+        kept.putString("other", "x").apply()
+        assertEquals("new", prefs.getString("token", null))
+        kept.clear().apply()
+        prefs.edit().putString("token", "newer").apply()
+        kept.putString("other", "y").apply()
+        assertEquals("newer", prefs.getString("token", null))
+        assertEquals("y", prefs.getString("other", null))
+    }
 }

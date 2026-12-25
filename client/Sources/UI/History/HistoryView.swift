@@ -95,6 +95,7 @@ struct HistoryView: View {
         } message: {
             Text("Resume positions and watched marks for every title are removed. Library lists and favorites are kept.")
         }
+        .onLock { confirmClear = false }
     }
 
     private func historyRow(_ row: Row) -> some View {
@@ -156,8 +157,7 @@ struct HistoryView: View {
     // MARK: Data
 
     @MainActor
-    static func rows(limit: Int = 500) throws -> [Row] {
-        let store = LibraryStore.shared
+    static func rows(limit: Int = 500, in store: LibraryStore = .shared) throws -> [Row] {
         var items: [String: StoredMediaItem?] = [:]
         return try store.watchHistory(limit: limit).compactMap { entry in
             if !items.keys.contains(entry.itemID) {
@@ -175,7 +175,7 @@ struct HistoryView: View {
                 id: entry.id,
                 itemID: item.id,
                 title: item.title,
-                posterURL: item.displayPosterURL ?? item.bannerURL,
+                posterURL: store.displayPosterURL(for: item) ?? item.bannerURL,
                 provider: item.providerName, providerID: item.providerID,
                 providerURL: item.providerURL,
                 label: label,

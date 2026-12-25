@@ -263,6 +263,8 @@ final class SoftwareUpdater {
         }
     }
 
+    /// An automatic check shows only a result: a manual one may be running
+    /// beside it, and `phase` is that one's until it ends.
     func runCheck(userInitiated: Bool) async {
         if isUpdating { return }
         let previous = phase
@@ -283,13 +285,12 @@ final class SoftwareUpdater {
                 phase = .upToDate
             }
         } catch is CancellationError {
-            if isUpdating { return }
-            phase = previous
+            if userInitiated, phase == .checking { phase = previous }
         } catch {
             let message = Self.describe(error)
             DaemonLog.client("update.check_failed", fields: ["error": message, "manual": userInitiated ? "1" : "0"])
             if isUpdating { return }
-            if userInitiated { phase = .failed(message, release: nil) } else { lastBackgroundError = message; phase = previous }
+            if userInitiated { phase = .failed(message, release: nil) } else { lastBackgroundError = message }
         }
     }
 

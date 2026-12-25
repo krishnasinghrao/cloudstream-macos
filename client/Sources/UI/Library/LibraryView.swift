@@ -47,6 +47,16 @@ struct LibraryView: View {
         private var cachedAll: [StoredMediaItem] = []
         private var key: Key?
         private(set) var all: [StoredMediaItem] = []
+        /// Read at most once per library change, and only for a selection:
+        /// every render of one needs them.
+        var allIDs: Set<String> {
+            if let readIDs { return readIDs }
+            let ids = Set(cachedAll.map(\.id))
+            readIDs = ids
+            return ids
+        }
+
+        private var readIDs: Set<String>?
         private(set) var arranged: [StoredMediaItem] = []
         private(set) var artwork: [LibraryArtworkItem] = []
         private(set) var artworkByID: [String: LibraryArtworkItem] = [:]
@@ -67,6 +77,7 @@ struct LibraryView: View {
             let currentStoreKey = StoreKey(version: key.version, collection: key.collection)
             if currentStoreKey != self.storeKey {
                 cachedAll = unfiltered()
+                readIDs = nil
                 categories = Set(cachedAll.map { MediaCategory.of($0.mediaType) })
                 providerNames = Set(cachedAll.map(\.providerName))
                 providers = providerNames.sorted()
@@ -201,8 +212,8 @@ struct LibraryView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if let selection {
-                    bulkBar(selection: selection, items: items)
+                if selection != nil {
+                    bulkBar(selection: chosenIDs, items: items)
                 }
 
                 if items.isEmpty {
@@ -251,6 +262,11 @@ struct LibraryView: View {
         .onChange(of: collection) { _, _ in
             selection = nil
         }
+        // A title has the same ID in every profile: the picks must not reach the next one's.
+        .onChange(of: LibraryStore.shared.profileGeneration) { _, _ in
+            selection = nil
+            confirmBulkRemove = false
+        }
         // Sorting by release date asks for the missing dates of what is shown first.
         .task(id: arrangement.undatedIDs) {
             guard !arrangement.undatedIDs.isEmpty else { return }
@@ -264,16 +280,24 @@ struct LibraryView: View {
         }
         .onExitCommand { selection = nil }
         .confirmationDialog(
-            (selection?.count ?? 0) == 1 ? "Remove 1 title from the library?" : "Remove \(selection?.count ?? 0) titles from the library?",
+            bulkRemoveTitle,
             isPresented: $confirmBulkRemove,
         ) {
             Button("Remove", role: .destructive) {
-                LibraryStore.shared.perform { try LibraryStore.shared.setWatchType(itemIDs: selection ?? [], watchType: nil) }
+                let store = LibraryStore.shared
+                store.perform {
+                    if collection == .favorites {
+                        try store.setFavorite(itemIDs: chosenIDs, isFavorite: false)
+                    } else {
+                        try store.setWatchType(itemIDs: chosenIDs, watchType: nil)
+                    }
+                }
                 selection = []
             }
         } message: {
-            Text("Resume positions and favorites are kept.")
+            Text(collection == .favorites ? "They stay in your other lists." : "Resume positions and favorites are kept.")
         }
+        .onLock { confirmBulkRemove = false }
     }
 
     private func libraryCard(_ item: StoredMediaItem, entry: LibraryArtworkItem, geometry: ArtworkGeometry?,
@@ -326,11 +350,14 @@ struct LibraryView: View {
         ))
         .contextMenu {
             WatchStatusMenu(current: item.watchType) { LibraryStore.shared.setWatchType($0, on: item) }
-            Button {
-                LibraryStore.shared.toggleFavorite(item)
-            } label: {
-                Label(item.isFavorite ? "Remove from Favorites" : "Add to Favorites",
-                      systemImage: item.isFavorite ? "heart.slash" : "heart")
+            // In Favorites this is what removing means, at the end of the menu.
+            if collection != .favorites {
+                Button {
+                    LibraryStore.shared.toggleFavorite(item)
+                } label: {
+                    Label(item.isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                          systemImage: item.isFavorite ? "heart.slash" : "heart")
+                }
             }
             AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
             SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
@@ -350,8 +377,14 @@ struct LibraryView: View {
                     .disabled(items.last?.id == item.id)
             }
             Divider()
-            Button("Remove from Library", role: .destructive) {
-                LibraryStore.shared.removeFromLibrary(item)
+            if collection == .favorites {
+                Button("Remove from Favorites", role: .destructive) {
+                    LibraryStore.shared.perform { try LibraryStore.shared.setFavorite(itemIDs: [item.id], isFavorite: false) }
+                }
+            } else {
+                Button("Remove from Library", role: .destructive) {
+                    LibraryStore.shared.removeFromLibrary(item)
+                }
             }
         }
     }
@@ -462,6 +495,23 @@ struct LibraryView: View {
         .background(Color.cardSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    private var bulkRemoveTitle: String {
+        let count = chosenIDs.count
+        return "Remove \(count) \(count == 1 ? "title" : "titles") from \(collection == .favorites ? "Favorites" : "the library")?"
+    }
+
+    /// What the bulk bar counts and changes.
+    private var chosenIDs: Set<String> {
+        Self.actionable(selection ?? [], in: arrangement.allIDs)
+    }
+
+    /// Pure: the picked titles the collection still holds. One that left it
+    /// (dropped, removed) is not on screen any more and must not change. A
+    /// text filter hides titles without unpicking them.
+    static func actionable(_ selection: Set<String>, in collection: Set<String>) -> Set<String> {
+        selection.intersection(collection)
+    }
+
     private func toggleSelection(_ id: String) {
         guard var current = selection else { return }
         if current.contains(id) { current.remove(id) } else { current.insert(id) }
@@ -532,12 +582,8 @@ struct LibraryView: View {
     /// Saves the tried arrangement as the collection's custom order.
     private func finishDrag() {
         guard draggedID != nil || dragOrder != nil else { return }
-        if let dragOrder {
-            let store = LibraryStore.shared
-            if store.perform({ try store.setCustomOrder(itemIDs: dragOrder, favorites: collection == .favorites) }),
-               options.sort != .custom {
-                option(\.sort).wrappedValue = .custom
-            }
+        if let dragOrder, saveCustomOrder(dragOrder), options.sort != .custom {
+            option(\.sort).wrappedValue = .custom
         }
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { draggedID = nil }
         dragOrder = nil
@@ -546,21 +592,52 @@ struct LibraryView: View {
     /// The keyboard and VoiceOver route to the same arrangement as dragging.
     private func place(_ item: StoredMediaItem, atFront: Bool, in items: [StoredMediaItem]) {
         let order = (atFront ? [item.id] : []) + items.map(\.id).filter { $0 != item.id } + (atFront ? [] : [item.id])
-        let store = LibraryStore.shared
-        guard store.perform({ try store.setCustomOrder(itemIDs: order, favorites: collection == .favorites) }) else { return }
+        guard saveCustomOrder(order) else { return }
         withAnimation(reduceMotion ? nil : .smooth(duration: Self.shiftDuration)) {
             if options.sort != .custom { option(\.sort).wrappedValue = .custom }
         }
     }
 
+    /// Saves `order` as the collection's custom order. Made while another
+    /// sort shows, it replaces an earlier arrangement that isn't on screen,
+    /// so that one can be brought back.
+    private func saveCustomOrder(_ order: [String]) -> Bool {
+        let store = LibraryStore.shared
+        let favorites = collection == .favorites
+        let sort = options.sort
+        var replaced: [String: Double] = [:]
+        guard store.perform({
+            if sort != .custom {
+                replaced = Self.replacedPlaces(in: try store.customPositions(favorites: favorites), by: order)
+            }
+            try store.setCustomOrder(itemIDs: order, favorites: favorites)
+        }) else { return false }
+        guard !replaced.isEmpty, let owner = try? store.captureProfileOperation() else { return true }
+        appState.presentNotice("Custom order replaced", undo: { [replaced] in
+            guard store.owns(owner), store.perform({
+                try store.restoreCustomPositions(replaced, for: order, favorites: favorites)
+            }) else { return }
+            option(\.sort).wrappedValue = sort
+        })
+        return true
+    }
+
+    /// Pure: the hand-made places that a new order of these titles takes
+    /// away. The other collections' titles keep theirs.
+    static func replacedPlaces(in positions: [String: Double], by order: [String]) -> [String: Double] {
+        let titles = Set(order)
+        return positions.filter { titles.contains($0.key) }
+    }
+
     /// Pure: `items` in the order of `ids`; titles the order does not name keep
-    /// their relative order at the end.
+    /// their relative order at the end. Each ID is read once and nothing is
+    /// sorted: this runs on every render of a drag.
     static func applying(_ ids: [String]?, to items: [StoredMediaItem]) -> [StoredMediaItem] {
         guard let ids else { return items }
-        let rank = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return items.enumerated().sorted { lhs, rhs in
-            (rank[lhs.element.id] ?? Int.max, lhs.offset) < (rank[rhs.element.id] ?? Int.max, rhs.offset)
-        }.map(\.element)
+        let keyed = items.map { (id: $0.id, item: $0) }
+        let byID = Dictionary(keyed.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
+        let named = Set(ids)
+        return ids.compactMap { byID[$0] } + keyed.filter { !named.contains($0.id) }.map(\.item)
     }
 
     /// Pure: `ids` with `dragged` moved to where `target` is (nil = no change).
@@ -940,6 +1017,7 @@ private struct UnresolvedGroupRow: View {
         } message: {
             Text("They leave every collection and Favorites. Their history, notes and playback settings stay.")
         }
+        .onLock { confirmRemove = false }
     }
 
     static func reason(_ reason: LibraryIdentityMigration.Candidate.Reason) -> String {

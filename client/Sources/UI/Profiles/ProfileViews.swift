@@ -297,6 +297,7 @@ private struct ProfileSymbolPicker: View {
                 }
             }
             .padding(10)
+            .closesOnLock()
         }
     }
 }

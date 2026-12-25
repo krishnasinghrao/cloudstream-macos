@@ -35,7 +35,12 @@ Add a separate SwiftData model, `EpisodeProgress`, keyed by
   moved out of Completed by itself.
 * The player can report a play as finished (`recordProgress(finished:)`), for
   example when the credits were skipped: the row is watched wherever the
-  position stopped, and stays so while the write waits to be saved.
+  position stopped, and stays so while the write waits to be saved. The
+  title's resume pointer then goes to the end of the episode, so Continue
+  Watching drops it; the row keeps the real position.
+* Continue Watching, suggestions and the detail page ask the same
+  `WatchProgressPolicy`: what counts as watched is offered by none of them.
+* Clearing history also drops positions that were still waiting to be saved.
 * A check for new episodes never lowers the known episode count, so one short
   answer from a provider doesn't make old episodes new again. Opening the
   title takes the provider's list as it is.

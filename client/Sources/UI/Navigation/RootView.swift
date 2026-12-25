@@ -7,7 +7,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppState.self) private var appState
     @State private var windowSession = WindowSession()
-    @State private var showOnboarding = !UserPreferences.shared.onboardingComplete
+    @State private var showOnboarding = !UserPreferences.shared.onboardingComplete && !AppLock.shared.isLocked
     /// Height of the title bar + toolbar, so top-trailing banners sit below
     /// the toolbar's search field instead of covering it.
     @State private var toolbarInset: CGFloat = 52
@@ -48,8 +48,16 @@ struct RootView: View {
         windowSession.openStill != nil && !windowSession.stillPresented
     }
 
+    /// Overlays end at the title bar, so what must cover the whole window
+    /// takes the toolbar away: its page names, search words and buttons
+    /// would stay readable and usable above the lock screen.
+    static func hidesToolbar(showsStill: Bool, isLocked: Bool) -> Bool {
+        showsStill || isLocked
+    }
+
     var body: some View {
         @Bindable var windowSession = windowSession
+        let isLocked = AppLock.shared.isLocked
 
         // Sidebar is fixed (Apple TV–style): pinned visible, no toggle button,
         // resizable only within a narrow range. SwiftUI alone still lets the divider be dragged shut (with
@@ -75,6 +83,9 @@ struct RootView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        // Keyboard shortcuts and VoiceOver don't reach behind the lock screen.
+        .disabled(isLocked)
+        .accessibilityHidden(isLocked)
         .environment(windowSession)
         .focusedSceneValue(\.windowSession, windowSession)
         .background(WindowSessionAnchor(session: windowSession).frame(width: 0, height: 0))
@@ -91,10 +102,10 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
-        .toolbar(windowShowsStill ? .hidden : .automatic, for: .windowToolbar)
+        .toolbar(Self.hidesToolbar(showsStill: windowShowsStill, isLocked: isLocked) ? .hidden : .automatic, for: .windowToolbar)
         .animation(.easeInOut(duration: 0.18), value: windowShowsStill)
         .overlay {
-            if AppLock.shared.isLocked {
+            if isLocked {
                 LockView()
                     .transition(.opacity)
             }
@@ -103,8 +114,9 @@ struct RootView: View {
             // One banner channel, top trailing below the toolbar, for engine
             // failures, one-off action errors and library store failures.
             // (The library banner used to sit top leading, over the sidebar.)
+            // Not over the lock screen: the messages name titles.
             VStack(alignment: .trailing, spacing: 8) {
-                if appState.player.session == nil {
+                if appState.player.session == nil, !isLocked {
                     if let transient = appState.transientError {
                         ErrorBanner(message: transient, isTransient: true) {
                             appState.dismissTransientError()
@@ -128,7 +140,7 @@ struct RootView: View {
                     OfflineBanner()
                         .transition(bannerTransition)
                 }
-                if let notice = appState.transientNotice {
+                if !isLocked, let notice = appState.transientNotice {
                     HStack(spacing: 12) {
                         Label(notice, systemImage: "checkmark.circle.fill")
                             .accessibilityAddTraits(.isStaticText)
@@ -182,6 +194,10 @@ struct RootView: View {
         }
         .onChange(of: appState.preferences.onboardingComplete) { _, complete in
             showOnboarding = !complete
+        }
+        // Closed like every sheet, and back after unlocking.
+        .onChange(of: isLocked) { _, locked in
+            showOnboarding = !locked && !appState.preferences.onboardingComplete
         }
     }
 
@@ -248,6 +264,9 @@ struct DetailsDestinationView: View {
     @State private var details: DetailsDto?
     @State private var loadError: String?
     @State private var reloadToken = 0
+    /// The reload that was answered last, so coming back to the page doesn't
+    /// ask the provider again.
+    @State private var servedToken = 0
     /// When the shown page was loaded, while it is a saved copy (PERF-03).
     @State private var savedAt: Date?
     /// The saved copy shown could not be updated.
@@ -337,10 +356,12 @@ struct DetailsDestinationView: View {
                 }
             }
             isUpdating = true
-            let result = await appState.loadDetails(for: coordinate, refresh: reloadToken > 0 && details != nil)
+            let token = reloadToken
+            let result = await appState.loadDetails(for: coordinate, refresh: token != servedToken && details != nil)
             if !Task.isCancelled { isUpdating = false }
-            switch result {
-            case .success(let loaded):
+            switch Self.outcome(of: result, isCancelled: Task.isCancelled, hasDetails: details != nil, isSaved: savedAt != nil) {
+            case .loaded(let loaded):
+                servedToken = token
                 details = loaded
                 savedAt = appState.detailsSavedAt(for: coordinate)
                 // Only a current page counts as having seen its episodes.
@@ -349,23 +370,43 @@ struct DetailsDestinationView: View {
                     // For suggestions only: a failure is no reason to interrupt.
                     if appState.preferences.showSuggestions { try? LibraryStore.shared.recordOpen(details: loaded) }
                 }
-            case .failure(let error):
-                if details != nil, savedAt != nil {
-                    // The saved copy stays, marked as not updated.
-                    updateFailed = true
-                } else if details != nil {
-                    // A failed reload keeps the page; say why instead of
-                    // swapping it for an error screen.
-                    appState.presentError("Couldn't reload: \(error.localizedDescription)")
-                } else {
-                    loadError = error.localizedDescription
-                }
+            case .savedCopyStays:
+                updateFailed = true
+            case .pageStays(let message):
+                appState.presentError("Couldn't reload: \(message)")
+            case .nothingToShow(let message):
+                loadError = message
+            case .ignored:
+                break
             }
         }
     }
 }
 
 extension DetailsDestinationView {
+    /// What a finished load means for the page.
+    enum LoadOutcome {
+        case loaded(DetailsDto)
+        /// The saved copy stays, marked as not updated.
+        case savedCopyStays
+        /// A failed reload keeps the page and says why, instead of swapping
+        /// it for an error screen.
+        case pageStays(String)
+        case nothingToShow(String)
+        /// The page was left, or a newer load took over.
+        case ignored
+    }
+
+    nonisolated static func outcome(of result: Result<DetailsDto, Error>, isCancelled: Bool, hasDetails: Bool, isSaved: Bool) -> LoadOutcome {
+        if isCancelled { return .ignored }
+        switch result {
+        case .success(let details): return .loaded(details)
+        case .failure where hasDetails && isSaved: return .savedCopyStays
+        case .failure(let error) where hasDetails: return .pageStays(error.localizedDescription)
+        case .failure(let error): return .nothingToShow(error.localizedDescription)
+        }
+    }
+
     /// Marks a saved copy: its age, and whether it is being updated (PERF-03).
     @ViewBuilder
     private var savedNotice: some View {

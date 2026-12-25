@@ -1030,6 +1030,7 @@ struct MCPToolDispatcher: Sendable {
                     throw MCPToolError.invalidArguments("Downloaded files can't be added to pages. Add the title from its provider instead.")
                 }
                 let remote = try await deps.details(item.providerKey, item.providerURL, false)
+                if let withdrawn = authorityLostWhileLooking(def, context: context) { return withdrawn }
                 episode = try matchEpisode(in: remote, season: season, episode: episodeNumber, audio: item.lastAudio)
             }
             let what = episode.map { "\(episodeLabel($0)) of \(quoted(item))" } ?? quoted(item)
@@ -1125,6 +1126,7 @@ struct MCPToolDispatcher: Sendable {
                 }
             }
             let details = try await deps.details(providerId, url, false)
+            if let withdrawn = authorityLostWhileLooking(def, context: context) { return withdrawn }
             addresses.record(details.url)
             guard details.type != "Download", details.localDownloadID == nil else {
                 throw MCPToolError.invalidArguments("Only provider titles can be added.")
@@ -1370,6 +1372,7 @@ struct MCPToolDispatcher: Sendable {
                 throw MCPToolError.invalidArguments("Downloaded files play from Downloads in CloudStream.")
             }
             let details = try await deps.details(source.providerKey, source.providerURL, false)
+            if let withdrawn = authorityLostWhileLooking(def, context: context) { return withdrawn }
             guard details.type != "Download", details.localDownloadID == nil else {
                 throw MCPToolError.invalidArguments("The provider returned an unsupported title type.")
             }
@@ -1816,6 +1819,15 @@ struct MCPToolDispatcher: Sendable {
         return nil
     }
 
+    /// Asked as soon as a provider answered: `store` may be another profile's
+    /// library by then, and nothing of it goes to this client.
+    @MainActor
+    private static func authorityLostWhileLooking(_ def: MCPToolDefinition, context: MCPToolExecutionContext) -> MCPToolCallResponse? {
+        guard !context.stillAuthorized() else { return nil }
+        return denial(def, tier: def.tier, reason: "authorization_changed",
+                      message: "CloudStream locked, or its MCP access changed, before the provider answered; nothing changed.")
+    }
+
     private static func denial(_ def: MCPToolDefinition, tier: MCPToolTier, reason: String, message: String) -> MCPToolCallResponse {
         MCPToolCallResponse(
             ok: false,
@@ -2108,7 +2120,12 @@ struct MCPToolDispatcher: Sendable {
     private static func requiredRepositoryURL(in args: [String: MCPJSONValue]) throws -> String {
         let raw = try requiredString("repoUrl", in: args, maxLength: 2_048)
         let normalized = DaemonClient.normalizeRepoUrl(raw)
-        guard normalized.components(separatedBy: "://").count == 2,
+        // The prompt shows this address and `syncRepo` normalises it once more,
+        // so it has to stay the same and hold nothing that reads as a link.
+        let markup = CharacterSet(charactersIn: "[]()<>\"'").union(.whitespacesAndNewlines)
+        guard DaemonClient.normalizeRepoUrl(normalized) == normalized,
+              normalized.rangeOfCharacter(from: markup) == nil,
+              normalized.components(separatedBy: "://").count == 2,
               let components = URLComponents(string: normalized),
               components.scheme?.lowercased() == "https",
               let host = components.host, !host.isEmpty,

@@ -18,7 +18,10 @@ import java.security.SecureRandom
 import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.Semaphore
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -41,8 +44,11 @@ internal data class EgressSettings(val host: String, val port: Int, val username
  *
  * Each worker process signs in with a credential of its own ([issue]), which
  * bounds its connections, so that one extension can't use up the proxy for all
- * others, and ends with it ([revoke]). What stays shared: a connection that
- * never signs in holds one of [maxConnections] until the handshake times out.
+ * others, and ends with it ([revoke]). A connection that has not signed in
+ * yet belongs to nobody, so it takes none of [maxConnections]: it has
+ * [handshakeTimeoutMs] in all, and past [maxUnsigned] of them the oldest is
+ * closed. A client that signs in needs a few milliseconds, so the ones closed
+ * are those that hold on to theirs.
  */
 internal class WorkerEgressProxy(
     private val addressAllowed: (InetAddress) -> Boolean = LocalNetwork::allows,
@@ -54,6 +60,9 @@ internal class WorkerEgressProxy(
     private val replyIdleTimeoutMs: Long = REPLY_IDLE_MS,
     /** Connections one worker's credential may hold at once. */
     private val perWorkerLimit: Int = MAX_PER_WORKER,
+    /** Connections still signing in, whoever opened them. */
+    private val maxUnsigned: Int = MAX_UNSIGNED,
+    private val handshakeTimeoutMs: Long = HANDSHAKE_TIMEOUT_MS,
 ) : AutoCloseable {
     private val server = ServerSocket().apply { bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 128) }
     /** One user of the proxy; [active] counts its connections and [open] holds their sockets. */
@@ -70,8 +79,14 @@ internal class WorkerEgressProxy(
     private val credentials = ConcurrentHashMap(mapOf(username to Credential("engine", password, maxConnections)))
     /** Compared with when the user name is unknown, so that both refusals take the same time. */
     private val unknown = Credential("unknown", secret(32), 0)
+    /** Held by signed-in connections only. */
     private val slots = Semaphore(maxConnections)
+    /** Connections still signing in, oldest first; guards itself. */
+    private val unsigned = LinkedHashSet<Socket>()
     private val pool = Executors.newCachedThreadPool { task -> Thread(task, "worker-egress").apply { isDaemon = true } }
+    /** Closes connections whose handshake takes too long; drops what is scheduled after [close]. */
+    private val deadlines = ScheduledThreadPoolExecutor(1, { task -> Thread(task, "worker-egress-deadlines").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardPolicy()).apply { removeOnCancelPolicy = true }
     /** Refusals since start (diagnostics and tests). */
     val refused = AtomicLong()
     private val lastSaturationLog = AtomicLong(0)
@@ -105,36 +120,53 @@ internal class WorkerEgressProxy(
     private fun acceptLoop() {
         while (!server.isClosed) {
             val client = try { server.accept() } catch (_: IOException) { break }
-            if (!slots.tryAcquire()) {
-                runCatching { client.close() }
-                // Callers only see a connection closed at once; say why, at most once a minute.
-                val now = System.currentTimeMillis()
-                val last = lastSaturationLog.get()
-                if (now - last >= 60_000 && lastSaturationLog.compareAndSet(last, now)) {
-                    DaemonLog.warn("worker.egress_saturated", mapOf("slots" to maxConnections))
-                }
-                continue
+            val oldest = synchronized(unsigned) {
+                unsigned += client
+                if (unsigned.size > maxUnsigned) unsigned.first().also(unsigned::remove) else null
             }
+            oldest?.let { runCatching { it.close() } }
             pool.execute {
                 // A worker that hangs up mid-handshake or mid-tunnel is routine:
                 // the socket is closed by serve(); nothing to report.
-                try { serve(client) } catch (_: IOException) { } finally { slots.release() }
+                try { serve(client) } catch (_: IOException) { }
             }
         }
     }
 
     private fun serve(client: Socket) {
         client.use { socket ->
-            socket.soTimeout = HANDSHAKE_TIMEOUT_MS
             val input = DataInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            val credential = authenticate(input, output) ?: return
+            val credential = signIn(socket, input, output) ?: return
             if (credential.active.incrementAndGet() > credential.limit) {
                 credential.active.decrementAndGet()
                 logSaturation(credential)
                 return
             }
-            try { tunnel(credential, socket, input, output) } finally { credential.active.decrementAndGet() }
+            try {
+                if (!slots.tryAcquire()) return logSaturation()
+                try { tunnel(credential, socket, input, output) } finally { slots.release() }
+            } finally { credential.active.decrementAndGet() }
+        }
+    }
+
+    /** [authenticate] within [handshakeTimeoutMs]: a limit on each read alone lets a client that sends byte by byte stay for hours. */
+    private fun signIn(socket: Socket, input: DataInputStream, output: OutputStream): Credential? {
+        val deadline = deadlines.schedule({ runCatching { socket.close() } }, handshakeTimeoutMs, TimeUnit.MILLISECONDS)
+        try {
+            return authenticate(input, output)
+        } finally {
+            deadline.cancel(false)
+            synchronized(unsigned) { unsigned -= socket }
+        }
+    }
+
+    /** The caller only sees a connection closed; say why, at most once a minute. */
+    private fun logSaturation() {
+        val now = System.currentTimeMillis()
+        val last = lastSaturationLog.get()
+        if (now - last >= 60_000 && lastSaturationLog.compareAndSet(last, now)) {
+            DaemonLog.warn("worker.egress_saturated", mapOf("slots" to maxConnections))
         }
     }
 
@@ -158,6 +190,7 @@ internal class WorkerEgressProxy(
 
     private fun tunnel(credential: Credential, socket: Socket, input: DataInputStream, output: OutputStream) {
         held(credential, socket) {
+            socket.soTimeout = REQUEST_TIMEOUT_MS
             val target = readConnect(input, output) ?: return
             val (upstream, refusal) = connect(target)
             if (upstream == null) {
@@ -330,12 +363,18 @@ internal class WorkerEgressProxy(
     override fun close() {
         runCatching { server.close() }
         pool.shutdownNow()
+        deadlines.shutdownNow()
+        synchronized(unsigned) { unsigned.toList() }.forEach { runCatching { it.close() } }
     }
 
     companion object {
         const val MAX_CONNECTIONS = 256
         const val MAX_PER_WORKER = 128
-        private const val HANDSHAKE_TIMEOUT_MS = 10_000
+        /** Wide enough for every extension of a search connecting in the same moment. */
+        const val MAX_UNSIGNED = 128
+        private const val HANDSHAKE_TIMEOUT_MS = 5_000L
+        /** Each read of a signed-in client's CONNECT request. */
+        private const val REQUEST_TIMEOUT_MS = 10_000
         private const val CONNECT_TIMEOUT_MS = 15_000
         /** For an address with another one after it: a host whose first address is dead answers on the next within seconds, not after 15 s. */
         private const val FALLBACK_CONNECT_TIMEOUT_MS = 3_000

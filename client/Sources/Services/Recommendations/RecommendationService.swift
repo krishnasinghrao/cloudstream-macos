@@ -46,6 +46,10 @@ final class RecommendationService {
     /// Turned down since the last answer; rows already on screen drop them.
     private(set) var hidden = Set<String>()
 
+    /// Answers worked out so far: a title page that is open takes over one
+    /// that another screen asked for.
+    private(set) var computations = 0
+
     @ObservationIgnored private var stamp: Stamp?
     @ObservationIgnored private var computedRevision: UInt64 = 0
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -54,7 +58,6 @@ final class RecommendationService {
     @ObservationIgnored private var showTask: Task<Void, Never>?
     @ObservationIgnored private var embedTask: Task<Void, Never>?
     @ObservationIgnored private var embeddingUnavailable = false
-    @ObservationIgnored private(set) var computations = 0
 
     init(library: LibraryStore = .shared, defaults: UserDefaults = .standard,
          embed: @escaping Embed = { PlotEmbedder.vectors(for: $0) },
@@ -99,13 +102,16 @@ final class RecommendationService {
         let installed: Set<String>?
         let homepage: Date?
         let enabled: Bool
+        /// What changes behind the lock is caught up with when it opens.
+        let locked: Bool
     }
 
     func trigger(appState: AppState) -> Trigger {
         Trigger(library: library.version, facts: library.factsVersion, profile: library.profileGeneration, revision: revision,
                 installed: appState.installedProviderKeys,
                 homepage: appState.preferences.showDiscoverOnHome ? DiscoverStore.shared.updatedAt : nil,
-                enabled: appState.preferences.showSuggestions)
+                enabled: appState.preferences.showSuggestions,
+                locked: AppLock.shared.isLocked)
     }
 
     // MARK: Working it out
@@ -143,6 +149,15 @@ final class RecommendationService {
         makeVectors()
     }
 
+    /// Brings the suggestions up to date for a title page: only when there
+    /// are none yet, or the library or the installed extensions changed since.
+    /// Opening a page records a visit and what the page says; if those
+    /// counted, every page would work the whole library out again.
+    func refreshIfLibraryChanged(_ trigger: Trigger) async {
+        if isReady, let stamp, stamp.library == library.version, stamp.installed == installedProviders(trigger.installed) { return }
+        await refresh(trigger)
+    }
+
     /// The engine's answer once it has one; at launch the last answer, so
     /// titles whose extension is gone are not suggested meanwhile.
     private func installedProviders(_ known: Set<String>?) -> Set<String>? {
@@ -174,7 +189,10 @@ final class RecommendationService {
         stamp = wanted
         computedRevision = revision
         let settled = result.plan.settled(after: plan, heroLimit: RecommendationEngine.heroLimit, themeLimit: RecommendationEngine.themeLimit,
-                                          minimumRow: RecommendationEngine.minimumRow, current: result.engine.current)
+                                          minimumRow: RecommendationEngine.minimumRow, current: result.engine.current,
+                                          still: result.engine.still, holds: result.engine.holds)
+            // Turned down while this was worked out: it doesn't know yet.
+            .without(hidden)
         current = (wanted.profile, Result(plan: settled, engine: result.engine))
         if revision == self.revision { hidden = [] }
         if defaults.bool(forKey: Self.heroKey) == settled.hero.isEmpty { defaults.set(!settled.hero.isEmpty, forKey: Self.heroKey) }
@@ -229,11 +247,7 @@ final class RecommendationService {
         try library.setSuggested(false, title: title)
         hidden.insert(title.id)
         guard let current else { return }
-        var plan = current.result.plan
-        plan.hero.removeAll { $0.id == title.id }
-        for index in plan.rows.indices { plan.rows[index].picks.removeAll { $0.id == title.id } }
-        plan.rows.removeAll { $0.picks.isEmpty }
-        self.current = (current.profile, Result(plan: plan, engine: current.result.engine))
+        self.current = (current.profile, Result(plan: current.result.plan.without([title.id]), engine: current.result.engine))
         revision &+= 1
     }
 

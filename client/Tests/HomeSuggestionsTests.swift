@@ -125,11 +125,27 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertEqual(title.genres, ["Science Fiction"])
         XCTAssertEqual(title.sources.first?.url, page.url)
         XCTAssertTrue(try store.isEmptyLibrary(), "looking at a title does not save it")
+        let shelf = try store.createPage(named: "Someday")
+        XCTAssertTrue(try store.isEmptyLibrary(), "nor does an empty page")
+        try store.setPageMembership(pageID: shelf, details: page, isMember: true)
+        XCTAssertFalse(try store.isEmptyLibrary(), "a title on a page is no new user's library")
+        try store.setPageMembership(pageID: shelf, details: page, isMember: false)
 
         try store.upsertLibraryEntry(details: details("Saved"), watchType: .planToWatch)
         try store.clearAllWatchHistory()
         XCTAssertTrue(try rows(TitleSignal.self, in: store).isEmpty)
         XCTAssertEqual(try rows(TitleFacts.self, in: store).count, 1, "only the saved title is still known")
+    }
+
+    func testAResetForgetsWhatOpenedPagesSaid() throws {
+        let store = makeStore()
+        try store.upsertLibraryEntry(details: details("Saved"), watchType: .planToWatch)
+        try store.acknowledgeEpisodes(details: details("Saved"))
+        try store.recordOpen(details: details("Only Opened"))
+        XCTAssertEqual(try rows(TitleFacts.self, in: store).count, 2)
+        try store.resetRecommendationSignals()
+        XCTAssertTrue(try rows(TitleSignal.self, in: store).isEmpty)
+        XCTAssertEqual(try rows(TitleFacts.self, in: store).map(\.itemID), [LibraryStore.itemID(for: details("Saved"))])
     }
 
     func testVisitsAreBounded() throws {
@@ -205,6 +221,81 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertTrue(title.isFinished, "watched to its last episode")
     }
 
+    func testAFilmOfAnyTypeIsFinishedOnceWatched() throws {
+        let store = makeStore()
+        let film = details("Free Climb", type: "Documentary")
+        try store.recordOpen(details: film)
+        try store.recordProgress(details: film, episode: nil, progressSeconds: 5520, totalDurationSeconds: 6000)
+        let input = try read(store)
+        let title = try XCTUnwrap(input.titles.first)
+        XCTAssertTrue(title.isFinished)
+        XCTAssertFalse(title.hasResumePoint, "92% is watched here too")
+        XCTAssertTrue(RecommendationEngine(model: TasteModel(titles: input.titles, now: clock)).home().isEmpty)
+    }
+
+    /// A finished download of `details`, in the shared list and the library.
+    private func addDownload(_ details: DetailsDto, label: String, to store: LibraryStore) throws -> DetailsDto {
+        let id = UUID(), path = "/fixture/\(id.uuidString).mkv"
+        try store.upsertDownloadRecord(id: id, title: details.name, episodeLabel: label, provider: details.provider, episodeData: "data",
+                                       destinationPath: path, statusRaw: 4, providerID: details.providerId)
+        try store.markDownloaded(downloadID: id, provider: details.provider, url: path, title: details.name)
+        return store.detailsPreview(for: try XCTUnwrap(store.item(id: LibraryIdentity.localDownload(id))))
+    }
+
+    func testADownloadCountsForItsOwnTitleAndSoDoesWatchingIt() throws {
+        let store = makeStore()
+        let old = details("Dune", year: 1984, provider: "p1"), new = details("Dune", year: 2021, provider: "p2")
+        let show = details("Fargo", type: "TvSeries", episodes: 3)
+        for title in [old, new, show] {
+            try store.upsertLibraryEntry(details: title, watchType: .planToWatch)
+            try store.acknowledgeEpisodes(details: title)
+        }
+        let film = try addDownload(new, label: DownloadRecord.filmLabel, to: store)
+        let episode = try addDownload(show, label: "S1, E1", to: store)
+        let otherFargo = try addDownload(details("Fargo", year: 1996), label: DownloadRecord.filmLabel, to: store)
+        func title(_ details: DetailsDto) throws -> RecommendationTitle {
+            try XCTUnwrap(read(store).titles.first { $0.id == LibraryStore.itemID(for: details) })
+        }
+        XCTAssertTrue(try title(new).isDownloaded && title(new).isUntouched)
+        XCTAssertFalse(try title(old).isDownloaded, "another film of the same name")
+
+        clock += 60
+        try store.recordProgress(details: film, episode: nil, progressSeconds: 5900, totalDurationSeconds: 6000)
+        try store.recordProgress(details: episode, episode: nil, progressSeconds: 3500, totalDurationSeconds: 3600)
+        try store.recordProgress(details: otherFargo, episode: nil, progressSeconds: 5900, totalDurationSeconds: 6000)
+        XCTAssertTrue(try title(new).isFinished, "watched from Downloads is watched")
+        XCTAssertEqual(try title(new).lastActivity, clock)
+        XCTAssertTrue(try title(show).isDownloaded)
+        XCTAssertFalse(try title(show).isUntouched)
+        XCTAssertFalse(try title(show).isFinished, "neither one episode nor the film of that name is the show")
+
+        // By type too, for titles whose page was never opened.
+        let heist = details("Heist", year: 1995), series = details("Heist", type: "TvSeries", year: 2017, url: "https://a.test/heist-series")
+        for title in [heist, series] { try store.upsertLibraryEntry(details: title, watchType: .planToWatch) }
+        _ = try addDownload(series, label: "S1, E1", to: store)
+        XCTAssertFalse(try title(heist).isDownloaded, "an episode is no film")
+        let heistFile = try addDownload(heist, label: DownloadRecord.filmLabel, to: store)
+        try store.recordProgress(details: heistFile, episode: nil, progressSeconds: 5900, totalDurationSeconds: 6000)
+        XCTAssertTrue(try title(heist).isFinished)
+        XCTAssertFalse(try title(series).isFinished)
+    }
+
+    func testThePositionSaidIsTheOnePlayWouldStartAt() throws {
+        let store = makeStore()
+        let gone = details("Show", type: "TvSeries", provider: "p1", url: "https://a.test/show", episodes: 6)
+        let left = details("Show", type: "TvSeries", provider: "p2", url: "https://b.test/show", episodes: 6)
+        try store.recordProgress(details: gone, episode: gone.episodes[3], progressSeconds: 600, totalDurationSeconds: 3000)
+        try store.upsertLibraryEntry(details: gone, watchType: .watching)
+        try store.upsertLibraryEntry(details: left, watchType: .watching)
+        let both = try read(store, installed: ["p1", "p2"]).titles
+        XCTAssertEqual(both.map(\.playLabel), ["Resume S1 · E4"])
+        let title = try XCTUnwrap(read(store, installed: ["p2"]).titles.first)
+        XCTAssertEqual(title.sources.map(\.providerID), ["p2"])
+        XCTAssertEqual(title.playLabel, "Play", "that source was never played")
+        XCTAssertNil(title.positionLabel)
+        XCTAssertFalse(title.isUntouched, "and the title was")
+    }
+
     func testOnlyInstalledProvidersCanBeSuggestedAndKnownTitlesAppearOnce() throws {
         let store = makeStore()
         try store.upsertLibraryEntry(details: details("Saved"), watchType: .planToWatch)
@@ -217,8 +308,8 @@ final class HomeSuggestionsTests: XCTestCase {
 
     // MARK: The service
 
-    private func fill(_ store: LibraryStore) throws {
-        for (index, title) in RecommendationFixtures.catalogue.prefix(40).enumerated() {
+    private func fill(_ store: LibraryStore, count: Int = 40) throws {
+        for (index, title) in RecommendationFixtures.catalogue.prefix(count).enumerated() {
             let page = details(title.name, type: title.mediaType, year: title.year, genres: title.genres, plot: title.plot)
             clock = RecommendationFixtures.ago(Double(120 - index))
             try store.upsertLibraryEntry(details: page, watchType: index % 4 == 0 ? .completed : .planToWatch)
@@ -237,7 +328,7 @@ final class HomeSuggestionsTests: XCTestCase {
 
     private func trigger(_ store: LibraryStore, _ service: RecommendationService, installed: Set<String>? = nil) -> RecommendationService.Trigger {
         .init(library: store.version, facts: store.factsVersion, profile: store.profileGeneration, revision: service.revision, installed: installed,
-              homepage: nil, enabled: true)
+              homepage: nil, enabled: true, locked: false)
     }
 
     func testHomeKeepsItsOrderAndDropsWhatWasTurnedDown() async throws {
@@ -271,6 +362,78 @@ final class HomeSuggestionsTests: XCTestCase {
         try service.reset()
         await service.refresh(trigger(store, service))
         XCTAssertEqual(service.plan.hero.map(\.id), first.hero.map(\.id), "a reset starts from the same library")
+    }
+
+    func testAnAnswerThatDoesNotKnowOfARefusalYetDoesNotBringItBack() async throws {
+        let store = makeStore()
+        try fill(store, count: 15)
+        let service = try makeService(store)
+        await service.refresh(trigger(store, service))
+        let refused = try XCTUnwrap(service.plan.hero.first)
+        try service.dismiss(refused.title)
+        // As read by a run that began before the click.
+        try store.setSuggested(true, title: refused.title)
+        await service.refresh(trigger(store, service))
+        XCTAssertEqual(service.computations, 2)
+        XCTAssertFalse(service.plan.ids.contains(refused.id))
+    }
+
+    func testATitlePageAsksAgainOnlyWhenTheLibraryChanged() async throws {
+        let store = makeStore()
+        try fill(store)
+        let service = try makeService(store)
+        await service.refreshIfLibraryChanged(trigger(store, service, installed: ["p1"]))
+        XCTAssertEqual(service.computations, 1, "none yet: worked out for the page")
+
+        let page = details("Contact", year: 1997, genres: ["Science Fiction", "Drama"], plot: "A scientist hears a signal from aliens in space.")
+        try store.recordOpen(details: page)
+        await service.refreshIfLibraryChanged(trigger(store, service, installed: ["p1"]))
+        XCTAssertEqual(service.computations, 1, "opening a page is no reason")
+
+        func own() async -> [RecommendationTitle] {
+            await service.related(to: page).compactMap { if case .own(let pick, _) = $0 { pick.title } else { nil } }
+        }
+        let before = await own()
+        let dropped = try XCTUnwrap(before.first { $0.status == .planToWatch })
+        try store.setWatchType(itemIDs: [dropped.id], watchType: .dropped)
+        await service.refreshIfLibraryChanged(trigger(store, service, installed: ["p1"]))
+        XCTAssertEqual(service.computations, 2)
+        let after = await own()
+        XCTAssertFalse(after.contains { $0.id == dropped.id }, "dropped titles are left out")
+    }
+
+    func testATitlePageAsksAgainForAnotherSetOfExtensions() async throws {
+        let store = makeStore()
+        try store.upsertLibraryEntry(details: details("Only One"), watchType: .planToWatch)
+        let service = try makeService(store)
+        for (installed, computations) in [("p1", 1), ("p1", 1), ("p2", 2)] {
+            await service.refreshIfLibraryChanged(trigger(store, service, installed: [installed]))
+            XCTAssertEqual(service.computations, computations, "other titles can be opened with others")
+        }
+    }
+
+    /// A day that turned, or anything else that changed, behind the lock.
+    func testUnlockingAsksAgain() async throws {
+        let store = makeStore()
+        try fill(store, count: 15)
+        let service = try makeService(store)
+        let preferences = UserPreferences.shared, lock = AppLock.shared
+        let wasRequired = preferences.requireUnlock, oldAuthenticator = lock.authenticator
+        preferences.requireUnlock = true
+        lock.lockIfEnabled(reason: "test")
+        XCTAssertTrue(lock.isLocked)
+        service.dayChanged()
+        let locked = service.trigger(appState: .shared)
+        await service.refresh(locked)
+        XCTAssertEqual(service.computations, 0, "nothing is worked out behind the lock")
+        lock.authenticator = { _ in .success(()) }
+        await lock.unlock()
+        lock.authenticator = oldAuthenticator
+        preferences.requireUnlock = wasRequired
+        let unlocked = service.trigger(appState: .shared)
+        XCTAssertNotEqual(unlocked, locked, "the screen's task runs again")
+        await service.refresh(unlocked)
+        XCTAssertEqual(service.computations, 1)
     }
 
     /// Two screens, or a change while the first answer is worked out.

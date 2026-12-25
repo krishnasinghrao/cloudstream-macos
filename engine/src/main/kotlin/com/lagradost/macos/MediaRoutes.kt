@@ -50,8 +50,26 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.json.Json
 import io.ktor.server.routing.Route
+
+/** Ends of a line in Unicode, which JSON leaves as they are inside text: NEL, line separator, paragraph separator. */
+private val unicodeLineEnds = charArrayOf('\u0085', '\u2028', '\u2029')
+
+/**
+ * [value] as one line of an NDJSON answer. A title copied from a document may
+ * hold a Unicode line end; readers that split text into lines would cut the
+ * event there, so these are written as escapes, which decode to the same text.
+ */
+internal fun <T> ndjsonLine(json: Json, serializer: SerializationStrategy<T>, value: T): String {
+    val text = json.encodeToString(serializer, value)
+    if (text.indexOfAny(unicodeLineEnds) < 0) return text + "\n"
+    return buildString(text.length + 64) {
+        for (c in text) if (c in unicodeLineEnds) append("\\u%04x".format(c.code)) else append(c)
+        append('\n')
+    }
+}
 
 /**
  * Provider, media, solver, network and diagnostics routes. Handlers validate
@@ -139,7 +157,7 @@ internal fun Route.mediaRoutes() {
                         } else {
                             SearchStreamEventDto(type = "provider_error", provider = result.provider, providerId = result.providerId, error = result.error, failure = result.failure)
                         }
-                        val text = json.encodeToString(SearchStreamEventDto.serializer(), event) + "\n"
+                        val text = ndjsonLine(json, SearchStreamEventDto.serializer(), event)
                         synchronized(writer) {
                             writer.write(text)
                             writer.flush()
@@ -149,7 +167,7 @@ internal fun Route.mediaRoutes() {
                 jobs.awaitAll()
                 Unit
             }
-            val doneText = json.encodeToString(SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done")) + "\n"
+            val doneText = ndjsonLine(json, SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done"))
             synchronized(writer) {
                 writer.write(doneText)
                 writer.flush()
@@ -212,7 +230,7 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun send(event: HomeStreamEventDto) {
-                val text = json.encodeToString(HomeStreamEventDto.serializer(), event) + "\n"
+                val text = ndjsonLine(json, HomeStreamEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()
@@ -381,7 +399,7 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: LinksStreamEventDto) {
-                val text = json.encodeToString(LinksStreamEventDto.serializer(), event) + "\n"
+                val text = ndjsonLine(json, LinksStreamEventDto.serializer(), event)
                 // Extractor callbacks fire from arbitrary threads.
                 synchronized(writer) {
                     try {
@@ -685,7 +703,7 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: ProviderTestEventDto) {
-                val text = json.encodeToString(ProviderTestEventDto.serializer(), event) + "\n"
+                val text = ndjsonLine(json, ProviderTestEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()

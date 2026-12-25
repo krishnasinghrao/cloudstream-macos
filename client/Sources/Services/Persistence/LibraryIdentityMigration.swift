@@ -10,6 +10,7 @@ enum LibraryIdentityMigration {
         let providerName: String
         let url: String
         let isDownload: Bool
+        var lastUpdated = Date.distantPast
     }
     struct Change: Sendable, Equatable {
         let oldID: String
@@ -33,7 +34,9 @@ enum LibraryIdentityMigration {
         var localChanges: [LocalChange] = []
         var changes: [Change] = []
         var merges: [Merge] = []
+        /// Titles left as they are, by ID, with the reason.
         var unresolved: [String: String] = [:]
+        /// Stored rows that contradict each other: nothing is applied.
         var conflicts: [String] = []
         var recoverySnapshot: URL?
         var canApply: Bool { conflicts.isEmpty }
@@ -70,17 +73,25 @@ enum LibraryIdentityMigration {
             for item in items where assignments[item.id] == nil { owners[item.id] = item.id }
         }
         for target in resolved where target.newID == target.item.id { owners[target.newID] = target.item.id }
+        // Of two old titles that meet on one identity, the one used last gets
+        // it, whatever order the store lists them in.
+        if assignments.isEmpty {
+            resolved.sort { isUsedLater($0.item, than: $1.item) }
+        }
         for (item, providerID, newID) in resolved {
             if !assignments.isEmpty, assignments[item.id] == nil { continue }
             if let owner = owners[newID], owner != item.id {
                 // The user chose this provider for the title, so the copy saved
-                // twice becomes one title; automatic passes never merge.
+                // twice becomes one title. An automatic pass never merges: the
+                // copy waits for that choice, and the other titles go on.
                 if assignments[item.id] != nil {
                     report.merges.append(.init(oldID: item.id, intoID: newID, providerID: providerID))
-                    continue
+                } else {
+                    report.unresolved[item.id] = "Another title already has this identity"
                 }
-                report.conflicts.append("Two stored titles resolve to the same provider identity.")
-            } else { owners[newID] = item.id }
+                continue
+            }
+            owners[newID] = item.id
             if newID != item.id || item.providerID != providerID {
                 report.changes.append(.init(oldID: item.id, newID: newID, providerID: providerID))
             }
@@ -89,22 +100,31 @@ enum LibraryIdentityMigration {
         // when two shared records claim it. Explicit remote reassignment does
         // not also migrate unrelated local rows.
         if assignments.isEmpty {
-            var localOwners: [UUID: String] = [:]
-            for item in items.sorted(by: { $0.id < $1.id }) where item.isDownload {
+            var localOwners = Set<UUID>()
+            let local = items.filter(\.isDownload).sorted {
+                let known = (LibraryIdentity.downloadID(from: $0.id) != nil, LibraryIdentity.downloadID(from: $1.id) != nil)
+                return known.0 != known.1 ? known.0 : isUsedLater($0, than: $1)
+            }
+            for item in local {
                 let candidates = Set(downloads.filter { $0.path == item.url }.map(\.id))
                 let known = LibraryIdentity.downloadID(from: item.id)
                 guard let downloadID = known ?? (candidates.count == 1 ? candidates.first : nil) else {
                     report.unresolved[item.id] = candidates.isEmpty ? "Download record unavailable" : "Multiple downloads have this path"
                     continue
                 }
-                if let owner = localOwners[downloadID], owner != item.id {
-                    report.conflicts.append("Two local titles resolve to the same download identity.")
-                } else { localOwners[downloadID] = item.id }
+                guard localOwners.insert(downloadID).inserted else {
+                    report.unresolved[item.id] = "Another title already has this download"
+                    continue
+                }
                 let newID = LibraryIdentity.localDownload(downloadID)
                 if newID != item.id { report.localChanges.append(.init(oldID: item.id, newID: newID, downloadID: downloadID)) }
             }
         }
         return report
+    }
+
+    private static func isUsedLater(_ item: Item, than other: Item) -> Bool {
+        item.lastUpdated != other.lastUpdated ? item.lastUpdated > other.lastUpdated : item.id < other.id
     }
 }
 

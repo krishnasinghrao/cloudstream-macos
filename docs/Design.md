@@ -86,7 +86,7 @@ Few rows, each with a purpose ([ADR-0027](adr/0027-on-device-recommendations.md)
 4. **Suggestion rows:** at most three (Picked for You and two themes). The same `PosterCard` shelf as every other row (168 pt posters, `.title3` semibold heading). The reason is the subtitle where the heading doesn't already say it.
 5. **Discover:** the selected provider's homepage; two shelves and **Show All** when there are suggestions, whole otherwise.
 
-A library with nothing in it shows one hint in place of 2 to 4. The arrangement holds for the day.
+A library with nothing in it shows one hint in place of 2 to 4. The arrangement holds for the day; a title that was turned down, finished or no longer fits its reason leaves it.
 
 **Artwork heroes in light and dark** (`ArtworkHero`, Home and title pages): white text on shaded artwork in both. In dark appearance the artwork dissolves into the page. In light it is shaded the same way and ends in a clean edge, because a fade into a white page leaves white text on white. In full screen, and before macOS 26 in light appearance, the toolbar keeps its background and the hero starts below it. The same holds while the window shows its tab bar, and the screen then has a title too, because the tab takes its name from it.
 

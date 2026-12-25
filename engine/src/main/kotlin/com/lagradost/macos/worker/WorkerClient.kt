@@ -4,21 +4,27 @@ import com.lagradost.macos.DaemonLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import java.io.BufferedInputStream
 import java.io.DataInputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** A worker call failed for a reason other than the provider's own error. */
 internal class WorkerFailure(val kind: Kind, message: String, val code: String? = null,
@@ -82,9 +88,8 @@ internal class WorkerClient(
     private val ids = AtomicLong(0)
     private val stopping = AtomicBoolean(false)
     private val solvesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
-    /** Challenges this worker is waiting on, withdrawn when no caller is left to use them (ENG-19). */
-    private val activeSolves = java.util.concurrent.ConcurrentHashMap.newKeySet<kotlinx.coroutines.Deferred<String?>>()
-    private val extractsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Challenges, pages and extractions this worker is waiting on, withdrawn when no caller is left to use them (ENG-19). */
+    private val withdrawable = ConcurrentHashMap.newKeySet<Deferred<*>>()
     /** All requests this worker started and waits on; set before the reader starts. */
     private val requestsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     private val exited = AtomicBoolean(false)
@@ -95,9 +100,10 @@ internal class WorkerClient(
         private set
     @Volatile var lastUsed: Long = System.currentTimeMillis()
         private set
-    private val recycle = AtomicBoolean(false)
-    /** More than [MAX_ABANDONED_CALLS] calls were left running by their callers: stop once idle. */
-    val recycleRequested: Boolean get() = recycle.get()
+    private val recycle = AtomicReference<String?>(null)
+    /** Why the worker is to stop once it is idle (see [requestRecycle]), or null. */
+    val recycleReason: String? get() = recycle.get()
+    val recycleRequested: Boolean get() = recycleReason != null
 
     /** Calls in flight (including abandoned calls still being cancelled). */
     val activeCalls: Int get() = pending.size
@@ -112,11 +118,16 @@ internal class WorkerClient(
      */
     private val keepStderrLines = verboseStderr
     private val stderrPump: Thread
-    /** The last stderr lines, redacted, in memory only: diagnostics for a failed stage (MCP `extensions_health`). */
+    /** The last stderr lines, cut but as printed, in memory only: diagnostics for a failed stage (MCP `extensions_health`). */
     private val stderrTail = ArrayDeque<String>()
 
-    /** The newest [STDERR_TAIL_LINES] stderr lines, oldest first, redacted like log lines. */
+    /**
+     * The newest [STDERR_TAIL_LINES] stderr lines, oldest first, redacted like
+     * log lines. Redacted here and not as they arrive: it is the costly part,
+     * and an extension that prints a lot would wait for it on a full pipe.
+     */
     fun recentStderr(): List<String> = synchronized(stderrTail) { stderrTail.toList() }
+        .mapNotNull { com.lagradost.macos.OperationFailures.sanitizedLine(it, STDERR_TAIL_CHARS) }
 
     init {
         process = ProcessBuilder(command).directory(workingDirectory).apply {
@@ -195,28 +206,34 @@ internal class WorkerClient(
             if (pending[id] !== entry || entry.abandonedAt != 0L || entry.callerCancelled) return
             entry.callerCancelled = true
         }
-        if (pending.values.count { it.callerCancelled } > MAX_ABANDONED_CALLS && recycle.compareAndSet(false, true)) {
-            DaemonLog.info("worker.recycle_requested", mapOf("installation" to installationId, "reason" to "abandoned_calls"))
-        }
+        if (pending.values.count { it.callerCancelled } > MAX_ABANDONED_CALLS) requestRecycle("abandoned_calls")
         runCatching { send(Frame(0, Op.CANCEL, FrameCodec.json.encodeToJsonElement(CancelRequest.serializer(), CancelRequest(id)))) }
-        withdrawUnusedSolves()
+        withdrawUnused()
+    }
+
+    /** The worker is to stop as soon as it is idle, for [reason]; the first one given is kept. */
+    fun requestRecycle(reason: String) {
+        if (recycle.compareAndSet(null, reason)) {
+            DaemonLog.info("worker.recycle_requested", mapOf("installation" to installationId, "reason" to reason))
+        }
     }
 
     /**
      * ENG-19: once no caller waits on any of this worker's calls (the user
-     * skipped on, the player closed), its parked challenges serve nobody: the
-     * call that raised them keeps running only to finish (ENG-01). They are
-     * withdrawn, so the app's solver slots go to challenges someone wants;
-     * the worker is told "unsolved" at once and its call ends sooner.
+     * skipped on, the player closed, the last call ran out of time), what it
+     * asked for serves nobody: the call that raised it keeps running only to
+     * finish (ENG-01). Its challenges, pages and extractions are withdrawn, so
+     * the app's solver and page slots, and this worker's own, go to requests
+     * someone wants; the worker is told at once and its call ends sooner.
      */
-    private fun withdrawUnusedSolves() {
-        if (activeSolves.isEmpty() || liveCallRemainingMs() > 0) return
-        val withdrawn = activeSolves.count { it.cancel(); true }
-        DaemonLog.info("solve.withdrawn", mapOf("installation" to installationId, "count" to withdrawn))
+    private fun withdrawUnused() {
+        if (withdrawable.isEmpty() || liveCallRemainingMs() > 0) return
+        val withdrawn = withdrawable.count { it.cancel(); true }
+        DaemonLog.info("worker.requests_withdrawn", mapOf("installation" to installationId, "count" to withdrawn))
     }
 
     private fun noteCallEnded() {
-        if (recycle.get() && pending.isEmpty() && !stopping.get()) onRecycleDue()
+        if (recycleRequested && pending.isEmpty() && !stopping.get()) onRecycleDue()
     }
 
     /** Asks the worker to stop [id]; kills the process if it keeps running past the grace period. */
@@ -230,6 +247,7 @@ internal class WorkerClient(
             if (pending[id] === entry) kill("A call ignored cancellation ($reason)")
         }
         runCatching { send(Frame(0, Op.CANCEL, FrameCodec.json.encodeToJsonElement(CancelRequest.serializer(), CancelRequest(id)))) }
+        withdrawUnused()
     }
 
     fun kill(reason: String) {
@@ -275,10 +293,10 @@ internal class WorkerClient(
             while (true) {
                 val frame = FrameCodec.read(input, ::reportStrayOutput) ?: break
                 when {
-                    frame.type == Op.SOLVE && frame.id < 0 -> serve(frame, ::answerSolve)
-                    frame.type == Op.EXTRACT && frame.id < 0 -> serve(frame, ::answerExtract)
-                    frame.type == Op.MEDIA && frame.id < 0 -> serve(frame, ::answerMedia)
-                    frame.type == Op.WEBVIEW && frame.id < 0 -> serve(frame, ::answerWebView)
+                    frame.type == Op.SOLVE && frame.id < 0 -> serve(frame, SolveRequest.serializer(), ::answerSolve)
+                    frame.type == Op.EXTRACT && frame.id < 0 -> serve(frame, ExtractRequest.serializer(), ::answerExtract)
+                    frame.type == Op.MEDIA && frame.id < 0 -> serve(frame, com.lagradost.macos.MediaResolveSpec.serializer(), ::answerMedia)
+                    frame.type == Op.WEBVIEW && frame.id < 0 -> serve(frame, com.lagradost.macos.WebViewRequest.serializer(), ::answerWebView)
                     frame.type == Op.EVENT -> pending[frame.id]?.takeIf { it.abandonedAt == 0L && !it.callerCancelled }?.onEvent?.let { handler ->
                         runCatching { handler(frame.payload) }.onFailure {
                             if (it is com.lagradost.macos.RejectedMediaResourceException) {
@@ -310,126 +328,158 @@ internal class WorkerClient(
     }
 
     /**
-     * Answers a request the worker started. Each one held keeps its payload,
-     * so past [MAX_WORKER_REQUESTS] they are refused at once. Never a kill: a
-     * title with many mirrors asks for many at a time.
+     * Answers a request the worker started. It is decoded here, on the reader
+     * thread, so that one waiting its turn holds what was asked for and none
+     * of the padding a frame may carry. Past [MAX_WORKER_REQUESTS] they are
+     * refused at once. Never a kill: a title with many mirrors asks for many
+     * at a time.
      */
-    private fun serve(frame: Frame, answer: suspend (Frame) -> Unit) {
+    private fun <T : Any> serve(frame: Frame, serializer: KSerializer<T>, answer: suspend (id: Long, request: T) -> Unit) {
+        val id = frame.id
+        val request = runCatching { FrameCodec.json.decodeFromJsonElement(serializer, frame.payload) }.getOrNull()
+        if (request == null || addressLength(request) > MAX_ADDRESS_CHARS) return refuse(id, "Invalid request", "invalid")
         if (requestsInFlight.incrementAndGet() > MAX_WORKER_REQUESTS) {
             requestsInFlight.decrementAndGet()
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "Too many requests", code = "capacity")) }
-            return
+            return refuse(id, "Too many requests", "capacity")
         }
-        scope.launch { try { answer(frame) } finally { requestsInFlight.decrementAndGet() } }
+        scope.launch { try { answer(id, request) } finally { requestsInFlight.decrementAndGet() } }
     }
 
-    private suspend fun answerSolve(frame: Frame) {
-        val request = runCatching { FrameCodec.json.decodeFromJsonElement(SolveRequest.serializer(), frame.payload) }.getOrNull()
+    /** The text of a request that names one address (a challenge, an extraction). */
+    private fun addressLength(request: Any): Int = when (request) {
+        is SolveRequest -> request.targetUrl.length + (request.userAgent?.length ?: 0)
+        is ExtractRequest -> request.url.length + (request.referer?.length ?: 0) + request.visited.sumOf { it.length }
+        else -> 0
+    }
+
+    private fun refuse(id: Long, message: String, code: String) {
+        runCatching { send(Frame(id, Op.ERROR, error = message, code = code)) }
+    }
+
+    private fun <T> respond(id: Long, serializer: KSerializer<T>, value: T) {
+        runCatching { send(Frame(id, Op.RESULT, FrameCodec.json.encodeToJsonElement(serializer, value))) }
+    }
+
+    private suspend fun answerSolve(id: Long, request: SolveRequest) {
         if (solvesInFlight.incrementAndGet() > MAX_SOLVES) {
             solvesInFlight.decrementAndGet()
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "Too many pending challenges")) }
-            return
+            return refuse(id, "Too many pending challenges", "capacity")
         }
         try {
             // A challenge outliving every call that could use it would only hold a solver slot.
             val budget = liveCallRemainingMs()
-            val cookies = if (request == null || budget < MIN_SOLVE_BUDGET_MS) null else try {
-                withTimeoutOrNull(budget) { awaitWithdrawable(request) }
+            val cookies = if (budget < MIN_SOLVE_BUDGET_MS) null else try {
+                withTimeoutOrNull(budget) { awaitWithdrawable { solve(request) } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
-            send(Frame(frame.id, Op.RESULT, FrameCodec.json.encodeToJsonElement(SolveResult.serializer(), SolveResult(cookies))))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
+            respond(id, SolveResult.serializer(), SolveResult(cookies))
         } finally { solvesInFlight.decrementAndGet() }
     }
 
-    /** [solve], unless it is withdrawn ([withdrawUnusedSolves]): then null, as for an unsolved challenge. */
-    private suspend fun awaitWithdrawable(request: SolveRequest): String? = kotlinx.coroutines.coroutineScope {
-        val attempt = async { solve(request) }
-        activeSolves += attempt
+    /** [block], or null when it was withdrawn ([withdrawUnused]). */
+    private suspend fun <T> awaitWithdrawable(block: suspend () -> T): T? = coroutineScope {
+        val attempt = async { block() }
+        withdrawable += attempt
         try {
-            // A caller that left before the challenge was even parked.
+            // A caller that left before the request was even parked.
             if (liveCallRemainingMs() <= 0) attempt.cancel()
             try { attempt.await() } catch (cancelled: CancellationException) {
                 if (attempt.isCancelled && isActive) null else throw cancelled
             }
-        } finally { activeSolves -= attempt }
+        } finally { withdrawable -= attempt }
     }
 
-    /** Pages resolved at once for this worker; further requests wait their turn within their deadline. */
-    private val mediaSlots = kotlinx.coroutines.sync.Semaphore(MAX_MEDIA)
+    /**
+     * Runs [work] with what is left of [budgetMs] once one of [slots] is free.
+     * Null when it was withdrawn, also while it still waited: the next call's
+     * requests must not queue behind those of a title the user left. Refused
+     * ([com.lagradost.macos.WorkerCapacityException]) when no slot came free in
+     * time for the work to be worth starting.
+     */
+    private suspend fun <T : Any> admitted(slots: Semaphore, budgetMs: Long, work: suspend (remainingMs: Long) -> T): T? =
+        awaitWithdrawable {
+            val started = monotonicMs()
+            var acquired = false
+            try {
+                // Not its result: the time may run out just as the slot is taken.
+                withTimeoutOrNull(budgetMs - MIN_SOLVE_BUDGET_MS) {
+                    slots.acquire()
+                    acquired = true
+                }
+                if (!acquired) throw com.lagradost.macos.WorkerCapacityException()
+                // The slot came free because the caller left: this one is being withdrawn too.
+                if (liveCallRemainingMs() <= 0) throw CancellationException("No call is left")
+                work(budgetMs - (monotonicMs() - started))
+            } finally { if (acquired) slots.release() }
+        }
 
-    private suspend fun answerMedia(frame: Frame) {
-        val spec = runCatching { FrameCodec.json.decodeFromJsonElement(com.lagradost.macos.MediaResolveSpec.serializer(), frame.payload) }.getOrNull()
+    /** Pages resolved at once for this worker; further requests wait their turn within their deadline. */
+    private val mediaSlots = Semaphore(MAX_MEDIA)
+
+    private suspend fun answerMedia(id: Long, spec: com.lagradost.macos.MediaResolveSpec) {
         val budget = liveCallRemainingMs()
-        if (spec == null || budget < MIN_SOLVE_BUDGET_MS) {
-            // A page load outside any call, or with no time left, could not reach anyone.
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "Page resolution refused", code = if (spec == null) "invalid" else "no_live_call")) }
-            return
-        }
-        val started = monotonicMs()
-        val admitted = withTimeoutOrNull(budget - MIN_SOLVE_BUDGET_MS) { mediaSlots.acquire() } != null
-        if (!admitted) {
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "Page resolution refused", code = "capacity")) }
-            return
-        }
+        // A page load outside any call, or with no time left, could not reach anyone.
+        if (budget < MIN_SOLVE_BUDGET_MS) return refuse(id, "Page resolution refused", "no_live_call")
         try {
-            val remaining = budget - (monotonicMs() - started) - com.lagradost.macos.OperationBudget.WORKER_MARGIN_MS
-            // A page load may not outlive every call that could use its result.
-            val outcome = resolveMedia(spec.copy(timeoutMs = minOf(spec.timeoutMs, remaining.coerceAtLeast(1_000))))
-            runCatching {
-                send(Frame(frame.id, Op.RESULT, outcome?.let {
+            val outcome: JsonElement? = admitted(mediaSlots, budget) { remaining ->
+                // A page load may not outlive every call that could use its result.
+                val limit = (remaining - com.lagradost.macos.OperationBudget.WORKER_MARGIN_MS).coerceAtLeast(1_000)
+                resolveMedia(spec.copy(timeoutMs = minOf(spec.timeoutMs, limit)))?.let {
                     FrameCodec.json.encodeToJsonElement(com.lagradost.macos.MediaResolveOutcome.serializer(), it)
-                } ?: kotlinx.serialization.json.JsonNull))
+                } ?: JsonNull
             }
+            if (outcome == null) refuse(id, "Page resolution withdrawn", "no_live_call")
+            else respond(id, JsonElement.serializer(), outcome)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            val code = if (failure is com.lagradost.macos.WorkerCapacityException) "capacity" else "provider_failure"
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "Page resolution failed", code = code)) }
-        } finally { mediaSlots.release() }
+            refuse(id, "Page resolution failed", codeFor(failure))
+        }
     }
+
+    private fun codeFor(failure: Exception) =
+        if (failure is com.lagradost.macos.WorkerCapacityException) "capacity" else "provider_failure"
 
     private val webViewsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
 
     /** Sessions are bounded by WebViewSessionBridge; this bounds one worker's requests in flight. */
-    private suspend fun answerWebView(frame: Frame) {
-        val request = runCatching { FrameCodec.json.decodeFromJsonElement(com.lagradost.macos.WebViewRequest.serializer(), frame.payload) }.getOrNull()
-        if (request == null || webViewsInFlight.incrementAndGet() > MAX_WEBVIEW) {
-            if (request != null) webViewsInFlight.decrementAndGet()
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "WebView request refused", code = if (request == null) "invalid" else "capacity")) }
-            return
+    private suspend fun answerWebView(id: Long, request: com.lagradost.macos.WebViewRequest) {
+        if (webViewsInFlight.incrementAndGet() > MAX_WEBVIEW) {
+            webViewsInFlight.decrementAndGet()
+            return refuse(id, "WebView request refused", "capacity")
         }
         try {
-            val response = webView(request)
-            runCatching { send(Frame(frame.id, Op.RESULT, FrameCodec.json.encodeToJsonElement(com.lagradost.macos.WebViewResponse.serializer(), response))) }
+            respond(id, com.lagradost.macos.WebViewResponse.serializer(), webView(request))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            val code = if (failure is com.lagradost.macos.WorkerCapacityException) "capacity" else "provider_failure"
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "WebView request failed", code = code)) }
+            refuse(id, "WebView request failed", codeFor(failure))
         } finally { webViewsInFlight.decrementAndGet() }
     }
 
-    private suspend fun answerExtract(frame: Frame) {
-        val request = runCatching { FrameCodec.json.decodeFromJsonElement(ExtractRequest.serializer(), frame.payload) }.getOrNull()
-        if (request == null || extractsInFlight.incrementAndGet() > MAX_NESTED_EXTRACTS) {
-            if (request != null) extractsInFlight.decrementAndGet()
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "Extraction request refused", code = "capacity")) }
-            return
-        }
+    /** Extractions run at once for this worker; a title's further mirrors wait their turn within their deadline. */
+    private val extractSlots = Semaphore(MAX_NESTED_EXTRACTS)
+    private val extractRefusalReported = AtomicBoolean(false)
+
+    private suspend fun answerExtract(id: Long, request: ExtractRequest) {
+        val live = liveCallRemainingMs()
+        if (live < MIN_SOLVE_BUDGET_MS) return refuse(id, "Extraction request refused", "no_live_call")
+        val budget = minOf(request.budgetMs ?: com.lagradost.macos.OperationBudget.DEFAULT_MS, live)
         try {
-            val response = extract(request)
-            runCatching {
-                send(Frame(frame.id, Op.RESULT, FrameCodec.json.encodeToJsonElement(com.lagradost.macos.models.LinksResponseDto.serializer(), response)))
-            }
+            val response = admitted(extractSlots, budget) { remaining -> extract(request.copy(budgetMs = remaining)) }
+            if (response == null) refuse(id, "Extraction withdrawn", "no_live_call")
+            else respond(id, com.lagradost.macos.models.LinksResponseDto.serializer(), response)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            runCatching { send(Frame(frame.id, Op.ERROR, error = "Extraction failed", code = "provider_failure")) }
-        } finally { extractsInFlight.decrementAndGet() }
+            val code = codeFor(failure)
+            // The extension only sees a mirror without links: say once that some were never tried.
+            if (code == "capacity" && extractRefusalReported.compareAndSet(false, true)) {
+                DaemonLog.warn("worker.extract_refused", mapOf("installation" to installationId, "limit" to MAX_NESTED_EXTRACTS))
+            }
+            refuse(id, "Extraction failed", code)
+        }
     }
 
     /**
@@ -444,16 +494,16 @@ internal class WorkerClient(
             window[2] = 0
         }
         try {
-            process.errorStream.bufferedReader().useLines { lines ->
-                lines.forEach { line ->
+            process.errorStream.reader().use { reader ->
+                val lines = BoundedLines(reader, STDERR_LINE_CHARS)
+                while (true) {
+                    val line = lines.next() ?: break
                     // The sandbox denies CFPreferences reads by design; macOS logs each one.
-                    if ("Couldn't read values in CFPrefsPlistSource" in line) return@forEach
+                    if ("Couldn't read values in CFPrefsPlistSource" in line) continue
                     if (line.isNotBlank()) {
-                        com.lagradost.macos.OperationFailures.sanitizedLine(line.take(2_000), STDERR_TAIL_CHARS)?.let { kept ->
-                            synchronized(stderrTail) {
-                                stderrTail.addLast(kept)
-                                while (stderrTail.size > STDERR_TAIL_LINES) stderrTail.removeFirst()
-                            }
+                        synchronized(stderrTail) {
+                            stderrTail.addLast(line)
+                            while (stderrTail.size > STDERR_TAIL_LINES) stderrTail.removeFirst()
                         }
                     }
                     val now = System.currentTimeMillis()
@@ -519,17 +569,52 @@ internal class WorkerClient(
         private const val STOP_WAIT_MS = 2_000L
         private const val STDERR_LINES_PER_MINUTE = 60L
         private const val STDERR_TAIL_LINES = 20
+        /** How much of a line is read at all; the rest is skipped. */
+        private const val STDERR_LINE_CHARS = 2_000
         private const val STDERR_TAIL_CHARS = 300
         private const val STDERR_DRAIN_MS = 1_000L
         /** Requests of its own (challenges, extraction, pages, WebViews) one worker may have in flight. */
         const val MAX_WORKER_REQUESTS = 128
+        /** Text a request that names one address may hold, so that many waiting ones stay small. */
+        private const val MAX_ADDRESS_CHARS = 64 * 1024
         private const val MAX_SOLVES = 4
         private const val MIN_SOLVE_BUDGET_MS = 2_000L
-        /** Nested extractions one worker may have in flight (RT-12). */
+        /** Nested extractions one worker may have running (RT-12). */
         const val MAX_NESTED_EXTRACTS = 4
         /** WebViewResolver pages one worker may have open (RT-11). */
         const val MAX_MEDIA = 2
         /** A poll per session (four per installation) plus commands. */
         const val MAX_WEBVIEW = 8
+    }
+}
+
+/**
+ * The lines of [reader], each cut to its first [max] characters. What follows
+ * up to the line break is read and dropped, so text without one costs no more
+ * memory than any other line.
+ */
+internal class BoundedLines(private val reader: java.io.Reader, private val max: Int) {
+    private val buffer = CharArray(8 * 1024)
+    private var position = 0
+    private var available = 0
+
+    /** The next line without its line break, or null at the end. */
+    fun next(): String? {
+        val line = StringBuilder()
+        var begun = false
+        while (true) {
+            if (position == available) {
+                position = 0
+                available = reader.read(buffer).coerceAtLeast(0)
+                if (available == 0) return if (begun) line.toString() else null
+            }
+            begun = true
+            var end = position
+            while (end < available && buffer[end] != '\n') end++
+            line.append(buffer, position, minOf(end - position, max - line.length))
+            val complete = end < available
+            position = if (complete) end + 1 else end
+            if (complete) return line.toString().removeSuffix("\r")
+        }
     }
 }

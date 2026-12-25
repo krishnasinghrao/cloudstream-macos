@@ -133,10 +133,13 @@ struct PlayerToolsMenuContent: View {
         Divider()
 
         if let link = player.activeLink {
-            let players = ExternalPlayer.installed.filter { $0.supports(link) }
+            let installed = ExternalPlayer.installed
+            let players = installed.filter { $0.supports(link) }
             Menu("Open In") {
-                if players.isEmpty {
+                if installed.isEmpty {
                     Text("Install IINA, VLC or mpv to open streams externally")
+                } else if players.isEmpty {
+                    Text("This stream only plays in CloudStream")
                 }
                 ForEach(players) { external in
                     Button(external.rawValue) { player.openExternally(with: external) }

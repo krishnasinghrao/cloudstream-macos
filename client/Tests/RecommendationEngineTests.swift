@@ -257,7 +257,7 @@ final class RecommendationEngineTests: XCTestCase {
         let later = Fixtures.engine(titles)
         func settled(_ plan: HomePlan, after: HomePlan) -> HomePlan {
             plan.settled(after: after, heroLimit: RecommendationEngine.heroLimit, themeLimit: RecommendationEngine.themeLimit,
-                         minimumRow: RecommendationEngine.minimumRow, current: later.current)
+                         minimumRow: RecommendationEngine.minimumRow, current: later.current, still: later.still, holds: later.holds)
         }
         let plan = settled(later.home(), after: shown)
         XCTAssertEqual(Array(plan.hero.map(\.id).prefix(shown.hero.count - 1)), shown.hero.map(\.id).filter { $0 != watched && $0 != removed })
@@ -272,6 +272,62 @@ final class RecommendationEngineTests: XCTestCase {
         var yesterday = shown
         yesterday.day -= 1
         XCTAssertEqual(settled(later.home(), after: yesterday), later.home())
+    }
+
+    func testAReasonThatStoppedBeingTrueLeavesTheSameDay() {
+        let shows = ["Severance", "Ozark", "Death Note", "Foundation", "Narcos", "Friends", "The Office"]
+        var titles = Fixtures.library(planned: shows) { title in
+            title.status = .watching
+            title.watchedEpisodes = 8
+            title.newEpisodes = 2
+            title.lastActivity = Fixtures.ago(40)
+        }
+        func isNews(_ pick: HomePick) -> Bool { if case .newEpisodes? = pick.reason { true } else { false } }
+        let shown = Fixtures.engine(titles).home()
+        XCTAssertEqual(shown.rows.first?.kind, .newEpisodes)
+        XCTAssertTrue(shown.hero.contains(where: isNews))
+        // Their pages were opened: nothing is new about them, though they still wait.
+        for index in titles.indices { titles[index].newEpisodes = 0 }
+        let later = Fixtures.engine(titles)
+        let plan = later.home().settled(after: shown, heroLimit: RecommendationEngine.heroLimit, themeLimit: RecommendationEngine.themeLimit,
+                                        minimumRow: RecommendationEngine.minimumRow, current: later.current, still: later.still, holds: later.holds)
+        XCTAssertEqual(plan.hero.map(\.id), shown.hero.map(\.id), "the hero keeps its titles")
+        XCTAssertFalse((plan.hero + plan.rows.flatMap(\.picks)).contains(where: isNews))
+        XCTAssertFalse(plan.rows.contains { $0.kind == .newEpisodes })
+    }
+
+    func testAPagesClaimLastsWhileTheTitleIsOnIt() {
+        var titles = Fixtures.library(planned: ["Dune", "Moon"]) { title in
+            title.pages = [.init(id: "p1", name: "First", addedAt: Fixtures.ago(90)), .init(id: "p2", name: "Second", addedAt: Fixtures.ago(80))]
+        }
+        XCTAssertEqual(Fixtures.engine(titles).still("Dune", .onPage("Second")), .onPage("Second"), "any page of the title, not only the first")
+        XCTAssertTrue(Fixtures.engine(titles).holds("Dune", .page(id: "p2", name: "Second")))
+        titles[titles.firstIndex { $0.name == "Dune" }!].pages.removeLast()
+        let later = Fixtures.engine(titles)
+        XCTAssertNil(later.still("Dune", .onPage("Second")))
+        XCTAssertFalse(later.holds("Dune", .page(id: "p2", name: "Second")))
+        XCTAssertTrue(later.holds("Dune", .topPicks), "taste may move without making a row untrue")
+        XCTAssertEqual(later.still("Dune", .becauseOf("Alien")), .becauseOf("Alien"))
+        XCTAssertNil(later.still("Dune", .downloaded))
+    }
+
+    func testAStartedTitleIsNeverCalledUnwatched() {
+        let titles = Fixtures.library(planned: ["Severance", "Ozark", "Narcos"]) { title in
+            title.status = .watching
+            title.watchedEpisodes = 5
+            title.lastActivity = Fixtures.ago(60)
+            title.isDownloaded = true
+            title.isFavorite = true
+        }
+        let engine = Fixtures.engine(titles)
+        let hero = engine.home().hero
+        XCTAssertEqual(hero.count, 3)
+        XCTAssertFalse(hero.contains { $0.reason == .downloaded || $0.reason == .favorite }, "\(hero.map(\.reason))")
+        for index in titles.indices {
+            XCTAssertFalse(engine.reasons(index).contains(.downloaded) || engine.reasons(index).contains(.favorite))
+        }
+        let untouched = Fixtures.engine(Fixtures.library(planned: ["Dune"]) { $0.isDownloaded = true; $0.isFavorite = true })
+        XCTAssertTrue(untouched.reasons(0).contains(.downloaded) && untouched.reasons(0).contains(.favorite))
     }
 
     // MARK: Title pages
@@ -317,6 +373,13 @@ final class RecommendationEngineTests: XCTestCase {
         XCTAssertFalse(TitleKey(name: "Dune", mediaType: "Movie", year: 1984).matches(TitleKey(name: "Dune", mediaType: "Movie", year: 2021)))
         XCTAssertFalse(TitleKey(name: "Fargo", mediaType: "Movie", year: nil).matches(TitleKey(name: "Fargo", mediaType: "TvSeries", year: nil)))
         XCTAssertFalse(TitleKey(name: "…", mediaType: "Movie", year: nil).matches(TitleKey(name: "!!", mediaType: "Movie", year: nil)))
+        // A year that is part of the name tells it from another title.
+        XCTAssertFalse(TitleKey(name: "Wonder Woman", mediaType: "Movie", year: 2017).matches(TitleKey(name: "Wonder Woman 1984", mediaType: "Movie", year: nil)))
+        XCTAssertFalse(TitleKey(name: "Blade Runner", mediaType: "Movie", year: nil).matches(TitleKey(name: "Blade Runner 2049", mediaType: "Movie", year: 2017)))
+        XCTAssertTrue(TitleKey(name: "Blade Runner 2049", mediaType: "Movie", year: nil).matches(TitleKey(name: "Blade Runner 2049 (2017)", mediaType: "Movie", year: nil)))
+        XCTAssertTrue(TitleKey(name: "Dune 2021", mediaType: "Movie", year: 2021).matches(TitleKey(name: "Dune", mediaType: "Movie", year: nil)))
+        XCTAssertFalse(TitleKey(name: "Dune [1984]", mediaType: "Movie", year: nil).matches(TitleKey(name: "Dune", mediaType: "Movie", year: 2021)))
+        XCTAssertTrue(TitleKey(name: "(2012)", mediaType: "Movie", year: nil).isUsable, "nothing but a year is still a name")
         let key = TitleKey(name: "Amélie", mediaType: "Movie", year: 2001)
         XCTAssertEqual(try XCTUnwrap(TitleKey(storage: key.storage)), key)
         XCTAssertNil(TitleKey(storage: "junk"))

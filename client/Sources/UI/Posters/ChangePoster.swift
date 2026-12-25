@@ -101,6 +101,8 @@ struct ChangePosterSheet: View {
     @State private var saving = false
     @State private var failure: String?
     @State private var dropTargeted = false
+    /// The profile the sheet was opened in; the poster never lands in another one.
+    @State private var owner: LibraryStore.ProfileOperationContext?
 
     enum LoadState: Equatable {
         case idle, loading, loaded
@@ -160,6 +162,8 @@ struct ChangePosterSheet: View {
             return acceptDrop(url)
         } isTargeted: { dropTargeted = $0 }
         .task(id: tmdbAttempt) { await loadTMDb() }
+        .onAppear { owner = try? LibraryStore.shared.captureProfileOperation() }
+        .closesOnLock()
     }
 
     private var header: some View {
@@ -473,7 +477,7 @@ struct ChangePosterSheet: View {
     private func save() async {
         guard let candidate, !saving, !AppLock.shared.isLocked else { return }
         let store = LibraryStore.shared
-        guard let owner = try? store.captureProfileOperation() else {
+        guard let owner, store.owns(owner) else {
             failure = "The library isn’t available right now."
             return
         }

@@ -671,16 +671,90 @@ final class IdentityMigrationTests: XCTestCase {
         }
     }
 
-    func testConflictsCannotMergeRowsOrTouchTheStore() throws {
+    private func storedIDs(_ store: LibraryStore) throws -> Set<String> {
+        Set(try ModelContext(XCTUnwrap(store.container)).fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
+    }
+
+    func testATitleSavedTwiceIsNeverMergedAndDoesNotHoldUpTheOthers() throws {
         let store = LibraryStore(inMemory: true)
-        let rows = [legacy(nil, id: "old-a"), legacy(nil, id: "old-b")]
-        try store.importSnapshot(.init(items: rows, episodes: [], playback: []), mode: .replace)
+        let copy = legacy(nil, id: "old-copy")
+        let held = survivor(of: copy, providerID: "one")
+        var third = legacy(nil, id: "old-third")
+        third.providerURL = "https://fixture.test/third"
+        try store.importSnapshot(.init(items: [copy, held, third], episodes: [
+            .init(itemID: copy.id, episodeData: "episode", season: 1, episode: 2,
+                  positionSeconds: 100, durationSeconds: 1000, watched: false, updatedAt: Date(timeIntervalSince1970: 100)),
+        ], playback: []), mode: .replace)
         let providers = [LibraryIdentityMigration.Provider(id: "one", name: "P")]
-        XCTAssertFalse(try store.identityMigrationPlan(providers: providers).canApply)
-        let version = store.version
-        XCTAssertThrowsError(try store.migrateProviderIdentities(providers: providers))
-        XCTAssertEqual(store.version, version)
-        XCTAssertEqual(Set(try store.container!.mainContext.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id)), ["old-a", "old-b"])
+        let report = try store.migrateProviderIdentities(providers: providers)
+        XCTAssertEqual(report.changes.map(\.oldID), ["old-third"])
+        XCTAssertTrue(report.merges.isEmpty)
+        XCTAssertEqual(Array(report.unresolved.keys), ["old-copy"])
+        XCTAssertNil(store.identityMigrationFailure)
+        XCTAssertEqual(try storedIDs(store), ["old-copy", held.id, LibraryIdentity.remote(providerID: "one", url: third.providerURL)])
+        XCTAssertEqual(try store.item(id: "old-copy")?.userNote, "Private note")
+        XCTAssertNil(try store.item(id: held.id)?.userNote)
+        XCTAssertEqual(try store.episodeProgress(itemID: "old-copy").count, 1, "its history stays with it")
+        XCTAssertTrue(try store.unresolvedGroups(providers: providers).flatMap(\.titles).contains { $0.id == "old-copy" }, "the user can choose for it")
+        XCTAssertTrue(try store.migrateProviderIdentities(providers: providers).changes.isEmpty, "the next pass has nothing more to do")
+    }
+
+    func testOfTwoOldCopiesTheOneUsedLastGetsTheIdentity() throws {
+        let store = LibraryStore(inMemory: true)
+        var newer = legacy(nil, id: "old-b")
+        newer.lastUpdated = Date(timeIntervalSince1970: 200)
+        try store.importSnapshot(.init(items: [legacy(nil, id: "old-a"), newer], episodes: [], playback: []), mode: .replace)
+        let providers = [LibraryIdentityMigration.Provider(id: "one", name: "P")]
+        XCTAssertEqual(try store.migrateProviderIdentities(providers: providers).changes.map(\.oldID), ["old-b"])
+        XCTAssertEqual(Array(try store.migrateProviderIdentities(providers: providers).unresolved.keys), ["old-a"])
+
+        let id = UUID(), path = "/fixture/film.mkv"
+        let local = LibraryIdentityMigration.plan(items: [
+            .init(id: "P|local:" + path, providerID: nil, providerName: "P", url: path, isDownload: true, lastUpdated: Date()),
+            .init(id: LibraryIdentity.localDownload(id), providerID: nil, providerName: "P", url: path, isDownload: true),
+        ], providers: [], downloads: [.init(id: id, path: path)])
+        XCTAssertTrue(local.canApply)
+        XCTAssertTrue(local.localChanges.isEmpty, "the entry that has the download keeps it")
+        XCTAssertEqual(Array(local.unresolved.keys), ["P|local:" + path])
+    }
+
+    func testAnIdentityConflictDoesNotLockTheUserOutOfTheProfile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("conflict-profile-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LibraryStore(storeDirectory: root)
+        try store.activateProfileStore(named: "profile-conflict")
+        // History already stored under the identity the old title would get.
+        let old = legacy(nil)
+        let rows = [old.id, LibraryIdentity.remote(providerID: "one", url: old.providerURL)].map {
+            BackupDocument.Episode(itemID: $0, episodeData: "episode", season: 1, episode: 2, positionSeconds: 100, durationSeconds: 1000,
+                                   watched: false, updatedAt: Date(timeIntervalSince1970: 100))
+        }
+        try store.importSnapshot(.init(items: [old], episodes: rows, playback: []), mode: .replace)
+        try store.activateProfileStore(named: nil)
+        XCTAssertNoThrow(try store.activateProfileStore(named: "profile-conflict", identityProviders: [.init(id: "one", name: "P")]))
+        XCTAssertNotNil(store.identityMigrationFailure, "it is still reported")
+        XCTAssertEqual(try store.allEntries().map(\.id), [old.id], "opened as it was")
+    }
+
+    func testDeletingAProfileDeletesTheCopiesOfItsLibrary() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("profile-copies-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let directory = root.appendingPathComponent("IdentityRecovery")
+        func copies(of name: String, _ reasons: [String]) throws -> [URL] {
+            let source = root.appendingPathComponent(name + ".store")
+            var database: OpaquePointer?
+            defer { sqlite3_close(database) }
+            XCTAssertEqual(sqlite3_open(source.path, &database), SQLITE_OK)
+            XCTAssertEqual(sqlite3_exec(database, "CREATE TABLE fixture(value TEXT);", nil, nil, nil), SQLITE_OK)
+            return try reasons.map { try SQLiteRecoverySnapshot.create(source: source, directory: directory, reason: $0) }
+        }
+        let deleted = try copies(of: "profile-1", ["mcp-note", "provider-identity-v2"])
+        // Another profile whose name only starts the same.
+        let kept = try copies(of: "profile-12", ["mcp-note"])
+        LibraryStore.removeRecoveryCopies(ofStoreAt: root.appendingPathComponent("profile-1.store"))
+        XCTAssertTrue(deleted.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertTrue(kept.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
 
     func testSchemaInspectionLockFailureIsBoundedAndNeverBecomesAnEmptyStore() throws {
@@ -764,8 +838,9 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertTrue(chosen.changes.isEmpty)
         // Without the user's choice a name match never merges stored titles.
         let automatic = LibraryIdentityMigration.plan(items: items, providers: [.init(id: "first", name: "P")])
-        XCTAssertFalse(automatic.canApply)
-        XCTAssertTrue(automatic.merges.isEmpty)
+        XCTAssertTrue(automatic.canApply)
+        XCTAssertTrue(automatic.merges.isEmpty && automatic.changes.isEmpty)
+        XCTAssertEqual(Array(automatic.unresolved.keys), ["P|" + url])
     }
 
     func testChoosingTheSurvivingProviderMergesTheTitleItAlreadyHolds() throws {

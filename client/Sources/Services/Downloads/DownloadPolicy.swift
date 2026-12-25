@@ -76,6 +76,9 @@ enum DownloadPolicy {
         case stalled
         case network(String)
         case noLinks
+        /// Every source is encrypted: the player uses the key, a saved file
+        /// would be scrambled for good.
+        case encryptedOnly
         case providerUnavailable(provider: String, reason: String?)
         case linkResolution(String)
         /// The transfer finished, but the part file could not be renamed to
@@ -102,6 +105,7 @@ enum DownloadPolicy {
             case .stalled: return "Download stalled (no data received)"
             case .network(let detail): return "Network error — \(detail)"
             case .noLinks: return "No downloadable links found"
+            case .encryptedOnly: return "These sources are encrypted and can only be streamed."
             case .providerUnavailable(let name, let reason): return reason ?? "Provider “\(name)” is not installed or is disabled"
             case .linkResolution(let detail): return "Couldn't resolve links — \(detail)"
             case .finalizeFailed(let detail): return "Couldn’t move the finished file into place — \(detail)"
@@ -112,7 +116,8 @@ enum DownloadPolicy {
 
         var disposition: Disposition {
             switch self {
-            case .diskFull, .permissionDenied, .destinationUnavailable, .providerUnavailable, .noLinks, .finalizeFailed:
+            case .diskFull, .permissionDenied, .destinationUnavailable, .providerUnavailable, .noLinks,
+                 .encryptedOnly, .finalizeFailed:
                 return .terminal
             case .truncated, .stalled, .network, .incompatibleContainer, .relayUnavailable:
                 return .retrySameMirror
@@ -198,14 +203,26 @@ enum DownloadPolicy {
     // MARK: - Link selection
 
     /// Link types a file download can handle. Torrents/magnets need a
-    /// different client entirely; playlists are the player's concern.
+    /// different client entirely; playlists are the player's concern. An
+    /// encrypted stream would be saved still encrypted, without its key.
     nonisolated static func isDownloadable(_ link: StreamLinkDto) -> Bool {
-        guard !link.isPlaylist, isAllowedRemoteURL(link.url) else { return false }
+        guard !link.isPlaylist, link.drm == nil, isAllowedRemoteURL(link.url) else { return false }
         do { try MediaResourcePolicy.validate(link) } catch { return false }
         switch link.type.uppercased() {
         case "TORRENT", "MAGNET": return false
         default: return true
         }
+    }
+
+    /// Nothing in `links` can be saved, and encryption is why.
+    nonisolated static func isEncryptedOnly(_ links: [StreamLinkDto]) -> Bool {
+        links.contains { $0.drm != nil } && !links.contains(where: isDownloadable)
+    }
+
+    /// Thrown to a caller that asked for the sources of a title which can
+    /// only be streamed.
+    struct EncryptedOnly: LocalizedError, Equatable {
+        var errorDescription: String? { FailureReason.encryptedOnly.label }
     }
 
     /// Direct files use the resumable HTTP downloader; everything else

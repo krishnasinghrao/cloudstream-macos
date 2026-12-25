@@ -122,7 +122,21 @@ actor DaemonClient {
         return try await post("repos/register", body: Register(urls: urls))
     }
 
+    /// The address inside what was typed, pasted or linked. The result comes
+    /// out the same when it is normalised again, so the address someone agrees
+    /// to is the one that `syncRepo` adds.
     static func normalizeRepoUrl(_ raw: String) -> String {
+        var url = raw
+        // A link inside a link takes a pass per level.
+        for _ in 0..<4 {
+            let next = unwrapRepoUrl(url)
+            if next == url { break }
+            url = next
+        }
+        return url
+    }
+
+    private static func unwrapRepoUrl(_ raw: String) -> String {
         var url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"\'<>[]()"))
 
@@ -311,7 +325,7 @@ actor DaemonClient {
                 return
             }
             try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(bytes.lines, into: continuation) { $0.type == "done" || $0.type == "error" })
+            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" || $0.type == "error" })
         }
     }
 
@@ -325,7 +339,7 @@ actor DaemonClient {
             let request = try await client.makeRequest("search/stream", queryItems: queryItems)
             let (bytes, response) = try await Self.session.bytes(for: request)
             try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(bytes.lines, into: continuation) { $0.type == "done" })
+            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" })
         }
     }
 
@@ -439,7 +453,7 @@ actor DaemonClient {
             let request = try await client.makeRequest("test/run", body: body)
             let (bytes, response) = try await Self.session.bytes(for: request)
             try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(bytes.lines, into: continuation) { $0.type == "done" })
+            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" })
         }
     }
 
@@ -462,7 +476,7 @@ actor DaemonClient {
                 return
             }
             try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(bytes.lines, into: continuation) { $0.type == "done" })
+            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" })
         }
     }
 
@@ -641,6 +655,45 @@ actor DaemonClient {
 
     func setAppLock(locked: Bool) async throws -> AppLockResponseDto {
         try await post("lock", body: AppLockRequestDto(locked: locked))
+    }
+}
+
+/// The lines of an NDJSON answer. Only a line feed ends one: `lines` also
+/// splits at U+0085, U+2028 and U+2029, which JSON allows inside a string and
+/// which arrive in titles pasted from web pages.
+struct NDJSONLines<Base: AsyncSequence>: AsyncSequence where Base.Element == UInt8 {
+    typealias Element = String
+
+    private let base: Base
+
+    init(_ base: Base) {
+        self.base = base
+    }
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        fileprivate var bytes: Base.AsyncIterator
+        private var line: [UInt8] = []
+
+        fileprivate init(bytes: Base.AsyncIterator) {
+            self.bytes = bytes
+        }
+
+        mutating func next() async throws -> String? {
+            line.removeAll(keepingCapacity: true)
+            while let byte = try await bytes.next() {
+                if byte == 0x0A { return text() }
+                line.append(byte)
+            }
+            return line.isEmpty ? nil : text()
+        }
+
+        private func text() -> String {
+            String(decoding: line.last == 0x0D ? line.dropLast() : line[...], as: UTF8.self)
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(bytes: base.makeAsyncIterator())
     }
 }
 

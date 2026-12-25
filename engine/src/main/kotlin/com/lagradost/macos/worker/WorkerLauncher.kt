@@ -45,7 +45,10 @@ internal class WorkerLauncher(
             add("-Xmx${heapMb}m")
             add("-XX:MinHeapFreeRatio=10")
             add("-XX:MaxHeapFreeRatio=30")
-            add("-Xss512k")
+            // Java's regex engine recurses once per character in patterns such as
+            // (.|\n)*, which extensions written for Android use a lot (ICU doesn't
+            // recurse there). Only the part of a stack that was used costs memory.
+            add("-Xss8m")
             add("-XX:+UseSerialGC")
             add("-XX:TieredStopAtLevel=1")
             add("-XX:+ExitOnOutOfMemoryError")

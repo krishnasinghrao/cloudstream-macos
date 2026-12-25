@@ -104,8 +104,9 @@ runs on GitHub; no Mac is needed to build or publish. To release:
    release workflow opens, also with a merge commit. It comes from
    `back-merge/main`, a copy of `main`, so deleting its branch after the
    merge leaves `main` alone. If you resolve a conflict on that branch and
-   `main` moves again, the workflow merges `main` into it; when that conflicts
-   too, the run shows a warning and the branch waits for you.
+   `main` moves again, the workflow merges `main` into it and starts `ci` on
+   the result; when that conflicts too, the run shows a warning and the branch
+   waits for you.
 
 A hotfix goes into `main` by pull request; then run prepare-release from
 `main` (patch) and continue from step 2.

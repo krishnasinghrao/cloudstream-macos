@@ -175,6 +175,47 @@ class WorkerEgressProxyTest {
         }
     }
 
+    @Test fun `64 silent clients leave a signed-in one working`() {
+        val silent = origin { Thread.sleep(30_000) }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, maxConnections = 64, maxUnsigned = 64)
+        val open = mutableListOf<Socket>()
+        try {
+            val worker = proxy.issue("honest")
+            val before = tunnel(worker, silent.localPort).also { open += it }
+            repeat(64) { open += Socket(proxy.settings.host, proxy.settings.port) }
+            assertEquals(0 to "hello-from-origin", socks(worker, "origin.example", null, echo.localPort), "they hold none of the slots")
+            before.soTimeout = 200
+            assertFailsWith<java.net.SocketTimeoutException>("a tunnel that was open stays open") { before.getInputStream().read() }
+            // One more than may be signing in: the one that waited longest gave way.
+            open[1].soTimeout = 5_000
+            assertTrue(ended(open[1]))
+            open[64].soTimeout = 200
+            assertFalse(ended(open[64]), "the others have the rest of their time")
+        } finally {
+            open.forEach { it.close() }
+            proxy.close(); silent.close()
+        }
+    }
+
+    /** Whether the proxy closed [socket] within its read timeout. */
+    private fun ended(socket: Socket) =
+        try { socket.getInputStream().read() == -1 } catch (_: java.net.SocketTimeoutException) { false } catch (_: IOException) { true }
+
+    @Test fun `a client that sends a byte a second is closed within the deadline`() {
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, handshakeTimeoutMs = 500)
+        try {
+            Socket(proxy.settings.host, proxy.settings.port).use { socket ->
+                val output = socket.getOutputStream()
+                output.write(byteArrayOf(5, 255.toByte())); output.flush() // Announces 255 methods.
+                val started = System.nanoTime()
+                // Each byte arrives long before a limit on the single read would end it.
+                val closed = runCatching { repeat(100) { output.write(0); output.flush(); Thread.sleep(50) } }.isFailure
+                assertTrue(closed, "still open after ${(System.nanoTime() - started) / 1_000_000} ms")
+            }
+            assertEquals(0 to "hello-from-origin", socks(proxy.settings, null, byteArrayOf(127, 0, 0, 1), echo.localPort))
+        } finally { proxy.close() }
+    }
+
     @Test fun `an idle tunnel to a silent upstream is closed and frees its slot`() {
         // Accepts, then neither sends nor closes: a peer that vanished without a FIN.
         val silent = origin { Thread.sleep(30_000) }

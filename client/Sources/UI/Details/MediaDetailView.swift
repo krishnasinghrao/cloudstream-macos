@@ -41,10 +41,14 @@ struct MediaDetailView: View {
     @State private var resumePrompt: ResumePrompt?
     @State private var didAutoSelectSeason = false
     @State private var noteDraft = ""
+    /// The saved note the draft started from: what differs from it was typed here.
+    @State private var noteLoadedText = ""
     @State private var noteLoaded = false
     /// The profile store the draft was loaded from; a save never lands in another profile.
     @State private var noteOwner: LibraryStore.ProfileOperationContext?
     @FocusState private var noteFocused: Bool
+    /// This page, for the window's hook that saves its note.
+    @State private var pageID = UUID()
     /// Reads the lone poster's shape for HeroArtwork.
     @State private var posterShapeLoader = ArtworkLoader()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -98,7 +102,8 @@ struct MediaDetailView: View {
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.persistedItemID(for: details) }) : nil
         cachedProgress = details.isSeries ? LibraryStore.shared.readForDisplay(or: [:], { try LibraryStore.shared.episodeProgress(details: details) }) : [:]
         if !noteLoaded || !noteFocused {
-            noteDraft = titleEntry?.userNote ?? ""
+            noteLoadedText = titleEntry?.userNote ?? ""
+            noteDraft = noteLoadedText
             noteOwner = try? LibraryStore.shared.captureProfileOperation()
             noteLoaded = true
         }
@@ -146,8 +151,14 @@ struct MediaDetailView: View {
             }
         }
         // Keeps the show's extension running while its page is open (PERF-11).
-        .onAppear { TitleWarmup.shared.pageOpened(details) }
-        .onDisappear { TitleWarmup.shared.pageClosed(details) }
+        .onAppear {
+            TitleWarmup.shared.pageOpened(details)
+            windowSession.holdEdits(of: pageID, commit: saveNote)
+        }
+        .onDisappear {
+            TitleWarmup.shared.pageClosed(details)
+            windowSession.releaseEdits(of: pageID)
+        }
         .userActivity(UserActivityType.viewTitle) { activity in
             activity.title = details.name
             activity.isEligibleForHandoff = true
@@ -173,6 +184,7 @@ struct MediaDetailView: View {
         } message: { _ in
             Text("You can change this in Settings ▸ Playback.")
         }
+        .onLock { resumePrompt = nil }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) { actionButtons }
         }
@@ -888,6 +900,12 @@ struct MediaDetailView: View {
                     .focused($noteFocused)
                     .onSubmit(saveNote)
                     .onChange(of: noteFocused) { _, focused in if !focused { saveNote() } }
+                    // A quit or a crash can't take more than the last second of typing.
+                    .task(id: noteDraft) {
+                        guard noteFocused else { return }
+                        try? await Task.sleep(for: .seconds(1))
+                        if !Task.isCancelled, noteFocused { saveNote() }
+                    }
                     .frame(maxWidth: 520)
 
                 Spacer()
@@ -953,10 +971,40 @@ struct MediaDetailView: View {
     }
 
     private func saveNote() {
-        let current = titleEntry?.userNote ?? ""
-        let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != current, let noteOwner, LibraryStore.shared.owns(noteOwner) else { return }
-        LibraryStore.shared.perform { try LibraryStore.shared.setUserNote(details: details, note: trimmed) }
+        let store = LibraryStore.shared
+        guard let noteOwner, store.owns(noteOwner) else { return }
+        store.perform {
+            // Read now: the note may have changed in another window or through MCP.
+            var entry = try store.titleSources(details: details).first
+            if entry == nil { entry = try store.resumeItem(for: details) }
+            let stored = entry?.userNote ?? ""
+            let typed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let note = Self.noteToSave(draft: noteDraft, loaded: noteLoadedText, stored: stored)
+            if let note { try store.setUserNote(details: details, note: note) }
+            noteLoadedText = note ?? stored
+            // Left alone while it says the same, or a pause in typing would
+            // take away the space just typed.
+            if noteLoadedText != typed { noteDraft = noteLoadedText }
+        }
+    }
+
+    /// The note to keep, or nil when nothing was typed here. `loaded` is the
+    /// note the draft started from; `stored`, the saved one, can have changed
+    /// since. Then both are kept.
+    nonisolated static func noteToSave(draft: String, loaded: String, stored: String) -> String? {
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard typed != loaded.trimmingCharacters(in: .whitespacesAndNewlines),
+              typed != stored.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let note: String
+        if stored == loaded || stored.isEmpty {
+            note = typed
+        } else if !loaded.isEmpty, stored.hasPrefix(loaded) {
+            note = typed + stored.dropFirst(loaded.count)
+        } else {
+            note = stored + "\n\n" + typed
+        }
+        let kept = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return kept == stored ? nil : kept
     }
 
     // MARK: - Cast & Crew Section (Canvas)

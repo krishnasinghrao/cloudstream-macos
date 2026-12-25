@@ -26,6 +26,13 @@ internal object AtomicFiles {
     }
 
     fun write(path: Path, bytes: ByteArray) {
+        // An interrupted thread's file channels close at the next write. A commit
+        // is never abandoned halfway for that: the caller hears of it afterwards.
+        val interrupted = Thread.interrupted()
+        try { commit(path, bytes) } finally { if (interrupted) Thread.currentThread().interrupt() }
+    }
+
+    private fun commit(path: Path, bytes: ByteArray) {
         privateDirectory(path.parent)
         require(!Files.isSymbolicLink(path)) { "Refusing symbolic-link destination: $path" }
         val temp = Files.createTempFile(path.parent, ".${path.fileName}-", ".tmp",

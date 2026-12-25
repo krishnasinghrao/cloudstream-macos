@@ -115,7 +115,7 @@ class WorkerCredentialTest {
         val handle = WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, homePreparation = { home },
             workerCommand = { _, _ -> listOf("/usr/bin/python3", script.path, home.path) })
         val network = NetworkSetup.current
-        val changed = network.copy(httpCacheMb = if (network.httpCacheMb == 60) 61 else 60)
+        val changed = network.copy(retryOnNetworkError = !network.retryOnNetworkError)
         try {
             val start = async { handle.ensure() }
             withTimeout(10_000) { while (!File(home, "init-seen").exists()) delay(10) }
@@ -132,7 +132,7 @@ class WorkerCredentialTest {
             val configured = payloads("configure").single()
             assertEquals("Fixture", configured.getValue("provider").jsonPrimitive.content, "none for a provider it did not register")
             assertEquals("secret", configured.getValue("credentials").jsonPrimitive.content)
-            assertEquals(changed.httpCacheMb.toString(), payloads("network").single().getValue("httpCacheMb").jsonPrimitive.content)
+            assertEquals(changed.retryOnNetworkError.toString(), payloads("network").single().getValue("retryOnNetworkError").jsonPrimitive.content)
         } finally {
             handle.retire()
             WorkerPool.resetForTest() // Waits for its exit before its home goes.
@@ -153,13 +153,49 @@ class WorkerCredentialTest {
         try {
             val start = async { handle.ensure() }
             withTimeout(10_000) { while (!File(home, "init-seen").exists()) delay(10) }
-            NetworkSetup.apply(network.copy(httpCacheMb = if (network.httpCacheMb == 60) 61 else 60))
+            NetworkSetup.apply(network.copy(retryOnNetworkError = !network.retryOnNetworkError))
             File(home, "allow-init").writeText("ready")
             withTimeout(10_000) { while (!File(home, "settings").exists()) delay(10) }
             assertTrue(handle.running, "it is published, and has not taken the change yet")
             assertNull(withTimeoutOrNull(300) { handle.ensure() }, "a request now would run with the old settings")
             assertTrue(hold.delete())
             assertSame(withTimeout(10_000) { start.await() }, handle.ensure())
+        } finally {
+            handle.retire()
+            WorkerPool.resetForTest() // Waits for its exit before its home goes.
+            NetworkSetup.apply(network)
+            home.deleteRecursively()
+        }
+    }
+
+    /** Closing the open cache would break every client the extension built on it. */
+    @Test fun `a running worker keeps its cache size and restarts with the new one once idle`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-settings-").toFile()
+        val script = File(home, "worker.py").apply { writeText(RECORDING_WORKER) }
+        val record = DaemonState.InstalledExtension("f".repeat(64), "https://fixture.invalid/repo", "settings-fixture",
+            "a".repeat(64), "generation-f", "b".repeat(64), 1, RepositoryService.SitePlugin(name = "settings-fixture"))
+        val handle = WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, homePreparation = { home },
+            workerCommand = { _, _ -> listOf("/usr/bin/python3", script.path, home.path) })
+        val network = NetworkSetup.current
+        val changed = network.copy(httpCacheMb = if (network.httpCacheMb == 60) 61 else 60, retryOnNetworkError = !network.retryOnNetworkError)
+        fun network(json: String) = FrameCodec.json.parseToJsonElement(json).jsonObject.getValue("network").jsonObject
+        try {
+            File(home, "allow-init").writeText("ready")
+            handle.ensure()
+            val pin = assertNotNull(WorkerPool.pin(handle))
+            NetworkSetup.apply(changed)
+            WorkerPool.broadcastNetwork(changed)
+            withTimeout(10_000) { while (!File(home, "settings").exists() || handle.activeCalls > 0) delay(10) }
+            val sent = FrameCodec.json.parseToJsonElement(File(home, "settings").readLines().single()).jsonObject.getValue("payload").jsonObject
+            assertEquals(changed.retryOnNetworkError.toString(), sent.getValue("retryOnNetworkError").jsonPrimitive.content, "the rest applies at once")
+            assertEquals(network.httpCacheMb.toString(), sent.getValue("httpCacheMb").jsonPrimitive.content)
+            assertTrue(handle.running, "not while the player holds it")
+
+            WorkerPool.unpin(pin)
+            WorkerPool.reapIdle()
+            withTimeout(10_000) { while (record.id in WorkerPool.activeInstallationIds()) delay(10) }
+            handle.ensure()
+            assertEquals(changed.httpCacheMb.toString(), network(File(home, "init-seen").readText()).getValue("httpCacheMb").jsonPrimitive.content)
         } finally {
             handle.retire()
             WorkerPool.resetForTest() // Waits for its exit before its home goes.
@@ -180,7 +216,7 @@ class WorkerCredentialTest {
                 if frame['type'] == 'shutdown': break
                 payload = True
                 if frame['type'] == 'init':
-                    with open(os.path.join(home, 'init-seen'), 'w') as file: file.write('ready')
+                    with open(os.path.join(home, 'init-seen'), 'w') as file: file.write(json.dumps(frame['payload']))
                     while not os.path.exists(os.path.join(home, 'allow-init')): time.sleep(0.01)
                     payload = {'providers': [{'name': 'Fixture', 'mainUrl': 'https://example.com'}], 'extractorCount': 0, 'jarHashes': []}
                 else:

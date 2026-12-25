@@ -19,7 +19,7 @@ open class Supervideo : ExtractorApi() {
         callback: (ExtractorLink) -> Unit
     ) {
         val response = app.get(url).text
-        val jstounpack = Regex("eval((.|\\n)*?)</script>").find(response)?.groups?.get(1)?.value
+        val jstounpack = Regex("eval([\\s\\S]*?)</script>").find(response)?.groups?.get(1)?.value
         val unpacked = JsUnpacker(jstounpack).unpack()
 
         JwPlayerHelper.extractStreamLinks(unpacked.orEmpty(), name, mainUrl, callback, subtitleCallback)

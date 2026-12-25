@@ -30,12 +30,14 @@ final class WindowSessionRegistry {
     func register(_ session: WindowSession, window: NSWindow? = nil) {
         guard entries[session.id] == nil else { return }
         if entries.isEmpty && (pending.selection != .home || !pending.detailPath.isEmpty
-            || !pending.searchQuery.isEmpty || pending.pendingRepoAdd != nil || pending.showShortcuts) {
+            || !pending.searchQuery.isEmpty || pending.pendingRepoAdd != nil || pending.showShortcuts
+            || pending.pageEditor != nil) {
             session.selection = pending.selection
             session.detailPath = pending.detailPath
             session.libraryFilter = pending.libraryFilter
             session.pendingRepoAdd = pending.pendingRepoAdd
             session.showShortcuts = pending.showShortcuts
+            session.pageEditor = pending.pageEditor
             if !pending.searchQuery.isEmpty {
                 session.searchQuery = pending.searchQuery
                 session.commitSearch()
@@ -43,7 +45,7 @@ final class WindowSessionRegistry {
             pending.navigateTo(.home)
             pending.clearSearch()
             pending.pendingRepoAdd = nil
-            pending.showShortcuts = false
+            pending.closePresentations()
         }
         let entry = Entry(session)
         entry.window = window
@@ -69,6 +71,19 @@ final class WindowSessionRegistry {
         entries[session.id]?.window
     }
 
+    /// A window is open, if only in the Dock.
+    var hasWindow: Bool {
+        entries.values.contains { $0.session != nil && $0.window != nil }
+    }
+
+    /// Brings back the window that takes the app's commands when it can't be
+    /// seen; one that is on screen keeps its place.
+    func revealWindow() {
+        guard let window = window(for: routedSession), window.isMiniaturized || !window.isVisible else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
     func activate(_ id: UUID) {
         guard entries[id]?.session != nil else { return }
         activeID = id
@@ -90,7 +105,18 @@ final class WindowSessionRegistry {
         entries.values.compactMap(\.session).forEach { $0.cancelSearch(interrupted: true) }
     }
 
+    /// Saves every window's unsaved edits: before the app quits, locks or
+    /// opens another profile, whose library must not receive them.
+    func commitEdits() {
+        entries.values.compactMap(\.session).forEach { $0.commitEdits?() }
+    }
+
+    func closePresentations() {
+        for session in entries.values.compactMap(\.session) + [pending] { session.closePresentations() }
+    }
+
     func invalidateProfileNavigation() {
+        closePresentations()
         RecentSearchResults.shared.removeAll()
         for session in entries.values.compactMap(\.session) + [pending] {
             session.detailPath.removeAll()

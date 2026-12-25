@@ -104,8 +104,11 @@ final class AppLock {
 
     func lockIfEnabled(reason: String) {
         guard isLockEnabled, !isLocked else { return }
+        WindowSessionRegistry.shared.commitEdits()
         isLocked = true
         generation &+= 1
+        WindowSessionRegistry.shared.closePresentations()
+        AppState.shared.dismissNotice()
         EpisodeUpdateChecker.shared.cancelCurrentRun()
         LibraryMetadataHydrator.shared.cancelCurrentRun()
         // The engine drops every pin when it locks (PERF-11).
@@ -165,12 +168,15 @@ final class AppLock {
             guard case .success = await authenticator(reason) else { return false }
         }
         do {
+            WindowSessionRegistry.shared.commitEdits()
             EpisodeUpdateChecker.shared.cancelCurrentRun()
             LibraryMetadataHydrator.shared.cancelCurrentRun()
             LibraryMetadataHydrator.shared.resetAttempts()
             LibraryStore.shared.cancelProfileOperations()
             AppState.shared.player.close()
             WindowSessionRegistry.shared.invalidateProfileNavigation()
+            // Its Undo would change the profile opened next.
+            AppState.shared.dismissNotice()
             let providers = AppState.shared.isEngineReady
                 ? LibraryIdentityMigration.catalog(plugins: AppState.shared.providers) : []
             try ProfileStore.shared.select(profile, identityProviders: providers)

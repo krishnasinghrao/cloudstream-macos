@@ -116,7 +116,7 @@ fun main(args: Array<String>) {
     if (DaemonRuntime.options.isolation == LaunchOptions.ISOLATION_WORKER) {
         val runtime = com.lagradost.macos.worker.WorkerExtensionRuntime()
         RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
-        com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, reason -> RepositoryService.installations.quarantine(id, reason) }
+        com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, generation, reason -> RepositoryService.installations.quarantine(id, generation, reason) }
         Runtime.getRuntime().addShutdownHook(Thread({
             // A small file, written before waiting on the workers.
             com.lagradost.macos.worker.WorkerWarmth.save()
@@ -124,7 +124,7 @@ fun main(args: Array<String>) {
         }, "worker-pool-shutdown"))
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
         com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
-        com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation -> RepositoryService.installations.relearnProviders(id, generation) }
+        com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
         // Extractors of one extension serve every extension's providers (RT-12).
         ExtractorRouter.install()
         MediaResolveBridge.install()
@@ -217,9 +217,8 @@ fun Application.module() {
         }
 
         // SEC-08: reject data and execution requests while application is locked.
-        // /lock remains accessible so the authorized client can query or update lock state.
         // Downloads keep running behind the lock, so the routes they use stay open.
-        if (DaemonLock.isLocked && path != "/lock" && path !in DaemonLock.downloadPaths) {
+        if (DaemonLock.isLocked && !DaemonLock.staysOpen(path)) {
             call.respond(
                 HttpStatusCode.Locked,
                 ErrorResponseDto(error = "locked", detail = "Application is locked"),
@@ -228,11 +227,9 @@ fun Application.module() {
             return@intercept
         }
 
-        // The recovery gate protects persistent state. /lock and the download
-        // routes (links, verifier jobs, relay registration) change only memory,
-        // mirroring the lock gate above, so they stay usable during recovery.
-        if (call.request.httpMethod != HttpMethod.Get && DaemonState.recoveryError != null &&
-            path != "/lock" && path !in DaemonLock.downloadPaths) {
+        // The recovery gate protects persistent state. The routes open behind
+        // the lock change only memory, so they stay usable during recovery.
+        if (call.request.httpMethod != HttpMethod.Get && DaemonState.recoveryError != null && !DaemonLock.staysOpen(path)) {
             call.respond(HttpStatusCode.ServiceUnavailable,
                 ErrorResponseDto(error = "state recovery required", detail = DaemonState.recoveryError))
             finish()

@@ -104,6 +104,7 @@ struct PlaybackSettingsView: View {
         .sheet(isPresented: $showSourceEditor) {
             SourcePriorityEditor(preferences: appState.preferences, installedProviders: appState.installedProviderKeys,
                                  extensionNames: extensionNames())
+                .closesOnLock()
         }
         .confirmationDialog("Forget the source remembered for each title?", isPresented: $confirmForgetSources) {
             Button("Forget Sources", role: .destructive) { forgetRememberedSources() }
@@ -114,6 +115,10 @@ struct PlaybackSettingsView: View {
             if case .success(let url) = result {
                 appState.preferences.screenshotDirectory = url
             }
+        }
+        .onLock {
+            confirmForgetSources = false
+            showScreenshotPicker = false
         }
     }
 
@@ -218,6 +223,7 @@ struct SourcePriorityEditor: View {
         .onAppear(perform: load)
         .sheet(isPresented: $showCleanup) {
             SourceCleanupSheet(candidates: cleanupCandidates) { keys in remove(keys) }
+                .closesOnLock()
         }
     }
 

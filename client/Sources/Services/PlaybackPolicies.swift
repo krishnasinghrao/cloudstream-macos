@@ -287,6 +287,38 @@ enum LanguageMatcher {
     }
 }
 
+/// Which of a title's subtitles the player opens. A provider can return
+/// far more than are worth fetching at every load.
+enum SubtitleSelection {
+    /// Provider subtitles per file: each one is a network fetch at load time.
+    static let cap = 16
+    /// How many more may join when a wanted language only arrives after the start.
+    static let lateAllowance = 4
+
+    /// Files on this Mac all come along and don't count. Of the provider's
+    /// the wanted languages come first, in the given order; the rest keep theirs.
+    static func attachable(remote: [PlaybackSubtitle], local: [PlaybackSubtitle], wanted: [String], cap: Int = Self.cap) -> [PlaybackSubtitle] {
+        var seen = Set<String>()
+        let ranked = remote.filter { seen.insert($0.resource.url).inserted }.enumerated()
+            .map { (rank: rank($0.element.dto, wanted) ?? wanted.count, offset: $0.offset, subtitle: $0.element) }
+            .sorted { ($0.rank, $0.offset) < ($1.rank, $1.offset) }
+        return ranked.prefix(cap).map(\.subtitle) + local
+    }
+
+    /// Whether a provider subtitle that arrived after the start still joins `attached`.
+    static func acceptsLate(_ subtitle: PlaybackSubtitle, attached: [PlaybackSubtitle], wanted: [String], cap: Int = Self.cap) -> Bool {
+        let remote = attached.filter { $0.resource.origin != .authorizedLocal }
+        guard !remote.contains(where: { $0.resource.url == subtitle.resource.url }) else { return false }
+        return remote.count < cap || (remote.count < cap + lateAllowance && rank(subtitle.dto, wanted) != nil)
+    }
+
+    /// Position of the subtitle's language among the wanted ones, read as the
+    /// track selection below reads it.
+    private static func rank(_ subtitle: SubtitleDto, _ wanted: [String]) -> Int? {
+        wanted.firstIndex { LanguageMatcher.matches(subtitle.language, $0) || LanguageMatcher.matches(subtitle.label, $0) }
+    }
+}
+
 enum TrackSelectionPolicy {
     struct Plan: Equatable {
         var audioTrack: Int64?

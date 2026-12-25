@@ -67,8 +67,11 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
     }
 
     /// VLC and QuickTime can't open multi-segment EDL playlists, and an EDL
-    /// playlist cannot be relayed as one resource.
+    /// playlist cannot be relayed as one resource. No player gets a stream
+    /// with separate sound or a key: it is handed one address, which would
+    /// play silent or scrambled.
     func supports(_ link: StreamLinkDto) -> Bool {
+        guard link.audioTracks.isEmpty, link.drm == nil else { return false }
         let edl = link.isPlaylist || !link.playlist.isEmpty || link.url.lowercased().hasPrefix("edl://")
         if edl && (self == .quickTime || self == .vlc) { return false }
         if edl && needsRelay(link) { return false }
@@ -144,7 +147,7 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
         var errorDescription: String? {
             switch self {
             case .notInstalled(let name): return "\(name) isn't installed."
-            case .unsupported(let name): return "\(name) can't open this stream because it needs custom request headers."
+            case .unsupported(let name): return "\(name) can't play this stream."
             }
         }
     }
@@ -175,9 +178,9 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
                 resource = try .playlist(link.playlist)
             } else { resource = try .remote(link.url) }
         }
-        guard isInstalled else { throw LaunchError.notInstalled(rawValue) }
         // Fail closed: a stream whose headers this player can't be given goes only through the relay.
         guard supports(link), relayedURL != nil || !needsRelay(link) else { throw LaunchError.unsupported(rawValue) }
+        guard isInstalled else { throw LaunchError.notInstalled(rawValue) }
         if let executable {
             let process = Process()
             process.executableURL = executable

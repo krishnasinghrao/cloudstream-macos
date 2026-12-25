@@ -317,7 +317,10 @@ final class LibraryStore {
             libraryContext = (profileContainer ?? container).map(ModelContext.init)
             libraryContext?.autosaveEnabled = false
             try backfillEpisodeProgressIfNeeded()
-            try migrateProviderIdentities(providers: identityProviders)
+            // Two titles with one identity need a choice by the user, who can
+            // only make it in the open library.
+            do { try migrateProviderIdentities(providers: identityProviders) }
+            catch ImportError.identityConflict(_) { DaemonLog.client("library.identity_conflict") }
             profileStoreHealth = .available
             activeProfileStoreName = storeName ?? Self.defaultStoreName
             intendedProfileStoreName = activeProfileStoreName
@@ -427,6 +430,14 @@ final class LibraryStore {
         GalleryFiles(root: GalleryFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
         // And its chosen posters (ADR-0025).
         CustomPosterFiles(root: CustomPosterFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
+        removeRecoveryCopies(ofStoreAt: baseURL)
+    }
+
+    /// The whole-library copies made before upgrades and AI-client changes go
+    /// with a deleted profile too.
+    nonisolated static func removeRecoveryCopies(ofStoreAt url: URL) {
+        SQLiteRecoverySnapshot.prune(directory: url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true),
+                                     sourceStore: url.lastPathComponent, reasonPrefix: "", keep: 0)
     }
 
     /// Whether a profile has a library on this Mac. A profile that was made
@@ -1126,6 +1137,30 @@ final class LibraryStore {
         if progressJournalOnDisk { persistProgressJournal() }
     }
 
+    private typealias RetainedProgressKeys = (pending: [ProgressKey], unowned: [UnownedProgressKey])
+
+    /// Unsaved positions of the open library that a clear covers. Asked for
+    /// before the rows go, while an old title's own ID can still be found.
+    private func retainedProgress(in context: ModelContext,
+                                  where isCleared: (_ itemIDs: Set<String>, EpisodeDto?) -> Bool) -> RetainedProgressKeys {
+        func itemIDs(_ key: String, _ details: DetailsDto) -> Set<String> {
+            Set([key, try? resolvedItemID(for: details, in: context)].compactMap { $0 })
+        }
+        return (pendingProgress.filter { isCleared(itemIDs($0.key.item, $0.value.details), $0.value.episode) }.map(\.key),
+                unownedProgress.filter { $0.key.storeName == activeProfileStoreName && isCleared(itemIDs($0.key.item, $0.value.details), $0.value.episode) }
+                    .map(\.key))
+    }
+
+    /// Cleared history must not come back with a position that was still
+    /// waiting to be saved. Only once the clear itself is saved.
+    private func dropRetainedProgress(_ keys: RetainedProgressKeys) {
+        guard !keys.pending.isEmpty || !keys.unowned.isEmpty else { return }
+        for key in keys.pending { pendingProgress[key] = nil }
+        for key in keys.unowned { unownedProgress[key] = nil }
+        if pendingProgress.isEmpty { pendingProgressFailure = nil }
+        persistProgressJournal()
+    }
+
     // MARK: - Progress journal
 
     /// Positions left unsaved by a previous run wait for their own store,
@@ -1198,13 +1233,15 @@ final class LibraryStore {
             if let existing {
                 bindLegacyOwner(existing, to: details)
                 absorbMetadata(existing, from: details)
-                existing.progressSeconds = progressSeconds
                 // 0 means the length is not yet known: keep what is stored for
                 // the same episode, never another episode's length.
                 let switched = episode.map { $0.data != existing.lastEpisodeData } ?? false
                 if totalDurationSeconds > 0 || switched {
                     existing.totalDurationSeconds = totalDurationSeconds
                 }
+                // A finished play leaves Continue Watching wherever it
+                // stopped; its history row keeps the real position.
+                existing.progressSeconds = pending.finished ? existing.totalDurationSeconds : progressSeconds
                 if let episode {
                     existing.lastEpisodeData = episode.data
                     existing.lastSeason = episode.season
@@ -1217,7 +1254,7 @@ final class LibraryStore {
                 // is a user-curated list, separate from Continue Watching
                 // (matches Android's bookmarks vs. resume-watching split).
                 let item = newItem(id: id, from: details, in: context)
-                item.progressSeconds = progressSeconds
+                item.progressSeconds = pending.finished ? totalDurationSeconds : progressSeconds
                 item.totalDurationSeconds = totalDurationSeconds
                 item.lastUpdated = recordedAt
                 item.progressUpdatedAt = recordedAt
@@ -1244,7 +1281,7 @@ final class LibraryStore {
                 try promote(existing, in: context)
                 structural = true
             }
-            if try applyLibraryAutoPromotion(item: existing, details: details, episode: episode, position: progressSeconds, duration: totalDurationSeconds,
+            if try applyLibraryAutoPromotion(item: existing, title: existing, details: details, episode: episode, position: progressSeconds, duration: totalDurationSeconds,
                                               newlyWatched: newlyWatched, in: context) {
                 structural = true
             }
@@ -1465,7 +1502,7 @@ final class LibraryStore {
         // A merged source's title is resumed through its primary (ADR-0020).
         guard item.mergedIntoID == nil else { return false }
         guard item.totalDurationSeconds > 0 else { return true }
-        return item.progressSeconds / item.totalDurationSeconds < 0.95
+        return !WatchProgressPolicy.isWatched(position: item.progressSeconds, duration: item.totalDurationSeconds)
     }
 
     func removeProgress(id: String) throws {
@@ -1703,10 +1740,15 @@ final class LibraryStore {
     /// says goes on stays where it is, so it is still checked for new
     /// episodes. Only titles the user filed into the library are touched.
     /// Returns true when the status changed.
-    /// - Parameter newlyWatched: `episodeData` of the history rows this write
-    ///   turned from unwatched to watched.
+    /// - Parameters:
+    ///   - item: the source that was watched, which holds the history.
+    ///   - title: the row that holds its status: the same one, or the title it
+    ///     was merged into.
+    ///   - newlyWatched: `episodeData` of the history rows this write turned
+    ///     from unwatched to watched.
     private func applyLibraryAutoPromotion(
         item: StoredMediaItem?,
+        title: StoredMediaItem?,
         details: DetailsDto,
         episode: EpisodeDto?,
         position: Double,
@@ -1714,7 +1756,7 @@ final class LibraryStore {
         newlyWatched: Set<String>,
         in context: ModelContext,
     ) throws -> Bool {
-        guard let item, let current = item.watchType, autoUpdateLibraryStatus else { return false }
+        guard let item, let title, let current = title.watchType, autoUpdateLibraryStatus else { return false }
 
         let finished: Bool
         if details.isSeries {
@@ -1734,13 +1776,13 @@ final class LibraryStore {
         }
 
         if finished, current != .completed {
-            item.watchType = .completed
-            stamp(item, \.watchTypeUpdatedAt)
+            title.watchType = .completed
+            stamp(title, \.watchTypeUpdatedAt)
             return true
         }
         if current == .planToWatch, position >= WatchProgressPolicy.minimumResumeSeconds {
-            item.watchType = .watching
-            stamp(item, \.watchTypeUpdatedAt)
+            title.watchType = .watching
+            stamp(title, \.watchTypeUpdatedAt)
             return true
         }
         return false
@@ -1800,7 +1842,7 @@ final class LibraryStore {
                 item.progressSeconds = 0
                 stamp(item, \.progressUpdatedAt)
             }
-            _ = try applyLibraryAutoPromotion(item: item, details: details, episode: episodes.last, position: 0, duration: 0,
+            _ = try applyLibraryAutoPromotion(item: item, title: try titleEntry(item, in: context), details: details, episode: episodes.last, position: 0, duration: 0,
                                                newlyWatched: newlyWatched, in: context)
             item.lastUpdated = max(item.lastUpdated, mutationClock())
             try save(context: context)
@@ -1830,7 +1872,8 @@ final class LibraryStore {
 
     /// Clears every episode's history and the title's resume position.
     func clearWatchHistory(itemID: String) throws {
-        try withMutation(shared: false) { context in
+        let waiting = try withMutation(shared: false) { context -> RetainedProgressKeys in
+            let waiting = retainedProgress(in: context) { itemIDs, _ in itemIDs.contains(itemID) }
             let descriptor = FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })
             for row in (try context.fetch(descriptor)) {
                 context.delete(row)
@@ -1843,7 +1886,9 @@ final class LibraryStore {
             }
             try forgetVisits(itemID: itemID, in: context)
             try save(context: context)
+            return waiting
         }
+        dropRetainedProgress(waiting)
     }
 
     /// Chronological history (most recent first) for the History view.
@@ -1879,11 +1924,14 @@ final class LibraryStore {
     /// the pointer moves to the latest remaining row or clears in the same
     /// transaction; a newer different episode's pointer is left alone.
     func deleteHistoryEntry(id: String) throws {
-        try withMutation(shared: false) { context in
-            guard let row = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.id == id })).first else { return }
+        let waiting = try withMutation(shared: false) { context -> RetainedProgressKeys in
+            guard let row = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.id == id })).first else { return ([], []) }
             let itemID = row.itemID
             let wasMovie = row.isMovie
             let data = row.episodeData
+            let waiting = retainedProgress(in: context) { itemIDs, episode in
+                itemIDs.contains(itemID) && (wasMovie ? episode == nil : episode?.data == data)
+            }
             context.delete(row)
             if let item = try mutationItem(id: itemID, in: context),
                wasMovie ? (item.lastEpisodeData ?? "").isEmpty : item.lastEpisodeData == data {
@@ -1904,13 +1952,16 @@ final class LibraryStore {
                 } else { stamp(item, \.progressUpdatedAt) }
             }
             try save(context: context)
+            return waiting
         }
+        dropRetainedProgress(waiting)
     }
 
     /// Wipes all episode history and every resume position (Settings ▸ Privacy),
     /// with the record of which title pages were opened.
     func clearAllWatchHistory() throws {
-        try withMutation(shared: false) { context in
+        let waiting = try withMutation(shared: false) { context -> RetainedProgressKeys in
+            let waiting = retainedProgress(in: context) { _, _ in true }
             for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) { context.delete(row) }
             for item in (try context.fetch(FetchDescriptor<StoredMediaItem>())) {
                 item.progressSeconds = 0
@@ -1919,7 +1970,9 @@ final class LibraryStore {
             }
             try forgetVisits(itemID: nil, in: context)
             try save(context: context)
+            return waiting
         }
+        dropRetainedProgress(waiting)
     }
 
     struct WatchStats: Equatable {
@@ -1967,7 +2020,7 @@ final class LibraryStore {
         } else { downloads = [] }
         var report = LibraryIdentityMigration.plan(items: rows.map {
             .init(id: $0.id, providerID: $0.providerID, providerName: $0.providerName,
-                  url: $0.providerURL, isDownload: $0.mediaType == "Download")
+                  url: $0.providerURL, isDownload: $0.mediaType == "Download", lastUpdated: $0.lastUpdated)
         }, providers: providers, assignments: assignments, downloads: downloads)
         guard !report.changes.isEmpty || !report.localChanges.isEmpty || !report.merges.isEmpty else { return report }
         // An explicit choice merges history and settings that meet (#66);
@@ -3108,16 +3161,61 @@ final class LibraryStore {
         }
     }
 
+    /// Puts titles in Favorites or takes them out, in one save. Their watch
+    /// status stays, and a title already so is left alone.
+    func setFavorite(itemIDs: Set<String>, isFavorite: Bool) throws {
+        try withMutation(shared: false) { context in
+            var changed = false
+            for id in itemIDs {
+                guard let item = try mutationItem(id: id, in: context) else { continue }
+                let title = try titleEntry(item, in: context)
+                guard title.isFavorite != isFavorite else { continue }
+                title.isFavorite = isFavorite
+                stamp(title, \.favoriteUpdatedAt)
+                if isFavorite { try autoMerge(title, in: context) }
+                changed = true
+            }
+            if changed { try save(context: context) }
+        }
+    }
+
+    private static func customPosition(favorites: Bool) -> ReferenceWritableKeyPath<StoredMediaItem, Double?> {
+        favorites ? \.favoriteSortPosition : \.sortPosition
+    }
+
+    /// The hand-made places of the titles that have one, for undoing a new
+    /// arrangement (`restoreCustomPositions`).
+    func customPositions(favorites: Bool) throws -> [String: Double] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let keyPath = Self.customPosition(favorites: favorites)
+        let placed = try context.fetch(FetchDescriptor<StoredMediaItem>()).compactMap { item in
+            item[keyPath: keyPath].map { (item.id, $0) }
+        }
+        return Dictionary(placed, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Gives `itemIDs` the places they had in `positions`; one without a
+    /// place there has none again.
+    func restoreCustomPositions(_ positions: [String: Double], for itemIDs: [String], favorites: Bool) throws {
+        let places = itemIDs.map { id -> (String, Double?) in (id, positions[id]) }
+        try setCustomPositions(Dictionary(places, uniquingKeysWith: { first, _ in first }), favorites: favorites)
+    }
+
     /// Saves a hand-arranged order: `itemIDs` front to back, for Favorites
     /// or for the titles' watch-status collection. An arrangement is not
     /// activity, so "Recent Activity" does not move.
     func setCustomOrder(itemIDs: [String], favorites: Bool) throws {
+        let places = itemIDs.enumerated().map { place, id -> (String, Double?) in (id, Double(place)) }
+        try setCustomPositions(Dictionary(places, uniquingKeysWith: { first, _ in first }), favorites: favorites)
+    }
+
+    private func setCustomPositions(_ positions: [String: Double?], favorites: Bool) throws {
         try withMutation(shared: false) { context in
-            let positions = Dictionary(itemIDs.enumerated().map { ($1, Double($0)) }, uniquingKeysWith: { first, _ in first })
+            let keyPath = Self.customPosition(favorites: favorites)
             var changed = false
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) {
                 guard let position = positions[item.id] else { continue }
-                let keyPath: ReferenceWritableKeyPath<StoredMediaItem, Double?> = favorites ? \.favoriteSortPosition : \.sortPosition
                 if item[keyPath: keyPath] != position {
                     item[keyPath: keyPath] = position
                     changed = true
@@ -3157,12 +3255,17 @@ final class LibraryStore {
         return attachingCustomPosterImages(to: snapshot, storeName: storeName)
     }
 
+    /// History and settings of local downloads stay on this Mac with them,
+    /// including rows a deleted download left behind (DATA-01): not exported,
+    /// and not removed by a restore.
+    /// - Parameter stored: IDs of the library's "Download" rows.
+    nonisolated private static func isLocalDownload(_ itemID: String, stored: Set<String>) -> Bool {
+        stored.contains(itemID) || LibraryIdentity.isLocalDownload(itemID)
+    }
+
     private static func snapshot(in context: ModelContext) throws -> LibrarySnapshot {
         let stored = try context.fetch(FetchDescriptor<StoredMediaItem>())
-        // History and settings of local downloads stay on this Mac with them,
-        // including rows a deleted download left behind (DATA-01).
         let local = Set(stored.filter { $0.mediaType == "Download" }.map(\.id))
-        func isLocal(_ itemID: String) -> Bool { local.contains(itemID) || LibraryIdentity.isLocalDownload(itemID) }
         let items = stored
             .filter { $0.mediaType != "Download" && !LibraryIdentity.isLocalDownload($0.id) }
             .map { item in
@@ -3189,14 +3292,14 @@ final class LibraryStore {
                     keptSeparate: item.keptSeparate ? true : nil,
                 )
             }
-        let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !isLocal($0.itemID) }.map { row in
+        let episodes = (try context.fetch(FetchDescriptor<EpisodeProgress>())).filter { !isLocalDownload($0.itemID, stored: local) }.map { row in
             BackupDocument.Episode(
                 itemID: row.itemID, episodeData: row.episodeData, season: row.season, episode: row.episode,
                 positionSeconds: row.positionSeconds, durationSeconds: row.durationSeconds, watched: row.watched,
                 updatedAt: row.updatedAt, kind: row.kind, audio: row.audio,
             )
         }
-        let playback = (try context.fetch(FetchDescriptor<TitlePlaybackPrefs>())).filter { !isLocal($0.itemID) }.map { row in
+        let playback = (try context.fetch(FetchDescriptor<TitlePlaybackPrefs>())).filter { !isLocalDownload($0.itemID, stored: local) }.map { row in
             BackupDocument.Playback(
                 itemID: row.itemID, audioLanguage: row.audioLanguage, subtitleLanguage: row.subtitleLanguage,
                 subtitlesOff: row.subtitlesOff, subtitleDelay: row.subtitleDelay, speed: row.speed,
@@ -3346,6 +3449,49 @@ final class LibraryStore {
         tidyCustomPosters()
     }
 
+    /// Merges what a backup says about a title (status, favourite, rating,
+    /// notes, places, poster) into the row that holds it here: each field by
+    /// its own date.
+    nonisolated private static func mergeTitleState(of entry: BackupDocument.Item, into title: StoredMediaItem, versioned: Bool,
+                                                    report: inout ImportReport) {
+        let noteDate = versioned ? entry.noteUpdatedAt : nil
+        let ratingDate = versioned ? entry.ratingUpdatedAt : nil
+        let favoriteDate = versioned ? entry.favoriteUpdatedAt : nil
+        let watchDate = versioned ? entry.watchTypeUpdatedAt : nil
+        if shouldMerge(entry.userNote, over: title.userNote, updatedAt: noteDate, localUpdatedAt: title.noteUpdatedAt, report: &report) {
+            title.userNote = entry.userNote
+            title.noteUpdatedAt = noteDate
+        }
+        if let incoming = entry.sceneNotes, !incoming.isEmpty {
+            title.sceneNotesData = SceneNotes.encode(SceneNotes.merged(SceneNotes.decode(title.sceneNotesData), incoming))
+        }
+        if shouldMerge(entry.userRating ?? 0, over: title.userRating, updatedAt: ratingDate, localUpdatedAt: title.ratingUpdatedAt, report: &report) {
+            title.userRating = entry.userRating ?? 0
+            title.ratingUpdatedAt = ratingDate
+        }
+        if shouldMerge(entry.isFavorite, over: title.isFavorite, updatedAt: favoriteDate, localUpdatedAt: title.favoriteUpdatedAt, report: &report) {
+            title.isFavorite = entry.isFavorite
+            title.favoriteUpdatedAt = favoriteDate
+        }
+        if shouldMerge(entry.watchTypeRaw, over: title.watchTypeRaw, updatedAt: watchDate, localUpdatedAt: title.watchTypeUpdatedAt, report: &report) {
+            title.watchTypeRaw = entry.watchTypeRaw
+            title.watchTypeUpdatedAt = watchDate
+        }
+        title.lastUpdated = max(title.lastUpdated, [title.noteUpdatedAt, title.ratingUpdatedAt, title.favoriteUpdatedAt,
+            title.watchTypeUpdatedAt].compactMap { $0 }.max() ?? title.lastUpdated)
+        if title.watchTypeRaw == entry.watchTypeRaw { title.sortPosition = title.sortPosition ?? entry.sortPosition }
+        title.favoriteSortPosition = title.favoriteSortPosition ?? entry.favoriteSortPosition
+        // The poster chosen last wins, a later return to the provider's one
+        // included; a backup never clears one.
+        if let poster = entry.customPoster, CustomPosterReference.id(from: poster) != nil,
+           title.customPosterRef == nil && title.customPosterUpdatedAt == nil
+            || (entry.customPosterUpdatedAt ?? .distantPast) > (title.customPosterUpdatedAt ?? .distantFuture) {
+            title.customPosterRef = poster
+            title.customPosterSourceURL = CustomPosterPolicy.portableSource(entry.customPosterSourceURL)
+            title.customPosterUpdatedAt = entry.customPosterUpdatedAt
+        }
+    }
+
     /// Runs on whichever thread calls it, with a context of its own: every
     /// read and change belongs to this restore alone, so rollback can never
     /// discard another context's progress, preferences or downloads.
@@ -3358,11 +3504,20 @@ final class LibraryStore {
         // never discard another context's progress, preferences or downloads.
         defer { if context.hasChanges { context.rollback() } }
         try fault?(.restoreRead)
+        var existingRows: [String: EpisodeProgress] = [:]
+        var existingPrefs: [String: TitlePlaybackPrefs] = [:]
         if mode == .replace {
+            // Local downloads stay, with their history and settings: no
+            // backup holds those (`isLocalDownload`).
+            let local = Set(try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mediaType == "Download" })).map(\.id))
             // Per-object deletes (not batch deletes) so a failed save can
             // roll the whole restore back.
-            for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) { context.delete(row) }
-            for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) { context.delete(row) }
+            for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) {
+                if isLocalDownload(row.itemID, stored: local) { existingRows[row.id] = row } else { context.delete(row) }
+            }
+            for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) {
+                if isLocalDownload(row.itemID, stored: local) { existingPrefs[row.itemID] = row } else { context.delete(row) }
+            }
             // Not in backups: what was learned about the replaced library goes with it.
             for row in try context.fetch(FetchDescriptor<LearnedSource>()) { context.delete(row) }
             for row in try context.fetch(FetchDescriptor<TitleSignal>()) { context.delete(row) }
@@ -3397,6 +3552,8 @@ final class LibraryStore {
         }
         var importedItemIDs: [String: String] = [:]
         var insertedFromBackup = Set<String>()
+        // Titles here that the backup knows as another title's source.
+        var adoptedLinks: [String: String] = [:]
         for entry in snapshot.items where !entry.id.isEmpty {
             // A legacy entry names its provider only by display name: it joins
             // an identified title only when exactly one has that name and URL.
@@ -3424,30 +3581,15 @@ final class LibraryStore {
                 }
                 // A v1 import cannot erase a stable identity already known locally.
                 item.providerID = item.providerID ?? entry.providerID
-                let originalDate = item.lastUpdated
                 let versioned = snapshot.formatVersion >= 2
-                let noteDate = versioned ? entry.noteUpdatedAt : nil
-                let ratingDate = versioned ? entry.ratingUpdatedAt : nil
-                let favoriteDate = versioned ? entry.favoriteUpdatedAt : nil
-                let watchDate = versioned ? entry.watchTypeUpdatedAt : nil
-                if Self.shouldMerge(entry.userNote, over: item.userNote, updatedAt: noteDate, localUpdatedAt: item.noteUpdatedAt, report: &report) {
-                    item.userNote = entry.userNote
-                    item.noteUpdatedAt = noteDate
-                }
-                if let incoming = entry.sceneNotes, !incoming.isEmpty {
-                    item.sceneNotesData = SceneNotes.encode(SceneNotes.merged(SceneNotes.decode(item.sceneNotesData), incoming))
-                }
-                if Self.shouldMerge(entry.userRating ?? 0, over: item.userRating, updatedAt: ratingDate, localUpdatedAt: item.ratingUpdatedAt, report: &report) {
-                    item.userRating = entry.userRating ?? 0
-                    item.ratingUpdatedAt = ratingDate
-                }
-                if Self.shouldMerge(entry.isFavorite, over: item.isFavorite, updatedAt: favoriteDate, localUpdatedAt: item.favoriteUpdatedAt, report: &report) {
-                    item.isFavorite = entry.isFavorite
-                    item.favoriteUpdatedAt = favoriteDate
-                }
-                if Self.shouldMerge(entry.watchTypeRaw, over: item.watchTypeRaw, updatedAt: watchDate, localUpdatedAt: item.watchTypeUpdatedAt, report: &report) {
-                    item.watchTypeRaw = entry.watchTypeRaw
-                    item.watchTypeUpdatedAt = watchDate
+                if let link = entry.mergedIntoID {
+                    // A merged source's own status and notes are blank in the
+                    // backup because its title holds them.
+                    if item.mergedIntoID == nil, !item.keptSeparate { adoptedLinks[item.id] = link }
+                } else {
+                    // What belongs to the title goes to the one shown here.
+                    let title = item.mergedIntoID.flatMap { existingItems[$0] } ?? item
+                    Self.mergeTitleState(of: entry, into: title, versioned: versioned, report: &report)
                 }
                 let progressDate = versioned ? entry.progressUpdatedAt : nil
                 let differs = item.progressSeconds != entry.progressSeconds || item.totalDurationSeconds != entry.totalDurationSeconds
@@ -3468,8 +3610,7 @@ final class LibraryStore {
                     item.legacyItemID = entry.legacyItemID ?? item.legacyItemID
                     item.identityResolution = entry.identityResolution ?? item.identityResolution
                 }
-                item.lastUpdated = max(originalDate, [item.noteUpdatedAt, item.ratingUpdatedAt, item.favoriteUpdatedAt,
-                    item.watchTypeUpdatedAt, item.progressUpdatedAt].compactMap { $0 }.max() ?? originalDate)
+                item.lastUpdated = max(item.lastUpdated, item.progressUpdatedAt ?? item.lastUpdated)
                 item.createdAt = min(item.createdAt, entry.createdAt)
                 item.posterURL = item.posterURL ?? entry.posterURL
                 item.bannerURL = item.bannerURL ?? entry.bannerURL
@@ -3478,16 +3619,6 @@ final class LibraryStore {
                 item.runtimeMinutes = item.runtimeMinutes ?? entry.runtimeMinutes
                 item.imdbID = item.imdbID ?? entry.imdbID.flatMap(TitleMetadata.imdbID)
                 item.tmdbID = item.tmdbID ?? entry.tmdbID.flatMap { $0 > 0 ? $0 : nil }
-                if item.watchTypeRaw == entry.watchTypeRaw { item.sortPosition = item.sortPosition ?? entry.sortPosition }
-                item.favoriteSortPosition = item.favoriteSortPosition ?? entry.favoriteSortPosition
-                // The newer chosen poster wins; a backup never clears one.
-                if let poster = entry.customPoster, CustomPosterReference.id(from: poster) != nil,
-                   item.customPosterRef == nil
-                    || (entry.customPosterUpdatedAt ?? .distantPast) > (item.customPosterUpdatedAt ?? .distantFuture) {
-                    item.customPosterRef = poster
-                    item.customPosterSourceURL = CustomPosterPolicy.portableSource(entry.customPosterSourceURL)
-                    item.customPosterUpdatedAt = entry.customPosterUpdatedAt
-                }
                 if entry.keptSeparate == true, item.mergedIntoID == nil { item.keptSeparate = true }
             } else {
                 let item = StoredMediaItem(
@@ -3545,6 +3676,22 @@ final class LibraryStore {
             guard let item = existingItems[id], let link = item.mergedIntoID else { continue }
             item.mergedIntoID = importedItemIDs[link] ?? link
         }
+        // A title that is separate here, and in the backup a source of another
+        // title, joins the one shown for that title and brings its status along.
+        // Not one the user took apart, and not one that is its own source here.
+        for (id, link) in adoptedLinks.sorted(by: { $0.key < $1.key }) {
+            guard let item = existingItems[id], var title = existingItems[importedItemIDs[link] ?? link] else { continue }
+            for _ in 0..<16 {
+                guard let next = title.mergedIntoID.flatMap({ existingItems[$0] }), title.id != id else { break }
+                title = next
+            }
+            guard title.id != id, title.mergedIntoID == nil, !title.keptSeparate else { continue }
+            Self.absorbTitleState(of: item, into: title)
+            for field: ReferenceWritableKeyPath<StoredMediaItem, Date?> in [\.watchTypeUpdatedAt, \.favoriteUpdatedAt, \.ratingUpdatedAt, \.noteUpdatedAt] {
+                title[keyPath: field] = [title[keyPath: field], item[keyPath: field]].compactMap { $0 }.max()
+            }
+            item.mergedIntoID = title.id
+        }
         // That title may itself be a source here, merged into another one: each
         // link is followed to the title that is shown. A dangling link (the
         // title is not in this library) or a loop leaves the source standalone.
@@ -3567,7 +3714,6 @@ final class LibraryStore {
         if mode == .replace {
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) where item.mediaType == "Download" { owners.insert(item.id) }
         }
-        var existingRows: [String: EpisodeProgress] = [:]
         if mode == .merge {
             for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) { existingRows[row.id] = row }
         }
@@ -3598,7 +3744,6 @@ final class LibraryStore {
             row.updatedAt = entry.updatedAt
         }
 
-        var existingPrefs: [String: TitlePlaybackPrefs] = [:]
         if mode == .merge {
             for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) { existingPrefs[row.itemID] = row }
         }
@@ -3673,7 +3818,7 @@ extension LibraryStore {
     }
 
     /// Merges the selected titles into one (Library ▸ Select ▸ Merge). The
-    /// most recently played or changed source becomes the primary.
+    /// source last played becomes the primary; when none was, the one last changed.
     func mergeTitles(itemIDs: [String]) throws {
         try withMutation(shared: false) { context in
             var titles: [StoredMediaItem] = []
@@ -3684,7 +3829,7 @@ extension LibraryStore {
             }
             guard titles.count > 1 else { return }
             for title in titles where title.keptSeparate { title.keptSeparate = false }
-            try merge(titles, in: context)
+            try merge(titles, plays: try lastPlays(of: titles, in: context), in: context)
             try save(context: context)
         }
     }
@@ -3716,8 +3861,11 @@ extension LibraryStore {
                 predicate: #Predicate { $0.mergedIntoID == nil && $0.releaseYear != nil && ($0.watchTypeRaw != -1 || $0.isFavorite) },
             )).filter { !$0.keptSeparate }
             let groups = Dictionary(grouping: candidates.compactMap { item in Self.strongMatchKey(item).map { ($0, item) } }, by: \.0)
-            for (_, members) in groups where members.count > 1 {
-                try merge(members.map(\.1), in: context)
+                .values.filter { $0.count > 1 }.map { $0.map(\.1) }
+            guard !groups.isEmpty else { return }
+            let plays = try lastPlays(of: groups.flatMap { $0 }, in: context)
+            for members in groups {
+                try merge(members, plays: plays, in: context)
                 merged += members.count - 1
             }
             if merged > 0 { try save(context: context) }
@@ -3741,13 +3889,37 @@ extension LibraryStore {
             predicate: #Predicate { $0.id != itemID && $0.mergedIntoID == nil && $0.releaseYear == year && ($0.watchTypeRaw != -1 || $0.isFavorite) },
         )).filter { !$0.keptSeparate && Self.strongMatchKey($0) == key }
         guard !matches.isEmpty else { return }
-        try merge([item] + matches, in: context)
+        let titles = [item] + matches
+        try merge(titles, plays: try lastPlays(of: titles, in: context), in: context)
     }
 
-    /// Folds [titles] (each a primary) into the one most recently used.
-    private func merge(_ titles: [StoredMediaItem], in context: ModelContext) throws {
+    /// When each of [titles] was last played, by ID; one never played is
+    /// left out. `progressUpdatedAt` alone doesn't say: clearing a position
+    /// stamps it too.
+    private func lastPlays(of titles: [StoredMediaItem], in context: ModelContext) throws -> [String: Date] {
+        var plays: [String: Date] = [:]
+        for title in titles where title.progressSeconds > 0 { plays[title.id] = title.progressUpdatedAt ?? title.lastUpdated }
+        let ids = titles.map(\.id)
+        let rows = try context.fetch(FetchDescriptor<EpisodeProgress>(
+            predicate: #Predicate { ids.contains($0.itemID) && ($0.positionSeconds > 0 || $0.watched) },
+        ))
+        for row in rows { plays[row.itemID] = max(plays[row.itemID] ?? row.updatedAt, row.updatedAt) }
+        return plays
+    }
+
+    /// Folds [titles] (each a primary) into the one last played, so its
+    /// position stays in sight; when none was played, the one last changed.
+    /// A source whose extension is gone leads only when all are gone: the
+    /// title's card opens the one in front.
+    private func merge(_ titles: [StoredMediaItem], plays: [String: Date], in context: ModelContext) throws {
         func activity(_ item: StoredMediaItem) -> Date { max(item.lastUpdated, item.progressUpdatedAt ?? .distantPast) }
-        guard let primary = titles.max(by: { activity($0) < activity($1) }) else { return }
+        // Empty until the engine has listed its providers.
+        let usable = titles.filter { title in
+            installedProviders.contains { title.providerID?.isEmpty == false ? $0.id == title.providerID : $0.name == title.providerName }
+        }
+        let candidates = usable.isEmpty ? titles : usable
+        let played = candidates.filter { plays[$0.id] != nil }.max { (plays[$0.id] ?? .distantPast) < (plays[$1.id] ?? .distantPast) }
+        guard let primary = played ?? candidates.max(by: { activity($0) < activity($1) }) else { return }
         for source in titles where source.id != primary.id {
             Self.absorbTitleState(of: source, into: primary)
             for field: ReferenceWritableKeyPath<StoredMediaItem, Date?> in [\.watchTypeUpdatedAt, \.favoriteUpdatedAt, \.ratingUpdatedAt, \.noteUpdatedAt] {
@@ -3792,7 +3964,7 @@ extension LibraryStore {
 
     /// Conflict rules of ADR-0020: the most active status, favourite if any
     /// source is, the most recently changed rating, both notes.
-    static func absorbTitleState(of source: StoredMediaItem, into primary: StoredMediaItem) {
+    nonisolated static func absorbTitleState(of source: StoredMediaItem, into primary: StoredMediaItem) {
         if statusRank(source.watchTypeRaw) < statusRank(primary.watchTypeRaw) {
             primary.watchTypeRaw = source.watchTypeRaw
             primary.sortPosition = nil
@@ -3825,7 +3997,7 @@ extension LibraryStore {
 
     /// Moves a chosen poster to the source that shows the title now. When
     /// both have one, the one chosen last stays.
-    private static func handOverPoster(of source: StoredMediaItem, to kept: StoredMediaItem) {
+    nonisolated private static func handOverPoster(of source: StoredMediaItem, to kept: StoredMediaItem) {
         guard source.customPosterRef != nil else { return }
         if kept.customPosterRef == nil
             || (source.customPosterUpdatedAt ?? .distantPast) > (kept.customPosterUpdatedAt ?? .distantPast) {
@@ -3840,7 +4012,7 @@ extension LibraryStore {
 
     /// Release facts another source of the same title already learned fill
     /// the gaps of the one that keeps them.
-    static func absorbFacts(of source: StoredMediaItem, into primary: StoredMediaItem) {
+    nonisolated static func absorbFacts(of source: StoredMediaItem, into primary: StoredMediaItem) {
         primary.releaseDate = primary.releaseDate ?? source.releaseDate
         primary.runtimeMinutes = primary.runtimeMinutes ?? source.runtimeMinutes
         primary.imdbID = primary.imdbID ?? source.imdbID
@@ -3848,7 +4020,7 @@ extension LibraryStore {
     }
 
     /// A merged source shows nowhere on its own: every library query keys on these.
-    static func clearTitleState(_ item: StoredMediaItem) {
+    nonisolated static func clearTitleState(_ item: StoredMediaItem) {
         item.watchTypeRaw = -1
         item.isFavorite = false
         item.userRating = 0
@@ -5474,6 +5646,11 @@ extension LibraryStore {
                 row.shownDay = 0
             }
         }
+        try forgetFactsOfUnsavedTitles(itemID: itemID, in: context)
+    }
+
+    /// What pages said about titles that have no row of their own; nil for all.
+    private func forgetFactsOfUnsavedTitles(itemID: String? = nil, in context: ModelContext) throws {
         let stored = Set(try context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
         let facts = try itemID.map { id in
             try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == id }))
@@ -5567,6 +5744,7 @@ extension LibraryStore {
     func resetRecommendationSignals() throws {
         try withMutation(shared: false) { context in
             for row in try context.fetch(FetchDescriptor<TitleSignal>()) { context.delete(row) }
+            try forgetFactsOfUnsavedTitles(in: context)
             try save(context: context)
         }
     }
@@ -5629,6 +5807,8 @@ extension LibraryStore {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
         return try context.fetchCount(FetchDescriptor<StoredMediaItem>()) == 0
+            // A title can sit on a page without being saved.
+            && context.fetchCount(FetchDescriptor<LibraryPageEntry>()) == 0
     }
 
     /// The databases the recommender reads off the main thread; nil while

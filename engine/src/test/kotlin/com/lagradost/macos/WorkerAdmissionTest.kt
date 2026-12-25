@@ -414,7 +414,7 @@ class WorkerAdmissionTest {
     @Test fun `an extension that hangs on every load uses up its crash budget`() = runBlocking<Unit> {
         val quarantined = CopyOnWriteArrayList<String>()
         val previous = WorkerPool.onQuarantine
-        WorkerPool.onQuarantine = { id, _ -> quarantined += id }
+        WorkerPool.onQuarantine = { id, _, _ -> quarantined += id }
         try {
             val hanging = handle(1, initTimeout = 300) // init is never allowed to finish
             repeat(WorkerPool.CRASH_BUDGET) {
@@ -425,12 +425,57 @@ class WorkerAdmissionTest {
         } finally { WorkerPool.onQuarantine = previous }
     }
 
+    @Test fun `crashes of the replaced version do not count against the new one`() {
+        val quarantined = CopyOnWriteArrayList<Pair<String, String>>()
+        val previous = WorkerPool.onQuarantine
+        WorkerPool.onQuarantine = { id, generation, _ -> quarantined += id to generation }
+        try {
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("extension", "old", "fixture") }
+            WorkerPool.recordCrash("other", "old", "fixture")
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("extension", "new", "fixture") }
+            assertEquals(emptyList(), quarantined.toList())
+            WorkerPool.recordCrash("extension", "new", "fixture")
+            assertEquals(listOf("extension" to "new"), quarantined.toList())
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("other", "old", "fixture") }
+            assertEquals(listOf("extension" to "new", "other" to "old"), quarantined.toList(), "another extension's crashes are its own")
+            // An update that crashes while it is tried out leaves the record of the version in use.
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("tried", "old", "fixture") }
+            WorkerPool.recordCrash("tried", "new", "fixture")
+            WorkerPool.recordCrash("tried", "old", "fixture")
+            assertEquals("tried" to "old", quarantined.last())
+        } finally { WorkerPool.onQuarantine = previous }
+    }
+
+    @Test fun `safe mode starts no worker`() = runBlocking<Unit> {
+        DaemonRuntime.resetForTest(LaunchOptions(ExtensionPolicy(requireSandbox = false), safeMode = true))
+        val launches = AtomicInteger()
+        val handle = handle(1, command = { _, _ -> launches.incrementAndGet(); listOf("/usr/bin/true") })
+        assertFailsWith<IllegalStateException> { handle.ensure() }
+        assertEquals(0, launches.get())
+        assertEquals(0, WorkerPool.reservedCount())
+    }
+
+    @Test fun `an extension starting for a call is in use, one starting ahead is not`() = runBlocking<Unit> {
+        val called = handle(1)
+        val call = async { called.call("gated-call", JsonNull, Boolean.serializer(), 10_000) }
+        val ahead = handle(2)
+        val start = async { ahead.ensure() }
+        until { alive(1) && alive(2) }
+        assertTrue(WorkerPool.isInUse(called.installationId, recentMs = 0))
+        assertFalse(WorkerPool.isInUse(ahead.installationId, recentMs = 0))
+        allow(1); allow(2)
+        File(home(1), "allow-call").writeText("ready")
+        assertTrue(call.await())
+        start.await()
+        assertFalse(WorkerPool.isInUse(called.installationId, recentMs = 0))
+    }
+
     private fun register(index: Int, vararg names: String) = File(home(index), "providers").writeText(names.joinToString(" "))
 
     @Test fun `a start with other providers than known serves them and asks for them to be learned again`() = runBlocking<Unit> {
-        val changed = CopyOnWriteArrayList<Pair<String, String>>()
+        val changed = CopyOnWriteArrayList<Triple<String, String, Set<String>>>()
         val previous = WorkerPool.onProvidersChanged
-        WorkerPool.onProvidersChanged = { id, generation -> changed += id to generation }
+        WorkerPool.onProvidersChanged = { id, generation, registered -> changed += Triple(id, generation, registered) }
         try {
             allow(1)
             register(1, "First", "Second")
@@ -442,7 +487,7 @@ class WorkerAdmissionTest {
             register(1, "First", "Third")
             assertTrue(handle.ensure().alive, "it serves the providers it has")
             assertEquals(listOf("First", "Third"), handle.initResult?.providers?.map { it.name })
-            assertEquals(listOf(handle.installationId to "generation-1"), changed.toList())
+            assertEquals(listOf(Triple(handle.installationId, "generation-1", setOf("First", "Third"))), changed.toList())
 
             handle.ensure()
             assertEquals(1, changed.size, "reported once for a start")
@@ -452,20 +497,30 @@ class WorkerAdmissionTest {
             handle.stop()
             register(1, "First", "Second")
             handle.ensure()
-            assertEquals(2, changed.size, "these are the ones it was given")
+            assertEquals(setOf("First", "Second"), changed[2].third, "the missing one is back")
+            handle.stop()
+            handle.ensure()
+            assertEquals(3, changed.size, "these are the ones it was given: said once")
 
             // Learning them again: nothing is expected of the generation made for it.
             allow(2)
             register(2, "First")
-            handle(2).ensure()
-            assertEquals(2, changed.size)
+            val relearned = handle(2)
+            relearned.ensure()
+            assertEquals(3, changed.size)
+
+            // The app was given one more than it registered: a later start says that it is still missing.
+            relearned.expectProviders(setOf("First", "Second"))
+            relearned.stop()
+            relearned.ensure()
+            assertEquals(Triple(relearned.installationId, "generation-2", setOf("First")), changed.last())
         } finally { WorkerPool.onProvidersChanged = previous }
     }
 
     @Test fun `providers that return after a start with none are noticed`() = runBlocking<Unit> {
         val changed = AtomicInteger()
         val previous = WorkerPool.onProvidersChanged
-        WorkerPool.onProvidersChanged = { _, _ -> changed.incrementAndGet() }
+        WorkerPool.onProvidersChanged = { _, _, _ -> changed.incrementAndGet() }
         try {
             allow(1)
             register(1)

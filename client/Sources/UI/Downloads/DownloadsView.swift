@@ -107,6 +107,10 @@ struct DownloadsView: View {
         } message: {
             Text("The downloaded file will be removed from “\(recordForDeletion?.destinationPath ?? "")”. This cannot be undone.")
         }
+        .onLock {
+            confirmCancelAll = false
+            recordForDeletion = nil
+        }
     }
 
     private var store: LibraryStore { LibraryStore.shared }

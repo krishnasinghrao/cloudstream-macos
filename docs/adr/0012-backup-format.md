@@ -39,7 +39,8 @@ A single UTF-8 JSON document (`BackupDocument`):
   library.
 * **Merge** (default) keeps whichever side has the newer `lastUpdated` /
   `updatedAt`; **Replace** wipes the active profile first. Both write a
-  safety backup of a non-empty library before touching data; if that
+  safety backup of a non-empty library (titles on pages count) before
+  touching data; if that
   write fails, Replace is refused (nothing changes) while Merge — which
   never deletes — continues and logs it. Writes are atomic (temp + replace).
 * Automatic daily backup to Application Support, keeping the newest 7.
@@ -77,9 +78,11 @@ Provider restoration supplies a catalog for unknown legacy owners. Only one
 distinct installed provider ID matching the saved name permits automatic
 resolution; ambiguous and unavailable owners remain unchanged and inspectable.
 Existing stable IDs do not require network/provider availability to migrate.
-Conflicting titles or dependents fail recoverably instead of merging. Merge
-adapts incoming stable identities and history/prefs to the local key; backup
-import itself never performs an uncontrolled rekey.
+A legacy title whose identity another title already holds is left as it is and
+listed as needing a source, while the others are resolved. Conflicting
+dependents fail recoverably instead of merging, and the profile still opens.
+Merge adapts incoming stable identities and history/prefs to the local key;
+backup import itself never performs an uncontrolled rekey.
 
 Explicit legacy-provider reassignment is available for unknown remote owners
 from Library and History. It changes only the selected row through the same
@@ -165,6 +168,7 @@ History and playback settings of local downloads are no longer exported, and
 input carrying a `local-download-v2:` owner in `episodes` or `playback` is
 rejected like a local item. Entries whose title is in neither the backup nor
 the library are kept and counted in the restore result rather than pruned.
+Because no backup holds them, Replace leaves them in place as well.
 
 Restore is reported phase by phase and is not all-or-nothing across stores:
 the library is one transaction; preferences follow; then the extension setup

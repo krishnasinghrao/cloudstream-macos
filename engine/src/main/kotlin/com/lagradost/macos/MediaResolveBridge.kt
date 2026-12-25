@@ -142,7 +142,8 @@ internal object MediaResolveBridge {
 
     private fun compile(spec: PatternSpec): Pattern {
         require(spec.pattern.length <= MAX_PATTERN_LENGTH) { "WebViewResolver pattern is too long" }
-        // Only the flags Kotlin Regex options produce.
+        // Only the flags Kotlin Regex options produce, without CANON_EQ: compiling
+        // it tries every order of combined accents, and WebKit's URLs are ASCII.
         val flags = spec.flags and ALLOWED_FLAGS
         if (flags and Pattern.LITERAL != 0) return Pattern.compile(spec.pattern, flags)
         // Comments go first, so that what is measured is what runs.
@@ -262,7 +263,7 @@ internal object MediaResolveBridge {
     private val HEADER_NAME = Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}")
     private val METHOD = Regex("[A-Z]{3,7}")
     private const val ALLOWED_FLAGS = Pattern.CASE_INSENSITIVE or Pattern.MULTILINE or Pattern.DOTALL or
-        Pattern.COMMENTS or Pattern.UNICODE_CASE or Pattern.LITERAL or Pattern.CANON_EQ
+        Pattern.COMMENTS or Pattern.UNICODE_CASE or Pattern.LITERAL
 }
 
 /**

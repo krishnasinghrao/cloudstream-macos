@@ -24,6 +24,16 @@ final class KeychainOwnershipTests: XCTestCase {
         return result as? [String: Any]
     }
 
+    /// A refused read must not pass for "nothing saved", or the caller writes over the item.
+    func testARefusedReadIsNotAMissingItem() {
+        for status in [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed] {
+            XCTAssertTrue(GenericPasswordKeychain.isRefusal(status), "\(status)")
+        }
+        XCTAssertFalse(GenericPasswordKeychain.isRefusal(errSecItemNotFound))
+        XCTAssertFalse(GenericPasswordKeychain.isRefusal(errSecSuccess))
+        XCTAssertEqual(GenericPasswordKeychain.readResult(service: service, account: account), .missing)
+    }
+
     func testAPreCreatedItemIsReplacedNotWrittenInto() throws {
         // The "other app": a file-keychain item with its own label, created first.
         let planted: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,

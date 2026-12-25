@@ -110,6 +110,17 @@ class LocalDestinationGuardTest {
     }
 
     @Test
+    fun `an IPv4 site reached through NAT64 is judged by its IPv4 address`() {
+        onNetwork("51.15.20.30" to 24, "2405:201:abcd:1::10" to 64)
+        assertTrue(allows("64:ff9b::101:101"), "1.1.1.1")
+        assertFalse(allows("64:ff9b::330f:141e"), "this Mac's own IPv4 address")
+        assertFalse(allows("64:ff9b::330f:1401"), "a neighbour in its /24")
+        assertTrue(allows("64:ff9b::330f:151e"), "51.15.21.30, the next network")
+        assertFalse(allows("64:ff9b::c0a8:101"), "192.168.1.1")
+        assertFalse(LocalDestinationGuard.defaultPolicy()(InetAddress.getByName("64:ff9b::330f:1401")), "the clients' rule includes it")
+    }
+
+    @Test
     fun `a wide public prefix or a VPN refuses only this Mac's own address`() {
         onNetwork("51.15.20.30" to 16, "2405:201:abcd:1::10" to 48, "2a01:4f8::5" to 128)
         assertFalse(allows("51.15.20.30"))

@@ -69,6 +69,11 @@ struct RecommendationEngine: Sendable {
         !title.isFinished && (title.hasResumePoint || title.watchedEpisodes > 0 || title.status == .onHold || title.status == .watching)
     }
 
+    /// Left behind after something of it was played.
+    private func isStarted(_ title: RecommendationTitle) -> Bool {
+        isLeftBehind(title) && (title.hasResumePoint || title.watchedEpisodes > 0)
+    }
+
     // MARK: Scores
 
     /// How much the user already said they want it, 0 to 1.
@@ -142,14 +147,14 @@ struct RecommendationEngine: Sendable {
         var reasons: [PickReason] = []
         if title.newEpisodes > 0 { reasons.append(.newEpisodes(title.newEpisodes)) }
         if title.origin == .homepage { return [.homepage(title.sources.first?.providerName ?? "")] }
-        if isLeftBehind(title), title.hasResumePoint || title.watchedEpisodes > 0 { reasons.append(.leftOff(title.positionLabel)) }
+        if isStarted(title) { reasons.append(.leftOff(title.positionLabel)) }
         if let because = becauseTitle(index) { reasons.append(.becauseOf(because.name)) }
-        if title.isDownloaded { reasons.append(.downloaded) }
+        if title.isDownloaded, title.isUntouched { reasons.append(.downloaded) }
         if let saved = title.savedAt, title.status != nil || title.isFavorite, days(since: saved) ?? 0 > 60 {
             reasons.append(.savedLongAgo(saved))
         }
         if let page = title.pages.first { reasons.append(.onPage(page.name)) }
-        if title.isFavorite { reasons.append(.favorite) }
+        if title.isFavorite, title.isUntouched { reasons.append(.favorite) }
         if title.origin == .visit, let opened = title.lastOpened { reasons.append(.openedBefore(opened)) }
         if let genre = GenreNames.normalized(title.genres).first { reasons.append(.genre(GenreNames.display(genre))) }
         return reasons
@@ -171,6 +176,36 @@ struct RecommendationEngine: Sendable {
     func current(_ id: String) -> HomePick? {
         guard let index = indexByID(id), isWaiting(index) || isRewatch(index) else { return nil }
         return isWaiting(index) ? pick(index) : HomePick(title: model.titles[index], reason: .watchAgain)
+    }
+
+    /// The reason a title was shown with, brought up to date; nil once it
+    /// isn't true any more. One that tells of the past stays.
+    func still(_ id: String, _ reason: PickReason) -> PickReason? {
+        guard let index = indexByID(id) else { return nil }
+        let title = model.titles[index]
+        switch reason {
+        case .newEpisodes: return title.newEpisodes > 0 ? .newEpisodes(title.newEpisodes) : nil
+        case .leftOff: return isStarted(title) ? .leftOff(title.positionLabel) : nil
+        case .downloaded: return title.isDownloaded && title.isUntouched ? reason : nil
+        case .favorite: return title.isFavorite && title.isUntouched ? reason : nil
+        case .onPage(let name): return title.pages.contains { $0.name == name } ? reason : nil
+        case .watchAgain: return isRewatch(index) ? reason : nil
+        case .becauseOf, .savedLongAgo, .openedBefore, .genre, .homepage: return reason
+        }
+    }
+
+    /// Whether a title is still what a row says of it. The other rows go by
+    /// taste, which may have moved without making them untrue.
+    func holds(_ id: String, _ kind: HomeRow.Kind) -> Bool {
+        guard let index = indexByID(id) else { return false }
+        let title = model.titles[index]
+        switch kind {
+        case .newEpisodes: return title.newEpisodes > 0
+        case .pickUpAgain: return isLeftBehind(title)
+        case .page(let page, _): return title.pages.contains { $0.id == page }
+        case .watchAgain: return isRewatch(index)
+        case .topPicks, .becauseYouLiked, .genre, .savedLongAgo, .shortFilms: return true
+        }
     }
 
     private func indexByID(_ id: String) -> Int? { model.titles.firstIndex { $0.id == id } }
@@ -321,8 +356,8 @@ struct RecommendationEngine: Sendable {
         themes.append(Theme(kind: .newEpisodes, family: "new", base: 0.45, trade: 0, members: own.filter { titles[$0].newEpisodes > 0 },
                             value: { score, _ in score }, reason: { .newEpisodes(titles[$0].newEpisodes) }))
         themes.append(Theme(kind: .pickUpAgain, family: "left", base: 0.20, trade: 0.1,
-                            members: own.filter { isLeftBehind(titles[$0]) && titles[$0].newEpisodes == 0
-                                && (titles[$0].hasResumePoint || titles[$0].watchedEpisodes > 0) && !Engagement.isAbandoned(titles[$0], now: now) },
+                            members: own.filter { isStarted(titles[$0]) && titles[$0].newEpisodes == 0
+                                && !Engagement.isAbandoned(titles[$0], now: now) },
                             reason: { .leftOff(titles[$0].positionLabel) }))
 
         // The liked title most of the waiting ones are like, a different one each day.

@@ -210,6 +210,7 @@ Planned later (ADR-0026): a sandboxed compatibility runner and Developer mode au
 
 - **"CloudStream isn't running, or its MCP server is off":** open CloudStream and turn on **Settings → Advanced → AI / MCP**.
 - **"CloudStream refused the MCP token":** the token was rotated or revoked; copy the client configuration again.
+- **Settings says that macOS didn't let CloudStream read its token:** the Keychain question was denied, so the server isn't running. Turn it off and on and allow the question, or make a new token there and copy the setup again.
 - **"CloudStream is locked":** unlock the app, then try again.
 - **A call timed out:** a confirmation may still be open in CloudStream; it counts as Cancel after two minutes. Raise the app's tool timeout to 240 seconds where it has one.
 - **An app set up with the URL stopped connecting:** another program took the port while CloudStream was closed, so CloudStream picked a new one. That program may have received the token: press **Rotate** in Settings and copy the setup again, or use the command setup, which finds the port by itself.

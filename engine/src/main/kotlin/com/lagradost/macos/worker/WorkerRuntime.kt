@@ -84,6 +84,10 @@ internal class WorkerHandle(
      */
     @Volatile private var givenProviders: Set<String>? = record.providerDescriptors
         .takeIf { it.isNotEmpty() || record.extractorDescriptors.isNotEmpty() }?.map { it.name }?.toSet()
+    /** The last start registered others: the next one with the known ones says so too. */
+    @Volatile private var differenceReported = false
+    /** The HTTP cache size the running worker was started with; it keeps that one (see [sendNetwork]). */
+    @Volatile private var startedCacheMb = 0
 
     val installationId: String get() = record.id
     val running: Boolean get() = client?.alive == true
@@ -132,6 +136,8 @@ internal class WorkerHandle(
     }
 
     private suspend fun start(waitForCapacity: Boolean): WorkerClient {
+        // Nothing asks for a worker in safe mode; whatever still does runs no extension code.
+        if (com.lagradost.macos.DaemonRuntime.safeMode) error("Safe mode is on; extensions are not started.")
         if (!launcher.sandboxed && com.lagradost.macos.DaemonRuntime.policy.requireSandbox) {
             throw com.lagradost.macos.PolicyException("Your organization requires extensions to run in the macOS sandbox, which is not available on this Mac.")
         }
@@ -174,11 +180,12 @@ internal class WorkerHandle(
                     synchronized(lifecycleLock) { if (client === exited) client = null }
                     WorkerPool.release(slot)
                     if (exited.outOfMemory) WorkerPool.raiseHeap(record.id)
-                    if (!expected && !retired) WorkerPool.recordCrash(record.id, reason)
+                    if (!expected && !retired) WorkerPool.recordCrash(record.id, record.generation, reason)
                 },
                 onRecycleDue = { WorkerPool.recycleIfIdle(this) }).also { started = it }
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
             val network = NetworkSetup.current
+            startedCacheMb = network.httpCacheMb
             val providerConfig = ProviderOverrides.workerConfig(record.id)
             val request = InitRequest(current, artifact.canonicalPath, reuseTranslation || current.jarHashes.isNotEmpty(),
                 network, providerConfig, egress = egress)
@@ -224,7 +231,12 @@ internal class WorkerHandle(
                 // Said at every such start: learning them again may have failed after the last one.
                 DaemonLog.info("worker.providers_changed", mapOf("installation" to record.id,
                     "added" to (registered - given).size, "removed" to (given - registered).size))
-                WorkerPool.onProvidersChanged(record.id, record.generation)
+                differenceReported = true
+                WorkerPool.onProvidersChanged(record.id, record.generation, registered)
+            } else if (differenceReported) {
+                // The ones that were missing are back: they must not count as missing twice in a row later.
+                differenceReported = false
+                WorkerPool.onProvidersChanged(record.id, record.generation, registered)
             }
             try {
                 applyLaterChanges(worker, registered, network, providerConfig)
@@ -263,9 +275,7 @@ internal class WorkerHandle(
             val newNetwork = NetworkSetup.current
             val newConfig = ProviderOverrides.workerConfig(record.id)
             if (newNetwork == network && newConfig == config) return
-            if (newNetwork != network) {
-                worker.call(Op.NETWORK, FrameCodec.json.encodeToJsonElement(DaemonState.NetworkSettings.serializer(), newNetwork), RECONFIGURE_TIMEOUT_MS)
-            }
+            if (newNetwork != network) sendNetwork(worker, newNetwork)
             // A setting for a provider it no longer registers reaches nobody, as in INIT.
             for (name in (config.keys + newConfig.keys).filter { it in providers && config[it] != newConfig[it] }) {
                 val new = newConfig[name]
@@ -277,6 +287,32 @@ internal class WorkerHandle(
             config = newConfig
         }
     }
+
+    /**
+     * Gives [worker] changed network settings, all but another cache size: an
+     * extension may hold clients it built on the open cache, and every request
+     * through them would fail once it is closed. The new size is read by the
+     * next process, so this one is recycled as soon as it is idle.
+     */
+    private suspend fun sendNetwork(worker: WorkerClient, settings: DaemonState.NetworkSettings) {
+        if (settings.httpCacheMb != startedCacheMb) worker.requestRecycle("cache_size")
+        worker.call(Op.NETWORK, FrameCodec.json.encodeToJsonElement(DaemonState.NetworkSettings.serializer(),
+            settings.copy(httpCacheMb = startedCacheMb)), RECONFIGURE_TIMEOUT_MS)
+    }
+
+    /** Changed network settings for the running worker, if there is one: a later start reads them itself. */
+    suspend fun applyNetwork(settings: DaemonState.NetworkSettings) {
+        val worker = client ?: return
+        val slot = WorkerPool.acquireCall(this, worker) ?: return
+        // Releasing the call also recycles the worker when that is due and it is idle.
+        try { sendNetwork(worker, settings) } finally { WorkerPool.releaseCall(slot) }
+    }
+
+    /**
+     * The app is given [names] for this generation, more than its start
+     * registered: a later start is compared with those.
+     */
+    fun expectProviders(names: Set<String>) { givenProviders = names }
 
     private fun validate(result: InitResult) {
         val names = result.providers.map { it.name }
@@ -464,14 +500,15 @@ internal object WorkerPool {
     @Volatile var onAssessment: (installationId: String, generation: String, report: com.lagradost.macos.CapabilityReport) -> Unit = { _, _, _ -> }
 
     /**
-     * Called at every start that registered other providers than the app was
-     * given for the generation (an extension may read its sites from a list
-     * that changes), so that they can be learned again.
+     * Called with what a start registered, at every start that registered
+     * other providers than the app was given for the generation (an extension
+     * may read its sites from a list that changes), so that they can be
+     * learned again, and at the first one after it that registered those.
      */
-    @Volatile var onProvidersChanged: (installationId: String, generation: String) -> Unit = { _, _ -> }
+    @Volatile var onProvidersChanged: (installationId: String, generation: String, registered: Set<String>) -> Unit = { _, _, _ -> }
 
-    /** Called when an extension exceeds its crash budget. */
-    @Volatile var onQuarantine: (installationId: String, reason: String) -> Unit = { _, _ -> }
+    /** Called when a generation of an extension exceeds its crash budget. */
+    @Volatile var onQuarantine: (installationId: String, generation: String, reason: String) -> Unit = { _, _, _ -> }
 
     internal enum class State { STARTING, RUNNING, STOPPING, RELEASED }
     internal class Reservation(val handle: WorkerHandle) {
@@ -485,17 +522,18 @@ internal object WorkerPool {
 
     /** Installations with a worker starting, running or stopping: their homes are in use. */
     fun activeInstallationIds(): Set<String> = synchronized(poolLock) { reservations.keys.mapTo(HashSet()) { it.record.id } }
+    /** By installation and generation ([crashKey]): an update starts with its own budget. */
     private val crashes = ConcurrentHashMap<String, MutableList<Long>>()
     /** Set once the engine begins to exit; worker exits after it are not crashes. */
     @Volatile var shuttingDown = false
         private set
     val isShuttingDown: Boolean get() = shuttingDown
 
-    /** Whether [installationId]'s worker runs a call, is pinned, or was used within [recentMs]. */
+    /** Whether [installationId]'s worker runs or starts for a call, is pinned, or was used within [recentMs]. */
     fun isInUse(installationId: String, recentMs: Long, now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
         reservations.values.any { slot ->
             slot.handle.record.id == installationId && slot.state != State.RELEASED &&
-                (slot.calls > 0 || isPinned(slot.handle, now) || now - (slot.client?.lastUsed ?: 0L) < recentMs)
+                (slot.calls > 0 || slot.handle.awaitingOrActiveCalls > 0 || isPinned(slot.handle, now) || now - (slot.client?.lastUsed ?: 0L) < recentMs)
         }
     }
 
@@ -620,30 +658,25 @@ internal object WorkerPool {
 
     /**
      * A worker marked for recycling (callers left too many calls running in
-     * it, ENG-01) stops as soon as it is idle: a planned stop, never a kill,
-     * so it is not counted against the extension.
+     * it, ENG-01; the cache size changed) stops as soon as it is idle: a
+     * planned stop, never a kill, so it is not counted against the extension.
      */
     fun recycleIfIdle(handle: WorkerHandle) {
         val slot = synchronized(poolLock) {
             reservations[handle]?.takeIf { isIdle(it) && !isPinned(it.handle) && it.client?.recycleRequested == true }
                 ?.also { it.state = State.STOPPING }
         } ?: return
-        DaemonLog.info("worker.recycled", mapOf("installation" to handle.installationId, "reason" to "abandoned_calls"))
+        DaemonLog.info("worker.recycled", mapOf("installation" to handle.installationId, "reason" to slot.client?.recycleReason))
         slot.handle.stop()
     }
 
     private fun snapshot(): List<Reservation> = synchronized(poolLock) { reservations.values.toList() }
     internal fun reservedCount(): Int = synchronized(poolLock) { reservations.size }
 
-    /** Pushes changed network settings; a stopped generation reads them on restart. */
+    /** Pushes changed network settings; a stopped generation reads them on restart, a changed cache size too ([WorkerHandle.applyNetwork]). */
     fun broadcastNetwork(settings: DaemonState.NetworkSettings) {
         snapshot().filter { it.state == State.RUNNING }.forEach { slot ->
-            scope.launch {
-                runCatching {
-                    slot.handle.call(Op.NETWORK, FrameCodec.json.encodeToJsonElement(DaemonState.NetworkSettings.serializer(), settings),
-                        Boolean.serializer(), 10_000)
-                }.onFailure { slot.handle.stop() }
-            }
+            scope.launch { runCatching { slot.handle.applyNetwork(settings) }.onFailure { slot.handle.stop() } }
         }
     }
 
@@ -755,7 +788,9 @@ internal object WorkerPool {
         }
         victims.forEach {
             val bytes = oversized[it]
+            val reason = it.client?.recycleReason
             if (bytes != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "residentMb" to bytes / (1024 * 1024)))
+            else if (reason != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "reason" to reason))
             else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
             it.handle.stop()
         }
@@ -816,19 +851,28 @@ internal object WorkerPool {
         }
     }
 
-    fun recordCrash(installationId: String, reason: String) {
+    private fun crashKey(installationId: String, generation: String) = "$installationId\u0000$generation"
+
+    fun recordCrash(installationId: String, generation: String, reason: String) {
         if (shuttingDown) {
             DaemonLog.info("worker.exited_at_shutdown", mapOf("installation" to installationId, "reason" to reason))
             return
         }
         val now = System.currentTimeMillis()
-        val recent = crashes.compute(installationId) { _, list ->
-            (list ?: mutableListOf()).apply { add(now); removeAll { now - it > CRASH_WINDOW_MS } }
-        }!!
-        DaemonLog.warn("worker.crashed", mapOf("installation" to installationId, "reason" to reason, "recent" to recent.size))
-        if (recent.size >= CRASH_BUDGET) {
-            crashes.remove(installationId)
-            onQuarantine(installationId, "The extension stopped responding or crashed repeatedly ($reason). Retry to load it again.")
+        val key = crashKey(installationId, generation)
+        val recent = synchronized(crashes) {
+            // Only what is too old goes: an update that crashes while it is
+            // tried out must not clear the record of the version still in use.
+            crashes.values.removeIf { times -> times.none { now - it <= CRASH_WINDOW_MS } }
+            val times = crashes.getOrPut(key) { mutableListOf() }
+            times += now
+            times.removeAll { now - it > CRASH_WINDOW_MS }
+            if (times.size >= CRASH_BUDGET) crashes.remove(key)
+            times.size
+        }
+        DaemonLog.warn("worker.crashed", mapOf("installation" to installationId, "reason" to reason, "recent" to recent))
+        if (recent >= CRASH_BUDGET) {
+            onQuarantine(installationId, generation, "The extension stopped responding or crashed repeatedly ($reason). Retry to load it again.")
         }
     }
 
@@ -837,7 +881,7 @@ internal object WorkerPool {
         val owned = snapshot()
         owned.forEach { it.handle.retire() }
         runBlocking { withTimeout(10_000) { owned.forEach { it.released.await() } } }
-        crashes.clear()
+        synchronized(crashes) { crashes.clear() }
         raisedHeap.clear()
         synchronized(poolLock) { pins.clear() }
         shuttingDown = false
@@ -893,7 +937,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         val payload = handle.call(Op.SEARCH, json(SearchRequest(name, query)), SearchResponsePayload.serializer(), timeoutMs)
         payload.failure?.let { throw com.lagradost.macos.OperationException(it) }
         if (payload.error != null) throw com.lagradost.macos.OperationFailures.capture(this, "search", IllegalStateException())
-        return payload.results?.take(MAX_RESULTS)?.map(::clean)
+        return payload.results?.let(::fitResults)?.map(::clean)
     }
 
     suspend fun remoteHome(page: Int, timeoutMs: Long, onShelf: ((com.lagradost.macos.models.HomeShelfDto) -> Unit)? = null): HomePageDto {
@@ -916,9 +960,8 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     suspend fun remoteDetails(url: String, timeoutMs: Long): DetailsDto? {
         val details = handle.call(Op.DETAILS, json(DetailsRequest(name, url)), DetailsResponsePayload.serializer(), timeoutMs).details
             ?: return null
-        return details.copy(provider = name, providerId = providerId,
-            episodes = details.episodes.take(MAX_EPISODES),
-            recommendations = details.recommendations?.take(MAX_RESULTS)?.map(::clean))
+        val kept = fitDetails(details)
+        return kept.copy(provider = name, providerId = providerId, recommendations = kept.recommendations?.map(::clean))
     }
 
     suspend fun remoteLinks(data: String, timeoutMs: Long, onLink: (StreamLinkDto) -> Unit, onSubtitle: (SubtitleDto) -> Unit, refresh: Boolean = false, budgetMs: Long? = null): LinksResponseDto {
@@ -963,6 +1006,83 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
             lists.take(MAX_SHELVES).map { it.copy(items = it.items.take(MAX_SHELF_ITEMS)) }
 
         /**
+         * What the engine keeps of a search answer, and all a worker sends of
+         * it: names cut, a result whose address no request could carry left
+         * out, and no more text in all than [MAX_RESULTS_BYTES]. Addresses are
+         * opaque: cut, they would name something else.
+         */
+        fun fitResults(results: List<SearchResultDto>): List<SearchResultDto> {
+            var total = 0L
+            return results.asSequence()
+                .filter { it.url.length <= MAX_RESULT_URL }
+                .map { it.copy(name = it.name.take(MAX_NAME)) }
+                .filter { result ->
+                    val size = encodedBytes(result)
+                    (total + size <= MAX_RESULTS_BYTES).also { fits -> if (fits) total += size }
+                }
+                .take(MAX_RESULTS).toList()
+        }
+
+        /**
+         * The same for a title. A very long, richly described episode list
+         * loses its descriptions, then its stills, then the recommendations,
+         * until it fits a frame: without them the title still opens and plays.
+         * What identifies a title or an episode is never cut.
+         */
+        fun fitDetails(details: DetailsDto): DetailsDto {
+            var kept = details.copy(
+                name = details.name.take(MAX_NAME),
+                plot = details.plot?.take(MAX_PLOT),
+                episodes = details.episodes.take(MAX_EPISODES).map {
+                    it.copy(name = it.name?.take(MAX_NAME), description = it.description?.take(MAX_DESCRIPTION))
+                },
+                recommendations = details.recommendations?.let(::fitResults),
+            )
+            for (shorten in SHORTER_DETAILS) {
+                if (encodedBytes(kept) <= MAX_DETAILS_BYTES) break
+                kept = shorten(kept)
+            }
+            return kept
+        }
+
+        private val SHORTER_DETAILS = listOf<(DetailsDto) -> DetailsDto>(
+            { details -> details.copy(episodes = details.episodes.map { it.copy(description = null) }) },
+            { details -> details.copy(episodes = details.episodes.map { it.copy(posterUrl = null) }) },
+            { details -> details.copy(recommendations = null) },
+        )
+
+        /** About the size of the result's JSON, without building it. */
+        private fun encodedBytes(result: SearchResultDto): Long = RESULT_KEYS_BYTES + encodedBytes(result.name, result.url, result.provider,
+            result.providerId, result.type, result.posterUrl, result.quality, result.language) + encodedBytes(result.posterHeaders)
+
+        private fun encodedBytes(details: DetailsDto): Long =
+            encodedBytes(details.url, details.name, details.posterUrl, details.backgroundPosterUrl, details.logoUrl, details.plot,
+                details.movieData, details.uniqueUrl) +
+                details.tags.sumOf { encodedBytes(it) } +
+                details.actors.sumOf { encodedBytes(it.name, it.role, it.image, it.voiceActor, it.voiceActorImage) } +
+                details.episodes.sumOf { EPISODE_KEYS_BYTES + encodedBytes(it.data, it.name, it.posterUrl, it.description, it.audio) } +
+                details.recommendations.orEmpty().sumOf { encodedBytes(it) } +
+                details.trailers.orEmpty().sumOf { encodedBytes(it.url, it.referer) + encodedBytes(it.headers) } +
+                encodedBytes(details.syncIds) + encodedBytes(details.posterHeaders)
+
+        private fun encodedBytes(entries: Map<String, String>?): Long = entries.orEmpty().entries.sumOf { encodedBytes(it.key, it.value) }
+
+        /** The bytes the texts take in JSON as UTF-8, escapes included: episode data is often JSON itself. */
+        private fun encodedBytes(vararg texts: String?): Long = texts.sumOf { text ->
+            var bytes = 0L
+            for (char in text.orEmpty()) {
+                bytes += when {
+                    char == '"' || char == '\\' -> 2
+                    char < ' ' -> 6
+                    char < '\u0080' -> 1
+                    char < '\u0800' || char.isSurrogate() -> 2
+                    else -> 3
+                }
+            }
+            bytes
+        }
+
+        /**
          * Reject before cleanup: trimming cannot grant a malformed URL authority.
          * URLs are normalised first (PLAY-06), which encodes characters in their
          * path, query and fragment and never touches scheme or host.
@@ -993,6 +1113,17 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         const val MAX_SHELF_ITEMS = 200
         const val MAX_SECTION_NAME = 200
         const val MAX_EPISODES = 20_000
+        private const val MAX_NAME = 500
+        private const val MAX_PLOT = 20_000
+        private const val MAX_DESCRIPTION = 4_000
+        /** The engine takes no longer request line, so such a result could never be opened. */
+        private const val MAX_RESULT_URL = 64 * 1024
+        private const val MAX_RESULTS_BYTES = 4L * 1024 * 1024
+        /** Leaves a frame room for the fields counted roughly. */
+        private const val MAX_DETAILS_BYTES = 7L * 1024 * 1024
+        /** The JSON around one episode's or result's texts: its keys, numbers and punctuation. */
+        private const val EPISODE_KEYS_BYTES = 160L
+        private const val RESULT_KEYS_BYTES = 200L
         const val MAX_LINKS = 500
         const val MAX_SUBTITLES = 200
         const val VERIFY_TIMEOUT_MS = 6 * 60 * 60 * 1000L
@@ -1019,7 +1150,15 @@ internal class WorkerExtensionRuntime(private val launcher: WorkerLauncher = Wor
         override val providerDescriptors: List<ProviderDescriptor>,
         override val compatibility: com.lagradost.macos.CapabilityReport? = null,
         override val extractorDescriptors: List<ExtractorDescriptor> = emptyList(),
-    ) : PreparedExtension
+    ) : PreparedExtension {
+        /** The handle expects the added ones too, or no later start would report that they are still missing. */
+        override fun withProviders(extra: List<ProviderDescriptor>): PreparedExtension {
+            val names = providerNames + extra.map { it.name }
+            handle.expectProviders(names.toSet())
+            return Prepared(handle, names, extractorCount, jarHashes, unsupportedFeatures, providerDescriptors + extra,
+                compatibility, extractorDescriptors)
+        }
+    }
 
     val sandboxed: Boolean get() = launcher.sandboxed
 

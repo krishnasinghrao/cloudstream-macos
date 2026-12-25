@@ -98,6 +98,26 @@ struct WatchStatusMenu: View {
     }
 }
 
+// MARK: - App lock
+
+extension View {
+    /// For the content of a sheet or popover: it is a window of its own,
+    /// above the lock screen, so it goes when the app locks.
+    func closesOnLock() -> some View { modifier(ClosesOnLock()) }
+
+    /// Runs when the app locks: takes back a question or panel held in view
+    /// state, which would stay above the lock screen too.
+    func onLock(_ reset: @escaping @MainActor () -> Void) -> some View {
+        onChange(of: AppLock.shared.isLocked) { _, locked in if locked { reset() } }
+    }
+}
+
+private struct ClosesOnLock: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View { content.onLock { dismiss() } }
+}
+
 // MARK: - Hoverable row
 
 /// A full-width list row that is a button: a subtle rounded fill follows the

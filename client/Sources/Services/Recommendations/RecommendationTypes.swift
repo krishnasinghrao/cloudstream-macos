@@ -63,7 +63,11 @@ struct RecommendationTitle: Sendable, Equatable, Identifiable {
     var watchedEpisodes = 0
     var startedEpisodes = 0
     var filmWatched = false
-    /// How far the current film or episode is, when its length is known.
+    /// Played where the numbers here don't tell: from a downloaded file, or
+    /// at a source that can't be opened now.
+    var playedElsewhere = false
+    /// How far the current film or episode is at the source Play opens, when
+    /// its length is known.
     var progress: Double?
     var hasResumePoint = false
     var positionLabel: String?
@@ -92,8 +96,14 @@ struct RecommendationTitle: Sendable, Equatable, Identifiable {
     var logoTitle: TitleLogos.Title { TitleLogos.Title(id: id, name: name, mediaType: mediaType, year: year) }
 
     /// Nothing left to watch: a film seen, a show filed as Completed or
-    /// watched to its last episode.
-    var isFinished: Bool { status == .completed || (isFilm ? filmWatched : isCaughtUp) }
+    /// watched to its last episode. A film can have a series' type, such as
+    /// Documentary; only a page without episodes sets `filmWatched`.
+    var isFinished: Bool { status == .completed || filmWatched || (!isFilm && isCaughtUp) }
+
+    /// Nothing of it was ever played.
+    var isUntouched: Bool {
+        !isFinished && !hasResumePoint && watchedEpisodes == 0 && startedEpisodes == 0 && !playedElsewhere
+    }
 }
 
 /// Tells one title from another across providers: the same normalised name
@@ -103,9 +113,16 @@ struct TitleKey: Hashable, Sendable {
     let text: String
     let year: Int?
 
+    /// A year in brackets at the end of the name is not part of it. A bare
+    /// one is only when it is the title's own year: "Blade Runner 2049" is
+    /// not "Blade Runner".
     init(name: String, mediaType: String, year: Int?) {
-        text = Self.normalized(name) + "|" + (Self.family(of: mediaType) ?? "other")
-        self.year = year.flatMap { $0 > 0 ? $0 : nil }
+        let (bare, stated) = Self.withoutBracketedYear(Self.folded(name))
+        let known = year.flatMap { $0 > 0 ? $0 : nil } ?? stated
+        var words = Self.words(bare)
+        if words.count > 1, let last = words.last.flatMap({ Self.yearNumber($0) }), let known, abs(last - known) <= 1 { words.removeLast() }
+        text = words.joined(separator: " ") + "|" + (Self.family(of: mediaType) ?? "other")
+        self.year = known
     }
 
     /// "name|family|year", or "name|family|" without a year.
@@ -135,14 +152,30 @@ struct TitleKey: Hashable, Sendable {
         }
     }
 
-    /// Case, accents, punctuation and a trailing "(2009)" do not tell titles apart.
-    static func normalized(_ title: String) -> String {
-        let folded = title.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
-        var words = folded.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        if words.count > 1, let last = words.last, last.count == 4, let year = Int(last), (1900...2100).contains(year) {
-            words.removeLast()
-        }
-        return words.joined(separator: " ")
+    /// Case, accents and punctuation do not tell names apart.
+    static func normalized(_ name: String) -> String { words(folded(name)).joined(separator: " ") }
+
+    private static func folded(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
+    }
+
+    private static func words(_ folded: String) -> [String] {
+        folded.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+    }
+
+    private static func yearNumber(_ text: some StringProtocol) -> Int? {
+        guard text.count == 4, let year = Int(text), (1900...2100).contains(year) else { return nil }
+        return year
+    }
+
+    /// "dune (2021)" is "dune" of 2021; a name that is nothing else stays whole.
+    private static func withoutBracketedYear(_ name: String) -> (name: String, year: Int?) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let tail = trimmed.suffix(6)
+        guard (tail.hasPrefix("(") && tail.hasSuffix(")")) || (tail.hasPrefix("[") && tail.hasSuffix("]")),
+              let year = yearNumber(tail.dropFirst().dropLast()) else { return (name, nil) }
+        let rest = String(trimmed.dropLast(6))
+        return words(rest).isEmpty ? (name, nil) : (rest, year)
     }
 
     /// What the parts of a series of films share: "dune" for "Dune: Part
@@ -282,26 +315,28 @@ struct HomePlan: Sendable, Equatable {
 
     /// This plan arranged so that what `shown` already had stays in its
     /// place: during a day only titles that no longer qualify leave (watched,
-    /// removed, dismissed), and new ones fill the gaps at the end. Home never
-    /// reshuffles under the pointer because a rating or a background check
-    /// moved a score.
-    /// - Parameter current: the up-to-date pick of a title that still
-    ///   qualifies, else nil.
+    /// removed, dismissed, or no longer what their row says), and new ones
+    /// fill the gaps at the end. Home never reshuffles under the pointer
+    /// because a rating or a background check moved a score.
+    /// - Parameters:
+    ///   - current: the up-to-date pick of a title that still qualifies, else nil.
+    ///   - still: a shown reason as it stands now, nil once it isn't true.
+    ///   - holds: whether a title is still what a row of this kind says it is.
     func settled(after shown: HomePlan, heroLimit: Int, themeLimit: Int, minimumRow: (HomeRow.Kind) -> Int,
-                 current: (String) -> HomePick?) -> HomePlan {
+                 current: (String) -> HomePick?, still: (String, PickReason) -> PickReason?,
+                 holds: (String, HomeRow.Kind) -> Bool) -> HomePlan {
         guard shown.day == day, !shown.isEmpty else { return self }
         var used = Set<String>()
-        func kept(_ picks: [HomePick]) -> [HomePick] {
+        func kept(_ picks: [HomePick], in row: HomeRow.Kind? = nil) -> [HomePick] {
             picks.compactMap { pick in
-                guard let fresh = current(pick.id), !used.contains(pick.id) else { return nil }
-                used.insert(pick.id)
-                // The reason stays too, unless it stopped being true.
-                return HomePick(title: fresh.title, reason: pick.reason?.kind == fresh.reason?.kind ? fresh.reason : pick.reason)
+                guard let fresh = current(pick.id), row.map({ holds(pick.id, $0) }) ?? true,
+                      used.insert(pick.id).inserted else { return nil }
+                return HomePick(title: fresh.title, reason: pick.reason.flatMap { still(pick.id, $0) } ?? fresh.reason)
             }
         }
         var result = HomePlan(day: day)
         result.hero = kept(shown.hero)
-        var rows = shown.rows.map { HomeRow(kind: $0.kind, picks: kept($0.picks)) }
+        var rows = shown.rows.map { HomeRow(kind: $0.kind, picks: kept($0.picks, in: $0.kind)) }
         for pick in hero where result.hero.count < min(heroLimit, hero.count) && !used.contains(pick.id) {
             used.insert(pick.id)
             result.hero.append(pick)
@@ -324,5 +359,15 @@ struct HomePlan: Sendable, Equatable {
         }
         result.rows = rows
         return result
+    }
+
+    /// The plan without these titles; a row left with none goes too.
+    func without(_ ids: Set<String>) -> HomePlan {
+        guard !ids.isEmpty else { return self }
+        var plan = self
+        plan.hero.removeAll { ids.contains($0.id) }
+        for index in plan.rows.indices { plan.rows[index].picks.removeAll { ids.contains($0.id) } }
+        plan.rows.removeAll(where: \.picks.isEmpty)
+        return plan
     }
 }

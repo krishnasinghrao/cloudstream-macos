@@ -84,7 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 SoftwareUpdater.shared.terminationCancelled()
                 return .terminateCancel
             }
-            // Persist the playing episode's position before anything stops.
+            // Persist what is being typed and the playing episode's position
+            // before anything stops.
+            WindowSessionRegistry.shared.commitEdits()
             AppState.shared.player.close()
             do { try LibraryStore.shared.flushPendingProgress() }
             catch {
@@ -189,7 +191,7 @@ struct CloudStreamMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: MainWindow.id) {
             RootView()
                 .environment(appState)
                 .frame(minWidth: 980, minHeight: 600)
@@ -208,8 +210,7 @@ struct CloudStreamMacApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .help) {
-                Button("Keyboard Shortcuts") { navigationSession.showShortcuts = true }
-                    .keyboardShortcut("/", modifiers: .command)
+                MainWindowCommand("Keyboard Shortcuts", key: "/") { navigationSession.showShortcuts = true }
             }
 
             // App menu ▸ Check for Updates…, after About (the Mac convention).
@@ -228,11 +229,9 @@ struct CloudStreamMacApp: App {
 
             CommandGroup(after: .newItem) {
                 // ⌘N is New Window and ⇧⌘N is Next Episode.
-                Button("New Library Page…") {
+                MainWindowCommand("New Library Page…", key: "n", modifiers: [.command, .option]) {
                     navigationSession.pageEditor = PageEditorRequest(mode: .create(adding: nil))
                 }
-                .keyboardShortcut("n", modifiers: [.command, .option])
-                .disabled(AppLock.shared.isLocked)
             }
 
             CommandGroup(after: .importExport) {
@@ -256,63 +255,28 @@ struct CloudStreamMacApp: App {
             }
 
             CommandMenu("Go") {
-                Button("Home") {
-                    navigationSession.navigateTo(.home)
-                }
-                .keyboardShortcut("1", modifiers: .command)
-
-                Button("Search") {
+                MainWindowCommand("Home", key: "1") { navigationSession.navigateTo(.home) }
+                MainWindowCommand("Search", key: "f") {
                     navigationSession.navigateTo(.search)
                     navigationSession.searchFocusRequest += 1
                 }
-                .keyboardShortcut("f", modifiers: .command)
 
                 Divider()
 
-                Button("Watching") {
-                    navigationSession.navigateTo(.watching)
-                }
-                .keyboardShortcut("2", modifiers: .command)
-
-                Button("Plan to Watch") {
-                    navigationSession.navigateTo(.planToWatch)
-                }
-                .keyboardShortcut("3", modifiers: .command)
-
-                Button("Favorites") {
-                    navigationSession.navigateTo(.favorites)
-                }
-                .keyboardShortcut("4", modifiers: .command)
-
-                Button("Completed") {
-                    navigationSession.navigateTo(.completed)
-                }
-                .keyboardShortcut("5", modifiers: .command)
-
-                Button("On Hold") {
-                    navigationSession.navigateTo(.onHold)
-                }
-
-                Button("Dropped") {
-                    navigationSession.navigateTo(.dropped)
-                }
-
-                Button("Downloads") {
-                    navigationSession.navigateTo(.downloaded)
-                }
-                .keyboardShortcut("6", modifiers: .command)
-
-                Button("History") {
-                    navigationSession.navigateTo(.history)
-                }
-                .keyboardShortcut("y", modifiers: .command)
+                MainWindowCommand("Watching", key: "2") { navigationSession.navigateTo(.watching) }
+                MainWindowCommand("Plan to Watch", key: "3") { navigationSession.navigateTo(.planToWatch) }
+                MainWindowCommand("Favorites", key: "4") { navigationSession.navigateTo(.favorites) }
+                MainWindowCommand("Completed", key: "5") { navigationSession.navigateTo(.completed) }
+                MainWindowCommand("On Hold") { navigationSession.navigateTo(.onHold) }
+                MainWindowCommand("Dropped") { navigationSession.navigateTo(.dropped) }
+                MainWindowCommand("Downloads", key: "6") { navigationSession.navigateTo(.downloaded) }
+                MainWindowCommand("History", key: "y") { navigationSession.navigateTo(.history) }
 
                 Divider()
 
-                Button("Extensions") {
+                MainWindowCommand("Extensions", key: "e", modifiers: [.command, .shift]) {
                     navigationSession.navigateTo(.extensions)
                 }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
             }
 
             // Title-page commands; disabled, never hidden, elsewhere.
@@ -353,6 +317,46 @@ struct CloudStreamMacApp: App {
         )) {
             CloudStreamMenuBarContent(appState: appState)
         }
+    }
+}
+
+/// The main window, for commands that also work while none is open.
+enum MainWindow {
+    static let id = "main"
+
+    /// After the command changed the session: a window in the Dock comes
+    /// back, and a new one takes over what was asked of the closed ones.
+    @MainActor
+    static func show(_ openWindow: OpenWindowAction) {
+        if WindowSessionRegistry.shared.hasWindow {
+            WindowSessionRegistry.shared.revealWindow()
+        } else {
+            openWindow(id: id)
+        }
+    }
+}
+
+/// A menu bar command that acts in a main window. A view of its own, because
+/// `openWindow` can't be read in the App.
+private struct MainWindowCommand: View {
+    @Environment(\.openWindow) private var openWindow
+    let title: String
+    let shortcut: KeyboardShortcut?
+    let action: () -> Void
+
+    init(_ title: String, key: KeyEquivalent? = nil, modifiers: EventModifiers = .command, action: @escaping () -> Void) {
+        self.title = title
+        shortcut = key.map { KeyboardShortcut($0, modifiers: modifiers) }
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title) {
+            action()
+            MainWindow.show(openWindow)
+        }
+        .keyboardShortcut(shortcut)
+        .disabled(AppLock.shared.isLocked)
     }
 }
 

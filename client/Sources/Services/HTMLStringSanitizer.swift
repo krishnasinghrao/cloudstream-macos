@@ -24,10 +24,16 @@ enum HTMLStringSanitizer {
         "hellip": "…",
     ]
 
+    /// No synopsis is longer. An extension may pass on any text, and this
+    /// runs on the main thread, so every step below takes time in proportion
+    /// to the text however it is made up.
+    static let maximumLength = 20_000
+
     static func sanitize(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "" }
 
-        var text = raw
+        // Scalars, not characters: one character can be of any size.
+        var text = String(raw.unicodeScalars.prefix(maximumLength))
 
         // Standard line-break replacements. A <p> opens a paragraph, so both
         // the open and close tags become breaks ("" glued "three<p>four").
@@ -36,10 +42,11 @@ enum HTMLStringSanitizer {
         text = text.replacingOccurrences(of: "<p>", with: "\n\n", options: .caseInsensitive)
 
         // Strip script and style blocks completely, including their contents
-        text = text.replacingOccurrences(of: "(?is)<(script|style)[^>]*>.*?</\\1>", with: "", options: .regularExpression)
+        text = removingScriptsAndStyles(from: text)
 
-        // Strip remaining HTML tags
-        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        // Strip remaining HTML tags. Not across another "<": looking for the
+        // end from each one of many would never finish.
+        text = text.replacingOccurrences(of: "<[^<>]+>", with: "", options: .regularExpression)
 
         // Single-pass entity decode: one regex sweep for decimal/hex/named
         // forms. (`&#65;` becomes "A" — the old two-phase replace emitted the
@@ -67,6 +74,36 @@ enum HTMLStringSanitizer {
         }
 
         return result.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Drops `<script …>…</script>` and `<style …>…</style>` in one pass. A
+    /// block that is never closed keeps its contents.
+    private static func removingScriptsAndStyles(from text: String) -> String {
+        let bytes = Array(text.utf8)
+        func matches(_ word: String, at start: Int) -> Bool {
+            let word = word.utf8
+            guard start + word.count <= bytes.count else { return false }
+            return zip(word, bytes[start...]).allSatisfy { $0 == ((65...90).contains($1) ? $1 | 0x20 : $1) }
+        }
+        var names = ["script", "style"]
+        var kept: [UInt8] = []
+        kept.reserveCapacity(bytes.count)
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == UInt8(ascii: "<"), let name = names.first(where: { matches($0, at: index + 1) }) {
+                let closing = "</\(name)>"
+                if let open = bytes[index...].firstIndex(of: UInt8(ascii: ">")),
+                   let close = bytes.indices[(open + 1)...].first(where: { matches(closing, at: $0) }) {
+                    index = close + closing.utf8.count
+                    continue
+                }
+                // Nothing further on closes it either, so it isn't looked for again.
+                names.removeAll { $0 == name }
+            }
+            kept.append(bytes[index])
+            index += 1
+        }
+        return String(decoding: kept, as: UTF8.self)
     }
 
     static func decodeEntities(in text: String) -> String {

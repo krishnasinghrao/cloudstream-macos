@@ -64,6 +64,13 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   address that CloudStream didn't give it, even with auto-approve on.
 - **An extension that hangs while loading** is set aside after repeated tries,
   like one that keeps crashing.
+- **Remove in Favorites** takes titles out of Favorites and leaves them in
+  Watching, Plan to Watch and your other lists. Before, it did the reverse.
+- **Safe Mode runs no extension code at all**: installs and updates are checked
+  and stored, and first run when Safe Mode is off.
+- **Encrypted streams are not downloaded.** They were saved scrambled and
+  reported as completed; now another source is used, or the download says that
+  they can only be streamed. Delete a scrambled file from an earlier version.
 
 ### Fixed
 
@@ -120,6 +127,43 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   freezes the rest of the app. Changes to a title with several sources reach
   the title itself, notes are added instead of replaced, and searches say which
   providers failed.
+- **More sources on some titles**: Supervideo, Maxstream, Userload and Vidnest
+  links and players with very long addresses work, a title with many mirrors no
+  longer loses some of them, and one host that fails no longer costs a title
+  its other sources.
+- **Continue Watching** no longer offers a film or episode that you stopped in
+  its credits, and keeps a title you are watching when you add a second source
+  of it. When a source can't resume and plays from the start, your saved
+  position is kept until you have watched five minutes.
+- **Downloads continue** after a relaunch when only the lost connection had
+  stopped them, pause at once, and finish behind the lock when a site needs a
+  hidden page. After a downloaded episode the next one plays from disk too,
+  also without a connection.
+- **Private notes are saved while you type**, and before you quit, lock or
+  switch profiles. A note changed elsewhere meanwhile is kept beside yours.
+- **Your own order**: rearranging a collection while another sort was showing
+  replaced it for good. Now a notice offers **Undo**.
+- **Backups**: a library that holds only pages is backed up too, Replace keeps
+  the watch history of downloaded files, and Merge keeps merged titles merged
+  and doesn't bring back a poster you had reset. A title saved twice no longer
+  keeps a profile from opening, and cleared watch history stays cleared.
+- **Open CloudStream**, **Search…** and **Show Downloads** in the menu bar, and
+  the Go menu, open a window when all are closed.
+- **Missing results**: one title with an unusual line break in its name no
+  longer hides a provider's results or makes Home fail with "The engine
+  stopped", and titles with a very long episode list open.
+- **Networks that only offer IPv6** (NAT64): extensions reach sites that have
+  no IPv6 address of their own.
+- **Subtitles**: titles with many subtitles always offer your own file and the
+  languages you prefer. Open In leaves out players that would play a stream
+  without sound or scrambled.
+- Extensions: a source missing from one start with a bad connection stays, an
+  update isn't switched off for the old version's crashes, a slow start no
+  longer hides all extensions, and saved settings no longer return to older
+  values.
+- Library: a selection no longer carries over to another profile, and dragging
+  a card in a large collection is smooth. Leaving a title page while it reloads
+  no longer shows "Couldn't reload: cancelled".
 - An update is checked once more right before it is installed.
 - A search cut off by an engine restart offers Retry, Discover keeps the
   provider you chose in Safe Mode, and Show posters only keeps the title under
@@ -133,6 +177,18 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   through public IPv6 addresses or WebRTC, stall or crash the engine with a
   crafted pattern or an oversized answer, use up every network connection, or
   receive other extensions' video links.
+- **The app lock covers everything**: while CloudStream is locked, the toolbar
+  is hidden, open sheets, questions and notices close, and window names and
+  download notifications name no title. Page names, Share, Favorites and open
+  sheets used to stay usable above the lock screen.
+- One extension, stream or broken page text can no longer end or freeze the
+  engine or the app for everything else, or take every shared connection.
+- **Restore Previous Version** follows an organization's repository rules and
+  is refused for an extension that its publisher withdrew.
+- Deleting a profile also deletes the recovery copies of its library.
+- **AI assistants (MCP)**: the question before adding a repository always names
+  the address that is added, and an unreadable token is reported in Settings
+  instead of being replaced silently.
 - Stream addresses are no longer written to the macOS system log, and TMDB
   searches are no longer kept in a cache on disk.
 

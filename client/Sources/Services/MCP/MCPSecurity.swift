@@ -20,13 +20,24 @@ enum MCPTokenStore {
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func readToken() -> String? {
-        guard let data = GenericPasswordKeychain.read(service: keychainService, account: keychainAccount),
-              let token = String(data: data, encoding: .utf8),
-              token.count >= 32 else {
-            return nil
+    enum ReadResult: Equatable {
+        case found(String)
+        /// Nothing usable is saved.
+        case missing
+        /// A token may be there, but macOS doesn't let the app read it.
+        case locked
+        case unavailable
+    }
+
+    static func readTokenResult() -> ReadResult {
+        switch GenericPasswordKeychain.readResult(service: keychainService, account: keychainAccount) {
+        case .found(let data):
+            guard let token = String(data: data, encoding: .utf8), token.count >= 32 else { return .missing }
+            return .found(token)
+        case .missing: return .missing
+        case .locked: return .locked
+        case .unavailable: return .unavailable
         }
-        return token
     }
 
     @discardableResult
@@ -36,12 +47,6 @@ enum MCPTokenStore {
 
     static func deleteToken() {
         GenericPasswordKeychain.delete(service: keychainService, account: keychainAccount)
-    }
-
-    /// A new token, or nil when the Keychain refused it (the old one then stays).
-    static func rotateToken() -> String? {
-        let token = generateToken()
-        return saveToken(token) ? token : nil
     }
 
     /// Constant-time comparison over UTF-8 bytes so timing never leaks token prefixes.

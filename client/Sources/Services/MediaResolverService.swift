@@ -68,6 +68,10 @@ final class MediaResolverService {
         private var flushTask: Task<Void, Never>?
         private var deadlineTask: Task<Void, Never>?
         private var finished = false
+        private var lastReport = ContinuousClock.now
+        /// How often a page with nothing new asks whether the engine still
+        /// wants it: one dropped there must not keep its slot here.
+        static let idleReportInterval: Duration = .seconds(2)
 
         init(task: MediaPendingDto, url: URL, client: MediaResolveClient, onFinish: @escaping (String) -> Void) {
             self.task = task
@@ -139,9 +143,10 @@ final class MediaResolverService {
         }
 
         private func flush() async {
-            guard !buffer.isEmpty, !finished else { return }
+            guard !finished, !buffer.isEmpty || ContinuousClock.now - lastReport >= Self.idleReportInterval else { return }
             let batch = buffer
             buffer.removeAll()
+            lastReport = .now
             guard let response = try? await client.observeMedia(taskId: task.taskId, requests: batch) else { return }
             if !response.known { cancel() } else if response.stop { await complete() }
         }
@@ -149,7 +154,7 @@ final class MediaResolverService {
         /// Reports remaining requests, the script result and cookies, then tears down.
         private func complete() async {
             guard !finished else { return }
-            await flush()
+            if !buffer.isEmpty { await flush() }
             guard !finished else { return }
             finished = true
             let cookies = await cookieHeaders()

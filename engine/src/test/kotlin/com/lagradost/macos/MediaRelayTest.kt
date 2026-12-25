@@ -679,4 +679,45 @@ class MediaRelayTest {
             MediaRelay.addressAllowed = allowed
         }
     }
+
+    /** A relay path is some 80 characters, so a small playlist can grow forty times. */
+    @Test fun `a manifest that names an absurd number of addresses is refused and a long one still plays`() = RouteHarness().use { harness ->
+        fun playlist(lines: Int, segment: (Int) -> String) = buildString {
+            append("#EXTM3U\n")
+            repeat(lines) { append(segment(it)).append('\n') }
+            append("#EXT-X-ENDLIST\n")
+        }
+        serve(origin, "/size/absurd.m3u8", "application/vnd.apple.mpegurl", playlist(200_000) { "a" })
+        serve(origin, "/size/day.m3u8", "application/vnd.apple.mpegurl", playlist(50_000) { "#EXTINF:2,\nsegment-$it.ts?token=0123456789" })
+        serve(origin, "/size/absurd.mpd", "application/dash+xml", """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>""" +
+            "<S/>".repeat(200_000) + "</Period></MPD>")
+        val (_, paths) = register(harness, url("/size/absurd.m3u8") to emptyMap(), url("/size/day.m3u8") to emptyMap(),
+            url("/size/absurd.mpd") to emptyMap())
+        assertEquals(415, harness.raw(paths[0]).status)
+        assertEquals(415, harness.raw(paths[2]).status)
+        val day = harness.raw(paths[1])
+        assertEquals(200, day.status)
+        assertEquals(50_000, String(day.bytes).lineSequence().count { it.startsWith("/media/relay/") })
+        // A live one under a long signed path: only what is sent counts.
+        val folder = "/size/" + "s".repeat(600)
+        serve(origin, "$folder/live.m3u8", "application/vnd.apple.mpegurl",
+            "#EXTM3U\n" + (0 until 21_600).joinToString("") { "#EXTINF:2,\nsegment-$it.ts\n" })
+        val (_, live) = register(harness, url("$folder/live.m3u8") to emptyMap())
+        assertEquals(200, harness.raw(live[0]).status)
+    }
+
+    /** Fewer addresses than the limit can still pass the size a rewritten manifest may have. */
+    @Test fun `a rewritten manifest has a size limit`() {
+        val path = "/media/relay/" + "0".repeat(64) + "/" + "s".repeat(150)
+        assertFailsWith<ManifestRewriter.Unsupported> {
+            ManifestRewriter.rewrite(ManifestRewriter.Kind.HLS, "#EXTM3U\n" + "a\n".repeat(90_000), "https://cdn.example/a.m3u8") { path }
+        }
+        val dash = "<MPD><Period>" + "<R media=\"https://cdn.example/a\"/>".repeat(90_000) + "</Period></MPD>"
+        assertFailsWith<ManifestRewriter.Unsupported> {
+            ManifestRewriter.rewrite(ManifestRewriter.Kind.DASH, dash, "https://cdn.example/a.mpd") { path }
+        }
+        // An endless timeline isn't read just to learn how far back it goes.
+        assertNull(ManifestRewriter.dynamicWindowMs(
+            "<MPD type=\"dynamic\" timeShiftBufferDepth=\"PT60S\">" + "<S/>".repeat(200_000) + "</MPD>"))
+    }
 }

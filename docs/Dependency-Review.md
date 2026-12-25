@@ -77,7 +77,7 @@ Under the SEC-09 architectural audit, these advisories are triaged as
    client requests via `kotlinx.serialization.json`.
 2. Extension parsing runs in an isolated, sandboxed child worker process
    (`com.lagradost.macos.MainKt --worker`).
-3. Workers run under strict memory limits (`-Xmx256m`, `-Xss512k`) and call
+3. Workers run under strict memory limits (`-Xmx256m`, `-Xss8m`) and call
    deadlines (`timeoutMs`). Any recursion crash fails only that specific
    call and is quarantined without impacting the daemon or native UI.
 

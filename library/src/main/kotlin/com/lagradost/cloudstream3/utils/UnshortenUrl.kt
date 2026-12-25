@@ -117,7 +117,7 @@ object ShortLink {
                 val link =
                     Regex("<iframe[^<>]*src=\\'([^'>]*)\\'[^<>]*>").find(r.text)?.value
                         ?: Regex("""action="(?:[^/]+.*?/[^/]+/([a-zA-Z0-9_]+))">""").find(r.text)?.value
-                        ?: Regex("""href","((.|\\n)*?)"""").findAll(r.text)
+                        ?: Regex("""href","([^"]*)"""").findAll(r.text)
                             .elementAtOrNull(1)?.groupValues?.get(1)
 
                 if (link != null) {

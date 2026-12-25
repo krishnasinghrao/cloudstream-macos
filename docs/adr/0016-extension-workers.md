@@ -32,7 +32,8 @@ with a per-worker profile:
 The control plane no longer runs inside `sandbox-exec` itself.
 
 **Protocol.** Length-prefixed JSON frames (4-byte big-endian length, ≤ 8 MiB;
-`solve`, `extract` and `resolve_media` requests ≤ 256 KiB)
+`solve`, `extract`, `resolve_media` and `webview` requests ≤ 256 KiB and 4,000
+values, except that a `webview` page or script may fill a frame)
 on the worker's stdin/stdout, multiplexed by request ID: `init`, `search`,
 `home`, `details`, `links` (streamed `event` frames, then `result`), `extract`,
 `verify`, `configure`, `cancel`, `shutdown`; worker-initiated `solve` for
@@ -52,17 +53,23 @@ the extension's namespace.
 **Deadlines and budgets.** Each call has a hard deadline; on expiry the control
 plane sends `cancel`, waits a short grace period, then kills the worker, failing
 only that extension's calls with a timeout. Workers run with a bounded heap
-(`-Xmx`, exit on OOM), small stacks and a capped processor count. More than
-three crashes or kills within an hour quarantine the extension (persisted,
-audit-logged, user can Retry). A load that never finishes counts as one.
+(`-Xmx`, exit on OOM), 8 MiB stacks (Java's regex engine recurses in patterns
+that Android's doesn't) and a capped processor count. Three crashes or kills of
+one version within an hour quarantine the extension (persisted, audit-logged,
+user can Retry). A load that never finishes counts as one.
 
 **Lifecycle.** Receipts cache each extension's provider descriptors, so
 startup registers stubs without starting any JVM; a worker starts on its first
 call and stops after 10 minutes idle. A start that registers other providers
 than the receipt lists (some extensions read their sites from a list that
-changes) has the same artifact learned again as a new generation. When nothing
-registers any more, the generation known before stays, so that the extension
-is still called, started again and its sources found once they are back. At most 8
+changes) has the same artifact learned again as a new generation, once no call
+or player needs the running worker. Added sources are published at once. A
+missing one may only be out of reach, so it stays until a start at least five
+minutes later still misses it; after an edit of the extension's settings it
+leaves at once. When nothing registers any more, the generation known before
+stays, so that the extension is still called, started again and its sources
+found once they are back. In safe mode nothing is started: an install or update
+is verified and stored, and learned at the next normal start. At most 8
 workers run at once; the least recently used idle worker is stopped to make
 room. Updates start the new generation's worker; the old worker drains
 (≤ 30 s) and stops.
@@ -101,13 +108,14 @@ access between workers. Each uses a negative request ID on the existing
 pipes, is answered asynchronously (the pipe reader never blocks on a worker),
 and is bounded by the latest live call the control plane has outstanding to
 that worker — a worker cannot start work that outlives every call that could
-use its result.
+use its result. Once no caller waits on the worker any more (the title was left,
+the last call ran out of time), its parked and running requests are withdrawn.
 
 | Request | Purpose | Bounds |
 | --- | --- | --- |
 | `solve` | Anti-bot challenge in the app's WebKit | ≤ 4 per worker; live-call deadline; cookies returned only to the requester |
-| `extract` | A URL no local extractor claims is routed to the extension that registered a matching extractor (`ExtractorRouter`) | visited installations (the origin is always added, whatever the worker claims), 3 hops, caller's remaining budget sent as a duration, 3 candidates, 16 concurrent routes, 4 per worker; only loaded, non-retired generations; outputs sanitized and bounded |
-| `resolve_media` | `WebViewResolver`: the app loads a page in WebKit and reports its requests (`MediaResolveBridge`) | ≤ 2 per worker, ≤ 8 pending; http(s) only; the control plane matches the extension's patterns with a per-match time budget; per-task ephemeral website data |
+| `extract` | A URL no local extractor claims is routed to the extension that registered a matching extractor (`ExtractorRouter`) | visited installations (the origin is always added, whatever the worker claims), 3 hops, caller's remaining budget sent as a duration, 3 candidates, 16 concurrent routes, 4 at a time per worker (the rest wait their turn); only loaded, non-retired generations; outputs sanitized and bounded |
+| `resolve_media` | `WebViewResolver`: the app loads a page in WebKit and reports its requests (`MediaResolveBridge`) | ≤ 2 at a time per worker, ≤ 8 pending; http(s) only; the control plane matches the extension's patterns with a per-match time budget; per-task ephemeral website data |
 
 Control-plane requests added to the worker protocol: `prefs_get` / `prefs_set`
 (an extension's own preferences, edited only for keys and types found in its

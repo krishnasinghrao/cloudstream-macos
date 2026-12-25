@@ -64,8 +64,8 @@ Gallery still travels as a smaller JPEG copy (1200 px, quality 0.85, written
 beside the poster when it is chosen). Copies are capped at 36 MB per backup,
 inside the 64 MB backup limit; posters past the cap are left out of that
 backup, and so are the largest ones if the file still wouldn't fit (ADR-0012).
-A merge restore keeps the newer of two chosen posters and never
-clears one.
+A merge restore keeps the newer of two chosen posters, does not bring back one
+that was reset after the backup, and never clears one.
 
 Files no title points to are removed when a profile store opens and after a
 restore, except files written in the last ten minutes (a poster is written

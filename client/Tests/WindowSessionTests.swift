@@ -108,6 +108,187 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertEqual(second.selection, .favorites)
     }
 
+    // MARK: Lock and profile changes
+
+    private func film(_ name: String, url: String? = nil) -> DetailsDto {
+        DetailsDto(provider: "P", providerId: "P-id", url: url ?? "https://p.invalid/\(name)", name: name, type: "Movie",
+                   posterUrl: "https://p.invalid/default.jpg", backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: 2016,
+                   durationMinutes: 116, score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
+    }
+
+    /// Opens every sheet and question a window can hold.
+    private func openEverything(in session: WindowSession) {
+        let still = GalleryStill(capture: GalleryCapture(details: film("Heat"), episode: nil, positionSeconds: 60),
+                                 pixelWidth: 160, pixelHeight: 90)
+        session.showShortcuts = true
+        session.pageEditor = PageEditorRequest(mode: .create(adding: nil))
+        session.pageToDelete = LibraryPageSummary(id: "p", name: "Private", titleCount: 1, episodeCount: 0)
+        session.posterEditor = PosterEditorRequest(details: film("Heat"))
+        session.boardEditor = BoardEditorRequest(mode: .create(parentID: nil, adding: nil))
+        session.boardToDelete = GalleryBoardSummary(id: "b", name: "Private", parentID: nil, stillCount: 0, boardCount: 0, collageStillIDs: [])
+        session.stillToDelete = GalleryStillSummary(still)
+    }
+
+    private func assertNothingIsOpen(in session: WindowSession, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(session.showShortcuts, file: file, line: line)
+        XCTAssertNil(session.pageEditor, file: file, line: line)
+        XCTAssertNil(session.pageToDelete, file: file, line: line)
+        XCTAssertNil(session.posterEditor, file: file, line: line)
+        XCTAssertNil(session.boardEditor, file: file, line: line)
+        XCTAssertNil(session.boardToDelete, file: file, line: line)
+        XCTAssertNil(session.stillToDelete, file: file, line: line)
+    }
+
+    @MainActor
+    private final class Commits {
+        var states: [String] = []
+    }
+
+    func testLockingSavesEditsThenClosesEverySheetQuestionAndNotice() {
+        let required = UserPreferences.shared.requireUnlock
+        UserPreferences.shared.requireUnlock = true
+        let first = WindowSession(), second = WindowSession()
+        WindowSessionRegistry.shared.register(first)
+        WindowSessionRegistry.shared.register(second)
+        defer {
+            UserPreferences.shared.requireUnlock = required
+            WindowSessionRegistry.shared.unregister(first.id)
+            WindowSessionRegistry.shared.unregister(second.id)
+        }
+        openEverything(in: first)
+        openEverything(in: second)
+        AppState.shared.presentNotice("New poster for Heat", undo: {})
+        let lock = AppLock(), commits = Commits()
+        first.holdEdits(of: UUID()) { commits.states.append(lock.isLocked ? "locked" : "open") }
+
+        lock.lockIfEnabled(reason: "test")
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertEqual(commits.states, ["open"], "a note being typed is saved while the library may still be changed")
+        assertNothingIsOpen(in: first)
+        assertNothingIsOpen(in: second)
+        XCTAssertNil(AppState.shared.transientNotice)
+        XCTAssertNil(AppState.shared.noticeUndo)
+    }
+
+    func testSwitchingProfilesSavesEditsThenClosesEverySheetQuestionAndNotice() async {
+        let session = WindowSession(), lock = AppLock(), commits = Commits()
+        lock.authenticator = { _ in .success(()) }
+        WindowSessionRegistry.shared.register(session)
+        defer { WindowSessionRegistry.shared.unregister(session.id) }
+        openEverything(in: session)
+        session.openDetails(result("private"))
+        AppState.shared.presentNotice("Heat won't be suggested again.", undo: {})
+        session.holdEdits(of: UUID()) { commits.states.append(session.detailPath.isEmpty ? "left" : "open") }
+
+        // Opening the open profile again takes the same path without moving the shared stores.
+        let switched = await lock.switchProfile(to: ProfileStore.shared.active)
+        XCTAssertTrue(switched)
+        XCTAssertEqual(commits.states, ["open"], "saved before the page goes and the library changes")
+        assertNothingIsOpen(in: session)
+        XCTAssertNil(AppState.shared.transientNotice)
+        XCTAssertNil(AppState.shared.noticeUndo)
+    }
+
+    /// A page pushed over another appears before the covered one disappears.
+    func testAPageThatClosesLeavesTheNextPagesEditsInPlace() {
+        let registry = WindowSessionRegistry()
+        let session = WindowSession(), other = WindowSession(), commits = Commits()
+        registry.register(session); registry.register(other)
+        defer { registry.unregister(session.id); registry.unregister(other.id) }
+        let covered = UUID(), pushed = UUID()
+        session.holdEdits(of: covered) { commits.states.append("covered") }
+        session.holdEdits(of: pushed) { commits.states.append("pushed") }
+        session.releaseEdits(of: covered)
+        other.holdEdits(of: UUID()) { commits.states.append("other window") }
+        registry.commitEdits()
+        XCTAssertEqual(Set(commits.states), ["pushed", "other window"])
+        XCTAssertEqual(commits.states.count, 2)
+        session.releaseEdits(of: pushed)
+        XCTAssertNil(session.commitEdits)
+    }
+
+    func testTheToolbarIsHiddenWhileLockedOrUnderAStill() {
+        XCTAssertFalse(RootView.hidesToolbar(showsStill: false, isLocked: false))
+        XCTAssertTrue(RootView.hidesToolbar(showsStill: true, isLocked: false))
+        XCTAssertTrue(RootView.hidesToolbar(showsStill: false, isLocked: true))
+    }
+
+    // MARK: Commands without a window
+
+    func testANewPageAskedForWithoutAWindowOpensInTheFirstOne() {
+        let registry = WindowSessionRegistry()
+        XCTAssertFalse(registry.hasWindow)
+        let request = PageEditorRequest(mode: .create(adding: nil))
+        registry.routedSession.pageEditor = request
+
+        let first = WindowSession(), second = WindowSession()
+        let firstWindow = NSWindow(), secondWindow = NSWindow()
+        registry.register(first, window: firstWindow)
+        registry.register(second, window: secondWindow)
+        withExtendedLifetime([firstWindow, secondWindow]) { XCTAssertTrue(registry.hasWindow) }
+        XCTAssertEqual(first.pageEditor?.id, request.id)
+        XCTAssertNil(second.pageEditor)
+
+        registry.unregister(first.id)
+        registry.unregister(second.id)
+        XCTAssertFalse(registry.hasWindow)
+        XCTAssertNil(registry.routedSession.pageEditor, "handed over once")
+    }
+
+    // MARK: Rules of single screens
+
+    private func item(_ id: String) -> StoredMediaItem {
+        StoredMediaItem(id: id, title: id, providerName: "P", providerURL: "https://p.invalid/\(id)", mediaType: "Movie")
+    }
+
+    func testOnlyPickedTitlesTheCollectionStillHoldsAreChanged() {
+        XCTAssertEqual(LibraryView.actionable(["a", "dropped"], in: ["a", "b"]), ["a"])
+        XCTAssertEqual(LibraryView.actionable(["a"], in: []), [])
+    }
+
+    func testADragOrderPutsTitlesItDoesNotNameLast() {
+        let items = ["a", "b", "c", "d"].map { item($0) }
+        XCTAssertEqual(LibraryView.applying(["c", "gone", "a"], to: items).map(\.id), ["c", "a", "b", "d"])
+        XCTAssertEqual(LibraryView.applying(nil, to: items).map(\.id), ["a", "b", "c", "d"])
+    }
+
+    /// Only an arrangement of these very titles is worth an Undo.
+    func testANewOrderReplacesTheArrangementOfItsOwnTitlesOnly() {
+        XCTAssertEqual(LibraryView.replacedPlaces(in: ["a": 0, "b": 1, "elsewhere": 0], by: ["b", "a", "new"]), ["a": 0, "b": 1])
+        XCTAssertTrue(LibraryView.replacedPlaces(in: ["elsewhere": 0], by: ["a"]).isEmpty)
+    }
+
+    func testAPickedStillThatIsGoneNoLongerCounts() {
+        XCTAssertEqual(GalleryView.selected(["deleted"], in: ["a", "b"]), [], "the next click opens a still again")
+        XCTAssertEqual(GalleryView.selected(["b", "deleted", "a"], in: ["a", "b", "c"]), ["a", "b"])
+    }
+
+    func testASearchTypeNoResultHasFiltersNothing() {
+        let films = [result("one"), result("two")]
+        XCTAssertEqual(SearchView.activeCategory(.movies, in: films), .movies)
+        XCTAssertNil(SearchView.activeCategory(.anime, in: films))
+        XCTAssertNil(SearchView.activeCategory(nil, in: films))
+    }
+
+    func testHistoryShowsTheChosenPosterForEverySource() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = LibraryStore(storeDirectory: directory)
+        let first = film("Arrival", url: "https://p.invalid/a"), second = film("Arrival", url: "https://p.invalid/b")
+        try store.upsertLibraryEntry(details: first, watchType: .watching)
+        try store.upsertLibraryEntry(details: second, watchType: .watching)
+        try store.recordProgress(details: first, episode: nil, progressSeconds: 300, totalDurationSeconds: 6960)
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil, sourceURL: nil, for: first,
+                                        owner: store.captureProfileOperation())
+        let chosen = try XCTUnwrap(store.customPoster(for: first))
+        // The other source fronts the title now, and holds the poster.
+        try store.recordProgress(details: second, episode: nil, progressSeconds: 600, totalDurationSeconds: 6960)
+        let rows = try HistoryView.rows(in: store)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.map(\.posterURL), [chosen, chosen])
+    }
+
     func testConcurrentSearchesRemainIndependentAndOldQueryCannotPublish() async throws {
         var streams: [String: AsyncThrowingStream<SearchStreamEventDto, Error>.Continuation] = [:]
         let factory: (String) -> AsyncThrowingStream<SearchStreamEventDto, Error> = { query in

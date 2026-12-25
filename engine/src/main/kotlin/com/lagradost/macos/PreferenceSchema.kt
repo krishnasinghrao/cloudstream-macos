@@ -96,7 +96,6 @@ internal object PreferenceSchemaScanner {
                     record(constants[constants.size - 2], getters.getValue(name), constants.last())
                 owner == EDITOR && name in putters && constants.size >= 2 && constants[constants.size - 2] is String ->
                     record(constants[constants.size - 2], putters.getValue(name), null) // the value written is not a default
-                owner == EDITOR && name in putters && constants.isNotEmpty() -> record(constants.last(), putters.getValue(name), null)
                 name == "getSharedPreferences" && descriptor == "(Ljava/lang/String;I)Landroid/content/SharedPreferences;" && constants.size >= 2 ->
                     (constants[constants.size - 2] as? String)?.takeIf { it.matches(FILE) }?.let(files::add)
             }
@@ -258,6 +257,7 @@ internal object ExtensionPreferences {
         }
         ProviderExecutor.invalidateCaches(installationId)
         handle?.stop()
+        RepositoryService.installations.settingsEdited(installationId)
         AuditLog.record("extension.preferences", mapOf("installation" to installationId, "keys" to updates.map { it.key.take(64) }.sorted()), actor)
         return result
     }

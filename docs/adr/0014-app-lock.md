@@ -28,8 +28,19 @@ secret, only booleans (global lock, per-profile lock) and an idle timeout.
   backups and delete profiles). The Dock menu, menu bar extra, URL links,
   Spotlight results, Handoff and App Intents all route through
   `AppState.perform`, which ignores routes while locked.
+* What the lock screen can't cover goes instead. The toolbar is hidden (it
+  sits above the window's content), window and tab titles say "CloudStream",
+  and every sheet, question, popover, confirmation and Undo notice closes;
+  sheets are windows of their own. What was typed in them is lost, but a note
+  being typed on a title page is saved first. The content behind the lock
+  screen is disabled and hidden from VoiceOver, so shortcuts don't reach it,
+  and errors wait until it opens. A new sheet needs `closesOnLock()`, a
+  question held in view state `onLock(_:)`, one held by the window belongs in
+  `WindowSession.closePresentations()`. Switching profiles closes the same.
 * Enabling a lock first requires a successful authentication, so it can
   never be switched on for a Mac that cannot authenticate.
+* The engine keeps finding links for queued downloads while locked, so the
+  hidden web pages some extensions need run then too. Nothing of them shows.
 * Authentication is behind a test seam; unit tests never prompt.
 
 ## Consequences

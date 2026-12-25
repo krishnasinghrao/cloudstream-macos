@@ -336,6 +336,38 @@ final class PlaybackPolicyTests: XCTestCase {
     // MARK: Local subtitles & learned intro
 
     @MainActor
+    func testWantedLanguagesAndLocalFilesSurviveALongSubtitleList() throws {
+        func remote(_ index: Int, _ language: String, label: String? = nil) throws -> PlaybackSubtitle {
+            try .remote(SubtitleDto(url: "https://subs/\(index).srt", language: language, label: label, mimeType: nil))
+        }
+        var list = try (0..<40).map { try remote($0, "fr") }
+        list[30] = try remote(30, "English (CC)")
+        list[35] = try remote(35, "und", label: "German")
+        list.append(list[0])
+        let file = URL(fileURLWithPath: "/tmp/mine.srt")
+        let local = try PlaybackSubtitle.authorizedLocal(SubtitleDto(url: file.path, language: "und", label: nil, mimeType: nil), file: file)
+
+        let kept = SubtitleSelection.attachable(remote: list, local: [local], wanted: ["de", "en"])
+        var expected = ["https://subs/35.srt", "https://subs/30.srt"]
+        expected += (0..<14).map { "https://subs/\($0).srt" }
+        expected.append(file.path)
+        XCTAssertEqual(kept.map(\.resource.url), expected)
+        XCTAssertEqual(SubtitleSelection.attachable(remote: Array(list.prefix(3)), local: [], wanted: []), Array(list.prefix(3)))
+
+        // Late ones: any language up to the cap, then only a few wanted ones.
+        XCTAssertTrue(SubtitleSelection.acceptsLate(try remote(50, "fr"), attached: Array(list.prefix(15)) + [local], wanted: ["en"]))
+        var attached = Array(list.prefix(SubtitleSelection.cap)) + [local]
+        XCTAssertFalse(SubtitleSelection.acceptsLate(try remote(50, "fr"), attached: attached, wanted: ["en"]))
+        for index in 60..<(60 + SubtitleSelection.lateAllowance) {
+            let late = try remote(index, "en")
+            XCTAssertTrue(SubtitleSelection.acceptsLate(late, attached: attached, wanted: ["en"]))
+            attached.append(late)
+            XCTAssertFalse(SubtitleSelection.acceptsLate(late, attached: attached, wanted: ["en"]), "already there")
+        }
+        XCTAssertFalse(SubtitleSelection.acceptsLate(try remote(70, "en"), attached: attached, wanted: ["en"]))
+    }
+
+    @MainActor
     func testLocalSubtitleFileRecognition() {
         let dto = PlayerViewModel.localSubtitle(for: URL(fileURLWithPath: "/tmp/Show.S01E02.en.srt"))
         XCTAssertEqual(dto?.language, "en")
