@@ -361,8 +361,26 @@ struct SavePosterToGalleryButton: View {
             Button("Save Poster to Gallery") {
                 transfer.savePoster(of: details, appState: appState)
             }
-            .disabled(AppLock.shared.isLocked || transfer.savingPosters.contains(poster))
+            .disabled(AppLock.shared.isLocked || transfer.isSaving(.poster, address: poster))
         }
+    }
+}
+
+/// "Save Backdrop to Gallery" or "Save Title Logo to Gallery": the picture
+/// under the pointer on a title page, at its largest size.
+struct SaveArtworkToGalleryButton: View {
+    let artwork: TitleArtwork
+    /// What the page shows it from.
+    let request: ArtworkRequest
+    let details: DetailsDto
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let transfer = GalleryTransferService.shared
+        Button("Save \(artwork.rawValue) to Gallery") {
+            transfer.save(artwork, from: request, of: details, appState: appState)
+        }
+        .disabled(AppLock.shared.isLocked || transfer.isSaving(artwork, address: request.url))
     }
 }
 

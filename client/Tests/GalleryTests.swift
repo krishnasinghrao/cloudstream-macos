@@ -19,6 +19,21 @@ enum GalleryFixture {
         return data as Data
     }
 
+    /// A white bar across the middle half of a see-through ground, as title
+    /// logos are drawn.
+    static func logo(width: Int, height: Int) -> Data {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: height / 4, width: width, height: height / 2))
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
+    }
+
     /// A frame inside black bars: `top`/`bottom`/`side` pixels of black, and
     /// the picture between them orange on the left, teal on the right.
     static func letterboxed(width: Int, height: Int, top: Int, bottom: Int, side: Int = 0) -> Data {
@@ -56,9 +71,9 @@ enum GalleryFixture {
 /// ADR-0024: stills saved from the player, filed on boards inside boards.
 @MainActor
 final class GalleryTests: XCTestCase {
-    private func film(_ name: String = "Arrival", type: String = "Movie") -> DetailsDto {
+    private func film(_ name: String = "Arrival", type: String = "Movie", poster: String? = nil) -> DetailsDto {
         DetailsDto(provider: "P", providerId: "P-id", url: "https://p.invalid/\(name)", name: name, type: type,
-                   posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: 2016, durationMinutes: 116,
+                   posterUrl: poster, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: 2016, durationMinutes: 116,
                    score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
     }
 
@@ -753,7 +768,7 @@ final class GalleryTests: XCTestCase {
         let poster = try await store.addGalleryPoster(GalleryFixture.letterboxed(width: 200, height: 300, top: 20, bottom: 20),
                                                       capture: GalleryCapture(poster: details, imageURL: "https://p.invalid/dune.jpg"),
                                                       owner: store.captureProfileOperation())
-        XCTAssertTrue(poster.isPoster)
+        XCTAssertEqual(poster.artwork, .poster)
         XCTAssertFalse(poster.barsTrimmed, "a poster's borders are part of it")
         XCTAssertEqual(poster.pixelWidth, 200)
         XCTAssertEqual(poster.pixelHeight, 300)
@@ -775,6 +790,51 @@ final class GalleryTests: XCTestCase {
             XCTFail("an unreadable answer isn't filed")
         } catch {}
         XCTAssertEqual(try store.galleryStills(in: .all).count, 2)
+    }
+
+    /// Right-clicking a title page's backdrop or logo saved the poster.
+    func testEachPictureOfATitleIsSavedAsItself() async throws {
+        let store = LibraryStore(inMemory: true)
+        let details = film("Dune", poster: "https://image.tmdb.org/t/p/w500/poster.jpg")
+        let backdrop = try XCTUnwrap(ArtworkRequest(url: "https://image.tmdb.org/t/p/w1280/wide.jpg", headers: ["Referer": "https://p.invalid/"]))
+        let logo = try XCTUnwrap(ArtworkRequest(url: "https://image.tmdb.org/t/p/w500/logo.png"))
+        let owner = try store.captureProfileOperation()
+
+        let wide = try await GalleryTransferService.file(.backdrop, from: backdrop, of: details, in: store, owner: owner) { candidates, headers in
+            XCTAssertEqual(candidates, ["https://image.tmdb.org/t/p/original/wide.jpg", "https://image.tmdb.org/t/p/w1280/wide.jpg"],
+                           "the backdrop at its largest size, never the poster")
+            XCTAssertEqual(headers["Referer"], "https://p.invalid/")
+            return GalleryFixture.letterboxed(width: 320, height: 180, top: 20, bottom: 20)
+        }
+        let mark = try await GalleryTransferService.file(.logo, from: logo, of: details, in: store, owner: owner) { candidates, _ in
+            XCTAssertEqual(candidates.first, "https://image.tmdb.org/t/p/original/logo.png")
+            return GalleryFixture.logo(width: 400, height: 100)
+        }
+        let poster = try await store.addGalleryPoster(GalleryFixture.png(width: 200, height: 300),
+                                                      capture: GalleryCapture(poster: details, imageURL: "https://p.invalid/dune.jpg"),
+                                                      owner: owner)
+
+        let saved = try store.galleryStills(in: .all)
+        XCTAssertEqual(Set(saved.map(\.id)), [wide.id, mark.id, poster.id], "none replaces another")
+        XCTAssertEqual([wide, mark, poster].map(GalleryKind.of), [.backdrop, .logo, .poster])
+        XCTAssertEqual([wide, mark, poster].map(\.momentLabel), ["Backdrop", "Title Logo", "Poster"])
+        XCTAssertEqual(GalleryTransfer.fileBaseName(for: wide), "Dune (2016) Backdrop")
+        XCTAssertEqual(GalleryTransfer.fileBaseName(for: mark), "Dune (2016) Title Logo")
+        XCTAssertEqual([wide.pixelWidth, wide.pixelHeight], [320, 180], "a backdrop keeps its edges")
+        XCTAssertFalse(wide.barsTrimmed)
+        XCTAssertEqual([mark.pixelWidth, mark.pixelHeight], [400, 100])
+        XCTAssertEqual(wide.posterURL, details.posterUrl, "the film's own poster stands for it in the details")
+        XCTAssertFalse(wide.canPlayFromHere)
+        XCTAssertEqual(GalleryArrangement.groups(saved, by: .film).count, 1, "all sit with their film")
+
+        // The logo stays see-through, in the gallery's card copy too.
+        for url in [store.stillImageURL(id: mark.id), store.stillThumbnailURL(id: mark.id)] {
+            let image = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)))
+            XCTAssertEqual(try XCTUnwrap(image.colorAt(x: 2, y: 2)).alphaComponent, 0, accuracy: 0.01, url.lastPathComponent)
+            XCTAssertEqual(try XCTUnwrap(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)).alphaComponent, 1, accuracy: 0.01)
+        }
+        XCTAssertFalse(mark.palette.isEmpty)
+        XCTAssertTrue(mark.palette.allSatisfy { $0.hasPrefix("#F") }, "\(mark.palette): the see-through ground is no colour")
     }
 
     func testChosenStillsExportAsOneFolderAndCoversFollowTheirStills() async throws {

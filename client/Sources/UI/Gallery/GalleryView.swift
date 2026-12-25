@@ -723,7 +723,7 @@ struct StillCard: View {
     }
 
     var body: some View {
-        StillImage(stillID: still.id, thumbnail: true)
+        StillImage(stillID: still.id, thumbnail: true, isLogo: still.artwork == .logo)
             .overlay(alignment: .bottomLeading) {
                 if isHovered {
                     VStack(alignment: .leading, spacing: 1) {
@@ -767,7 +767,7 @@ struct StillCard: View {
             .accessibilityAction(.default, openStill)
             .accessibilityAction(named: isSelected ? "Deselect" : "Select") { windowSession.toggleStillSelection(still.id) }
             .draggable(GalleryDrag.payload(still.id)) {
-                StillImage(stillID: still.id, thumbnail: true)
+                StillImage(stillID: still.id, thumbnail: true, isLogo: still.artwork == .logo)
                     .frame(width: 160, height: 160 / CGFloat(max(0.5, still.aspectRatio ?? 16 / 9)))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
@@ -881,7 +881,7 @@ struct BoardCollage: View {
                 // Each tile gets a fixed frame at a fixed place, whatever the
                 // shape of the still in it.
                 ForEach(tiles.indices, id: \.self) { index in
-                    StillImage(stillID: stillIDs[index], thumbnail: true)
+                    StillImage(stillID: stillIDs[index], thumbnail: true, isLogo: isLogo(stillIDs[index]))
                         .frame(width: tiles[index].width, height: tiles[index].height)
                         .offset(x: tiles[index].minX, y: tiles[index].minY)
                 }
@@ -890,6 +890,11 @@ struct BoardCollage: View {
             .clipped()
         }
         .accessibilityHidden(true)
+    }
+
+    private func isLogo(_ stillID: String) -> Bool {
+        let store = LibraryStore.shared
+        return store.readForDisplay(or: nil, { try store.galleryStill(id: stillID) })?.artwork == .logo
     }
 }
 
@@ -900,6 +905,9 @@ struct BoardCollage: View {
 struct StillImage: View {
     let stillID: String
     let thumbnail: Bool
+    /// A title logo is shown whole, on the dark ground its light lettering
+    /// is drawn for.
+    var isLogo = false
     @State private var loaded: LoadedImage?
 
     struct LoadedImage {
@@ -918,10 +926,12 @@ struct StillImage: View {
         // square cell is far wider), and as the view itself it pushed past
         // grid cells and collage tiles and covered its neighbours.
         Rectangle()
-            .fill(.quaternary)
+            .fill(isLogo ? AnyShapeStyle(Color(white: 0.12)) : AnyShapeStyle(.quaternary))
             .overlay {
                 if let image {
-                    Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
+                    Image(nsImage: image).resizable().interpolation(.high)
+                        .aspectRatio(contentMode: isLogo ? .fit : .fill)
+                        .padding(isLogo ? 8 : 0)
                 }
             }
             .clipped()
