@@ -825,13 +825,15 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(session.selectedStills, ["e"], "with no start, ⇧-click picks one")
     }
 
-    func testViewsOfDeletedBoardsAreForgotten() {
+    func testOnlyTheViewsOfDeletedBoardsAreForgotten() {
         let suite = AppEnvironment.scratchDefaults(UUID().uuidString)!
         let preferences = UserPreferences(defaults: suite)
-        preferences.galleryViewOptions = ["all": GalleryViewOptions(), "board:A": GalleryViewOptions(), "board:B": GalleryViewOptions()]
-        preferences.pruneGalleryViewOptions(keepingBoards: ["A"])
-        XCTAssertEqual(Set(preferences.galleryViewOptions.keys), ["all", "board:A"])
-        XCTAssertEqual(Set(UserPreferences(defaults: suite).galleryViewOptions.keys), ["all", "board:A"])
+        // "other" is a board of another profile: this one's library can't tell it exists.
+        preferences.galleryViewOptions = ["all": GalleryViewOptions(), "board:A": GalleryViewOptions(), "board:B": GalleryViewOptions(),
+                                          "board:other": GalleryViewOptions()]
+        preferences.forgetGalleryViewOptions(ofBoards: ["B", "never arranged"])
+        XCTAssertEqual(Set(preferences.galleryViewOptions.keys), ["all", "board:A", "board:other"])
+        XCTAssertEqual(Set(UserPreferences(defaults: suite).galleryViewOptions.keys), ["all", "board:A", "board:other"])
     }
 
     // MARK: - Viewer zoom

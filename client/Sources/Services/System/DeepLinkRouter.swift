@@ -27,6 +27,8 @@ enum DeepLinkRouter {
         let scheme = url.scheme?.lowercased() ?? ""
         if repositorySchemes.contains(scheme) {
             let target = DaemonClient.normalizeRepoUrl(url.absoluteString)
+            // An address that still holds another one isn't what would be added.
+            guard DaemonClient.normalizeRepoUrl(target) == target else { return .ignored }
             return target.hasPrefix("https://") || target.hasPrefix("http://") ? .addRepository(target) : .ignored
         }
         guard appSchemes.contains(scheme) else { return .ignored }

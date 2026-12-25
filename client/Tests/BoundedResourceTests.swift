@@ -709,6 +709,7 @@ final class BoundedResourceTests: XCTestCase {
 
     func testSubtitleSidecarsRespectTheirBudgetWhileReceiving() async throws {
         let video = directory.appendingPathComponent("Video.mp4")
+        try Data("video".utf8).write(to: video)
         server.set("/small.vtt", .init(body: Data("WEBVTT\n".utf8), contentType: "text/vtt"))
         server.set("/big.vtt", .init(body: Data(repeating: 0x20, count: 2 * 1_048_576), chunkDelay: 0.01, omitContentLength: true))
         func subtitle(_ path: String, _ language: String) -> SubtitleDto {
@@ -716,7 +717,8 @@ final class BoundedResourceTests: XCTestCase {
         }
         await DownloadService.downloadSubtitles([subtitle("/big.vtt", "Big"), subtitle("/small.vtt", "English")],
                                                 for: video, maxBytes: 64 * 1024)
-        let saved = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        let saved = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0 != "Video.mp4" }.sorted()
         XCTAssertEqual(saved.count, 1, "the oversized sidecar is skipped; the valid one is still saved: \(saved)")
         XCTAssertTrue(saved[0].hasPrefix("Video.English."))
     }

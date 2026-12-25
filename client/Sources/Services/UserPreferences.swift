@@ -392,11 +392,11 @@ final class UserPreferences {
         didSet { defaults.set(try? JSONEncoder().encode(galleryViewOptions), forKey: "galleryViewOptions") }
     }
 
-    /// Drops the views of boards not in `boardIDs`; the Gallery page's stays.
-    func pruneGalleryViewOptions(keepingBoards boardIDs: Set<String>) {
-        let kept = galleryViewOptions.filter { key, _ in
-            key == GalleryViewOptions.key(boardID: nil) || boardIDs.contains { GalleryViewOptions.key(boardID: $0) == key }
-        }
+    /// Drops the views of deleted boards. Only theirs: the other profiles'
+    /// boards are kept here too, and this profile's library doesn't know them.
+    func forgetGalleryViewOptions(ofBoards boardIDs: Set<String>) {
+        let deleted = Set(boardIDs.map { GalleryViewOptions.key(boardID: $0) })
+        let kept = galleryViewOptions.filter { key, _ in !deleted.contains(key) }
         if kept.count != galleryViewOptions.count { galleryViewOptions = kept }
     }
 

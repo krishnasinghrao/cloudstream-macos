@@ -66,6 +66,10 @@ final class DownloadRecord {
         self.originProfileID = originProfileID
     }
 
+    /// A film's download is filed under this label, an episode's under its own.
+    static let filmLabel = "Movie"
+    var isFilm: Bool { episodeLabel == Self.filmLabel }
+
     var destinationURL: URL { URL(fileURLWithPath: destinationPath) }
 
     /// Typed view of `statusRaw` (`DownloadService.ItemState.rawValue`).

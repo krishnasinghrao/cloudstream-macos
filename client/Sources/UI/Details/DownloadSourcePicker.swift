@@ -65,6 +65,7 @@ struct DownloadSourcePicker: View {
         }
         .padding(16)
         .frame(width: 440)
+        .closesOnLock()
         .task { await load() }
     }
 
@@ -82,6 +83,9 @@ struct DownloadSourcePicker: View {
             phase = unique.isEmpty ? .failed("No downloadable sources were found.") : .loaded(unique)
         } catch is CancellationError {
             return
+        } catch let error as DownloadPolicy.EncryptedOnly {
+            // Nothing went wrong while loading: it says what these sources are.
+            phase = .failed(error.localizedDescription)
         } catch {
             phase = .failed("Couldn’t load sources: \(error.localizedDescription)")
         }

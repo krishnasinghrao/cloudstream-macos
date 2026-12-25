@@ -64,6 +64,35 @@ final class WindowSession {
     var boardToDelete: GalleryBoardSummary?
     /// The still waiting for delete confirmation.
     var stillToDelete: GalleryStillSummary?
+    /// Closes every sheet and question over the window. They stay above the
+    /// lock screen otherwise, and a later profile would answer them.
+    func closePresentations() {
+        showShortcuts = false
+        pageEditor = nil
+        pageToDelete = nil
+        posterEditor = nil
+        boardEditor = nil
+        boardToDelete = nil
+        stillToDelete = nil
+    }
+
+    /// Saves what the title page on screen holds unsaved (a note being typed).
+    @ObservationIgnored private(set) var commitEdits: (@MainActor () -> Void)?
+    @ObservationIgnored private var editsOwner: UUID?
+
+    /// - Parameter owner: the page. A page that opens over another takes its
+    ///   place before the covered one disappears.
+    func holdEdits(of owner: UUID, commit: @escaping @MainActor () -> Void) {
+        editsOwner = owner
+        commitEdits = commit
+    }
+
+    func releaseEdits(of owner: UUID) {
+        guard editsOwner == owner else { return }
+        editsOwner = nil
+        commitEdits = nil
+    }
+
     /// The still shown large over this window.
     var openStill: GalleryStillSummary?
     /// The stills the open one steps through with the arrow keys, in the

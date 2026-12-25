@@ -121,6 +121,21 @@ final class MediaResourcePolicyTests: XCTestCase {
         XCTAssertEqual(player.loadRequest?.subtitles.last?.resource.origin, .authorizedLocal)
     }
 
+    func testExternalPlayersAreNotGivenStreamsTheyWouldPlaySilentOrScrambled() {
+        let split = link(audio: [.init(url: "https://cdn.example/audio.m4a")])
+        let encrypted = StreamLinkDto(url: "https://cdn.example/video.mpd", name: "Fixture", source: "fixture", quality: 720, type: "DASH",
+                                      drm: ClearKeyDto(kid: nil, key: "166634c675823c235a4a9446fad52e4d"))
+        for player in ExternalPlayer.allCases {
+            XCTAssertTrue(player.supports(link()), player.rawValue)
+            for stream in [split, encrypted] {
+                XCTAssertFalse(player.supports(stream), player.rawValue)
+                XCTAssertThrowsError(try player.open(stream, title: nil, startAt: nil)) { error in
+                    guard case ExternalPlayer.LaunchError.unsupported = error else { return XCTFail("\(player.rawValue): \(error)") }
+                }
+            }
+        }
+    }
+
     func testNativeRawEntryPointRejectsLocalPathsBeforeCreatingEngine() {
         let view = MetalVideoView(frame: .zero)
         var failures = 0

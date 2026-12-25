@@ -45,6 +45,29 @@ final class HTMLStringSanitizerTests: XCTestCase {
         XCTAssertEqual(HTMLStringSanitizer.sanitize("one<br>two<br/>three<p>four</p>"), "one\ntwo\nthree\n\nfour")
     }
 
+    func testTextMadeToBeSlowIsCleanedAtOnce() {
+        // Each of these took minutes, on the main thread.
+        let texts = [
+            String(repeating: "<", count: 200_000),
+            String(repeating: "<script>", count: 20_000),
+            String(repeating: "<style", count: 20_000),
+            "</script>" + String(repeating: "<style>", count: 2_800) + "</script>",
+            "a" + String(repeating: "\u{301}", count: 200_000),
+        ]
+        for text in texts {
+            let began = ContinuousClock.now
+            XCTAssertLessThanOrEqual(HTMLStringSanitizer.sanitize(text).unicodeScalars.count, HTMLStringSanitizer.maximumLength)
+            XCTAssertLessThan(began.duration(to: .now), .seconds(1), String(text.prefix(12)))
+        }
+    }
+
+    func testOnlyClosedBlocksAreRemoved() {
+        XCTAssertEqual(HTMLStringSanitizer.sanitize("a<style>x</style>b<script>y</script>c<style>z"), "abcz")
+        XCTAssertEqual(HTMLStringSanitizer.sanitize("<style>one</STYLE>Café<style>two</style>!"), "Café!")
+        XCTAssertEqual(HTMLStringSanitizer.sanitize("<script>never closed <b>bold</b>"), "never closed bold")
+        XCTAssertEqual(HTMLStringSanitizer.sanitize("if a < b then <i>c</i>"), "if a < b then c")
+    }
+
     func testEmptyInput() {
         XCTAssertEqual(HTMLStringSanitizer.sanitize(nil), "")
         XCTAssertEqual(HTMLStringSanitizer.sanitize(""), "")

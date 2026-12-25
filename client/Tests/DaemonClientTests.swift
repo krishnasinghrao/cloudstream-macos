@@ -110,6 +110,64 @@ final class DaemonClientTests: XCTestCase {
         }
     }
 
+    private struct Bytes: AsyncSequence, Sendable {
+        typealias Element = UInt8
+        let values: [UInt8]
+        struct AsyncIterator: AsyncIteratorProtocol {
+            var values: ArraySlice<UInt8>
+            mutating func next() async -> UInt8? { values.popFirst() }
+        }
+        func makeAsyncIterator() -> AsyncIterator { AsyncIterator(values: values[...]) }
+    }
+
+    /// JSON text may hold the line and paragraph separators raw; only a line
+    /// feed ends an event.
+    func testOnlyALineFeedEndsAnEventLine() async throws {
+        let separators = "a\u{2028}b\u{2029}c\u{0085}d\u{000B}e\u{000C}f\rg"
+        var lines: [String] = []
+        for try await line in NDJSONLines(Bytes(values: Array("\(separators)\r\n\n東京\nlast".utf8))) { lines.append(line) }
+        XCTAssertEqual(lines, [separators, "", "東京", "last"], "one CR before the LF goes, the unfinished last line stays")
+
+        var none: [String] = []
+        for try await line in NDJSONLines(Bytes(values: [])) { none.append(line) }
+        XCTAssertEqual(none, [])
+    }
+
+    func testTitlesWithUnicodeLineSeparatorsArriveWhole() async throws {
+        let name = "Line\u{2028}Paragraph\u{2029}Next\u{0085}東京"
+        let body = Data("""
+        {"type":"provider_result","provider":"P","results":[{"name":"\(name)","url":"https://e.example/1","provider":"P","type":"movie","isMovie":true}]}
+        {"type":"done","results":[]}
+
+        """.utf8)
+        // Cut inside the last character of the name, as a TCP segment may.
+        let cut = try XCTUnwrap(body.range(of: Data("京".utf8))).lowerBound + 1
+        let server = try NWListenerMock(body: [body.subdata(in: 0..<cut), body.subdata(in: cut..<body.count)])
+        defer { server.stop() }
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: server.port, token: "t"))
+        var names: [String] = []
+        var types: [String] = []
+        for try await event in client.searchStream("q") {
+            types.append(event.type)
+            names.append(contentsOf: event.results.map(\.name))
+        }
+        XCTAssertEqual(types, ["provider_result", "done"])
+        XCTAssertEqual(names, [name])
+    }
+
+    /// `syncRepo` normalises what the caller already normalised, so a link
+    /// hidden inside a link must not come out only then.
+    func testANormalisedRepositoryAddressStaysTheSame() {
+        for raw in ["[a](https://good.example/repo.json#[b](evil.example/repo.json)", "[a]([b]([c](https://x.example/r.json)",
+                    "cs.repo://cs.repo/url=https://example.com/repo.json", "example.com/repo.json", "abcd", ""] {
+            let address = DaemonClient.normalizeRepoUrl(raw)
+            XCTAssertEqual(DaemonClient.normalizeRepoUrl(address), address, raw)
+        }
+        XCTAssertEqual(DaemonClient.normalizeRepoUrl("[a](https://good.example/repo.json#[b](evil.example/repo.json)"),
+                       "https://evil.example/repo.json")
+    }
+
     func testPostStreamsDecodeEventsAndStopAtDone() async throws {
         let linksBody = """
         {"type":"link","link":{"url":"https://example.com/video","name":"東京 🎬","source":"test","quality":720,"type":"video"}}

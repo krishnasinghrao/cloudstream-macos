@@ -344,6 +344,25 @@ final class CustomPosterTests: XCTestCase {
         XCTAssertEqual(try target.item(id: linked.id)?.customPosterSourceURL, "https://image.tmdb.org/t/p/original/l.jpg")
     }
 
+    func testAMergeDoesNotBringBackAPosterThatWasResetSince() async throws {
+        let (store, _) = try diskStore()
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        store.mutationClock = { clock }
+        let details = film()
+        try store.upsertLibraryEntry(details: details, watchType: .watching)
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil, sourceURL: nil, for: details,
+                                        owner: store.captureProfileOperation())
+        var snapshot = try store.exportSnapshot()
+        clock += 10
+        try store.resetCustomPoster(for: details)
+        try store.importSnapshot(snapshot, mode: .merge)
+        XCTAssertNil(store.customPoster(for: details), "the reset is newer than the backup")
+
+        snapshot.items[0].customPosterUpdatedAt = clock + 10
+        try store.importSnapshot(snapshot, mode: .merge)
+        XCTAssertNotNil(store.customPoster(for: details), "chosen again after the reset")
+    }
+
     func testBackupValidationRefusesBadPosterFields() {
         func document(_ change: (inout BackupDocument.Item) -> Void) -> BackupDocument {
             var item = BackupDocument.Item(id: "legacy-key", title: "T", posterURL: nil, bannerURL: nil, providerName: "P",

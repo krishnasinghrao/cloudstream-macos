@@ -75,14 +75,15 @@ struct SearchView: View {
     @ViewBuilder
     private var categoryChips: some View {
         let present = Set(windowSession.searchResults.map { MediaCategory.of($0.type) })
+        let category = Self.activeCategory(self.category, in: windowSession.searchResults)
         if present.count > 1 {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    chip(title: "All", symbol: "square.stack", selected: category == nil) { category = nil }
+                    chip(title: "All", symbol: "square.stack", selected: category == nil) { self.category = nil }
                     ForEach(MediaCategory.allCases.filter(present.contains)) { candidate in
                         let count = windowSession.searchResults.filter { MediaCategory.of($0.type) == candidate }.count
                         chip(title: "\(candidate.rawValue) \(count)", symbol: candidate.symbolName, selected: category == candidate) {
-                            category = category == candidate ? nil : candidate
+                            self.category = category == candidate ? nil : candidate
                         }
                     }
                 }
@@ -248,7 +249,16 @@ struct SearchView: View {
         }
     }
 
+    /// The chosen type while a result has it. The results can change under
+    /// the same words, and a filter that matches nothing has no chip left to
+    /// switch it off with.
+    static func activeCategory(_ chosen: MediaCategory?, in results: [SearchResultDto]) -> MediaCategory? {
+        guard let chosen, results.contains(where: { MediaCategory.of($0.type) == chosen }) else { return nil }
+        return chosen
+    }
+
     private func groupedResultsByProvider() -> [(provider: String, results: [SearchResultDto])] {
+        let category = Self.activeCategory(self.category, in: windowSession.searchResults)
         var groups: [String: [SearchResultDto]] = [:]
         for result in windowSession.searchResults where category == nil || MediaCategory.of(result.type) == category {
             groups[result.provider, default: []].append(result)

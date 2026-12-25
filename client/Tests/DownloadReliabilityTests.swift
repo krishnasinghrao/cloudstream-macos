@@ -125,6 +125,35 @@ final class DownloadPolicyTests: XCTestCase {
         XCTAssertEqual(preferred, [1080, 720, 2160, 0], "at-or-below preferred first, then higher, unknown last")
     }
 
+    @MainActor
+    func testWhatTheNextLaunchDoesWithAPausedItemDependsOnWhoPausedIt() {
+        let item = DownloadService.QueueItem(title: "T", episodeLabel: "E1", provider: "p", episodeData: "d",
+                                             destinationURL: URL(fileURLWithPath: "/tmp/t.mp4"), durationSeconds: nil)
+        item.state = .paused
+        XCTAssertEqual(DownloadService.persistedStatus(for: item, heldByNetwork: false), .paused)
+        XCTAssertEqual(DownloadService.persistedStatus(for: item, heldByNetwork: true), .queued)
+        item.resumeRequested = true
+        XCTAssertEqual(DownloadService.persistedStatus(for: item, heldByNetwork: false), .queued)
+        item.state = .cancelled
+        XCTAssertEqual(DownloadService.persistedStatus(for: item, heldByNetwork: true), .cancelled)
+    }
+
+    func testANotificationNamesNothingWhileLocked() {
+        let notices: [DownloadService.Notice] = [
+            .completed(note: "1 short part is missing"), .unsaved(.finalizeFailed("Secret Film")),
+            .failed(.providerUnavailable(provider: "Secret Site", reason: nil)),
+        ]
+        for notice in notices {
+            let open = DownloadService.notificationText(for: notice, name: "Secret Film — Movie", locked: false)
+            XCTAssertTrue(open.body.contains("Secret Film — Movie"), open.body)
+            let locked = DownloadService.notificationText(for: notice, name: "Secret Film — Movie", locked: true)
+            XCTAssertFalse((locked.title + locked.body).contains("Secret"), locked.body)
+        }
+        XCTAssertEqual(DownloadService.notificationText(for: notices[0], name: "A", locked: false).body, "A. 1 short part is missing.")
+        XCTAssertEqual(DownloadService.notificationText(for: notices[0], name: "A", locked: true).body, "A download finished.")
+        XCTAssertEqual(DownloadService.notificationText(for: notices[2], name: "A", locked: true).body, "A download needs attention.")
+    }
+
     func testChosenSourceLeadsAndTheRestStayAsFallbacks() {
         func link(_ source: String, _ name: String, _ quality: Int) -> StreamLinkDto {
             StreamLinkDto(url: "https://cdn.example/\(source)/\(quality).mp4", name: name, source: source, quality: quality, type: "VIDEO")
@@ -1202,9 +1231,10 @@ final class DownloadQueueEndToEndTests: XCTestCase {
             ?? DownloadService.shared.queueItem(forProvider: request.provider, episodeData: request.episodeData)
     }
 
-    private func waitFor(_ item: DownloadService.QueueItem, timeout: TimeInterval = 20, _ condition: (DownloadService.QueueItem) -> Bool) async {
+    private func waitFor(_ item: DownloadService.QueueItem, timeout: TimeInterval = 20, _ condition: @MainActor (DownloadService.QueueItem) async -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline, !condition(item) {
+        while Date() < deadline {
+            if await condition(item) { return }
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -1403,6 +1433,186 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(a.state, .paused)
         XCTAssertFalse(a.resumeRequested)
         service.cancel(a)
+    }
+
+    func testADownloadHeldByTheNetworkContinuesAfterARelaunch() async throws {
+        let service = DownloadService.shared, store = LibraryStore.shared
+        defer { if service.isNetworkSuspended { service.resumeAfterNetworkReturn() } }
+        var route = RangeHTTPServer.Route(body: randomVideoBytes(3 * 1_048_576))
+        route.chunkDelay = 0.05
+        server.set("/held-slow.mp4", route)
+        resolve(to: [StreamLinkDto(url: server.url("/held-slow.mp4"), name: "a", source: "s", quality: 720, type: "VIDEO")])
+        let held = request("Held Overnight"), stopped = request("Stopped By Hand", provider: "E2E-other")
+        XCTAssertEqual(service.enqueue(held), .enqueued)
+        let a = try XCTUnwrap(item(for: held))
+        await waitFor(a) { $0.state == .downloading && $0.bytesWritten > 0 }
+        XCTAssertEqual(service.enqueue(stopped), .enqueued)
+        let b = try XCTUnwrap(item(for: stopped))
+        await waitFor(b) { $0.state == .downloading && $0.bytesWritten > 0 }
+
+        service.suspendForNetworkLoss()
+        XCTAssertEqual([a.state, b.state], [.paused, .paused])
+        XCTAssertEqual(try store.downloadRecord(id: a.id)?.status, .queued, "the user did not pause it")
+        service.pause(b)
+        XCTAssertEqual(try store.downloadRecord(id: b.id)?.status, .paused, "now the user did")
+
+        service.discardInMemoryItem(id: a.id)
+        service.discardInMemoryItem(id: b.id)
+        try service.retryRestoringQueue()
+        XCTAssertEqual(service.queue.first { $0.id == a.id }?.state, .queued)
+        XCTAssertEqual(service.queue.first { $0.id == b.id }?.state, .paused)
+    }
+
+    // MARK: Pausing before the transfer runs
+
+    private let gatedStream = "/gated.m3u8"
+
+    /// A download whose relay registration waits for `gate`; its session's end is noted in `revoked`.
+    private func startWithGatedRelay(_ name: String, gate: ResolutionGate, revoked: IDLog) async throws -> DownloadService.QueueItem {
+        guard DownloadService.ffmpegBinaryPath() != nil else { throw XCTSkip("ffmpeg not bundled") }
+        let service = DownloadService.shared, relayed = server.url(gatedStream)
+        service.relayRegistrar = { _ in
+            await gate.wait()
+            return .init(sessionID: "gated", urls: [relayed])
+        }
+        service.relayRevoker = { await revoked.add($0) }
+        addTeardownBlock { @MainActor in
+            DownloadService.shared.relayRegistrar = { try await DaemonClient.shared.registerMediaRelay($0) }
+            DownloadService.shared.relayRevoker = { await DaemonClient.shared.revokeMediaRelay(sessionID: $0) }
+        }
+        resolve(to: [StreamLinkDto(url: relayed, name: "a", source: "s", quality: 720, type: "M3U8", headers: ["Cookie": "session=1"])])
+        let req = request(name)
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.state == .downloading }
+        XCTAssertEqual(item.state, .downloading)
+        return item
+    }
+
+    func testPausingWhileTheTransferIsPreparedStopsIt() async throws {
+        let gate = ResolutionGate(), revoked = IDLog()
+        let item = try await startWithGatedRelay("Paused Early", gate: gate, revoked: revoked)
+        DownloadService.shared.pause(item)
+        XCTAssertEqual(item.state, .paused)
+        XCTAssertEqual(try LibraryStore.shared.downloadRecord(id: item.id)?.status, .paused)
+        await gate.open()
+        await waitFor(item) { _ in await revoked.ids == ["gated"] }
+        let ended = await revoked.ids
+        XCTAssertEqual(ended, ["gated"], "the relay session that came too late is given back")
+        XCTAssertEqual(item.state, .paused)
+        XCTAssertTrue(server.requests.isEmpty, "nothing was transferred")
+    }
+
+    func testLosingTheNetworkWhileTheTransferIsPreparedHoldsIt() async throws {
+        let service = DownloadService.shared
+        defer { if service.isNetworkSuspended { service.resumeAfterNetworkReturn() } }
+        let gate = ResolutionGate(), revoked = IDLog()
+        let item = try await startWithGatedRelay("Held Early", gate: gate, revoked: revoked)
+        service.suspendForNetworkLoss()
+        await gate.open()
+        await waitFor(item) { _ in await revoked.ids == ["gated"] }
+        XCTAssertEqual(item.state, .paused)
+        XCTAssertEqual(item.statusDetail, "Waiting for network")
+        XCTAssertNil(item.lastFailure, "no source was blamed")
+        XCTAssertTrue(server.requests.isEmpty)
+        service.resumeAfterNetworkReturn()
+        XCTAssertNotEqual(item.state, .paused, "it goes on by itself")
+        service.cancel(item)
+    }
+
+    func testAKeepAliveStartedForAPausedDownloadIsStopped() async throws {
+        let service = DownloadService.shared
+        let (savedStart, savedStop) = (service.verifierStarter, service.verifierStopper)
+        defer { service.verifierStarter = savedStart; service.verifierStopper = savedStop }
+        let gate = ResolutionGate(), stopped = IDLog()
+        service.verifierStarter = { _, _ in
+            await gate.wait()
+            return "job"
+        }
+        service.verifierStopper = { await stopped.add($0) }
+        server.set("/kept.mp4", .init(body: randomVideoBytes(700_000)))
+        resolve(to: [StreamLinkDto(url: server.url("/kept.mp4"), name: "a", source: "s", quality: 720, type: "VIDEO", extractorData: "x")])
+        let req = request("Keep Alive")
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.state == .downloading }
+        service.pause(item)
+        XCTAssertEqual(item.state, .paused)
+        await gate.open()
+        await waitFor(item) { _ in await stopped.ids == ["job"] }
+        let ended = await stopped.ids
+        XCTAssertEqual(ended, ["job"])
+        XCTAssertEqual(item.state, .paused)
+        XCTAssertTrue(server.requests.isEmpty, "nothing was transferred")
+    }
+
+    func testAFinishedFileBeingCheckedIsNotThrownAway() async throws {
+        guard let ffmpeg = DownloadService.ffmpegBinaryPath() else { throw XCTSkip("ffmpeg not bundled") }
+        let service = DownloadService.shared
+        let savedCheck = service.missingPieces
+        defer {
+            service.missingPieces = savedCheck
+            if service.isNetworkSuspended { service.resumeAfterNetworkReturn() }
+        }
+        try serveGeneratedHLS(ffmpeg: URL(fileURLWithPath: ffmpeg), in: directory, server: server)
+        let gate = ResolutionGate(), checks = IDLog()
+        service.missingPieces = { _ in
+            await checks.add("check")
+            await gate.wait()
+            return 0
+        }
+        resolve(to: [StreamLinkDto(url: server.url("/hls/index.m3u8"), name: "a", source: "s", quality: 720, type: "M3U8")])
+        let req = request("Being Checked")
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { _ in await !checks.ids.isEmpty }
+        service.pause(item)
+        service.suspendForNetworkLoss()
+        XCTAssertEqual(item.state, .downloading)
+        await gate.open()
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
+        XCTAssertEqual(resolveCount, 1)
+    }
+
+    // MARK: Encrypted sources
+
+    private func encrypted(_ path: String, quality: Int = 1080) -> StreamLinkDto {
+        StreamLinkDto(url: server.url(path), name: "locked", source: "s1", quality: quality, type: "VIDEO",
+                      drm: ClearKeyDto(kid: nil, key: "166634c675823c235a4a9446fad52e4d"))
+    }
+
+    func testAnEncryptedSourceIsPassedOverForOneThatCanBeSaved() async throws {
+        let body = randomVideoBytes(700_000)
+        server.set("/plain.mp4", .init(body: body))
+        resolve(to: [encrypted("/locked.mp4"), StreamLinkDto(url: server.url("/plain.mp4"), name: "a", source: "s2", quality: 480, type: "VIDEO")])
+        let req = request("Partly Encrypted")
+        DownloadService.shared.enqueue(req)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
+        XCTAssertEqual(try Data(contentsOf: item.destinationURL), body)
+        XCTAssertFalse(server.requests.contains { $0.contains("/locked.mp4") })
+        let offered = try await DownloadService.shared.availableSources(provider: "E2E", providerID: nil, episodeData: "d")
+        XCTAssertEqual(offered.map(\.name), ["a"])
+    }
+
+    func testATitleWithOnlyEncryptedSourcesSaysSo() async throws {
+        resolve(to: [encrypted("/locked.mp4"), encrypted("/locked-too.mp4", quality: 720)])
+        let req = request("Encrypted Only")
+        DownloadService.shared.enqueue(req)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .failed)
+        XCTAssertEqual(item.failureReason, .encryptedOnly)
+        XCTAssertTrue(server.requests.isEmpty)
+        do {
+            _ = try await DownloadService.shared.availableSources(provider: "E2E", providerID: nil, episodeData: "d")
+            XCTFail("the picker needs the reason, not an empty list")
+        } catch {
+            XCTAssertEqual(error as? DownloadPolicy.EncryptedOnly, DownloadPolicy.EncryptedOnly())
+            XCTAssertEqual(error.localizedDescription, DownloadPolicy.FailureReason.encryptedOnly.label)
+        }
     }
 
     func testResolutionFinishingWhileOfflineDoesNotStartTheTransfer() async throws {
@@ -2449,6 +2659,18 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         DownloadService.shared.deleteCompleted(item)
         XCTAssertTrue(DownloadService.sidecarSubtitleFiles(for: item.destinationURL).isEmpty, "delete removes sidecars")
     }
+
+    func testSubtitlesThatArriveAfterTheVideoWasDeletedAreNotSaved() async throws {
+        let video = directory.appendingPathComponent("Gone.mp4")
+        server.set("/late.vtt", .init(body: Data("WEBVTT\n".utf8), contentType: "text/vtt"))
+        let subtitle = SubtitleDto(url: server.url("/late.vtt"), language: "en", label: nil, mimeType: nil)
+        await DownloadService.downloadSubtitles([subtitle], for: video)
+        XCTAssertTrue(DownloadService.sidecarSubtitleFiles(for: video).isEmpty, "a subtitle without its video belongs to nothing")
+
+        try Data("video".utf8).write(to: video)
+        await DownloadService.downloadSubtitles([subtitle], for: video)
+        XCTAssertEqual(DownloadService.sidecarSubtitleFiles(for: video).count, 1)
+    }
 }
 
 
@@ -2465,6 +2687,12 @@ actor ResolutionGate {
         waiters.forEach { $0.resume() }
         waiters.removeAll()
     }
+}
+
+/// The IDs a stub was called with.
+private actor IDLog {
+    private(set) var ids: [String] = []
+    func add(_ id: String) { ids.append(id) }
 }
 
 /// Names the DirectFileJob helpers under test.

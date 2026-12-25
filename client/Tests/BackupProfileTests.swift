@@ -318,6 +318,59 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertEqual(try shared.watchType(details: series("u/mine")), .planToWatch)
     }
 
+    func testALibraryOfPagesAloneIsBackedUpBeforeReplace() async throws {
+        let service = BackupService.shared
+        let shared = LibraryStore.shared
+        let empty = LibraryStore.LibrarySnapshot(items: [], episodes: [], playback: [], pages: [])
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("blocker-\(UUID().uuidString)")
+        try Data().write(to: blocker)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("pages-\(UUID().uuidString)")
+        defer {
+            service.backupsDirectoryOverride = nil
+            try? FileManager.default.removeItem(at: blocker)
+            try? FileManager.default.removeItem(at: folder)
+            _ = try? shared.importSnapshot(empty, mode: .replace)
+        }
+        try shared.importSnapshot(empty, mode: .replace)
+        let page = try shared.createPage(named: "Someday")
+        try shared.setPageMembership(pageID: page, details: series("u/on-page"), isMember: true)
+        XCTAssertTrue(try shared.exportSnapshot().items.isEmpty)
+
+        service.backupsDirectoryOverride = folder
+        let url = try XCTUnwrap(service.writeAutoBackup(appState: nil, reason: "daily"))
+        XCTAssertEqual(try service.read(url).document?.pages?.map(\.name), ["Someday"])
+
+        service.backupsDirectoryOverride = blocker.appendingPathComponent("Backups")
+        let pending = BackupService.Pending(source: .android(itemCount: 0), snapshot: empty, document: nil)
+        do {
+            _ = try await service.restore(pending, mode: .replace, includePreferences: false, appState: nil)
+            XCTFail("replace must not delete the pages without a safety backup")
+        } catch let error as BackupService.RestoreError {
+            guard case .safetyBackupFailed = error else { return XCTFail("wrong error \(error)") }
+        }
+        XCTAssertEqual(try shared.pages().map(\.name), ["Someday"])
+    }
+
+    func testReplaceKeepsTheHistoryOfDownloadedFiles() throws {
+        let (store, _) = diskStore()
+        let id = UUID()
+        _ = try addDownload(store, id)
+        let local = LibraryIdentity.localDownload(id)
+        let item = try XCTUnwrap(store.item(id: local))
+        try store.recordProgress(details: store.detailsPreview(for: item), episode: nil, progressSeconds: 60, totalDurationSeconds: 600)
+        try store.updatePlaybackPrefs(itemID: local) { $0.speed = 1.5 }
+        let show = series("u/other")
+        try store.recordProgress(details: show, episode: episode(1), progressSeconds: 60, totalDurationSeconds: 600)
+        try store.updatePlaybackPrefs(itemID: LibraryStore.itemID(for: show)) { $0.speed = 2 }
+
+        try store.importSnapshot(try seededStore().exportSnapshot(), mode: .replace)
+        XCTAssertEqual(try store.episodeProgress(itemID: local).values.map(\.positionSeconds), [60])
+        XCTAssertEqual(try store.playbackPrefs(itemID: local)?.speed, 1.5)
+        XCTAssertTrue(try store.episodeProgress(details: show).isEmpty, "what the backup replaces is gone")
+        XCTAssertNil(try store.playbackPrefs(details: show))
+        XCTAssertEqual(try store.watchType(details: series()), .watching)
+    }
+
     func testValidationRejectsForeignNewerAndCorruptFiles() throws {
         XCTAssertThrowsError(try BackupDocument.decode(Data(#"{"hello":1}"#.utf8))) {
             XCTAssertEqual($0 as? BackupDocument.ValidationError, .notABackup)
@@ -371,6 +424,15 @@ final class BackupProfileTests: XCTestCase {
     }
 
     // MARK: Android
+
+    func testAndroidAccountNumbersThatCannotExistAreIgnored() throws {
+        let entry = #"{\"id\":1,\"name\":\"Dune\",\"url\":\"https://site/dune\",\"apiName\":\"P\",\"type\":\"Movie\"}"#
+        let data = Data("{\"datastore\":{\"_String\":{\"0/result_favorites_state_data/1\":\"\(entry)\",\"\(Int.max)/x/1\":\"y\",\"-1/x/1\":\"y\",\"10000/x/1\":\"y\"}}}".utf8)
+        XCTAssertEqual(AndroidBackupImporter.accounts(in: data), [0])
+        let plan = try AndroidBackupImporter.plan(from: data, account: nil)
+        XCTAssertEqual(plan.report.accounts, [0], "the account chooser counts one past the number")
+        XCTAssertEqual(plan.snapshot.items.map(\.title), ["Dune"])
+    }
 
     private let androidBackup = """
     {"datastore":{"_String":{

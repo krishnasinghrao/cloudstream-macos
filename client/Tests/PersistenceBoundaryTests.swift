@@ -236,6 +236,44 @@ final class PersistenceBoundaryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
     }
 
+    func testClearedHistoryDoesNotComeBackWithAPositionThatWaitedToBeSaved() throws {
+        func waitingStore(_ journal: URL, _ played: [DetailsDto]) throws -> LibraryStore {
+            let store = LibraryStore(inMemory: true, progressJournalURL: journal)
+            // Filed under an old key: the position's own key is another one.
+            try store.importSnapshot(snapshot(), mode: .replace)
+            store.installedProviders = [.init(id: "only", name: "P")]
+            try store.recordProgress(details: details(), episode: nil, progressSeconds: 20, totalDurationSeconds: 100)
+            store.persistenceFault = { if $0 == .mutationCommit { throw Fault.injected } }
+            for details in played {
+                XCTAssertThrowsError(try store.recordProgress(details: details, episode: nil, progressSeconds: 40, totalDurationSeconds: 100))
+            }
+            return store
+        }
+        var film = details()
+        film.providerId = "only"
+        let itemID = "P|https://example.test/title"
+        let other = DetailsDto(provider: "P", url: "https://example.test/other", name: "Other", type: "Movie", posterUrl: nil,
+            backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [],
+            contentRating: nil, comingSoon: false, episodes: [], movieData: "other")
+        let clears: [(name: String, clear: @MainActor (LibraryStore) throws -> Void, left: [Double])] = [
+            ("all", { try $0.clearAllWatchHistory() }, []),
+            ("title", { try $0.clearWatchHistory(itemID: itemID) }, [40]),
+            ("entry", { try $0.deleteHistoryEntry(id: EpisodeProgress.key(itemID: itemID, episodeData: EpisodeProgress.moviePlaybackData)) }, [40]),
+        ]
+        for (name, clear, left) in clears {
+            let journal = FileManager.default.temporaryDirectory.appendingPathComponent("journal-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: journal) }
+            let store = try waitingStore(journal, [film, other])
+            XCTAssertThrowsError(try clear(store), "\(name): not saved, so nothing is forgotten")
+            store.persistenceFault = nil
+            try clear(store)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: journal.path), !left.isEmpty, "\(name): it leaves the disk at once")
+            try store.flushPendingProgress()
+            XCTAssertEqual(try store.watchHistory().map(\.positionSeconds), left, "\(name): only the other title's position was saved")
+            XCTAssertNil(store.pendingProgressFailure)
+        }
+    }
+
     func testAFinishedPlayStaysFinishedWhileItWaitsToBeSaved() throws {
         let store = LibraryStore(inMemory: true)
         store.persistenceFault = { if $0 == .mutationCommit { throw Fault.injected } }

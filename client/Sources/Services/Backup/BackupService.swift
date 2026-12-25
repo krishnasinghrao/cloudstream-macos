@@ -486,7 +486,7 @@ final class BackupService {
     }
 
     private func writeBackup(_ document: BackupDocument, profileID: UUID, reason: String) throws -> URL? {
-        guard !document.items.isEmpty || !document.episodes.isEmpty else { return nil }
+        guard !document.items.isEmpty || !document.episodes.isEmpty || !(document.pages ?? []).isEmpty else { return nil }
         let directory = backupsDirectory.appendingPathComponent(profileID.uuidString, isDirectory: true)
             .appendingPathComponent(reason == "daily" ? "Daily" : "Safety", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

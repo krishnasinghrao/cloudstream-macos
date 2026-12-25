@@ -216,7 +216,7 @@ struct GalleryView: View {
                 }
             }
         }
-        .navigationTitle(title)
+        .navigationTitle(AppLock.shared.isLocked ? "CloudStream" : title)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 newBoardButton
@@ -229,9 +229,13 @@ struct GalleryView: View {
 
     /// The picked stills this screen shows, in its order.
     private var selectedIDs: [String] {
-        let picked = windowSession.selectedStills
-        guard !picked.isEmpty else { return [] }
-        return cache.sequence.filter { picked.contains($0) }
+        Self.selected(windowSession.selectedStills, in: cache.sequence)
+    }
+
+    /// Pure: a picked still that was deleted, filtered out or taken off the
+    /// board counts for nothing, also not for what a click does.
+    static func selected(_ picked: Set<String>, in sequence: [String]) -> [String] {
+        picked.isEmpty ? [] : sequence.filter { picked.contains($0) }
     }
 
     /// An export or import under way, with a way to stop it (review
@@ -593,6 +597,7 @@ struct GalleryView: View {
         let scale = CGFloat(options.scale)
         let sequence = cache.sequence
         let pinned = cache.board?.pinnedCoverID
+        let isSelecting = !selectedIDs.isEmpty
         let byID = Dictionary(group.stills.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         switch options.layout {
         case .rows:
@@ -602,7 +607,7 @@ struct GalleryView: View {
                     HStack(alignment: .top, spacing: Self.spacing) {
                         ForEach(row.slots) { slot in
                             if let still = byID[slot.id] {
-                                StillCard(still: still, boardID: boardID, pinnedCoverID: pinned, sequence: sequence)
+                                StillCard(still: still, boardID: boardID, pinnedCoverID: pinned, sequence: sequence, isSelecting: isSelecting)
                                     .frame(width: slot.width, height: row.height)
                             }
                         }
@@ -619,7 +624,7 @@ struct GalleryView: View {
                     LazyVStack(spacing: Self.spacing) {
                         ForEach(columns[index], id: \.self) { id in
                             if let still = byID[id] {
-                                StillCard(still: still, boardID: boardID, pinnedCoverID: pinned, sequence: sequence)
+                                StillCard(still: still, boardID: boardID, pinnedCoverID: pinned, sequence: sequence, isSelecting: isSelecting)
                                     .frame(width: columnWidth, height: columnWidth / cache.ratio(id))
                             }
                         }
@@ -631,7 +636,7 @@ struct GalleryView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 200 * scale, maximum: 320 * scale), spacing: Self.spacing)],
                       alignment: .leading, spacing: Self.spacing) {
                 ForEach(group.stills) { still in
-                    StillCard(still: still, boardID: boardID, pinnedCoverID: pinned, sequence: sequence)
+                    StillCard(still: still, boardID: boardID, pinnedCoverID: pinned, sequence: sequence, isSelecting: isSelecting)
                         .aspectRatio(16 / 9, contentMode: .fit)
                 }
             }
@@ -681,6 +686,8 @@ struct StillCard: View {
     let pinnedCoverID: String?
     /// The screen's stills in order, for stepping through them.
     let sequence: [String]
+    /// Some still on this screen is picked.
+    let isSelecting: Bool
     @Environment(WindowSession.self) private var windowSession
     @Environment(AppState.self) private var appState
     @State private var isHovered = false
@@ -701,7 +708,7 @@ struct StillCard: View {
         let flags = NSEvent.modifierFlags
         if flags.contains(.shift) {
             windowSession.extendStillSelection(to: still.id, in: sequence)
-        } else if flags.contains(.command) || !windowSession.selectedStills.isEmpty {
+        } else if flags.contains(.command) || isSelecting {
             windowSession.toggleStillSelection(still.id)
         } else {
             openStill()

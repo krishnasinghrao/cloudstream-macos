@@ -51,8 +51,7 @@ final class MCPBridgeService {
             guard oldValue != isEnabled else { return }
             defaults.set(isEnabled, forKey: Self.enabledKey)
             if isEnabled {
-                ensureTokenExists()
-                start()
+                startIfEnabled()
             } else {
                 stop()
             }
@@ -72,6 +71,10 @@ final class MCPBridgeService {
     @ObservationIgnored nonisolated private let connectionGate = MCPConnectionGate(limit: MCPLimits.maxBridgeConnections)
     @ObservationIgnored private var activeTokenOverride: String?
     @ObservationIgnored private var cachedToken: String?
+    @ObservationIgnored private let readToken: @MainActor () -> MCPTokenStore.ReadResult
+    @ObservationIgnored private let saveToken: @MainActor (String) -> Bool
+    /// The server is on but not started, because its token can't be read. A new token starts it.
+    @ObservationIgnored private var isWaitingForToken = false
     @ObservationIgnored private let lockCheck: @MainActor () -> Bool
     @ObservationIgnored private let lockGeneration: @MainActor () -> UInt64
     /// Shows one confirmation; the closure says whether the call still has authority (checked before and while it shows).
@@ -118,6 +121,8 @@ final class MCPBridgeService {
         toolHandler: MCPToolDispatcher = MCPToolDispatcher.live(),
         rateLimiter: MCPRateLimiter = MCPRateLimiter(),
         tokenOverride: String? = nil,
+        readToken: @escaping @MainActor () -> MCPTokenStore.ReadResult = { MCPTokenStore.readTokenResult() },
+        saveToken: @escaping @MainActor (String) -> Bool = { MCPTokenStore.saveToken($0) },
         lockCheck: @escaping @MainActor () -> Bool = { AppLock.shared.isLocked },
         lockGeneration: @escaping @MainActor () -> UInt64 = { AppLock.shared.generation },
         confirmPrompt: @escaping @MainActor @Sendable (MCPConfirmationRequest, @escaping @MainActor @Sendable () -> Bool) async -> Bool = MCPNativeConfirmation.prompt
@@ -127,49 +132,54 @@ final class MCPBridgeService {
         self.toolHandler = toolHandler
         self.rateLimiter = rateLimiter
         self.activeTokenOverride = tokenOverride
+        self.readToken = readToken
+        self.saveToken = saveToken
         self.lockCheck = lockCheck
         self.lockGeneration = lockGeneration
         self.confirmPrompt = confirmPrompt
         self.isEnabled = defaults.bool(forKey: Self.enabledKey)
         self.autoApproveTier2 = defaults.bool(forKey: Self.autoApproveTier2Key)
         self.rememberedPortWasTaken = defaults.bool(forKey: Self.portTakenKey)
-        // The Keychain is read only once the feature is on.
-        if isEnabled, let token = currentToken() {
-            self.tokenFingerprint = MCPTokenStore.clientFingerprint(token)
+        // The Keychain is read only once the feature is on, and once: macOS may ask the user about it.
+        if isEnabled, let tokenOverride {
+            self.tokenFingerprint = MCPTokenStore.clientFingerprint(tokenOverride)
         }
     }
 
     func startIfEnabled() {
-        guard isEnabled else { return }
-        ensureTokenExists()
+        guard isEnabled, ensureTokenExists() else { return }
         start()
     }
 
     func currentToken() -> String? {
         if let activeTokenOverride { return activeTokenOverride.isEmpty ? nil : activeTokenOverride }
         if let cachedToken { return cachedToken }
-        cachedToken = MCPTokenStore.readToken()
+        if case .found(let token) = readToken() { cachedToken = token }
         return cachedToken
     }
 
     /// Replaces the client token; every configured client must be updated. Nil when the Keychain refused it.
     @discardableResult
     func rotateToken() -> String? {
-        let token: String
+        let token = MCPTokenStore.generateToken()
         if activeTokenOverride != nil {
-            token = MCPTokenStore.generateToken()
             activeTokenOverride = token
         } else {
-            guard let saved = MCPTokenStore.rotateToken() else {
-                tokenError = "Couldn't save a new token in the Keychain. The previous token still works."
+            guard saveToken(token) else {
+                tokenError = isWaitingForToken
+                    ? "Couldn't save a new token in the Keychain."
+                    : "Couldn't save a new token in the Keychain. The previous token still works."
                 return nil
             }
-            token = saved
-            cachedToken = saved
+            cachedToken = token
         }
         tokenError = nil
         rememberedPortWasTaken = false
         tokenFingerprint = MCPTokenStore.clientFingerprint(token)
+        if isWaitingForToken {
+            isWaitingForToken = false
+            start()
+        }
         return token
     }
 
@@ -185,12 +195,29 @@ final class MCPBridgeService {
         tokenFingerprint = "none"
     }
 
-    private func ensureTokenExists() {
-        if let token = currentToken() {
-            tokenFingerprint = MCPTokenStore.clientFingerprint(token)
-            return
+    /// Makes the first token. False when there may be one that can't be read:
+    /// replacing it would cut off every client that was set up with it.
+    private func ensureTokenExists() -> Bool {
+        if activeTokenOverride == nil, cachedToken == nil {
+            switch readToken() {
+            case .found(let token):
+                cachedToken = token
+            case .missing:
+                break
+            case .locked, .unavailable:
+                isWaitingForToken = true
+                tokenError = "macOS didn't let CloudStream read its token in the Keychain, so the server isn't running. Turn the server off and on to be asked again, or make a new token and set up your apps again."
+                return false
+            }
         }
-        rotateToken()
+        isWaitingForToken = false
+        if let token = activeTokenOverride ?? cachedToken, !token.isEmpty {
+            tokenError = nil
+            tokenFingerprint = MCPTokenStore.clientFingerprint(token)
+        } else {
+            rotateToken()
+        }
+        return true
     }
 
     /// The setup text for one MCP client, with this Mac's path, the current token and the HTTP address.
@@ -315,6 +342,7 @@ final class MCPBridgeService {
     }
 
     func stop() {
+        isWaitingForToken = false
         let wasActive = listener != nil
         listener?.cancel()
         listener = nil
@@ -547,8 +575,9 @@ final class MCPBridgeService {
             stillAuthorized: stillAuthorized
         )
         var response = await toolHandler.dispatch(call: call, context: context)
-        if definition.tier == .readOnly, response.ok, !stillAuthorized() {
-            // What was read while the engine answered isn't shown to a client that may no longer see it.
+        if definition.tier == .readOnly || response.outcome == "dry_run", response.ok, !stillAuthorized() {
+            // What was read while the engine answered isn't shown to a client that may no longer see it;
+            // a preview quotes the library as well.
             response = MCPToolCallResponse(
                 ok: false, tool: definition.name, tier: definition.tier, outcome: "denied",
                 payload: .object(["reason": .string("authorization_changed")]),

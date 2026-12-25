@@ -111,6 +111,7 @@ struct SettingsView: View {
                 appState.preferences.downloadDirectory = folder
             }
         }
+        .onLock { showFolderPicker = false }
     }
 
     // MARK: - General
@@ -355,6 +356,10 @@ struct SettingsView: View {
             Button("Clear History", role: .destructive) { LibraryStore.shared.perform { try LibraryStore.shared.clearAllWatchHistory() } }
         } message: {
             Text("Resume positions and watched marks for every title are removed. This can't be undone.")
+        }
+        .onLock {
+            confirmResetSuggestions = false
+            confirmClearHistory = false
         }
     }
 

@@ -263,6 +263,31 @@ final class WatchHistoryTests: XCTestCase {
         XCTAssertEqual(try store.watchType(details: film), .completed)
     }
 
+    func testAFinishedPlayLeavesContinueWatching() throws {
+        let store = makeStore()
+        // Stopped in the credits: watched by the same rule as everywhere else.
+        try store.recordProgress(details: movie(), episode: nil, progressSeconds: 5520, totalDurationSeconds: 6000)
+        XCTAssertTrue(try store.continueWatching.isEmpty)
+
+        // Credits skipped early: the title's position is at its end, the history's where it stopped.
+        let eps = [episode(1), episode(2)]
+        let dto = series(eps)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1200, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.continueWatching.map(\.title), [dto.name])
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1251, totalDurationSeconds: 1440, finished: true)
+        XCTAssertTrue(try store.continueWatching.isEmpty)
+        XCTAssertEqual(try store.resumeItem(for: dto)?.progressSeconds, 1440)
+        XCTAssertEqual(try store.episodeProgress(details: dto)[eps[0].data]?.positionSeconds, 1251)
+
+        // Watched once is not finished now.
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 576, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.continueWatching.map(\.title), [dto.name])
+
+        // Nothing known about the length: no position to offer either.
+        try store.recordProgress(details: dto, episode: eps[1], progressSeconds: 900, totalDurationSeconds: 0, finished: true)
+        XCTAssertTrue(try store.continueWatching.isEmpty)
+    }
+
     func testAShortEpisodeListOnceDoesNotMakeOldEpisodesNew() throws {
         let store = makeStore()
         func listing(_ count: Int) -> DetailsDto { series((1...count).map { episode($0) }) }

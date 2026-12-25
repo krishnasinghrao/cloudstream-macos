@@ -155,10 +155,6 @@ final class MetalVideoView: NSView {
     /// this by Metal, which loses nothing for sources up to 4K.
     nonisolated static let maxGPURenderDimension: CGFloat = 4096
 
-    /// External subtitles attached per file (mpv handles more, but each is a
-    /// network fetch at load time).
-    static let maxExternalSubtitles = 16
-
     /// True when this time-pos should reach SwiftUI: on the ~4 Hz cadence, or
     /// immediately for a discontinuity (seek) — a negative delta or a jump.
     func shouldForwardTimePos(now: Double) -> Bool {
@@ -686,10 +682,10 @@ final class MetalVideoView: NSView {
         }
     }
 
+    /// Opens what it is given: how many that is was decided by `SubtitleSelection`.
     private func attachSubtitles(_ subtitles: [PlaybackSubtitle]) {
         guard let mpv = mpvHandle else { return }
         for sub in subtitles {
-            guard addedSubtitleURLs.count < Self.maxExternalSubtitles else { break }
             guard addedSubtitleURLs.insert(sub.resource.url).inserted else { continue }
             let title = sub.dto.label ?? sub.dto.language
             Self.commandAsync(mpv, ["sub-add", sub.resource.url, "auto", title, sub.dto.language])

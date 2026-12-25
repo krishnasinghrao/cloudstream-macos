@@ -1256,6 +1256,39 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(ids(.favorites, try store.favorites), ["u/b", "u/a"])
     }
 
+    func testAReplacedCustomOrderCanBePutBack() throws {
+        let store = LibraryStore(inMemory: true)
+        let a = series([], url: "u/a"), b = series([], url: "u/b"), c = series([], url: "u/c")
+        for details in [a, b, c] { try store.upsertLibraryEntry(details: details, watchType: .planToWatch) }
+        let (idA, idB, idC) = (LibraryStore.itemID(for: a), LibraryStore.itemID(for: b), LibraryStore.itemID(for: c))
+        XCTAssertTrue(try store.customPositions(favorites: false).isEmpty)
+        try store.setCustomOrder(itemIDs: [idC, idA], favorites: false)
+        let before = try store.customPositions(favorites: false)
+        XCTAssertEqual(before, [idC: 0, idA: 1], "a title without a place is left out")
+        XCTAssertTrue(try store.customPositions(favorites: true).isEmpty)
+
+        try store.setCustomOrder(itemIDs: [idA, idB, idC], favorites: false)
+        try store.restoreCustomPositions(before, for: [idA, idB, idC], favorites: false)
+        XCTAssertEqual(try store.customPositions(favorites: false), before)
+        XCTAssertNil(try store.item(id: idB)?.sortPosition, "it had no place before either")
+    }
+
+    func testTakingTitlesOutOfFavoritesKeepsTheirStatus() throws {
+        let store = LibraryStore(inMemory: true)
+        let watching = series([], url: "u/watching"), only = series([], url: "u/only"), other = series([], url: "u/other")
+        try store.upsertLibraryEntry(details: watching, watchType: .watching)
+        for details in [watching, only, other] { try store.toggleFavorite(details: details) }
+        let version = store.version
+        try store.setFavorite(itemIDs: [LibraryStore.itemID(for: watching), LibraryStore.itemID(for: only), "unknown"], isFavorite: false)
+        XCTAssertEqual(store.version, version + 1, "one save for all of them")
+        XCTAssertEqual(try store.favorites.map(\.providerURL), ["u/other"])
+        XCTAssertEqual(try store.watchType(details: watching), .watching)
+        try store.setFavorite(itemIDs: [LibraryStore.itemID(for: other)], isFavorite: true)
+        XCTAssertEqual(store.version, version + 1, "already one: nothing to save")
+        try store.setFavorite(itemIDs: [LibraryStore.itemID(for: only)], isFavorite: true)
+        XCTAssertEqual(Set(try store.favorites.map(\.providerURL)), ["u/other", "u/only"])
+    }
+
     func testLibraryViewOptionsAndHomeShelfPersist() throws {
         let suite = AppEnvironment.scratchDefaults(UUID().uuidString)!
         let preferences = UserPreferences(defaults: suite)

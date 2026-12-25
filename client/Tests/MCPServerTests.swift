@@ -428,6 +428,9 @@ private final class HarnessState {
     /// Each prompt's authority as the native prompt sees it, checked after `onPrompt` ran.
     var validityAtPrompt: [Bool] = []
     var installedURLs: [String] = []
+    /// The next provider answer arrives after the profile changed.
+    var changesWhileLooking = false
+    var savedTokens: [String] = []
 }
 
 @MainActor
@@ -1743,6 +1746,60 @@ extension MCPBridgeToolTests {
         }
     }
 
+    /// After such a wait the library can be another profile's: neither its
+    /// titles nor a preview that quotes them is an answer to the old call.
+    func testNothingIsReadFromTheLibraryAfterTheProfileChanged() async throws {
+        let state = HarnessState()
+        let (bridge, store, token, _) = try makeHarness(autoApproveTier2: true, state: state) { deps in
+            deps.details = { _, url, _ in
+                await MainActor.run { if state.changesWhileLooking { state.generation += 1 } }
+                return curationDetails(url: url)
+            }
+        }
+        state.confirmResult = true
+        let show = try await add(bridge, token: token, "series/Severance", ["watchType": .string("watching")])
+        let showId = try XCTUnwrap(data(show)["itemId"]?.stringValue)
+        let pageId = try store.createPage(named: "Study")
+        let known = try await add(bridge, token: token, "series/Severance")
+        XCTAssertEqual(data(known)["created"]?.boolValue, false)
+
+        state.changesWhileLooking = true
+        let answers = [
+            try await add(bridge, token: token, "series/Severance"),
+            try await call(bridge, token: token, "player_open", ["itemId": .string(showId)]),
+            try await call(bridge, token: token, "library_page_add", [
+                "pageId": .string(pageId), "itemId": .string(showId), "season": .int(1), "episode": .int(2),
+            ]),
+        ]
+        for answer in answers {
+            XCTAssertEqual(answer.outcome, "denied", answer.tool)
+            XCTAssertEqual(answer.payload, .object(["reason": .string("authorization_changed")]), answer.tool)
+        }
+
+        state.changesWhileLooking = false
+        let preview = try await call(bridge, token: token, "player_open", ["itemId": .string(showId)])
+        XCTAssertEqual(preview.outcome, "dry_run")
+    }
+
+    /// The prompt shows the address that is added, whatever it was wrapped in.
+    func testARepositoryPromptNamesTheAddressThatIsAdded() async throws {
+        let (bridge, _, token, state) = try makeHarness()
+        for hidden in ["https://good.example/repo.json#[x]y", "[1](a[2](b[3](c[4](d[5](e[6](f.example/r.json)", "https://good.example/a b.json"] {
+            let refused = try await call(bridge, token: token, "repo_add", ["repoUrl": .string(hidden)])
+            XCTAssertEqual(refused.outcome, "invalid_arguments", hidden)
+        }
+        XCTAssertTrue(state.prompts.isEmpty)
+
+        state.confirmResult = true
+        let added = try await call(bridge, token: token, "repo_add",
+                                   ["repoUrl": .string("[a](https://good.example/repo.json#[b](evil.example/repo.json)")])
+        XCTAssertTrue(added.ok, added.error ?? "")
+        let detail = try XCTUnwrap(state.prompts.last?.detail)
+        XCTAssertTrue(detail.contains("https://evil.example/repo.json"), detail)
+        XCTAssertFalse(detail.contains("good.example"), detail)
+        XCTAssertEqual(data(added)["url"]?.stringValue, "https://evil.example/repo.json")
+    }
+
     func testAFrameSavedWhileTheAppLockedIsNotFiled() async throws {
         let recorder = CurationRecorder()
         let state = HarnessState()
@@ -1967,6 +2024,50 @@ extension MCPBridgeToolTests {
         let catalog = data(try await call(bridge, token: token, "repo_catalog", ["repoUrl": .string(harnessRepoURL)]))
         let hashes = catalog["extensions"]?.arrayValue?.map { $0.objectValue?["fileHash"] ?? .null }
         XCTAssertEqual(hashes, [.string("abc123"), .null, .null])
+    }
+
+    /// Denying macOS's Keychain question must not change the token every client was set up with.
+    func testATokenThatCannotBeReadIsNeverReplacedByItself() async throws {
+        let suite = "mcp-token-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: MCPBridgeService.enabledKey)
+        let discovery = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-bridge-\(UUID().uuidString).json")
+        for refusal in [MCPTokenStore.ReadResult.locked, .unavailable] {
+            let state = HarnessState()
+            let bridge = MCPBridgeService(defaults: defaults, discoveryURL: discovery, readToken: { refusal },
+                                          saveToken: { state.savedTokens.append($0); return true })
+            bridge.startIfEnabled()
+            defer { bridge.stop() }
+            XCTAssertEqual(state.savedTokens, [])
+            XCTAssertNotNil(bridge.tokenError)
+            XCTAssertEqual(bridge.tokenFingerprint, "none")
+            XCTAssertFalse(bridge.isRunning)
+
+            // A new token, asked for in Settings, is the way out.
+            let token = try XCTUnwrap(bridge.rotateToken())
+            XCTAssertEqual(state.savedTokens, [token])
+            XCTAssertNil(bridge.tokenError)
+            XCTAssertEqual(bridge.currentToken(), token)
+            try await waitUntil { bridge.isRunning }
+            XCTAssertTrue(bridge.isRunning)
+        }
+
+        let state = HarnessState()
+        let first = MCPBridgeService(defaults: defaults, discoveryURL: discovery, readToken: { .missing },
+                                     saveToken: { state.savedTokens.append($0); return true })
+        first.startIfEnabled()
+        defer { first.stop() }
+        XCTAssertEqual(state.savedTokens.count, 1, "with nothing saved the first token is made")
+        XCTAssertNil(first.tokenError)
+
+        let kept = MCPTokenStore.generateToken()
+        let later = MCPBridgeService(defaults: defaults, discoveryURL: discovery, readToken: { .found(kept) },
+                                     saveToken: { state.savedTokens.append($0); return true })
+        later.startIfEnabled()
+        defer { later.stop() }
+        XCTAssertEqual(later.currentToken(), kept)
+        XCTAssertEqual(state.savedTokens.count, 1)
     }
 
     /// An app set up with the URL may have sent the token to whatever held the port.

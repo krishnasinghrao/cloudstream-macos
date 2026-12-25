@@ -57,6 +57,53 @@ final class DetailsHeroTests: XCTestCase {
         XCTAssertNil(Hero.posterToMeasure(in: details(banner: nil, poster: " ")))
     }
 
+    // MARK: Loading and leaving a page
+
+    func testALoadThatWasCutOffSaysNothing() {
+        typealias View = DetailsDestinationView
+        let page = details(banner: nil, poster: nil)
+        for result: Result<DetailsDto, Error> in [.failure(URLError(.cancelled)), .success(page)] {
+            for hasDetails in [true, false] {
+                guard case .ignored = View.outcome(of: result, isCancelled: true, hasDetails: hasDetails, isSaved: hasDetails) else {
+                    return XCTFail("a page that was left, or loads again, shows no error")
+                }
+            }
+        }
+        let failure: Result<DetailsDto, Error> = .failure(URLError(.timedOut))
+        guard case .savedCopyStays = View.outcome(of: failure, isCancelled: false, hasDetails: true, isSaved: true) else { return XCTFail() }
+        guard case .pageStays = View.outcome(of: failure, isCancelled: false, hasDetails: true, isSaved: false) else { return XCTFail() }
+        guard case .nothingToShow = View.outcome(of: failure, isCancelled: false, hasDetails: false, isSaved: false) else { return XCTFail() }
+        guard case .loaded(let shown) = View.outcome(of: .success(page), isCancelled: false, hasDetails: true, isSaved: true) else { return XCTFail() }
+        XCTAssertEqual(shown.name, page.name)
+    }
+
+    // MARK: The note
+
+    func testANoteIsSavedOnlyWhenItWasTypedHere() {
+        func note(_ draft: String, _ loaded: String, _ stored: String) -> String? {
+            MediaDetailView.noteToSave(draft: draft, loaded: loaded, stored: stored)
+        }
+        XCTAssertNil(note("old", "old", "old"))
+        XCTAssertNil(note("old", "old", "newer, from elsewhere"), "a field that was only clicked into puts nothing back")
+        XCTAssertNil(note(" old\n", "old", "old"), "white space around it is no change")
+        XCTAssertEqual(note(" new ", "", ""), "new")
+        XCTAssertEqual(note("new", "old", "old"), "new")
+        XCTAssertEqual(note("", "old", "old"), "", "clearing it is a change")
+        XCTAssertNil(note("same", "old", "same"), "both made the same change")
+    }
+
+    func testANoteChangedInTwoPlacesKeepsBoth() {
+        func note(_ draft: String, _ loaded: String, _ stored: String) -> String? {
+            MediaDetailView.noteToSave(draft: draft, loaded: loaded, stored: stored)
+        }
+        XCTAssertEqual(note("old, edited", "old", "old\n\nadded"), "old, edited\n\nadded")
+        XCTAssertEqual(note("typed", "", "added"), "added\n\ntyped")
+        XCTAssertEqual(note("typed", "old", "rewritten"), "rewritten\n\ntyped")
+        XCTAssertEqual(note("typed", "old", ""), "typed")
+        XCTAssertEqual(note("", "old", "old\n\nadded"), "added")
+        XCTAssertNil(note("", "old", "rewritten"), "clearing the old note doesn't take the new one along")
+    }
+
     func testCardGeometryPreservesCommonRatiosAndBoundsExtremeArtwork() {
         let landscape = geometry(1280, 720)
         let portrait = geometry(600, 900)

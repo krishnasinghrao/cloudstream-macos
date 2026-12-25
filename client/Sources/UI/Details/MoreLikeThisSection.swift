@@ -22,6 +22,8 @@ struct MoreLikeThisSection: View {
         let listed: [String]
         let enabled: Bool
         let profile: UInt64
+        /// Home, or a page in another window, worked the library out again.
+        let answer: Int
     }
 
     var body: some View {
@@ -51,13 +53,24 @@ struct MoreLikeThisSection: View {
         }
         .padding(.horizontal, 36)
         .padding(.top, shown.isEmpty ? 0 : 24)
-        .task(id: Input(id: details.id, listed: listed.map(\.id), enabled: enabled, profile: LibraryStore.shared.profileGeneration)) {
+        .task(id: Input(id: details.id, listed: listed.map(\.id), enabled: enabled, profile: LibraryStore.shared.profileGeneration,
+                        answer: service.computations)) {
             guard enabled else { return }
-            // Home usually has them ready; a page opened first works them out.
-            if !service.isReady { await service.refresh(service.trigger(appState: appState)) }
-            let related = await service.related(to: details)
-            if !Task.isCancelled { entries = related }
+            // Home usually has them ready and they show at once. A title
+            // dropped or saved since then is caught up with behind them.
+            var answered: Int?
+            if service.isReady {
+                answered = service.computations
+                await loadEntries()
+            }
+            await service.refreshIfLibraryChanged(service.trigger(appState: appState))
+            if answered != service.computations { await loadEntries() }
         }
+    }
+
+    private func loadEntries() async {
+        let related = await service.related(to: details)
+        if !Task.isCancelled, related != entries { entries = related }
     }
 
     /// The row as it stands: the provider's list alone until ours are known.

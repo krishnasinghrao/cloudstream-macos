@@ -235,6 +235,19 @@ final class DownloadQueueAndCancellationTests: XCTestCase {
         XCTAssertEqual(args.last, "/tmp/movie.mp4")
     }
 
+    func testEncryptedStreamsAreNeverDownloadCandidates() {
+        let key = ClearKeyDto(kid: nil, key: "166634c675823c235a4a9446fad52e4d")
+        let locked = StreamLinkDto(url: "https://cdn.example.com/locked.mpd", name: "a", source: "s", quality: 1080, type: "DASH", drm: key)
+        let plain = StreamLinkDto(url: "https://cdn.example.com/plain.mp4", name: "b", source: "s", quality: 480, type: "VIDEO")
+        let torrent = StreamLinkDto(url: "https://cdn.example.com/t", name: "c", source: "s", quality: 1080, type: "TORRENT")
+        XCTAssertEqual(DownloadPolicy.orderedCandidates([locked, plain], preferredQuality: 0).map(\.name), ["b"])
+        XCTAssertTrue(DownloadPolicy.isEncryptedOnly([locked, torrent]))
+        XCTAssertFalse(DownloadPolicy.isEncryptedOnly([locked, plain]))
+        XCTAssertFalse(DownloadPolicy.isEncryptedOnly([torrent]), "nothing here is encrypted")
+        XCTAssertFalse(DownloadPolicy.isEncryptedOnly([]))
+        XCTAssertEqual(DownloadPolicy.FailureReason.encryptedOnly.disposition, .terminal)
+    }
+
     func testCancelSetsStateAndCleansQueueItem() {
         let item = DownloadService.QueueItem(
             title: "Test Series",

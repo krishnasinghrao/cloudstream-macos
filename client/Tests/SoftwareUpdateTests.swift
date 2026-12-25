@@ -663,6 +663,43 @@ final class SoftwareUpdaterTests: XCTestCase {
         }
     }
 
+    func testAFailedAutomaticCheckLeavesTheManualOneBesideItAlone() async {
+        // The automatic check starts second and fails last.
+        let fake = Fake()
+        fake.latest = release("1.1.0")
+        fake.holdFetch = true
+        let updater = makeUpdater(fake)
+        let manual = Task { await updater.runCheck(userInitiated: true) }
+        await waitFor { fake.fetchGates.count == 1 }
+        let automatic = Task { await updater.runCheck(userInitiated: false) }
+        await waitFor { fake.fetchGates.count == 2 }
+        fake.fetchGates[0].resume()
+        await manual.value
+        fake.fetchError = URLError(.timedOut)
+        fake.fetchGates[1].resume()
+        await automatic.value
+        XCTAssertEqual(updater.phase, .available(release("1.1.0")), "not back to Checking, which would keep the button off")
+        XCTAssertNotNil(updater.lastBackgroundError)
+
+        // It starts first and fails while the manual one is still running.
+        let other = Fake()
+        other.latest = release("1.1.0")
+        other.holdFetch = true
+        let second = makeUpdater(other)
+        let earlier = Task { await second.runCheck(userInitiated: false) }
+        await waitFor { other.fetchGates.count == 1 }
+        let asked = Task { await second.runCheck(userInitiated: true) }
+        await waitFor { other.fetchGates.count == 2 }
+        other.fetchError = URLError(.timedOut)
+        other.fetchGates[0].resume()
+        await earlier.value
+        XCTAssertEqual(second.phase, .checking)
+        other.fetchError = nil
+        other.fetchGates[1].resume()
+        await asked.value
+        XCTAssertEqual(second.phase, .available(release("1.1.0")))
+    }
+
     func testFailedPreparationOffersRetryAndNothingInstalls() async {
         let fake = Fake()
         fake.latest = release("1.1.0")
