@@ -1,2 +1,31 @@
-{"versions":[{"label":"v150","ref":"v1.5.0"},{"label":"dec24","ref":"84193663f444be27d6ec4db7dddfe2dd66392944"},{"label":"dec25","ref":"04c1ba2ecc18d4874dd9ab17fe0428c88d29e9ca"},{"label":"base","ref":"58dae5193a9acb84dfbd346bbfbb69828f505cf8"},{"label":"flicker","ref":"d6a54dd7dbe02f35cf6fa786281aad43de8675ea"},{"label":"merged","ref":"5eb16a690e605ed736ff2d80c0439b9fae5791e4"}],
- "runs":[{"titles":500,"repeat":1,"sample":"","mode":"launch"},{"titles":500,"repeat":1,"sample":"","mode":"quick"}],"reuse":""}
+{
+ "versions": [
+  {
+   "label": "dec24",
+   "ref": "84193663f444be27d6ec4db7dddfe2dd66392944"
+  },
+  {
+   "label": "flicker",
+   "ref": "d6a54dd7dbe02f35cf6fa786281aad43de8675ea"
+  },
+  {
+   "label": "merged",
+   "ref": "5eb16a690e605ed736ff2d80c0439b9fae5791e4"
+  }
+ ],
+ "runs": [
+  {
+   "titles": 500,
+   "repeat": 1,
+   "sample": "",
+   "mode": "launch"
+  },
+  {
+   "titles": 500,
+   "repeat": 1,
+   "sample": "",
+   "mode": "quick"
+  }
+ ],
+ "reuse": ""
+}
