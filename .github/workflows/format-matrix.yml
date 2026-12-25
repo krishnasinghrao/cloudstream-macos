@@ -28,7 +28,7 @@ jobs:
           cd client && xcodegen generate
       - name: Decoder speed and TLS
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail
           f="$CS_MEDIA_PREFIX/bin/ffmpeg"; cd /tmp/matrix
           sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
           for v in v01_h264_4k8.mp4 v02_h264_4k10.mkv v03_hevc_4k10_hdr10.mkv v04_hevc_4k60_60M.mkv v06_av1_4k10.mkv v07_vp9_4k8.webm v09_hevc_422.mkv; do
@@ -46,7 +46,7 @@ jobs:
           "$f" -hide_banner -decoders 2>/dev/null | grep -E 'pgssub|dvdsub|ttml|webvtt|ass |truehd|dca|eac3|vvc|av1|vc1|prores|theora|rv40|ac4' | sed 's/^/DEC|/'
       - name: Matrix
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail
           python3 -I scripts/bench_cdn.py /tmp/matrix > /tmp/port & sleep 1
           cd /tmp/matrix
           list="$(ls v*.* a0* s0* c0* b0* b10* | tr '\n' ' ') hls/i.m3u8 hlsf/i.m3u8 dash/i.mpd hlsa/i.m3u8 hlsp/i.m3u8 hlsm/i.m3u8"
