@@ -17,8 +17,10 @@ s = d.read_text()
 anchor = 'static let shared = DiscoverStore(homeStream: { DaemonClient.shared.homeStream(provider: $0) })'
 assert anchor in s
 d.write_text(s.replace(anchor, '''static let shared = LaunchProbe.faked
-        ? DiscoverStore(homeStream: { _ in LaunchProbe.home() }, loadProviders: { try await LaunchProbe.providers() })
-        : DiscoverStore(homeStream: { DaemonClient.shared.homeStream(provider: $0) })''', 1))
+        ? DiscoverStore(homeStream: { _ in LaunchProbe.home() }, PROVIDERS)
+        : DiscoverStore(homeStream: { DaemonClient.shared.homeStream(provider: $0) })''', 1)
+  .replace(', PROVIDERS)', ')')
+  .replace('try await DaemonClient.shared.providerInfo()', 'try await LaunchProbe.providers()'))
 names = 'RootView SidebarView LibrarySidebarRows DownloadsSidebarRow PageSidebarRows PagesSectionHeader GallerySidebarRow HomeView HomeLibraryRow HomeHero HeroBackdrop HomeHeroPlaceholder DiscoverSection ProfileSwitcher SidebarUpdateRow HeroTitle HomeSuggestionRow SkeletonShelves GlobalSearchModifier LockView'.split()
 found = []
 for f in (root / 'Sources').rglob('*.swift'):

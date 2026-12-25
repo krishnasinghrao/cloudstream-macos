@@ -2,6 +2,7 @@ name: launch-probe
 on:
   push:
     branches: [claude/launch-probe]
+concurrency: {group: launch-probe, cancel-in-progress: true}
 permissions:
   contents: read
 defaults:
@@ -29,7 +30,7 @@ jobs:
       - run: |
           (cd client && xcodegen generate)
           ./scripts/package_app.sh --development > pkg.log 2>&1 || { tail -5 pkg.log; grep -hE "error:" client/build/Release/logs/*.log | sort -u | head -40; exit 1; }
-          dmg="$(ls dist/*.dmg client/build/Release/*/*.dmg 2>/dev/null | head -1)"; echo "$dmg"
+          dmg="$(sed -n 's/^dmg=//p' pkg.log | tail -1)"; echo "$dmg"
           cp "$dmg" "$RUNNER_TEMP/app.dmg"
       - uses: actions/upload-artifact@v7
         with: {name: "app-${{ matrix.name }}", path: "${{ runner.temp }}/app.dmg", retention-days: 3}
