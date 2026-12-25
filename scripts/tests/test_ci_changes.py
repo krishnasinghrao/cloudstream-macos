@@ -30,11 +30,26 @@ class CIChangesTests(unittest.TestCase):
         self.assertTrue(ci_changes.needs_tests([]))
         self.assertTrue(ci_changes.needs_tests(["", "  "]))
 
+    def test_the_player_test_set_runs_for_the_player_alone(self):
+        for path in ("client/Sources/UI/Player/MetalVideoView.swift", "client/Sources/UI/Player/MpvCore.swift",
+                     "client/Sources/Services/Playback/StreamFit.swift", "scripts/build_media_stack.sh",
+                     "scripts/media-patches/mpv-delayed-audio-start.patch", "scripts/player-set/clips.json"):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).exists(), "renamed: change ci_changes.PLAYER too")
+                self.assertTrue(ci_changes.needs_player_set(["CHANGELOG.md", path]))
+        for paths in (["client/Sources/UI/Player/PlayerHUDView.swift"], ["engine/build.gradle.kts", "README.md"]):
+            with self.subTest(paths=paths):
+                self.assertFalse(ci_changes.needs_player_set(paths))
+        self.assertTrue(ci_changes.needs_player_set([]))
+
     def test_command_line(self):
         run = lambda text: subprocess.run([sys.executable, str(ROOT / "scripts/ci_changes.py")],
                                           input=text, capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(run("docs/Rules.md\n"), "false")
         self.assertEqual(run("docs/Rules.md\nengine/build.gradle.kts\n"), "true")
+        player = subprocess.run([sys.executable, str(ROOT / "scripts/ci_changes.py"), "--player"], input="engine/x.kt\n",
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(player, "false")
 
     def test_code_moved_into_the_docs_is_tested(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
