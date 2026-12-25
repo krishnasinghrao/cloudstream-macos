@@ -56,7 +56,7 @@ class CompatibilityAssessmentTest {
         val listeners = listOf("android/content/DialogInterface", "android/content/DialogInterface\$OnClickListener",
             "android/content/DialogInterface\$OnCancelListener", "android/content/DialogInterface\$OnDismissListener",
             "android/view/View", "android/view/View\$OnClickListener", "android/view/View\$OnLongClickListener",
-            // #69: reached at load time by Eclipsia, NetMirror and others, and while searching by UHDmovies.
+            // #69: some extensions reach these when they load, others when they search.
             "android/graphics/Typeface", "android/view/ViewGroup", "android/view/ViewGroup\$LayoutParams",
             "android/view/ViewGroup\$MarginLayoutParams", "android/widget/TextView",
             "android/content/pm/PackageManager", "android/content/pm/PackageManager\$NameNotFoundException",

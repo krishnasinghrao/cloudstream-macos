@@ -27,7 +27,7 @@ class LinkPipelineTest {
     @Test fun `unusable links are skipped and every later link still arrives`() = runBlocking<Unit> {
         val emitted = mutableListOf<StreamLinkDto>()
         val response = ProviderExecutor.loadLinksStreaming(provider { callback, subtitles ->
-            callback(newExtractorLink("Torrentio", "Magnet", "magnet:?xt=urn:btih:abc", ExtractorLinkType.MAGNET))
+            callback(newExtractorLink("Torrents", "Magnet", "magnet:?xt=urn:btih:abc", ExtractorLinkType.MAGNET))
             callback(newExtractorLink("Host", "First", "https://cdn.invalid/one.mp4") {
                 headers = mapOf("Host" to "cdn.invalid", "Connection" to "keep-alive", "Referer" to "https://p.invalid/")
             })
@@ -67,7 +67,7 @@ class LinkPipelineTest {
 
     @Test fun `a provider with only torrent sources says so instead of failing generically`() = runBlocking<Unit> {
         val response = ProviderExecutor.loadLinks(provider { callback, _ ->
-            callback(newExtractorLink("Torrentio", "1080p", "https://torrents.invalid/a.torrent", ExtractorLinkType.TORRENT))
+            callback(newExtractorLink("Torrents", "1080p", "https://torrents.invalid/a.torrent", ExtractorLinkType.TORRENT))
         }, "fixture")
         val failure = response.failures.single()
         assertEquals("unsupported_sources", failure.code)

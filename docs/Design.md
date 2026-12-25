@@ -144,7 +144,7 @@ When any title is selected, it presents a cinematic full-window view (replacing 
 |  Ted Lasso                                                                                              |
 |  2020 • TV-MA • 3 Seasons • 4K • HDR • 8.8/10 IMDb • Comedy, Drama • Provider: Sample                   |
 |                                                                                                         |
-|  [ ▶ Play S1, E1 ]   [ 􀈑 In Library ▾ ]   [ 􀈂 Download Season ]   [ 􀍠 Server: Vidplay ▾ ]              |
+|  [ ▶ Play S1, E1 ]   [ 􀈑 In Library ▾ ]   [ 􀈂 Download Season ]   [ 􀍠 Server: Mirror 1 ▾ ]              |
 |                                                                                                         |
 |  American college football coach Ted Lasso heads to London to manage AFC Richmond, a struggling        |
 |  English Premier League soccer team...                                                                  |
@@ -173,7 +173,7 @@ When any title is selected, it presents a cinematic full-window view (replacing 
 3. **Download Season Capsule:**
    - Frosted translucent capsule with `arrow.down.circle.fill`.
 4. **Mirror / Source Selector:**
-   - Lets user switch between video hosts (Vidplay, Streamtape, Filemoon) before playback.
+   - Lets user switch between video hosts before playback.
 5. **Episodes Shelf / List:**
    - Horizontal season picker tabs: `[ Season 1 ] [ Season 2 ] [ Season 3 ]`.
    - 16:9 widescreen episode cards with thumbnail, progress indicator, episode title, runtime, synopsis, and quick Play/Download actions.
