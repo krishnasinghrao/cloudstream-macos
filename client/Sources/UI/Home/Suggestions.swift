@@ -440,8 +440,17 @@ struct HomeHeroSlot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let picks: [HomePick]
     let page: HomePageSize
-    var onShown: (String) -> Void = { _ in }
-    @State private var isReady = false
+    let onShown: (String) -> Void
+    @State private var isReady: Bool
+
+    /// Coming back to Home, the picture is still in memory: the hero is there
+    /// from the first frame.
+    init(picks: [HomePick], page: HomePageSize, onShown: @escaping (String) -> Void = { _ in }) {
+        self.picks = picks
+        self.page = page
+        self.onShown = onShown
+        _isReady = State(initialValue: picks.first.map { Self.missing(for: $0.title, in: .shared).isEmpty } ?? false)
+    }
 
     /// How long the first picture may keep the hero waiting. After that the
     /// hero shows on its dark surface, and the picture follows.
@@ -465,16 +474,24 @@ struct HomeHeroSlot: View {
         }
     }
 
-    /// Returns once what the hero opens with (its picture, and the logo that
-    /// is already known) is in memory, where its first frame finds it, or can't
-    /// be had, or `patience` ran out. The pictures go on loading then.
+    /// What the hero opens with, its picture and the logo that is already
+    /// known, as far as it isn't in memory, where its first frame finds it.
+    static func missing(for title: RecommendationTitle, in cache: ImageCache) -> [ArtworkRequest] {
+        func loaded(_ request: ArtworkRequest) -> Bool {
+            cache.synchronousMemoryImage(for: request.url, headers: request.headers, rendition: request.rendition) != nil
+        }
+        let picture = ArtworkRequest(url: title.backdropURL ?? title.posterURL, headers: title.posterHeaders, rendition: .full)
+        let logo = TitleLogos.request(title.logoURL, headers: title.posterHeaders) ?? TitleLogos.shared.found(for: title.logoTitle)
+        return [picture, logo].compactMap { $0 }.filter { !loaded($0) }
+    }
+
+    /// Returns once nothing is `missing`, or what is can't be had, or
+    /// `patience` ran out. The pictures go on loading then.
     static func prepare(_ title: RecommendationTitle, cache: ImageCache = .shared, patience: Duration = HomeHeroSlot.patience) async {
-        let artwork = [ArtworkRequest(url: title.backdropURL ?? title.posterURL, headers: title.posterHeaders, rendition: .full),
-                       TitleLogos.request(title.logoURL, headers: title.posterHeaders) ?? TitleLogos.shared.found(for: title.logoTitle)]
-            .compactMap { $0 }.filter { cache.synchronousMemoryImage(for: $0.url, headers: $0.headers, rendition: $0.rendition) == nil }
+        let artwork = missing(for: title, in: cache)
         guard !artwork.isEmpty else { return }
         let (finished, signal) = AsyncStream.makeStream(of: Void.self)
-        let loads = Task {
+        Task {
             await withTaskGroup(of: Void.self) { group in
                 for request in artwork {
                     group.addTask { _ = await cache.image(for: request.url, headers: request.headers, rendition: request.rendition, urgent: true) }
@@ -488,7 +505,6 @@ struct HomeHeroSlot: View {
         }
         for await _ in finished {}
         limit.cancel()
-        _ = loads
     }
 }
 
