@@ -144,12 +144,12 @@ The library database, cookies and web-view sessions, provider credentials and Ke
 |---|---|---|
 | `library_summary` | none | Counts per watch status, favorites, pages, unresolved groups (`null` while the engine is starting), gallery and watch totals |
 | `library_search` | `query?`, `includeNotes?` (default true), `watchType?`, `favoriteOnly?`, `yearFrom?`, `yearTo?`, `limit?` (≤ 200) | Library titles matching title, provider or, with `includeNotes`, the title's note and its episode and scene notes |
-| `library_analytics` | none | Titles by decade, status and media type, watch time by media type, rating distribution, and page entries whose title is in no collection |
+| `library_analytics` | none | Titles by decade, status and media type, watch time by media type, rating distribution, `pageOnlyEntryCount` (page entries of saved titles that are in no collection) and `unlinkedPageEntries` (entries whose title isn't saved at all) |
 | `library_get_title` | `itemId`, `season?`, `episode?` | One title with progress, rating, note, scene notes (filtered by `season`/`episode`) and merged sources |
 | `library_history` | `limit?` (≤ 200) | Recently played episodes and movies, newest first |
 | `library_list_pages` | `pageId?` | Custom pages with their descriptions, or one page's entries in its saved order with `position` (from 1), `season` and `episode` |
 | `library_list_unresolved` | none | Titles whose provider is missing or no longer installed; `unavailable` while the engine is starting |
-| `library_find_duplicates` | none | Likely duplicates across providers |
+| `library_find_duplicates` | none | Likely duplicates that aren't merged yet, the surest first. `matchConfidence`: `same_address` (two mirrors of one provider), `same_tmdb_or_imdb_id`, `strong_with_year`, `title_and_type`. A title in no collection, such as one only played, is included when one of the library matches it |
 | `gallery_list` | `boardId?` (`not_found` when there is no such board), `limit?` | Gallery counts, boards and still metadata with tags, note, boards and the local `filePath` and `thumbnailPath` of each image (no image bytes); a client that can read files can look at the frames |
 | `extensions_list` | none | Installed extensions with state, tier, version, providers, compatibility |
 | `extensions_health` | none | Engine health, isolation, restore phase, provider stage outcomes; a failed stage carries `errorDetail`: `cause` (error class or missing API), `message` (redacted, ≤ 300 characters), `retryable`, `remoteStatus` and `stderrTail` (the extension's last 10 stderr lines, redacted, ≤ 300 characters each, kept in memory only) |
@@ -179,11 +179,11 @@ Before the library, page, note and gallery tools added in 1.5.0 change anything 
 | `library_page_rename` | `pageId`, `name` |
 | `library_page_reorder` | `pageId`, `orderedEntryIds` (entry IDs from `library_list_pages`; an `itemId` stands for that title's whole-title entry). Listed entries come first in that order, the rest follow in their current order; the app shows the same order. Entries added later come first |
 | `library_update_note` | `itemId`, `note?` (≤ 4,000 characters; empty clears), and for a scene note `season?`, `episode?`, `timestampSeconds?` (one note per episode and moment, kept to a tenth of a second; `season` needs `episode`) |
-| `library_page_add` / `library_page_remove` | `pageId`, `itemId`, and for one episode `season?`, `episode?` (adding asks the provider for the episode list) |
+| `library_page_add` / `library_page_remove` | `pageId`, `itemId`, and for one episode `season?`, `episode?` (adding asks the provider for the episode list). `library_page_remove` also takes `entryId` (an entry's `id` from `library_list_pages`) instead of `itemId`, for an episode that is on the page twice |
 | `player_open` | `itemId`, `season?`, `episode?`, `positionSeconds?`, `providerId?` (a source of a merged title). Plays the episode given, else the one left unfinished, else the next one to watch; resumes at `positionSeconds` or the saved position, and starts a finished film or show over. Downloaded files play from Downloads |
 | `gallery_update_still` | `stillId`, `boardId?` (adds it to that board), `tags?` (replaces them; ≤ 30), `note?` (≤ 4,000; empty clears) |
 | `gallery_capture_frame` | `boardId?`, `tags?`, `note?`. Saves the frame the open player shows and returns `stillId` and the still with its `filePath` |
-| `library_reassign_or_merge` | `action` (`merge`, `reassign`), `itemIds`, `providerId` for `reassign` |
+| `library_reassign_or_merge` | `action` (`merge`, `reassign`), `itemIds`, `providerId` for `reassign`. A merge keeps the title played last in front, or the one changed last when none was played: the preview names it, and the result carries its `itemId` |
 | `extension_set_enabled` | `installationId`, `enabled`; warns past the worker budget |
 | `player_control` | `action` (`toggle_play_pause`, `seek_by`, `seek_to`, `next_episode`, `previous_episode`, `close`), `seconds?`. `unavailable` when no player is open or there is no such episode |
 

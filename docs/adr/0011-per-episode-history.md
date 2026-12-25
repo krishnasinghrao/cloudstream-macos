@@ -51,7 +51,13 @@ Add a separate SwiftData model, `EpisodeProgress`, keyed by
   are all local and work offline.
 * Two sources of truth for "where am I": the pointer is derived and
   rewritten on every progress save, so drift is bounded to one save.
-* Keys depend on provider `data`; a provider that changes its episode
-  encoding orphans old rows (they stay harmless, and are removed with the title).
+* Keys depend on provider `data`, and providers change it: another mirror's
+  host, a new field at the end. `EpisodeHistory` finds such a row again by its
+  season, number and edition, but only when exactly one listed episode has
+  them; with two, or without a season and number, nothing is guessed. Reading
+  combines the rows of one episode (watched when any is, at the position
+  played last). The next write to that episode leaves one row, under the data
+  the provider uses now. History and the statistics show and count an episode
+  once.
 * Android per-episode history cannot be imported — Android ids are
   app-internal hashes (see ADR-0012).

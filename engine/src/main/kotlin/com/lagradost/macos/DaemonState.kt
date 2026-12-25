@@ -116,7 +116,24 @@ object DaemonState {
         val verificationMode: ArtifactVerification = ArtifactVerification.legacy(tier),
         val publisherHash: String? = RepositoryService.normalizedHash(metadata.fileHash),
         val proofFormatVersion: Int = 1,
+        /** The catalog version that could not replace this one; null again once an update succeeds. */
+        val failedUpdate: FailedUpdate? = null,
     )
+
+    /** An update whose new version did not start, so the installed one stayed. */
+    @Serializable
+    data class FailedUpdate(
+        val version: Int,
+        /** The catalog's digest of that version; null when it lists none. */
+        val fileHash: String? = null,
+        val message: String,
+        /** The extension needs something this [profile] doesn't provide: trying the same file again can't help. */
+        val incompatible: Boolean = false,
+        val profile: String = RuntimeProfile.VERSION,
+    ) {
+        fun isAbout(entry: RepositoryService.SitePlugin): Boolean =
+            profile == RuntimeProfile.VERSION && version == entry.version && fileHash == RepositoryService.normalizedHash(entry.fileHash)
+    }
 
     @Serializable
     data class PersistedRepository(

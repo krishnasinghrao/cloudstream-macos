@@ -261,6 +261,59 @@ class InstallationLifecycleTest {
         assertEquals(2, DaemonState.snapshot().installations.values.single { it.internalName == "Other" }.metadata.version)
     }
 
+    private fun missingHostClass() = IllegalStateException("This extension needs part of Android. (android/os/Example)",
+        com.lagradost.macos.worker.WorkerFailure(com.lagradost.macos.worker.WorkerFailure.Kind.ERROR, "failed", "extension_error",
+            com.lagradost.macos.models.OperationFailureDto("missing_host_class", "init", "request", "message", retryable = false)))
+
+    @Test fun `an update that doesn't fit this engine says so and is not tried again by itself`() = runBlocking<Unit> {
+        publish(v1, 1, version = 22)
+        val manager = manager()
+        val first = manager.install(repo.url, "Ext")
+        // The same version, republished with other bytes, as in the report.
+        publish(v2, 2, version = 22)
+        runtime.onPrepare = { throw missingHostClass() }
+        assertNull(RepositoryService.installedPlugin(id)!!.updateError)
+        val failed = manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR).single()
+        assertTrue("android/os/Example" in failed.error.orEmpty())
+        val shown = RepositoryService.installedPlugin(id)!!
+        assertTrue(shown.updateAvailable)
+        assertTrue("android/os/Example" in shown.updateError.orEmpty())
+        assertNull(shown.lastError, "the installed version still runs")
+        assertEquals(first, DaemonState.snapshot().installations.getValue(id).copy(failedUpdate = null))
+
+        val tried = runtime.prepares
+        assertEquals(emptyList(), manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR))
+        assertEquals(tried, runtime.prepares, "the same file is left alone")
+        // It is remembered over a restart.
+        assertEquals(emptyList(), manager().updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR))
+        assertTrue("android/os/Example" in RepositoryService.installedPlugin(id)!!.updateError.orEmpty())
+
+        // An engine that provides more tries it again.
+        DaemonState.update { state ->
+            val record = state.installations.getValue(id)
+            state.copy(installations = state.installations + (id to record.copy(failedUpdate = record.failedUpdate?.copy(profile = "older"))))
+        }
+        assertNull(RepositoryService.installedPlugin(id)!!.updateError)
+        runtime.onPrepare = {}
+        assertNull(manager().updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR).single().error)
+        assertNull(DaemonState.snapshot().installations.getValue(id).failedUpdate)
+        assertFalse(RepositoryService.installedPlugin(id)!!.updateAvailable)
+    }
+
+    @Test fun `an update that only failed this once is shown and tried again`() = runBlocking<Unit> {
+        publish(v1, 1, version = 1)
+        val manager = manager()
+        val first = manager.install(repo.url, "Ext")
+        publish(v2, 2, version = 2)
+        runtime.onPrepare = { error("crashed") }
+        assertNotNull(manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR).single().error)
+        assertTrue("crashed" in RepositoryService.installedPlugin(id)!!.updateError.orEmpty())
+        assertEquals(first, DaemonState.snapshot().installations[id])
+        runtime.onPrepare = {}
+        assertNull(manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR).single().error)
+        assertNull(RepositoryService.installedPlugin(id)!!.updateError)
+    }
+
     @Test fun `an install leaves its caller's thread free while the extension starts`() = runBlocking<Unit> {
         publish(v1, 1)
         val entered = CompletableDeferred<Unit>()

@@ -102,6 +102,8 @@ internal class InstallationManager(
     /** Runtime hosting extension code (the worker runtime answers `/extract` for extension extractors). */
     val runtimeForExtract: ExtensionRuntime get() = runtime
     private val errors = ConcurrentHashMap<String, String>()
+    /** The last update of each installation that did not start, of any kind; those worth a restart are saved as well. */
+    private val failedUpdates = ConcurrentHashMap<String, DaemonState.FailedUpdate>()
 
     @Volatile var restoreState: RestoreState = RestoreState()
         private set
@@ -210,7 +212,10 @@ internal class InstallationManager(
             verificationMode = mode, publisherHash = declaredHash, proofFormatVersion = 2,
             previous = if (old != null && old.artifactHash != hash) old.asPrevious() else old?.previous)
         proofs.verify(candidate, entry.anchor)
-        val prepared = prepareUnlessSafeMode(candidate, artifact, reuseTranslation = false)
+        val prepared = try { prepareUnlessSafeMode(candidate, artifact, reuseTranslation = false) } catch (failure: ExtensionException) {
+            if (old != null) rememberFailedUpdate(old, plugin, failure)
+            throw failure
+        }
         val complete = candidate.learnedFrom(prepared)
         commitAndPublish(id, old, complete, prepared) { latest ->
             latest.repos.singleOrNull { it.url == repoUrl } == entry.repo && latest.repositoryTrust[repoUrl] == entry.anchor
@@ -221,6 +226,35 @@ internal class InstallationManager(
         forgetProviderChanges(id)
         collectGarbage()
         return complete
+    }
+
+    /**
+     * Why the update offered for [record] could not start, as long as it is
+     * still that one: a new file from the publisher, or an engine that
+     * provides more, gets a fresh try.
+     */
+    fun updateError(record: DaemonState.InstalledExtension, entry: RepositoryService.SitePlugin): String? =
+        listOfNotNull(failedUpdates[record.id], record.failedUpdate).firstOrNull { it.isAbout(entry) }?.message
+
+    /**
+     * The new version did not start, so [old] stays. Kept for the Extensions
+     * screen, because an automatic update has no one to tell. When the
+     * extension doesn't fit this engine it is saved too, and automatic
+     * updates leave that file alone.
+     */
+    private fun rememberFailedUpdate(old: DaemonState.InstalledExtension, entry: RepositoryService.SitePlugin, failure: ExtensionException) {
+        val incompatible = failure.code == ExtensionException.Code.UNSUPPORTED || generateSequence<Throwable>(failure) { it.cause }.take(8)
+            .any { (it as? com.lagradost.macos.worker.WorkerFailure)?.failure?.code in OperationFailures.INCOMPATIBLE }
+        val failed = DaemonState.FailedUpdate(entry.version, RepositoryService.normalizedHash(entry.fileHash),
+            failure.message.orEmpty().take(500), incompatible)
+        failedUpdates[old.id] = failed
+        if (!incompatible || old.failedUpdate == failed) return
+        runCatching {
+            write { state ->
+                if (state.installations[old.id] != old) state
+                else state.copy(installations = state.installations + (old.id to old.copy(failedUpdate = failed)))
+            }
+        }.onFailure { DaemonLog.warn("installation.failed_update_not_saved", mapOf("installation" to old.id, "error" to it.javaClass.simpleName)) }
     }
 
     /**
@@ -356,6 +390,7 @@ internal class InstallationManager(
                 }
             }
             errors.remove(id)
+            failedUpdates.remove(id)
         } finally {
             if (!published && prepared !== NotPrepared) runCatching { runtime.discard(prepared) }
             retired?.let { runCatching { it.close() } }
@@ -633,7 +668,8 @@ internal class InstallationManager(
     /**
      * Applies available updates. Automatic runs are conservative for hashless
      * entries (RT-08): only a higher catalog version is applied; an
-     * always-update (-1) or republished entry stays offered to the user.
+     * always-update (-1) or republished entry stays offered to the user. So
+     * does one this engine can't run: it is not downloaded again and again.
      */
     /** @param defer an update this answers true for waits: the background refresh holds back extensions in use. */
     suspend fun updateAll(repoUrl: String? = null, actor: String = "user",
@@ -649,6 +685,7 @@ internal class InstallationManager(
 
     private fun automaticallyUpdatable(record: DaemonState.InstalledExtension): Boolean {
         val entry = RepositoryService.CatalogCache(read()).entry(record.repositoryUrl, record.internalName) ?: return false
+        if (record.failedUpdate?.let { it.incompatible && it.isAbout(entry) } == true) return false
         if (RepositoryService.normalizedHash(entry.fileHash) != null) return true
         return entry.version >= 0 && record.metadata.version >= 0 && entry.version > record.metadata.version
     }

@@ -320,6 +320,8 @@ struct PluginDto: Codable, Sendable, Identifiable, Hashable {
     var installedAt: Int? = nil
     var availableVersion: Int? = nil
     var updateAvailable: Bool? = nil
+    /// Why the update offered could not start when it was last tried; the installed version stayed.
+    var updateError: String? = nil
     var previousVersion: Int? = nil
     var missingFromCatalog: Bool? = nil
     var repositoryPresent: Bool? = nil

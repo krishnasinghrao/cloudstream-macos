@@ -31,7 +31,7 @@ enum MCPToolCatalog {
             ])),
         MCPToolDefinition(
             name: "library_analytics",
-            description: "Library statistics without listing every title: titles by decade, status and media type, watch time by media type, rating distribution, and page entries whose title is in no collection.",
+            description: "Library statistics without listing every title: titles by decade, status and media type, watch time by media type, rating distribution, how many page entries are of a saved title that is in no collection (pageOnlyEntryCount), and the entries whose title isn't saved at all (unlinkedPageEntries).",
             tier: .readOnly, inputSchema: schema([:])),
         MCPToolDefinition(
             name: "library_get_title",
@@ -59,7 +59,7 @@ enum MCPToolCatalog {
             tier: .readOnly, inputSchema: schema([:])),
         MCPToolDefinition(
             name: "library_find_duplicates",
-            description: "Titles that look like the same show or film saved from different providers.",
+            description: "Titles that look like the same show or film and aren't merged yet, the surest first (matchConfidence): same_address (two mirrors of one provider), same_tmdb_or_imdb_id, strong_with_year, title_and_type. Includes titles in no collection, such as one only played, when one of the library is among them.",
             tier: .readOnly, inputSchema: schema([:])),
         MCPToolDefinition(
             name: "gallery_list",
@@ -170,14 +170,15 @@ enum MCPToolCatalog {
             ], required: ["pageId", "itemId"]), openWorld: true),
         MCPToolDefinition(
             name: "library_page_remove",
-            description: "Take a title, or with episode one of its episodes, off a custom library page (the library keeps a recovery snapshot). Previews unless dryRun is false.",
+            description: "Take a title, or with episode one of its episodes, off a custom library page (the library keeps a recovery snapshot). Name it with itemId, or name one entry exactly with entryId. Previews unless dryRun is false.",
             tier: .reversibleWrite, inputSchema: schema([
                 "pageId": prop("string", "Page ID from library_list_pages."),
                 "itemId": prop("string", "Library item ID."),
                 "season": intProp("Season of the episode to remove.", minimum: 0, maximum: 10_000, defaultValue: nil),
                 "episode": intProp("Episode to remove instead of the whole title.", minimum: 0, maximum: 100_000, defaultValue: nil),
+                "entryId": prop("string", "One entry's id from library_list_pages, instead of itemId, season and episode; for an episode that is on the page twice."),
                 "dryRun": dryRunProp,
-            ], required: ["pageId", "itemId"])),
+            ], required: ["pageId"])),
         MCPToolDefinition(
             name: "library_add",
             description: "Add a title found with search_providers or title_details to the library and return its itemId; a title already saved from the same provider address is returned instead of added again, and one that looks the same from another provider is reported. Use a url from search_providers or the library; any other address asks the user first. The library keeps a recovery snapshot. Previews unless dryRun is false.",
@@ -226,7 +227,7 @@ enum MCPToolCatalog {
             ], required: ["pageId", "orderedEntryIds"])),
         MCPToolDefinition(
             name: "library_reassign_or_merge",
-            description: "Merge duplicate titles into one, or point unresolved titles at an installed provider (the library keeps a recovery snapshot). Previews unless dryRun is false.",
+            description: "Merge duplicate titles into one, or point unresolved titles at an installed provider (the library keeps a recovery snapshot). In a merge the title played last stays in front, or the one changed last when none was played; the preview and the answer name it, playing another source later puts that one in front, and entries on pages follow. Previews unless dryRun is false.",
             tier: .reversibleWrite, inputSchema: schema([
                 "action": enumProp(["merge", "reassign"], "merge joins titles; reassign moves unresolved titles to providerId."),
                 "itemIds": .object([

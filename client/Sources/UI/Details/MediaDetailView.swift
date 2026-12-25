@@ -31,6 +31,7 @@ struct MediaDetailView: View {
     @State private var cachedIsFavorite = false
     @State private var cachedWatchType: WatchType?
     @State private var cachedResume: SourceState?
+    @State private var cachedLastEpisodeData: String?
     /// Every source of this title, its primary first (ADR-0020); one entry when not merged.
     @State private var cachedSources: [SourceState] = []
     /// The library entry this page shows, so the Sources row can mark it.
@@ -76,6 +77,9 @@ struct MediaDetailView: View {
         let userRating: Int
         let userNote: String?
         let lastEpisodeData: String?
+        let lastSeason: Int?
+        let lastEpisode: Int?
+        let lastAudio: String?
         let progressSeconds: Double
         let totalDurationSeconds: Double
 
@@ -88,6 +92,9 @@ struct MediaDetailView: View {
             userRating = item.userRating
             userNote = item.userNote
             lastEpisodeData = item.lastEpisodeData
+            lastSeason = item.lastSeason
+            lastEpisode = item.lastEpisode
+            lastAudio = item.lastAudio
             progressSeconds = item.progressSeconds
             totalDurationSeconds = item.totalDurationSeconds
         }
@@ -97,6 +104,11 @@ struct MediaDetailView: View {
         cachedIsFavorite = LibraryStore.shared.readForDisplay(or: false, { try LibraryStore.shared.isFavorite(details: details) })
         cachedWatchType = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.watchType(details: details) })
         cachedResume = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.resumeItem(for: details).map(SourceState.init) })
+        // The episode left last, as the provider writes it now.
+        cachedLastEpisodeData = cachedResume.flatMap { resume in
+            EpisodeHistory.Index(details.episodes).data(of: resume.lastEpisodeData, season: resume.lastSeason,
+                                                        episode: resume.lastEpisode, audio: resume.lastAudio)
+        }
         cachedSources = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.titleSources(details: details).map(SourceState.init) })
         cachedItemID = cachedSources.count > 1
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.persistedItemID(for: details) }) : nil
@@ -294,7 +306,7 @@ struct MediaDetailView: View {
         NextEpisodeResolver.pick(
             episodes: playbackOrder,
             progress: cachedProgress,
-            lastEpisodeData: cachedResume?.lastEpisodeData,
+            lastEpisodeData: cachedLastEpisodeData,
         )
     }
 

@@ -242,7 +242,7 @@ struct LibraryPageView: View {
         let episodes = sorted.filter(\.isEpisode)
         var progress: [String: EpisodeProgressSnapshot] = [:]
         for (itemID, group) in Dictionary(grouping: episodes, by: \.itemID) {
-            let history = store.readForDisplay(or: [:], { try store.episodeProgress(itemID: itemID) })
+            let history = store.readForDisplay(or: [:], { try store.episodeProgress(itemID: itemID, episodes: group.compactMap(\.episodeDto)) })
             for entry in group { if let data = entry.episodeData { progress[entry.id] = history[data] } }
         }
         return Content(titles: sorted.filter { !$0.isEpisode }, episodes: episodes, progress: progress, sort: sort)

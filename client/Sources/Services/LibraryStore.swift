@@ -331,6 +331,7 @@ final class LibraryStore {
             galleryVersion &+= 1
             adoptUnownedProgress()
             mergeStrongMatchesLogged()
+            movePageEntriesToTitlesLogged()
             removeDownloadOrphansLogged()
             clearLegacyLearnedSourcesLogged()
             repairPageArtworkLogged()
@@ -1266,7 +1267,7 @@ final class LibraryStore {
             var newlyWatched = Set<String>()
             if let episode, !episode.data.isEmpty {
                 if try recordHistory(
-                    row: try episodeRow(itemID: id, episode: episode, in: context),
+                    row: try episodeRow(itemID: id, episode: episode, listed: details.episodes, in: context),
                     position: progressSeconds, duration: totalDurationSeconds, updatedAt: recordedAt, finished: pending.finished,
                 ) { newlyWatched.insert(episode.data) }
             } else if episode == nil, !details.isSeries {
@@ -1711,16 +1712,37 @@ final class LibraryStore {
         return row.watched != wasWatched
     }
 
-    private func episodeRow(itemID: String, episode: EpisodeDto, in context: ModelContext) throws -> EpisodeProgress {
+    /// - Parameter listed: the title's episodes as its provider lists them now.
+    private func episodeRow(itemID: String, episode: EpisodeDto, listed: [EpisodeDto], in context: ModelContext) throws -> EpisodeProgress {
         let key = EpisodeProgress.key(itemID: itemID, episodeData: episode.data)
-        let descriptor = FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.id == key })
-        if let existing = (try context.fetch(descriptor)).first {
-            existing.audio = existing.audio ?? episode.audio
-            return existing
+        var rows = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.id == key }))
+        let (season, number) = (episode.season, episode.episode)
+        if season != nil, number != nil {
+            let index = EpisodeHistory.Index(listed)
+            rows += try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate {
+                $0.itemID == itemID && $0.season == season && $0.episode == number
+            })).filter { $0.id != key && index.data(of: $0) == episode.data }
         }
+        if let existing = unify(rows, as: episode, in: context) { return existing }
         let row = EpisodeProgress(itemID: itemID, episodeData: episode.data, season: episode.season, episode: episode.episode, audio: episode.audio)
         context.insert(row)
         return row
+    }
+
+    /// One row for the episode out of those its provider's older data left
+    /// behind, kept under the data it has now. Nil when there is none.
+    private func unify(_ rows: [EpisodeProgress], as episode: EpisodeDto, in context: ModelContext) -> EpisodeProgress? {
+        guard let kept = rows.first(where: { $0.episodeData == episode.data }) ?? rows.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
+        for row in rows where row !== kept {
+            Self.foldProgress(row, into: kept)
+            context.delete(row)
+        }
+        if kept.episodeData != episode.data {
+            kept.episodeData = episode.data
+            kept.id = EpisodeProgress.key(itemID: kept.itemID, episodeData: episode.data)
+        }
+        kept.audio = kept.audio ?? episode.audio
+        return kept
     }
 
     private func movieRow(itemID: String, in context: ModelContext) throws -> EpisodeProgress {
@@ -1763,9 +1785,7 @@ final class LibraryStore {
             let regular = PlaybackSequence.regularEpisodes(details.episodes.filter { $0.audio == episode?.audio })
             let goesOn = details.showStatus?.lowercased() == "ongoing" || details.nextAiring != nil
             if !goesOn, regular.contains(where: { newlyWatched.contains($0.data) }) {
-                let itemID = item.id
-                let rows = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID }))
-                let progress = Dictionary(rows.map { ($0.episodeData, $0.snapshot) }, uniquingKeysWith: { $0.updatedAt >= $1.updatedAt ? $0 : $1 })
+                let progress = try episodeProgress(itemID: item.id, episodes: details.episodes, in: context)
                 finished = regular.allSatisfy { progress[$0.data]?.watched == true }
             } else {
                 finished = false
@@ -1796,18 +1816,40 @@ final class LibraryStore {
     }
 
     /// One fetch per detail page, keyed by `EpisodeDto.data`.
-    func episodeProgress(itemID: String) throws -> [String: EpisodeProgressSnapshot] {
+    /// - Parameter episodes: the episodes the provider lists now. Those saved
+    ///   under older data, or played at another source of the title, are then
+    ///   found by season and number (`EpisodeHistory`).
+    func episodeProgress(itemID: String, episodes: [EpisodeDto] = []) throws -> [String: EpisodeProgressSnapshot] {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
-        let descriptor = FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })
-        let rows = (try context.fetch(descriptor))
-        return Dictionary(rows.map { ($0.episodeData, $0.snapshot) }, uniquingKeysWith: { lhs, rhs in
-            lhs.updatedAt >= rhs.updatedAt ? lhs : rhs
-        })
+        return try episodeProgress(itemID: itemID, episodes: episodes, in: context)
+    }
+
+    private func episodeProgress(itemID: String, episodes: [EpisodeDto], in context: ModelContext) throws -> [String: EpisodeProgressSnapshot] {
+        let index = EpisodeHistory.Index(episodes)
+        var rows: [String: [EpisodeProgress]] = [:]
+        for row in try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })) {
+            rows[index.data(of: row) ?? row.episodeData, default: []].append(row)
+        }
+        if !episodes.isEmpty {
+            for row in try otherSourceRows(itemID: itemID, in: context) {
+                if let data = index.data(of: row) { rows[data, default: []].append(row) }
+            }
+        }
+        var progress: [String: EpisodeProgressSnapshot] = [:]
+        for (data, found) in rows { progress[data] = EpisodeHistory.combined(found, as: data) }
+        return progress
+    }
+
+    /// The history of the title's other sources (ADR-0020).
+    private func otherSourceRows(itemID: String, in context: ModelContext) throws -> [EpisodeProgress] {
+        let others = try sourceIDs(itemID: itemID, in: context).filter { $0 != itemID }
+        guard !others.isEmpty else { return [] }
+        return try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { others.contains($0.itemID) }))
     }
 
     func episodeProgress(details: DetailsDto) throws -> [String: EpisodeProgressSnapshot] {
-        try episodeProgress(itemID: persistedItemID(for: details))
+        try episodeProgress(itemID: persistedItemID(for: details), episodes: details.episodes)
     }
 
     /// Explicit watched/unwatched marking (episode context menu, season menu,
@@ -1821,24 +1863,36 @@ final class LibraryStore {
             // "mark season watched" on 1 000-episode shows).
             let itemID = item.id
             let existing = (try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })))
-            var rows = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { lhs, _ in lhs })
+            let index = EpisodeHistory.Index(details.episodes.isEmpty ? episodes : details.episodes)
+            var rows = Dictionary(grouping: existing) { index.data(of: $0) ?? $0.episodeData }
             var newlyWatched = Set<String>()
             for episode in episodes where !episode.data.isEmpty {
-                let key = EpisodeProgress.key(itemID: itemID, episodeData: episode.data)
-                let row = rows[key] ?? {
+                let row = unify(rows[episode.data] ?? [], as: episode, in: context) ?? {
                     let created = EpisodeProgress(itemID: itemID, episodeData: episode.data, season: episode.season, episode: episode.episode, audio: episode.audio)
                     context.insert(created)
-                    rows[key] = created
                     return created
                 }()
+                rows[episode.data] = [row]
                 if watched, !row.watched { newlyWatched.insert(episode.data) }
                 row.watched = watched
                 if !watched { row.positionSeconds = 0 }
                 row.updatedAt = Date()
             }
+            // The page shows what was watched at any source, so the mark goes
+            // everywhere it shows.
+            if !watched {
+                let unwatched = Set(episodes.map(\.data))
+                for row in try otherSourceRows(itemID: itemID, in: context) where index.data(of: row).map(unwatched.contains) == true {
+                    row.watched = false
+                    row.positionSeconds = 0
+                    row.updatedAt = Date()
+                }
+            }
             // The title-level resume pointer must not keep offering a position in
             // an episode the user just declared watched.
-            if watched, let pointer = item.lastEpisodeData, episodes.contains(where: { $0.data == pointer }) {
+            let pointer = index.data(of: item.lastEpisodeData, season: item.lastSeason, episode: item.lastEpisode, audio: item.lastAudio)
+                ?? item.lastEpisodeData
+            if watched, let pointer, episodes.contains(where: { $0.data == pointer }) {
                 item.progressSeconds = 0
                 stamp(item, \.progressUpdatedAt)
             }
@@ -1870,28 +1924,29 @@ final class LibraryStore {
         return try context.fetchCount(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID == id })) > 0
     }
 
-    /// Clears every episode's history and the title's resume position.
+    /// Clears every episode's history and the title's resume position, at
+    /// each of its sources: its page shows them together.
     func clearWatchHistory(itemID: String) throws {
         let waiting = try withMutation(shared: false) { context -> RetainedProgressKeys in
-            let waiting = retainedProgress(in: context) { itemIDs, _ in itemIDs.contains(itemID) }
-            let descriptor = FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })
-            for row in (try context.fetch(descriptor)) {
+            let ids = try sourceIDs(itemID: itemID, in: context)
+            let waiting = retainedProgress(in: context) { itemIDs, _ in !itemIDs.isDisjoint(with: ids) }
+            for row in try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { ids.contains($0.itemID) })) {
                 context.delete(row)
             }
-            let itemDescriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == itemID })
-            if let item = (try context.fetch(itemDescriptor)).first {
+            for item in try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { ids.contains($0.id) })) {
                 item.progressSeconds = 0
                 if try !retainsIndependentUserData(item, in: context) { context.delete(item) }
                 else { stamp(item, \.progressUpdatedAt) }
             }
-            try forgetVisits(itemID: itemID, in: context)
+            for id in ids { try forgetVisits(itemID: id, in: context) }
             try save(context: context)
             return waiting
         }
         dropRetainedProgress(waiting)
     }
 
-    /// Chronological history (most recent first) for the History view.
+    /// Chronological history (most recent first) for the History view, each
+    /// episode of a title once.
     func watchHistory(limit: Int = 500) throws -> [EpisodeProgress] {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
@@ -1903,7 +1958,7 @@ final class LibraryStore {
             sortBy: [SortDescriptor(\.updatedAt, order: .reverse)],
         )
         descriptor.fetchLimit = limit
-        return (try context.fetch(descriptor))
+        return EpisodeHistory.withoutTwins(try context.fetch(descriptor))
     }
 
     func item(id: String) throws -> StoredMediaItem? {
@@ -1929,16 +1984,34 @@ final class LibraryStore {
             let itemID = row.itemID
             let wasMovie = row.isMovie
             let data = row.episodeData
+            let (season, number, audio) = (row.season, row.episode, row.audio)
+            // The same episode under its provider's older data goes too: the
+            // list shows both as this one entry.
+            func isSameEpisode(_ other: String?, _ otherSeason: Int?, _ otherNumber: Int?, _ otherAudio: String?) -> Bool {
+                other == data || season != nil && number != nil && otherSeason == season && otherNumber == number
+                    && EpisodeHistory.isSameEdition(otherAudio, audio)
+            }
             let waiting = retainedProgress(in: context) { itemIDs, episode in
-                itemIDs.contains(itemID) && (wasMovie ? episode == nil : episode?.data == data)
+                itemIDs.contains(itemID) && (wasMovie ? episode == nil
+                    : episode.map { isSameEpisode($0.data, $0.season, $0.episode, $0.audio) } == true)
+            }
+            var deleted: Set<String> = [id]
+            if !wasMovie, season != nil, number != nil {
+                for twin in try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate {
+                    $0.itemID == itemID && $0.season == season && $0.episode == number
+                })) where twin.id != id && !twin.isMovie && EpisodeHistory.isSameEdition(twin.audio, audio) {
+                    deleted.insert(twin.id)
+                    context.delete(twin)
+                }
             }
             context.delete(row)
             if let item = try mutationItem(id: itemID, in: context),
-               wasMovie ? (item.lastEpisodeData ?? "").isEmpty : item.lastEpisodeData == data {
+               wasMovie ? (item.lastEpisodeData ?? "").isEmpty
+                   : isSameEpisode(item.lastEpisodeData, item.lastSeason, item.lastEpisode, item.lastAudio) {
                 let remaining = try context.fetch(FetchDescriptor<EpisodeProgress>(
                     predicate: #Predicate { $0.itemID == itemID },
                     sortBy: [SortDescriptor(\.updatedAt, order: .reverse)],
-                )).first { $0.id != id && ($0.positionSeconds > 0 || $0.watched) }
+                )).first { !deleted.contains($0.id) && ($0.positionSeconds > 0 || $0.watched) }
                 item.lastEpisodeData = remaining.flatMap { $0.isMovie ? nil : $0.episodeData }
                 item.lastSeason = remaining?.season
                 item.lastEpisode = remaining?.episode
@@ -1991,8 +2064,10 @@ final class LibraryStore {
         var stats = WatchStats()
         let played = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.positionSeconds > 0 || $0.watched }))
         let titles = Set(try context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
-        let rows = played.filter { titles.contains($0.itemID) }
-        stats.unownedEntries = played.count - rows.count
+        let owned = played.filter { titles.contains($0.itemID) }
+        stats.unownedEntries = played.count - owned.count
+        // An episode saved twice counts once, as watched when either row is.
+        let rows = EpisodeHistory.withoutTwins(owned.sorted { $0.watched && !$1.watched })
         stats.episodesWatched = rows.filter { $0.watched && !$0.isMovie }.count
         stats.moviesWatched = rows.filter { $0.watched && $0.isMovie }.count
         stats.secondsWatched = rows.reduce(0) { total, row in
@@ -2054,11 +2129,50 @@ final class LibraryStore {
             let report = try performIdentityMigration(providers: providers)
             identityMigrationFailure = nil
             try markUnresolvedLegacy(Set(report.unresolved.keys))
+            foldMirroredTitlesLogged()
             return report
         } catch {
             identityMigrationFailure = error.localizedDescription
             throw error
         }
+    }
+
+    /// Entries of one title saved from different mirrors of its provider
+    /// become one entry, after a recovery copy like any rekey. Not one the
+    /// user took apart, nor two that belong to different merged titles.
+    private func mirrorPlan(in context: ModelContext) throws -> LibraryIdentityMigration.Report {
+        func activity(_ item: StoredMediaItem) -> Date { max(item.lastUpdated, item.progressUpdatedAt ?? .distantPast) }
+        var report = LibraryIdentityMigration.Report()
+        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>()).filter { !$0.keptSeparate }
+        let places = Dictionary(grouping: rows.compactMap { row in TitleAddress(row).map { (row: row, address: $0) } }) { $0.address.key }
+        for (_, entries) in places.filter({ $0.value.count > 1 }).sorted(by: { $0.key < $1.key }) {
+            let latestFirst = entries.sorted { activity($0.row) != activity($1.row) ? activity($0.row) > activity($1.row) : $0.row.id < $1.row.id }
+            var titles: [[(row: StoredMediaItem, address: TitleAddress)]] = []
+            for entry in latestFirst {
+                if let index = titles.firstIndex(where: { $0[0].address.isSameTitle(as: entry.address) }) { titles[index].append(entry) }
+                else { titles.append([entry]) }
+            }
+            for twins in titles.map({ $0.map { $0.row } }) where twins.count > 1 {
+                let ids = Set(twins.map(\.id))
+                let primaries = Set(twins.compactMap(\.mergedIntoID)).subtracting(ids)
+                guard primaries.count <= 1, let survivor = twins.first(where: { $0.mergedIntoID.map(primaries.contains) == true }) ?? twins.first
+                else { continue }
+                for twin in twins where twin.id != survivor.id {
+                    report.merges.append(.init(oldID: twin.id, intoID: survivor.id, providerID: survivor.providerID ?? ""))
+                }
+            }
+        }
+        return report
+    }
+
+    /// Housekeeping: a failure is logged, tried again at the next pass, and
+    /// never blocks opening or restoring a library.
+    private func foldMirroredTitlesLogged() {
+        do {
+            guard let context, try !mirrorPlan(in: context).merges.isEmpty else { return }
+            let report = try performIdentityMigration(providers: [], mirrors: true)
+            DaemonLog.client("library.mirrored_titles_joined", fields: ["count": String(report.merges.count)])
+        } catch { DaemonLog.client("library.mirrored_titles_failed", fields: ["error": error.localizedDescription]) }
     }
 
     /// Records which legacy rows the last pass could not resolve, so the state
@@ -2220,7 +2334,9 @@ final class LibraryStore {
         }
     }
 
-    private func performIdentityMigration(providers: [LibraryIdentityMigration.Provider], assignments: [String: LibraryIdentityMigration.Provider] = [:]) throws -> LibraryIdentityMigration.Report {
+    /// - Parameter mirrors: folds the entries of `mirrorPlan` instead of giving titles their identity.
+    private func performIdentityMigration(providers: [LibraryIdentityMigration.Provider], assignments: [String: LibraryIdentityMigration.Provider] = [:],
+                                          mirrors: Bool = false) throws -> LibraryIdentityMigration.Report {
         guard !isImporting else { throw ImportError.restoreInProgress }
         try flushPendingProgress()
         guard let owner = profileContainer ?? container, let facade = context else { throw ImportError.storeUnavailable }
@@ -2228,7 +2344,7 @@ final class LibraryStore {
         let transaction = ModelContext(owner)
         transaction.autosaveEnabled = false
         defer { if transaction.hasChanges { transaction.rollback() } }
-        var report = try identityPlan(in: transaction, providers: providers, assignments: assignments)
+        var report = mirrors ? try mirrorPlan(in: transaction) : try identityPlan(in: transaction, providers: providers, assignments: assignments)
         guard report.canApply else { throw ImportError.identityConflict(report.conflicts.joined(separator: " ")) }
         guard !report.changes.isEmpty || !report.localChanges.isEmpty || !report.merges.isEmpty else { return report }
         if !inMemory {
@@ -2236,7 +2352,11 @@ final class LibraryStore {
             guard let configuration = owner.configurations.first else { throw ImportError.storeUnavailable }
             report.recoverySnapshot = try SQLiteRecoverySnapshot.create(source: configuration.url,
                 directory: configuration.url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true),
-                reason: "provider-identity-v2")
+                reason: mirrors ? Self.mirrorRecoveryReason : "provider-identity-v2")
+            if mirrors {
+                SQLiteRecoverySnapshot.prune(directory: configuration.url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true),
+                    sourceStore: configuration.url.lastPathComponent, reasonPrefix: Self.mirrorRecoveryReason, keep: 5)
+            }
         }
         var renames: [(String, String)] = report.changes.map { ($0.oldID, $0.newID) }
         renames += report.localChanges.map { ($0.oldID, $0.newID) }
@@ -2276,7 +2396,7 @@ final class LibraryStore {
                 guard let source = current[merge.oldID], let survivor = current[merge.intoID], source.id != survivor.id else {
                     throw ImportError.identityConflict("A title changed while it was being merged. Try again.")
                 }
-                fold(source, into: survivor, rows: current)
+                fold(source, into: survivor, rows: current, keepingDates: mirrors)
                 if let legacy = source.legacyItemID { foldedAliases[legacy] = survivor.id }
                 folded.insert(ObjectIdentifier(source))
                 transaction.delete(source)
@@ -2391,7 +2511,7 @@ final class LibraryStore {
            let schemaRecovery = schemaRecoverySnapshots[configuration.url.path] {
             marker.schemaRecoverySnapshotPath = schemaRecovery.path
         }
-        marker.unresolvedCount = report.unresolved.count
+        if !mirrors { marker.unresolvedCount = report.unresolved.count }
         try persistenceFault?(.identityCommit)
         try transaction.save()
         libraryContext = ModelContext(owner)
@@ -2407,7 +2527,9 @@ final class LibraryStore {
     /// positive rating changed last, both notes); the resume point furthest
     /// along on the same episode, or else the newer one, is kept; and the
     /// survivor fills metadata it lacks.
-    private func fold(_ source: StoredMediaItem, into survivor: StoredMediaItem, rows: [String: StoredMediaItem]) {
+    /// - Parameter keepingDates: nobody chose this now, so the title keeps the
+    ///   later date of each field and doesn't move to the front of any list.
+    private func fold(_ source: StoredMediaItem, into survivor: StoredMediaItem, rows: [String: StoredMediaItem], keepingDates: Bool = false) {
         func activity(_ item: StoredMediaItem) -> Date { item.progressUpdatedAt ?? item.lastUpdated }
         let sourceHasProgress = source.progressSeconds > 0 || source.lastEpisodeData != nil
         let survivorHasProgress = survivor.progressSeconds > 0 || survivor.lastEpisodeData != nil
@@ -2434,9 +2556,12 @@ final class LibraryStore {
         let title = survivor.mergedIntoID.flatMap { $0 == survivor.id ? nil : rows[$0] } ?? survivor
         Self.absorbTitleState(of: source, into: title)
         for field: ReferenceWritableKeyPath<StoredMediaItem, Date?> in [\.watchTypeUpdatedAt, \.favoriteUpdatedAt, \.ratingUpdatedAt, \.noteUpdatedAt] {
-            stamp(title, field)
+            if keepingDates { title[keyPath: field] = [title[keyPath: field], source[keyPath: field]].compactMap { $0 }.max() }
+            else { stamp(title, field) }
         }
     }
+
+    nonisolated static let mirrorRecoveryReason = "title-mirrors"
 
     /// Two history rows for one episode: the furthest position, watched if
     /// either was, and the latest time.
@@ -2499,6 +2624,7 @@ final class LibraryStore {
         }))
         guard matches.count <= 1 else { throw ImportError.identityConflict("Multiple stored titles have the same provider identity.") }
         if let existing = matches.first { return existing.id }
+        if let twin = try mirroredItem(of: details, in: context) { return twin.id }
         // A name alone never assigns a legacy owner: two installations can
         // share a name and serve the same address. The legacy row for this
         // exact address is found only with the evidence the identity migration
@@ -2515,6 +2641,17 @@ final class LibraryStore {
         })).filter { $0.providerID?.isEmpty != false }
         guard legacy.count == 1, let twin = legacy.first else { return desired }
         return twin.id
+    }
+
+    /// The title's row saved from another of its provider's mirrors
+    /// (`TitleAddress`); when there are two, the one used last.
+    private func mirroredItem(of details: DetailsDto, in context: ModelContext) throws -> StoredMediaItem? {
+        guard let address = TitleAddress(details) else { return nil }
+        let (providerID, place) = (address.providerID, address.place)
+        return try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
+            $0.providerID == providerID && $0.providerURL.contains(place)
+        })).filter { TitleAddress($0)?.isSameTitle(as: address) == true }
+            .max { $0.lastUpdated != $1.lastUpdated ? $0.lastUpdated < $1.lastUpdated : $0.id < $1.id }
     }
 
     /// Records the provider a legacy row belongs to, once `resolvedItemID` has
@@ -3444,8 +3581,10 @@ final class LibraryStore {
         }
         version += 1
         galleryVersion &+= 1
+        foldMirroredTitlesLogged()
         // A restored backup or an Android import follows the same rule as the library (ADR-0020).
         mergeStrongMatchesLogged()
+        movePageEntriesToTitlesLogged()
         tidyCustomPosters()
     }
 
@@ -3535,6 +3674,7 @@ final class LibraryStore {
         var existingItems: [String: StoredMediaItem] = [:]
         var existingStableItems: [String: StoredMediaItem] = [:]
         var existingByProviderAndURL: [String: [StoredMediaItem]] = [:]
+        var existingAddresses: [String: [(id: String, address: TitleAddress)]] = [:]
         if mode == .merge {
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) {
                 existingItems[item.id] = item
@@ -3548,6 +3688,7 @@ final class LibraryStore {
                     }
                     existingStableItems[stable] = item
                 }
+                if !item.keptSeparate, let address = TitleAddress(item) { existingAddresses[address.key, default: []].append((item.id, address)) }
             }
         }
         var importedItemIDs: [String: String] = [:]
@@ -3563,9 +3704,15 @@ final class LibraryStore {
             let stableMatch = entry.providerID.flatMap {
                 existingStableItems[LibraryIdentity.remote(providerID: $0, url: entry.providerURL)]
             } ?? legacyMatch
+            // Saved from another mirror of its provider than the row here.
+            let mirrorID: String? = if stableMatch == nil, existingItems[entry.id] == nil, entry.keptSeparate != true,
+                let address = TitleAddress(providerID: entry.providerID, url: entry.providerURL, title: entry.title,
+                                           year: entry.releaseYear, mediaType: entry.mediaType) {
+                existingAddresses[address.key]?.first { $0.address.isSameTitle(as: address) }?.id
+            } else { nil }
             // A backup's known installation cannot claim an unknown legacy
             // owner merely because their old display-name key is the same.
-            var targetID = stableMatch?.id ?? entry.id
+            var targetID = stableMatch?.id ?? mirrorID ?? entry.id
             if stableMatch == nil, let providerID = entry.providerID,
                let existing = existingItems[entry.id], existing.providerID == nil {
                 targetID = LibraryIdentity.remote(providerID: providerID, url: entry.providerURL)
@@ -3575,7 +3722,7 @@ final class LibraryStore {
                 guard entry.providerID != nil || item.providerID == nil || item.id == legacyMatch?.id else {
                     throw ImportError.identityConflict("This legacy backup does not identify the provider owning an existing title. Its data cannot be merged into that identified title.")
                 }
-                guard item.providerURL == entry.providerURL,
+                guard item.providerURL == entry.providerURL || item.id == mirrorID,
                       item.providerID == nil || entry.providerID == nil || item.providerID == entry.providerID else {
                     throw ImportError.identityConflict("The backup key belongs to a different title or provider.")
                 }
@@ -3798,6 +3945,14 @@ extension LibraryStore {
         return try mutationItem(id: primaryID, in: context) ?? item
     }
 
+    /// IDs of every source of the title [itemID] belongs to, that one included.
+    fileprivate func sourceIDs(itemID: String, in context: ModelContext) throws -> [String] {
+        guard let item = try mutationItem(id: itemID, in: context) else { return [itemID] }
+        let primaryID = try titleEntry(item, in: context).id
+        let merged = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID == primaryID }))
+        return Array(Set([itemID, primaryID] + merged.map(\.id)))
+    }
+
     /// Every source of the title [itemID] belongs to, its primary first.
     func titleSources(itemID: String) throws -> [StoredMediaItem] {
         let context = context
@@ -3818,20 +3973,37 @@ extension LibraryStore {
     }
 
     /// Merges the selected titles into one (Library ▸ Select ▸ Merge). The
-    /// source last played becomes the primary; when none was, the one last changed.
-    func mergeTitles(itemIDs: [String]) throws {
+    /// source last played becomes the primary; when none was, the one last
+    /// changed. Returns the primary's ID, or nil when there was nothing to merge.
+    @discardableResult
+    func mergeTitles(itemIDs: [String]) throws -> String? {
         try withMutation(shared: false) { context in
-            var titles: [StoredMediaItem] = []
-            for id in Set(itemIDs) {
-                guard let item = try mutationItem(id: id, in: context), item.mediaType != "Download" else { continue }
-                let title = try titleEntry(item, in: context)
-                if !titles.contains(where: { $0.id == title.id }) { titles.append(title) }
-            }
-            guard titles.count > 1 else { return }
+            let titles = try mergeableTitles(itemIDs, in: context)
+            guard titles.count > 1 else { return nil }
             for title in titles where title.keptSeparate { title.keptSeparate = false }
-            try merge(titles, plays: try lastPlays(of: titles, in: context), in: context)
+            let primary = try merge(titles, plays: try lastPlays(of: titles, in: context), in: context)
             try save(context: context)
+            return primary?.id
         }
+    }
+
+    /// The title that `mergeTitles` would keep in front, without merging;
+    /// nil when these are one title already.
+    func mergePrimary(itemIDs: [String]) throws -> StoredMediaItem? {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let titles = try mergeableTitles(itemIDs, in: context)
+        return titles.count > 1 ? Self.primary(of: titles, plays: try lastPlays(of: titles, in: context)) : nil
+    }
+
+    private func mergeableTitles(_ itemIDs: [String], in context: ModelContext) throws -> [StoredMediaItem] {
+        var titles: [StoredMediaItem] = []
+        for id in Set(itemIDs).sorted() {
+            guard let item = try mutationItem(id: id, in: context), item.mediaType != "Download" else { continue }
+            let title = try titleEntry(item, in: context)
+            if !titles.contains(where: { $0.id == title.id }) { titles.append(title) }
+        }
+        return titles
     }
 
     /// Takes one source out of its title again. It keeps a copy of the
@@ -3907,21 +4079,28 @@ extension LibraryStore {
         return plays
     }
 
-    /// Folds [titles] (each a primary) into the one last played, so its
-    /// position stays in sight; when none was played, the one last changed.
-    private func merge(_ titles: [StoredMediaItem], plays: [String: Date], in context: ModelContext) throws {
+    /// The one of [titles] last played, so its position stays in sight; when
+    /// none was played, the one last changed.
+    private static func primary(of titles: [StoredMediaItem], plays: [String: Date]) -> StoredMediaItem? {
         func activity(_ item: StoredMediaItem) -> Date { max(item.lastUpdated, item.progressUpdatedAt ?? .distantPast) }
         let played = titles.filter { plays[$0.id] != nil }.max { (plays[$0.id] ?? .distantPast) < (plays[$1.id] ?? .distantPast) }
-        guard let primary = played ?? titles.max(by: { activity($0) < activity($1) }) else { return }
+        return played ?? titles.max { activity($0) < activity($1) }
+    }
+
+    /// Folds [titles] (each a primary) into the `primary(of:plays:)` of them, and returns it.
+    @discardableResult
+    private func merge(_ titles: [StoredMediaItem], plays: [String: Date], in context: ModelContext) throws -> StoredMediaItem? {
+        guard let primary = Self.primary(of: titles, plays: plays) else { return nil }
         for source in titles where source.id != primary.id {
             Self.absorbTitleState(of: source, into: primary)
             for field: ReferenceWritableKeyPath<StoredMediaItem, Date?> in [\.watchTypeUpdatedAt, \.favoriteUpdatedAt, \.ratingUpdatedAt, \.noteUpdatedAt] {
                 stamp(primary, field)
                 stamp(source, field)
             }
-            try repoint(from: source.id, to: primary.id, in: context)
+            try repoint(from: source.id, to: primary, in: context)
             source.mergedIntoID = primary.id
         }
+        return primary
     }
 
     /// Recording progress on a merged source makes it the title's primary.
@@ -3945,14 +4124,63 @@ extension LibraryStore {
         Self.absorbFacts(of: old, into: source)
         Self.handOverPoster(of: old, to: source)
         Self.clearTitleState(old)
-        try repoint(from: old.id, to: source.id, in: context)
+        try repoint(from: old.id, to: source, in: context)
         old.mergedIntoID = source.id
     }
 
-    private func repoint(from oldID: String, to newID: String, in context: ModelContext) throws {
+    /// The title's other sources, and its places on pages, follow its new primary.
+    private func repoint(from oldID: String, to primary: StoredMediaItem, in context: ModelContext) throws {
         for sibling in try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID == oldID })) {
-            sibling.mergedIntoID = newID
+            sibling.mergedIntoID = primary.id
         }
+        for entry in try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.itemID == oldID })) {
+            try move(entry, to: primary, in: context)
+        }
+    }
+
+    /// Puts a page entry under the title that is shown. A page lists a title
+    /// once, where it was first added. An episode keeps the address it was
+    /// saved from: only that source knows it.
+    private func move(_ entry: LibraryPageEntry, to primary: StoredMediaItem, in context: ModelContext) throws {
+        let key = LibraryPageEntry.key(pageID: entry.pageID, itemID: primary.id, episodeData: entry.episodeData)
+        if let kept = try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.id == key })).first {
+            guard kept !== entry else { return }
+            kept.addedAt = min(kept.addedAt, entry.addedAt)
+            kept.sortPosition = kept.sortPosition ?? entry.sortPosition
+            context.delete(entry)
+            return
+        }
+        entry.itemID = primary.id
+        entry.id = key
+        if !entry.isEpisode {
+            entry.providerName = primary.providerName
+            entry.providerID = primary.providerID
+            entry.providerURL = primary.providerURL
+            entry.mediaType = primary.mediaType
+        }
+        Self.fillMissingArtwork(of: entry, poster: primary.posterURL, banner: primary.bannerURL)
+    }
+
+    /// Entries that an earlier version, or a backup, left at a source that
+    /// was merged into another title. Housekeeping, like the merging itself.
+    private func movePageEntriesToTitlesLogged() {
+        do {
+            try withMutation(shared: false) { context in
+                let sources = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID != nil }))
+                let primaryIDs = Dictionary(sources.compactMap { item in item.mergedIntoID.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+                guard !primaryIDs.isEmpty else { return }
+                let stray = try context.fetch(FetchDescriptor<LibraryPageEntry>()).filter { primaryIDs[$0.itemID] != nil }
+                var moved = 0
+                for entry in stray {
+                    guard let id = primaryIDs[entry.itemID], id != entry.itemID, let primary = try mutationItem(id: id, in: context) else { continue }
+                    try move(entry, to: primary, in: context)
+                    moved += 1
+                }
+                guard moved > 0 else { return }
+                try save(context: context)
+                DaemonLog.client("library.page_entries_moved", fields: ["count": String(moved)])
+            }
+        } catch { DaemonLog.client("library.page_entries_failed", fields: ["error": error.localizedDescription]) }
     }
 
     /// Conflict rules of ADR-0020: the most active status, favourite if any
@@ -4049,6 +4277,67 @@ extension LibraryStore {
         case "tvseries", "anime", "ova", "cartoon", "asiandrama", "documentary": return "series"
         default: return nil
         }
+    }
+
+    /// Entries that look like one title and aren't merged yet, for the user to
+    /// decide about: titles of the library, and those only played, rated or
+    /// put on a page when one of the library is among them.
+    struct DuplicateGroup {
+        enum Match: String, CaseIterable {
+            /// The same address at two mirrors of one provider.
+            case address = "same_address"
+            case externalID = "same_tmdb_or_imdb_id"
+            case titleAndYear = "strong_with_year"
+            case titleAndType = "title_and_type"
+        }
+        let match: Match
+        let items: [StoredMediaItem]
+    }
+
+    func duplicateGroups() throws -> [DuplicateGroup] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>(sortBy: [SortDescriptor(\.title), SortDescriptor(\.id)]))
+        let ids = Set(rows.map(\.id))
+        let titles = rows.filter { row in
+            row.mediaType != "Download" && PlaybackKind.catalogue(row.mediaType) != .live && row.mergedIntoID.map { !ids.contains($0) || $0 == row.id } ?? true
+        }
+        func family(_ item: StoredMediaItem) -> String { Self.typeFamily(item.mediaType) ?? item.mediaType.lowercased() }
+        func keys(_ item: StoredMediaItem, _ match: DuplicateGroup.Match) -> [String] {
+            switch match {
+            case .address:
+                return TitleAddress(item).map { TitleAddress.holdsLongID($0.place) ? ["\($0.key)|\($0.family)"] : [] } ?? []
+            case .externalID:
+                return [item.tmdbID.map { "tmdb|\(family(item))|\($0)" }, item.imdbID.map { "imdb|\($0)" }].compactMap { $0 }
+            case .titleAndYear:
+                return [Self.strongMatchKey(item)].compactMap { $0 }
+            case .titleAndType:
+                let title = Self.normalizedTitle(item.title)
+                return title.isEmpty ? [] : ["\(title)|\(family(item))"]
+            }
+        }
+        var groups: [DuplicateGroup] = []
+        var reported: [Set<String>] = []
+        for match in DuplicateGroup.Match.allCases {
+            var buckets: [String: [StoredMediaItem]] = [:]
+            var order: [String] = []
+            for title in titles {
+                for key in keys(title, match) {
+                    if buckets[key] == nil { order.append(key) }
+                    buckets[key, default: []].append(title)
+                }
+            }
+            for items in order.compactMap({ buckets[$0] }) where items.count > 1 {
+                guard items.contains(where: { $0.watchType != nil || $0.isFavorite }) else { continue }
+                // Two shows of one name that TMDB tells apart aren't duplicates.
+                if match == .titleAndType, Set(items.compactMap(\.tmdbID)).count == items.count { continue }
+                let members = Set(items.map(\.id))
+                guard !reported.contains(where: { members.isSubset(of: $0) }) else { continue }
+                reported.append(members)
+                groups.append(.init(match: match, items: items))
+            }
+        }
+        return groups
     }
 
     /// Case, accents, punctuation and a trailing "(2009)" do not tell titles apart.
@@ -4263,12 +4552,21 @@ extension LibraryStore {
         let context = context
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
-        let itemID = try resolvedItemID(for: details, in: context)
-        let data = episode?.data
-        let entries = try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate {
-            $0.itemID == itemID && $0.episodeData == data
-        }))
+        let entries = try pageEntries(of: resolvedItemID(for: details, in: context), episode: episode, in: context)
         return Set(entries.map(\.pageID))
+    }
+
+    /// The title's entries on any page, whichever of its sources they were
+    /// added from. An episode is also found by its season and number, as
+    /// providers change its data.
+    private func pageEntries(of itemID: String, episode: EpisodeDto?, in context: ModelContext) throws -> [LibraryPageEntry] {
+        let ids = try sourceIDs(itemID: itemID, in: context)
+        return try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { ids.contains($0.itemID) })).filter { entry in
+            guard let episode else { return !entry.isEpisode }
+            guard entry.isEpisode else { return false }
+            return entry.episodeData == episode.data || entry.season != nil && entry.episode != nil && entry.season == episode.season
+                && entry.episode == episode.episode && EpisodeHistory.isSameEdition(entry.audio, episode.audio)
+        }
     }
 
     /// Adds the title (`episode` nil) or the episode to a page, or removes it.
@@ -4277,15 +4575,16 @@ extension LibraryStore {
         try withMutation(shared: false) { context in
             guard try pageRow(id: pageID, in: context) != nil else { throw PageError.pageNotFound }
             let itemID = try resolvedItemID(for: details, in: context)
-            let key = LibraryPageEntry.key(pageID: pageID, itemID: itemID, episodeData: episode?.data)
-            let existing = try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.id == key })).first
-            switch (isMember, existing) {
-            case (true, nil):
-                context.insert(LibraryPageEntry(pageID: pageID, itemID: itemID, details: details, episode: episode))
-            case (false, let entry?):
-                context.delete(entry)
-            default:
-                return
+            let existing = try pageEntries(of: itemID, episode: episode, in: context).filter { $0.pageID == pageID }
+            guard isMember == existing.isEmpty else { return }
+            if isMember {
+                let entry = LibraryPageEntry(pageID: pageID, itemID: itemID, details: details, episode: episode)
+                context.insert(entry)
+                if let item = try mutationItem(id: itemID, in: context), item.mergedIntoID != nil {
+                    try move(entry, to: try titleEntry(item, in: context), in: context)
+                }
+            } else {
+                for entry in existing { context.delete(entry) }
             }
             try save(context: context)
         }
@@ -4339,7 +4638,7 @@ extension LibraryStore {
                 guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
                 let episode = try Self.resumeEpisode(in: details, data: data, season: season, episode: number, audio: audio)
                 guard current() else { return }
-                let progress = try self.episodeProgress(itemID: itemID)[episode.data]
+                let progress = try self.episodeProgress(itemID: itemID, episodes: details.episodes)[episode.data]
                 if let pending, !appState.player.isPending(pending) { return }
                 await appState.player.play(details: details, episode: episode,
                     resumeAt: progress?.isResumable == true ? progress?.positionSeconds : nil, preferences: UserPreferences.shared)

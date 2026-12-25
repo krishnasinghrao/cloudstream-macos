@@ -740,6 +740,7 @@ object RepositoryService {
             state = runState, tier = record.tier.wire(record.repositoryUrl), installedAt = record.installedAt,
             availableVersion = latest?.version?.takeIf { updateState != UpdatePolicy.State.NONE },
             updateAvailable = updateState == UpdatePolicy.State.UPDATE,
+            updateError = latest?.takeIf { updateState == UpdatePolicy.State.UPDATE }?.let { installations.updateError(record, it) },
             previousVersion = record.previous?.metadata?.version,
             missingFromCatalog = record.missingFromCatalog,
             // Developer imports never had a repository; "repository removed" would be misleading.
