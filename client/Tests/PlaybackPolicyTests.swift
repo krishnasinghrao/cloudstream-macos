@@ -367,6 +367,7 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertFalse(SubtitleSelection.acceptsLate(try remote(70, "en"), attached: attached, wanted: ["en"]))
     }
 
+    @MainActor
     func testLocalSubtitleFileRecognition() {
         let dto = PlayerViewModel.localSubtitle(for: URL(fileURLWithPath: "/tmp/Show.S01E02.en.srt"))
         XCTAssertEqual(dto?.language, "en")
