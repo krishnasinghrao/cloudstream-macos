@@ -276,8 +276,115 @@ enum SpeedProbe {
 
     // MARK: The run
 
+    // MARK: How a launch looks from outside
+
+    nonisolated static func processStart() -> Double {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        sysctl(&mib, 4, &info, &size, nil, 0)
+        let start = info.kp_proc.p_starttime
+        let wall = Date().timeIntervalSince1970 - (Double(start.tv_sec) + Double(start.tv_usec) / 1e6)
+        return now() - wall * 1000
+    }
+
+    private typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+    private nonisolated static let capture: Capture? = {
+        guard let symbol = dlsym(dlopen(nil, RTLD_NOW), "CGWindowListCreateImage") else { return nil }
+        return unsafeBitCast(symbol, to: Capture.self)
+    }()
+
+    /// The window as 64 x 40 grey values.
+    nonisolated static func look(_ window: UInt32) -> [UInt8]? {
+        guard let image = capture?(.null, 8, window, 1 | 16)?.takeRetainedValue() else { return nil }
+        var pixels = [UInt8](repeating: 0, count: 64 * 40)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 64,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 40))
+            return true
+        }
+        return drawn ? pixels : nil
+    }
+
+    static func launchRun() async {
+        let app = AppState.shared
+        let born = processStart()
+        func at() -> Int { Int(now() - born) }
+        say("TIME hook=\(at())")
+        NSApp.activate()
+        var window: NSWindow?
+        while window == nil {
+            window = NSApp.windows.first { $0.isVisible && $0.frame.width > 500 }
+            if window == nil { try? await Task.sleep(for: .milliseconds(4)) }
+        }
+        guard let window else { return }
+        let shown = at()
+        let number = UInt32(window.windowNumber)
+        let frames = Task.detached(priority: .userInitiated) { () -> [(Double, [UInt8])] in
+            var frames: [(Double, [UInt8])] = []
+            while now() - born < 16_000 {
+                let start = now()
+                if let look = look(number) { frames.append((start - born, look)) }
+                let spent = now() - start
+                try? await Task.sleep(for: .milliseconds(max(5, 80 - spent)))
+            }
+            return frames
+        }
+        while !app.isEngineBootstrapped, at() < 60_000 { try? await Task.sleep(for: .milliseconds(5)) }
+        let usable = at()
+        var details = -1, homepage = -1
+        let client = DaemonClient.shared
+        let start = now()
+        let answered = (try? await client.home(provider: provider)) != nil
+        details = Int(now() - start) * (answered ? 1 : -1)
+        let again = now()
+        _ = try? await client.home(provider: provider)
+        homepage = Int(now() - again)
+        say("TIME window=\(shown) engineUsable=\(usable) coldExtension=\(details) sameAgain=\(homepage)")
+        let looks = await frames.value
+        if let last = looks.last?.1 {
+            func rest(_ look: [UInt8]) -> Double {
+                Double(zip(look, last).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(last.count)
+            }
+            let differences = looks.map { ($0.0, rest($0.1)) }
+            let most = max(differences.map(\.1).max() ?? 1, 0.01)
+            // From the first frame on: when it last differed by more than a share of the whole change.
+            func done(_ share: Double) -> Int { Int(differences.last { $0.1 > most * share }?.0 ?? 0) }
+            var area = 0.0
+            for (one, two) in zip(differences, differences.dropFirst()) { area += (two.0 - one.0) * one.1 / most }
+            say("LOOK frames=\(looks.count) first=\(Int(differences[0].0)) 50%=\(done(0.5)) 90%=\(done(0.1)) 98%=\(done(0.02)) index=\(Int(differences[0].0 + area)) change=\(String(format: "%.1f", most))")
+            say("CURVE " + differences.enumerated().filter { $0.offset % 5 == 0 && $0.element.0 < 9000 }.map { "\(Int($0.element.0 / 100)):\(Int($0.element.1 / most * 100))" }.joined(separator: " "))
+        }
+        func spent(_ when: String) async {
+            let all = await Task.detached { processes() }.value
+            say("SPENT \(when): " + all.map { entry in
+                let use = usage(entry.pid)
+                return "\(entry.name)=\(Int(use.cpu))ms/\(Int(use.footprint))MB"
+            }.joined(separator: " ") + " main=\(Int(mainCPU()))ms")
+        }
+        await spent("16 s")
+        await rest(24)
+        await spent("40 s")
+    }
+
     static func startIfAsked() {
-        guard mode == "run" || mode == "memory" else { return }
+        guard ["run", "quick", "memory", "launch", "install"].contains(mode) else { return }
+        if mode == "launch" || mode == "install" {
+            Task {
+                if mode == "launch" { await launchRun() } else {
+                    for _ in 0..<240 where !AppState.shared.isEngineBootstrapped { await rest(0.5) }
+                    await installFixtures()
+                    await rest(5)
+                }
+                fflush(stdout)
+                NSApp.terminate(nil)
+                await rest(10)
+                _exit(0)
+            }
+            return
+        }
         if let samples { startWatchdog(samples) }
         Task {
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "probe")
@@ -413,7 +520,7 @@ enum SpeedProbe {
         await measure("open Gallery") { session.navigateTo(.gallery) }
         await measure("open Home again") { session.navigateTo(.home) }
         await memory("after everything")
-        if samples == nil {
+        if samples == nil, mode == "run" {
             await rest(40)
             // Idle as the user has it: no activity assertion.
             await idle("home in front", seconds: 60)

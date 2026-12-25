@@ -16,3 +16,9 @@ if "func titles() throws" in open(sys.argv[1] + "/client/Sources/Services/Librar
     assert old in text
     text = text.replace(old, "SpotlightIndexer.searchableItems(for: SpotlightIndexer.entries(for: try store.titles())).count")
     open(probe, "w").write(text)
+store = open(sys.argv[1] + "/client/Sources/Services/LibraryStore.swift").read()
+if "func isEmptyLibrary" not in store:
+    text = open(probe).read()
+    line = '        timed("isEmptyLibrary") { try store.isEmptyLibrary() ? 1 : 0 }\n'
+    assert line in text
+    open(probe, "w").write(text.replace(line, ""))

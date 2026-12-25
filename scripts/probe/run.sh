@@ -10,6 +10,12 @@ defaults delete com.lagradost.CloudStreamMac 2>/dev/null
 export CS_PROBE_TITLES="$titles" CS_PROBE_LABEL="$label" CS_PROBE_EXTENSIONS="$repo/engine/src/test/resources/extensions"
 CS_PROBE=seed "$bin" 2>&1 | grep PROBE
 ls -la "$HOME/Library/Application Support/" | grep -i cloudstream
+if [[ "${CS_PROBE_MODE:-}" == launch ]]; then
+  one() { ( sleep 120; pkill -9 -x CloudStream ) & local k=$!; CS_PROBE="$1" "$bin" 2>&1 | grep PROBE; kill $k 2>/dev/null; sleep 6; pkill -f bin/java; sleep 1; }
+  one install
+  for launch in 1 2 3 4; do echo "---- launch $launch"; one launch; done
+  exit 0
+fi
 log="$(mktemp)"
 if [[ -n "$samples" ]]; then mkdir -p "$samples"; export CS_PROBE_SAMPLE="$samples"; fi
 CS_PROBE="${CS_PROBE_MODE:-run}" "$bin" > "$log" 2>&1 &
