@@ -121,6 +121,24 @@ final class PlayerRemediationTests: XCTestCase {
         XCTAssertTrue(vm.audioTracks.isEmpty, "No fabricated fallback tracks")
     }
 
+    func testVideoShapeIsReadFromTheTrackList() {
+        XCTAssertEqual(MpvNodeReader.displaySize(["demux-w": .int(1920), "demux-h": .int(804)]), CGSize(width: 1920, height: 804))
+        XCTAssertEqual(MpvNodeReader.displaySize(["demux-w": .int(720), "demux-h": .int(576), "demux-par": .double(1.25)]),
+                       CGSize(width: 900, height: 576), "Wide pixels widen the picture")
+        XCTAssertEqual(MpvNodeReader.displaySize(["demux-w": .int(1920), "demux-h": .int(1080), "demux-rotation": .int(90)]),
+                       CGSize(width: 1080, height: 1920), "A phone video on its side")
+        XCTAssertNil(MpvNodeReader.displaySize(["demux-w": .int(0), "demux-h": .int(0)]), "Unknown until the first frame")
+        XCTAssertNil(MpvNodeReader.displaySize([:]))
+    }
+
+    func testStartPaceKeepsTheLongestWaitBetweenPictures() {
+        var pace = MetalVideoView.StartPace()
+        let start = ContinuousClock.now
+        for offset in [0, 42, 84, 260, 302] { pace.shown(at: start + .milliseconds(offset)) }
+        XCTAssertEqual(pace.pictures, 5)
+        XCTAssertEqual(pace.longestGap, .milliseconds(176))
+    }
+
     func testSubtitleDelayStepsAreRoundedToTenths() {
         let vm = PlayerViewModel()
         for _ in 0..<3 { vm.adjustSubtitleDelay(by: 0.1) }
