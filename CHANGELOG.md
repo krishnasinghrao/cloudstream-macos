@@ -7,6 +7,24 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Fixed
+
+- **MovieBox, 4K HDHUB, Movies4u and other large extensions work again**: they
+  had grown past a size limit, so the app left out the parts that open titles
+  and find sources. Extensions now convert whole, in far less memory, and have
+  room to keep growing. Ones you already have are converted again the first time
+  they start.
+- **StreamPlay installs**: an extension that runs out of memory while loading is
+  started again right away with more, and the app remembers that.
+- **More extensions load**: extensions that use Android's own JSON reader
+  (`android.util.JsonReader`) no longer stop with an error when you install
+  them.
+- **Diagnostics say which extension failed and why**: the exported log names
+  the extension behind a search for sources that found nothing, a site check, a
+  refused connection and a title whose extension is missing. It no longer
+  counts quitting as a provider's failure, has far fewer repeated lines, and
+  still holds no titles and no websites.
+
 ## 1.6.0
 
 ### Added

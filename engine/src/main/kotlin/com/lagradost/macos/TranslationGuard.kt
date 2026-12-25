@@ -10,28 +10,52 @@ import com.googlecode.d2j.visitors.DexClassVisitor
 import com.googlecode.d2j.visitors.DexCodeVisitor
 import com.googlecode.d2j.visitors.DexFileVisitor
 import com.googlecode.d2j.visitors.DexMethodVisitor
+import com.lagradost.macos.dex.DexTranslator
 
 /**
- * Bounds DEX → JVM translation per method. dex2jar's register analysis grows
- * far faster than linearly with a method's size × registers; one huge method
- * seen in a real extension (43k instructions, 157 registers) exhausted 4 GB
- * while the whole worker has 256 MB. Its liveness pass (UnSSATransformer) also
- * grows with exception edges: every statement inside a try block gets an edge to
- * its handler, so statements × try blocks predicts its cost where registers do
- * not. Measured on real extension methods: 8k statements × 177 try blocks
- * needs ~390 MB; 4k × 110 and 5.8k × 164 each need ~180 MB.
+ * Translates DEX to JVM classes ([DexTranslator]) and bounds what that may cost.
  *
- * Such methods are translated as a body that throws a named [UnsupportedOperationException]: the extension loads, only
- * the paths through that method fail, and the limitation is reported. This
- * also stops a crafted DEX from exhausting a worker during translation.
+ * The JVM refuses a method over 64 KB of code, which real extension methods
+ * reach at about 47,000 DEX statements. So the bounds below sit just above what
+ * could run anyway, and translation has to manage everything under them: the
+ * largest method seen (24,000 statements, 176 registers, 409 try blocks) takes
+ * under 128 MB, and twice its size under 400 MB. A worker has 256 MB, and 512 MB
+ * after it ran out once. A crafted DEX can still exhaust a worker, which ends
+ * that worker alone.
+ *
+ * A method that isn't translated gets a body that throws a named
+ * [UnsupportedOperationException]: the extension loads, only the paths through
+ * that method fail, and the limitation is reported.
  */
 internal object TranslationGuard {
     /** Statements × registers above which a method is not translated. */
-    const val MAX_COMPLEXITY = 2_000_000L
+    const val MAX_COMPLEXITY = 10_000_000L
     /** Statements above which a method is not translated, whatever its registers. */
-    const val MAX_STATEMENTS = 30_000
-    /** Statements × try blocks above which a method is not translated (~250 MB of liveness frames). */
-    const val MAX_EXCEPTION_COMPLEXITY = 1_000_000L
+    const val MAX_STATEMENTS = 50_000
+    /** Statements × try blocks above which a method is not translated (each may add an edge to its handler). */
+    const val MAX_EXCEPTION_COMPLEXITY = 40_000_000L
+
+    /** A translated DEX: the JAR, and the methods in it that throw instead of running. */
+    class Translated(val jar: ByteArray, val untranslated: List<Oversized>)
+
+    fun translate(dex: ByteArray): Translated {
+        val oversized = scan(dex)
+        val result = DexTranslator.translate(guard(dex, oversized), ::stubMessage)
+        // Only the finished code shows whether it is over the JVM's limit.
+        val failed = result.failed.map { Oversized(it.owner, it.name, it.desc, statements = 0, registers = 0) }
+            .filter { method -> oversized.none { it.owner == method.owner && it.name == method.name && it.descriptor == method.descriptor } }
+        return Translated(result.jar, oversized + failed)
+    }
+
+    /** What a method that was not translated throws. */
+    private fun stubMessage(method: Method) =
+        "${method.owner.removePrefix("L").removeSuffix(";").replace('/', '.')}.${method.name} $STUB_MESSAGE_END"
+
+    private const val STUB_MESSAGE_END = "is too large to translate for macOS and cannot run."
+
+    /** Whether [failure] comes from a method that was not translated. */
+    fun isUntranslated(failure: Throwable): Boolean =
+        failure is UnsupportedOperationException && failure.message?.endsWith(STUB_MESSAGE_END) == true
 
     data class Oversized(val owner: String, val name: String, val descriptor: String, val statements: Int, val registers: Int,
         val tryBlocks: Int = 0) {
@@ -60,7 +84,7 @@ internal object TranslationGuard {
         return found
     }
 
-    /** A reader that hands dex2jar a throwing body in place of each method in [oversized]. */
+    /** A reader that hands the translator a throwing body in place of each method in [oversized]. */
     fun guard(dex: ByteArray, oversized: List<Oversized>): BaseDexFileReader {
         val reader = MultiDexFileReader.open(dex)
         if (oversized.isEmpty()) return reader
@@ -99,8 +123,7 @@ internal object TranslationGuard {
         val parameterWords = method.parameterTypes.sumOf { if (it == "J" || it == "D") 2 else 1 } + if (static) 0 else 1
         code.visitRegister(2 + parameterWords)
         code.visitTypeStmt(Op.NEW_INSTANCE, 0, 0, EXCEPTION)
-        code.visitConstStmt(Op.CONST_STRING, 1, "${method.owner.removePrefix("L").removeSuffix(";").replace('/', '.')}.${method.name} " +
-            "is too large to translate for macOS and cannot run.")
+        code.visitConstStmt(Op.CONST_STRING, 1, stubMessage(method))
         code.visitMethodStmt(Op.INVOKE_DIRECT, intArrayOf(0, 1), Method(EXCEPTION, "<init>", arrayOf("Ljava/lang/String;"), "V"))
         code.visitStmt1R(Op.THROW, 0)
         code.visitEnd()

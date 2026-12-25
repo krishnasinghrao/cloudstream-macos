@@ -192,7 +192,7 @@ internal class WorkerEgressProxy(
         held(credential, socket) {
             socket.soTimeout = REQUEST_TIMEOUT_MS
             val target = readConnect(input, output) ?: return
-            val (upstream, refusal) = connect(target)
+            val (upstream, refusal) = connect(target, credential.owner)
             if (upstream == null) {
                 refused.incrementAndGet()
                 reply(output, refusal)
@@ -298,7 +298,7 @@ internal class WorkerEgressProxy(
      * a dead or blocked site from a refused address; "not allowed"
      * otherwise.
      */
-    private fun connect(target: Target): Pair<Socket?, Int> {
+    private fun connect(target: Target, owner: String): Pair<Socket?, Int> {
         val port = target.port
         val lookup = target.address?.let { Result.success(listOf(it)) } ?: runCatching { resolve(requireNotNull(target.host)) }
         val addresses = lookup.getOrNull().orEmpty()
@@ -308,7 +308,7 @@ internal class WorkerEgressProxy(
             val fields = if (addresses.isEmpty()) mapOf("reason" to "unresolved",
                 "dns" to com.lagradost.macos.network.unresolvedKind(lookup.exceptionOrNull()))
             else mapOf("reason" to "restricted address")
-            DaemonLog.info("worker.egress_refused", fields)
+            DaemonLog.info("worker.egress_refused", fields + ("installation" to owner))
             return null to if (addresses.isEmpty()) REPLY_HOST_UNREACHABLE else REPLY_NOT_ALLOWED
         }
         val timeouts = connectTimeouts(addresses.size)

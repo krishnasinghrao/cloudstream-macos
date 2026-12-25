@@ -254,7 +254,7 @@ internal fun Route.mediaRoutes() {
         if (provider == null) {
             call.respond(
                 HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.unavailableReason(pluginId)),
+                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(pluginId)),
             )
             return@get
         }
@@ -297,7 +297,7 @@ internal fun Route.mediaRoutes() {
         if (provider == null) {
             call.respond(
                 HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.unavailableReason(request.plugin)),
+                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(request.plugin)),
             )
             return@post
         }
@@ -354,7 +354,7 @@ internal fun Route.mediaRoutes() {
         if (provider == null) {
             call.respond(
                 HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.unavailableReason(request.plugin)),
+                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(request.plugin)),
             )
             return@post
         }
