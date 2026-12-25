@@ -371,14 +371,7 @@ enum TrackSelectionPolicy {
             plan.subtitleTrack = 0
             return plan
         }
-        let wishes: [String]
-        if let remembered = remembered?.subtitleLanguage {
-            wishes = [remembered]
-        } else if autoSelectSubtitles {
-            wishes = preferredSubtitleLanguages
-        } else {
-            wishes = []
-        }
+        let wishes = subtitleWishes(remembered: remembered, preferred: preferredSubtitleLanguages, automatic: autoSelectSubtitles)
         guard !wishes.isEmpty else { return plan }
         for wish in wishes {
             if let track = subtitles.first(where: { LanguageMatcher.matches($0.lang, wish) || LanguageMatcher.matches($0.title, wish) }) {
@@ -388,5 +381,25 @@ enum TrackSelectionPolicy {
         }
         plan.isComplete = false
         return plan
+    }
+
+    private static func subtitleWishes(remembered: TitlePlaybackSnapshot?, preferred: [String], automatic: Bool) -> [String] {
+        if let language = remembered?.subtitleLanguage { return [language] }
+        return automatic ? preferred : []
+    }
+
+    /// The same wishes as `plan`, for the player to open the file with. A
+    /// track picked only once the file is open makes it throw away what it
+    /// has read and ask the source again, twice.
+    static func languages(remembered: TitlePlaybackSnapshot?, preferredSubtitleLanguages: [String], autoSelectSubtitles: Bool) -> Languages {
+        let subtitles = remembered?.subtitlesOff == true
+            ? [] : subtitleWishes(remembered: remembered, preferred: preferredSubtitleLanguages, automatic: autoSelectSubtitles)
+        return Languages(audio: [remembered?.audioLanguage].compactMap(LanguageMatcher.code), subtitles: subtitles.compactMap(LanguageMatcher.code))
+    }
+
+    /// Language codes, the most wanted first.
+    struct Languages: Equatable {
+        var audio: [String] = []
+        var subtitles: [String] = []
     }
 }

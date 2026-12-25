@@ -342,6 +342,7 @@ final class MetalVideoView: NSView {
         startAt seconds: Double?,
         decryption: ClearKeyDto? = nil,
         hlsBitrate: Int? = nil,
+        languages: TrackSelectionPolicy.Languages = .init(),
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
         catch { reportPlaybackFailure("rejected_input"); return }
@@ -520,7 +521,7 @@ final class MetalVideoView: NSView {
         isInitialized = true
         startDisplayLinkIfNeeded()
         loadStream(resource: resource, headers: headers, subtitles: subtitles, audioTracks: audioTracks, startAt: seconds,
-                   decryption: decryption, hlsBitrate: hlsBitrate)
+                   decryption: decryption, hlsBitrate: hlsBitrate, languages: languages)
     }
 
     /// Loads a stream into the running engine. Every per-file input — headers,
@@ -548,6 +549,7 @@ final class MetalVideoView: NSView {
         usesQueuedNext: Bool = false,
         decryption: ClearKeyDto? = nil,
         hlsBitrate: Int? = nil,
+        languages: TrackSelectionPolicy.Languages = .init(),
     ) {
         do { try Self.validateInputs(headers: headers, audioTracks: audioTracks) }
         catch { reportPlaybackFailure("rejected_input"); return }
@@ -626,6 +628,8 @@ final class MetalVideoView: NSView {
             Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
             // HLS: the variant this connection can carry (`max` until it is measured).
             Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
+            Self.setStringAsync(mpv, "alang", languages.audio.joined(separator: ","))
+            Self.setStringAsync(mpv, "slang", languages.subtitles.joined(separator: ","))
             Self.commandAsync(mpv, loadArgs, tag: loadTag)
         }
         requestRedraw()

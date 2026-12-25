@@ -108,6 +108,7 @@ struct MpvPlayerView: NSViewRepresentable {
             startAt: request.startAt,
             decryption: request.decryption,
             hlsBitrate: request.hlsBitrate,
+            languages: request.languages,
         )
         player.setRenderer(view.rendererName)
         player.applySubtitleStyle()
@@ -136,6 +137,7 @@ struct MpvPlayerView: NSViewRepresentable {
             usesQueuedNext: request.usesQueuedNext,
             decryption: request.decryption,
             hlsBitrate: request.hlsBitrate,
+            languages: request.languages,
         )
     }
 

@@ -69,6 +69,7 @@ struct StreamLoadRequest: Equatable {
     /// The highest HLS variant (bits/s) this connection is known to carry;
     /// nil for the top one.
     var hlsBitrate: Int? = nil
+    var languages = TrackSelectionPolicy.Languages()
 }
 
 /// Playback session state: active episode, resolved mirrors, subtitle tracks,
@@ -1282,6 +1283,9 @@ final class PlayerViewModel {
             usesQueuedNext: usesQueued,
             decryption: link.drm,
             hlsBitrate: hlsBitrateCap(for: link),
+            languages: TrackSelectionPolicy.languages(
+                remembered: titlePrefs, preferredSubtitleLanguages: preferences.preferredSubtitleLanguages,
+                autoSelectSubtitles: preferences.autoSelectSubtitles),
         )
         appliedBufferPlan = .standard
         loggedBufferBytes = appliedBufferPlan.maxBytes
