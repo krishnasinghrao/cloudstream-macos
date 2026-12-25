@@ -155,13 +155,13 @@ struct MediaDetailView: View {
         // both levels they fought in full screen and clipped the toolbar.
         .task(id: LibraryStore.shared.version) {
             refreshLibraryState()
-            // Starts finding the links the Play button would need (PERF-12);
+            // Starts finding the links the Play button would need;
             // not while the player is busy: it finds its own.
             if !appState.player.isActive {
                 TitleWarmup.shared.findLinksEarly(details, data: details.isSeries ? nextPick?.episode.data : details.movieData)
             }
         }
-        // Keeps the show's extension running while its page is open (PERF-11).
+        // Keeps the show's extension running while its page is open.
         .onAppear {
             TitleWarmup.shared.pageOpened(details)
             windowSession.holdEdits(of: pageID, commit: saveNote)

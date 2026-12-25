@@ -680,7 +680,7 @@ internal object WorkerPool {
 
     fun runningCount(): Int = snapshot().count { it.client?.alive == true }
 
-    /** Every worker home's HTTP cache directory (PERF-04, D8: each worker keeps the configured size). */
+    /** Every worker home's HTTP cache directory (each worker keeps the configured size). */
     private fun httpCacheDirs(): List<File> = homesWithCache().map { File(it, "cache/http") }.filter(SafeFiles::isRealDirectory)
 
     /** Homes whose `cache` is a folder of their own: a link an extension put in place of either is not followed. */
@@ -741,7 +741,7 @@ internal object WorkerPool {
 
     /**
      * Starts [handle]'s worker in the background so the first request finds it
-     * running (PERF-02: the Home provider while the app starts). A retired
+     * running (the Home provider while the app starts). A retired
      * handle, a running worker or a pool that is shutting down is left alone.
      */
     fun warm(handle: WorkerHandle): Boolean {

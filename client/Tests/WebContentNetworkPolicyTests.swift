@@ -231,7 +231,7 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "ended at the first-attempt limit, not the full time")
     }
 
-    /// PERF-10: challenges for different tasks run side by side, up to the
+    /// Challenges for different tasks run side by side, up to the
     /// limit, and one task is never solved twice at once.
     @MainActor
     func testSeveralChallengesRunAtOnceUpToTheLimit() async throws {

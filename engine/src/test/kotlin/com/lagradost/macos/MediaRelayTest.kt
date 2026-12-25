@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 import kotlin.test.*
 
 /**
- * Audit A35: a split stream whose video and audio need different request
+ * A split stream whose video and audio need different request
  * headers is read through session-scoped relay resources. Real listener, real
  * origin fixture; the "player" is an unauthenticated HTTP client.
  */

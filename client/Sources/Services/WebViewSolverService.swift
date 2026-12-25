@@ -49,7 +49,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     }
 
     /// Up to this many challenges are solved at once, instead of one after
-    /// another behind a 30 s timeout (PERF-10).
+    /// another behind a 30 s timeout.
     var maxConcurrent = 3
     private var attempts: [UUID: Attempt] = [:]
     /// True while any attempt runs.
@@ -65,7 +65,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     /// attempt is logged by class, never by host.
     private var passedHosts: Set<String> = []
     /// An attempt at a site that has not given a clearance in this run is
-    /// cut short: nearly all such attempts time out (PERF-09). The one
+    /// cut short: nearly all such attempts time out. The one
     /// clearance in the maintainer's log took 15 s, hence 18 s, not less.
     var firstAttemptTimeout: TimeInterval = 18
     /// A site that cleared before gets the full time.
@@ -201,7 +201,7 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
         attempts.first { $0.value.webView === webView }?.key
     }
 
-    /// How long an attempt at `host` may take (PERF-09).
+    /// How long an attempt at `host` may take.
     nonisolated static func attemptTimeout(_ host: String, passed: Set<String>, first: TimeInterval, known: TimeInterval) -> TimeInterval {
         passed.contains(host) ? known : first
     }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// "Open in IINA / VLC / mpv" (Android `VideoClickAction` parity, Phase 9).
+/// "Open in IINA / VLC / mpv" (Android `VideoClickAction` parity).
 /// Streams often need a Referer / User-Agent; each player gets them in its
 /// own command-line form. Arguments are passed as an argv array (no shell).
 enum ExternalPlayer: String, CaseIterable, Identifiable {

@@ -81,6 +81,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   wait. It used to read every saved title again for each of these; now it reads
   them once and keeps them up to date. Jumping far down a very long list no
   longer stalls it either.
+- **Posters fill in sooner**: twice as many load at once, the first ones come
+  as soon as the extensions are ready, and Home's big picture no longer keeps
+  its place empty for two seconds on a slow connection.
 - **Lighter on your Mac**: scrolling through many posters takes about half the
   memory on Macs with 8 GB, the engine wakes the processor a third less often
   while nothing plays, and Spotlight is told only about the titles that
@@ -205,6 +208,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   a card in a large collection is smooth. Leaving a title page while it reloads
   no longer shows "Couldn't reload: cancelled".
 - An update is checked once more right before it is installed.
+- An update no longer fails when macOS can't open its disk image at the first
+  try.
 - A search cut off by an engine restart offers Retry, Discover keeps the
   provider you chose in Safe Mode, and Show posters only keeps the title under
   cards without artwork.

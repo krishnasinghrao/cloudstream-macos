@@ -639,7 +639,7 @@ final class ExtensionsStoreTests: XCTestCase {
 }
 
 
-/// Audit A38: client caches key provider-derived data by this generation.
+/// Client caches key provider-derived data by this generation.
 @MainActor
 final class ProviderGenerationTests: XCTestCase {
     private func installed(version: Int, enabled: Bool = true, mainUrl: String? = nil) -> PluginDto {
@@ -683,7 +683,7 @@ final class ProviderGenerationTests: XCTestCase {
     }
 }
 
-/// Audit A33: the request states unchanged / set / clear distinctly.
+/// The request states unchanged / set / clear distinctly.
 final class ProviderConfigurationRequestTests: XCTestCase {
     func testRequestEncodesUnchangedSetAndClearDistinctly() throws {
         func json(_ request: PluginConfigRequestDto) throws -> [String: Any] {

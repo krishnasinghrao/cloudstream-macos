@@ -280,7 +280,7 @@ final class PlayerViewModel {
     @ObservationIgnored var prefetchStream: @MainActor (String, String) -> AsyncThrowingStream<LinksStreamEventDto, Error> = {
         DaemonClient.shared.linksStream(provider: $0, data: $1)
     }
-    /// A prefetch a play took over: it keeps feeding that start (PERF-08).
+    /// A prefetch a play took over: it keeps feeding that start.
     @ObservationIgnored private var adoptedFeed: PrefetchFeed?
     @ObservationIgnored private var graceTask: Task<Void, Never>?
     var loadDeadline: Duration {
@@ -379,7 +379,7 @@ final class PlayerViewModel {
     /// The still just saved, while its Add to Board button shows over the video.
     private(set) var savedStillID: String?
 
-    // MARK: Phase 4 state (skip, up next, per-title memory, sleep timer)
+    // MARK: Skip, up next, per-title memory, sleep timer
 
     /// Named chapters of the current file (mpv `chapter-list`).
     private(set) var chapters: [MpvChapter] = []
@@ -512,7 +512,7 @@ final class PlayerViewModel {
             prefetch.generation == playGeneration && prefetch.provider == details.providerKey
                 && prefetch.detailsURL == details.url && prefetch.data == episode?.data ? prefetch.feed : nil
         } : nil
-        // The show's page already began finding this episode's links (PERF-12).
+        // The show's page already began finding this episode's links.
         let early: PrefetchFeed? = prepared == nil && localMediaURL == nil && prefetched == nil
             ? takeEarlyLinks(details.providerKey, details.url, episode?.data ?? details.movieData) : nil
         let pending = prefetched ?? early
@@ -620,7 +620,7 @@ final class PlayerViewModel {
             guard let self else { return }
             // Starts from the links the prefetch already has and takes the
             // rest as they arrive; a prefetch that ends with nothing usable
-            // falls back to resolving the episode now (PERF-08).
+            // falls back to resolving the episode now.
             if let pending {
                 let inHand = pending.links.count
                 DaemonLog.client("player.prefetch", fields: [
@@ -788,7 +788,7 @@ final class PlayerViewModel {
     ///   - events: the link events to read; the extension is asked when nil.
     ///   - failsWhenEmpty: when false, events that end without a usable link
     ///     return false instead of showing the error, so the caller can
-    ///     resolve again (an adopted prefetch, PERF-08).
+    ///     resolve again (an adopted prefetch).
     ///   - inHand: how many link events `events` replays at once because
     ///     they are already in hand (an early search or a prefetch): they are
     ///     ranked together before the first load, instead of the first one
@@ -3822,7 +3822,7 @@ final class PlayerViewModel {
     /// Links resolved ahead of time are tokens with a lifetime: used soon or resolved again.
     static let preparedEpisodeLifetime: Duration = .seconds(180)
     /// The links the show's page began finding for exactly this episode, if
-    /// still fresh (PERF-12). Tests replace it.
+    /// still fresh. Tests replace it.
     @ObservationIgnored var takeEarlyLinks: @MainActor (_ provider: String, _ detailsURL: String, _ data: String?) -> PrefetchFeed? = {
         TitleWarmup.shared.takeEarlyLinks(provider: $0, detailsURL: $1, data: $2)
     }

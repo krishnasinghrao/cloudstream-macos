@@ -2070,7 +2070,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.phase, .resolving)
     }
 
-    // MARK: PERF-08: a start takes over a prefetch that is still running
+    // MARK: A start takes over a prefetch that is still running
 
     func testPlayingTheEpisodeBeingPrefetchedStartsOnItsFirstLinkWithoutWaitingForTheRest() async {
         let vm = PlayerViewModel()
@@ -2099,7 +2099,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(resolutions, 0, "no second resolution")
     }
 
-    /// PERF-12: a play of the episode whose links the show's page began
+    /// A play of the episode whose links the show's page began
     /// finding starts from that search, without a second one.
     func testPlayingTheEpisodeThePageBeganFindingStartsFromThoseLinks() async {
         let vm = PlayerViewModel()

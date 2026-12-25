@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# CloudStream macOS — minimal JRE assembly (Roadmap Phase 5, Task 1).
+# CloudStream macOS — minimal JRE assembly.
 #
 # Assembles a stripped OpenJDK runtime via jlink into the client resources and
 # the base Class-Data Sharing archive (the daemon's own archive is recorded in

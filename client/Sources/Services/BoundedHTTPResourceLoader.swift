@@ -29,7 +29,7 @@ enum BoundedHTTPResource {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.httpMaximumConnectionsPerHost = 6
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 60
         return configuration

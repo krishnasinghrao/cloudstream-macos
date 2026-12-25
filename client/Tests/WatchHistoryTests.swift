@@ -593,7 +593,7 @@ final class WatchHistoryTests: XCTestCase {
     }
 }
 
-/// Phase 10 performance budget: bulk marking stays fast on long shows.
+/// Bulk marking stays fast on long shows.
 extension WatchHistoryTests {
     func testMarkingThousandEpisodesIsFastAndIdempotent() throws {
         let store = makeStore()

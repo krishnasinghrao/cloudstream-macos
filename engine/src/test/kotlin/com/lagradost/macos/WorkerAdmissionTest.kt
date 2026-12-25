@@ -223,7 +223,7 @@ class WorkerAdmissionTest {
         assertFalse(WorkerPool.isInUse("not-installed", recentMs = 15 * 60_000L))
     }
 
-    @Test fun `warming starts a worker in the background once, and never a retired one (PERF-02)`() = runBlocking<Unit> {
+    @Test fun `warming starts a worker in the background once, and never a retired one`() = runBlocking<Unit> {
         val home = handle(1)
         assertTrue(WorkerPool.warm(home), "a stopped worker is started")
         until { alive(1) }

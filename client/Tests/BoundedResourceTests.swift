@@ -27,7 +27,7 @@ private final class Locked<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-/// Audit A32: artwork and subtitle bodies are bounded while they arrive, and
+/// Artwork and subtitle bodies are bounded while they arrive, and
 /// image dimensions cannot dictate decode memory.
 final class BoundedResourceTests: XCTestCase {
     private var server: RangeHTTPServer!
@@ -229,7 +229,7 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
-    /// PERF-01: a card is served from its own small file after a relaunch,
+    /// A card is served from its own small file after a relaunch,
     /// without the original or the network; the original serves full size.
     @MainActor
     func testACachedThumbnailServesWithoutTheOriginal() async throws {
@@ -272,7 +272,7 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
-    /// PERF-01, D2: originals and thumbnails share one limit, least recently used first.
+    /// Originals and thumbnails share one limit, least recently used first.
     func testDiskCacheKeepsItsLimitLeastRecentlyUsedFirst() throws {
         XCTAssertEqual(ImageCache.defaultMaxDiskBytes, 1_000_000_000)
         let now = Date()
@@ -353,7 +353,7 @@ final class BoundedResourceTests: XCTestCase {
         for card in cards { _ = await card.value }
     }
 
-    /// PERF-05, D2: Settings ▸ Storage changes the artwork limit at once and remembers it.
+    /// Settings ▸ Storage changes the artwork limit at once and remembers it.
     @MainActor
     func testANewArtworkLimitPrunesAtOnceAndIsRemembered() async throws {
         let cache = ImageCache(directory: directory, maxDiskBytes: 10_000)
@@ -378,7 +378,7 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, ImageCache.defaultMaxDiskBytes, "only an offered limit is used")
     }
 
-    /// PERF-05: the Storage pane lists downloads and every profile's library, read-only.
+    /// The Storage pane lists downloads and every profile's library, read-only.
     func testStorageSizesCountDownloadsAndLibraryStoresOnly() throws {
         let video = directory.appendingPathComponent("Episode 1.mp4")
         try Data(repeating: 1, count: 1_000).write(to: video)
@@ -403,7 +403,7 @@ final class BoundedResourceTests: XCTestCase {
         image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.height
     }
 
-    /// PERF-06: a decoded poster costs its own pixels, not the screen's
+    /// A decoded poster costs its own pixels, not the screen's
     /// backing scale (on Retina the representation reports twice each side).
     func testDecodedCostCountsTheImagesOwnPixels() throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 100, height: 150, bitsPerComponent: 8, bytesPerRow: 0,
@@ -415,7 +415,7 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(ImageMemoryBox.decodedCost(of: NSImage(size: NSSize(width: 20, height: 10))), 20 * 10 * 4)
     }
 
-    /// PERF-01, D3: the background keeps 128 MB of artwork (64 MB on a Mac
+    /// The background keeps 128 MB of artwork (64 MB on a Mac
     /// with 8 GB, which keeps half); memory pressure trims to 48 MB, oldest
     /// first.
     @MainActor

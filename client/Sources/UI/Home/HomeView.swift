@@ -350,7 +350,7 @@ struct DiscoverSection: View {
 
             content
         }
-        // The saved page shows at once, also while the engine starts (PERF-02).
+        // The saved page shows at once, also while the engine starts.
         .task { await store.showSaved(provider: appState.preferences.discoverProvider) }
         .task(id: appState.isEngineBootstrapped) {
             guard appState.isEngineBootstrapped else { return }
@@ -397,7 +397,7 @@ struct DiscoverSection: View {
     }
 
     /// The shown page: its age or why it could not be refreshed, its
-    /// sections, and each section that did not load (PERF-02).
+    /// sections, and each section that did not load.
     private var shelves: some View {
         LazyVStack(alignment: .leading, spacing: 28) {
             status

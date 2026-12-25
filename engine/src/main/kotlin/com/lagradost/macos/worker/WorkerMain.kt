@@ -169,7 +169,7 @@ internal object WorkerMain {
                 reply(frame.id, com.lagradost.macos.ExtensionPreferencesDto.serializer(), preferences().describe())
             }
             // The HTTP cache lives in the worker's own home, at the size the
-            // user chose (PERF-04, D8; Android parity).
+            // user chose (Android parity).
             Op.NETWORK -> handle(frame) {
                 NetworkSetup.apply(decode<com.lagradost.macos.DaemonState.NetworkSettings>(frame.payload))
                 ProviderExecutor.invalidateCaches()

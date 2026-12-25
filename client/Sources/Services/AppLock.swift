@@ -111,7 +111,7 @@ final class AppLock {
         AppState.shared.dismissNotice()
         EpisodeUpdateChecker.shared.cancelCurrentRun()
         LibraryMetadataHydrator.shared.cancelCurrentRun()
-        // The engine drops every pin when it locks (PERF-11).
+        // The engine drops every pin when it locks.
         TitleWarmup.shared.reset()
         LibraryStore.shared.cancelProfileOperations()
         // Nothing keeps playing (or showing) behind the lock screen.

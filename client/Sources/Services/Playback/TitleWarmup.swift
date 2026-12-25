@@ -4,14 +4,14 @@ import Network
 /// Gets a show ready to play while its page is open, so pressing Play does
 /// not start from cold:
 /// - its extension's worker is started and kept running while the page is
-///   open and for `linger` after (PERF-11);
+///   open and for `linger` after;
 /// - the links of the episode the Play button would play are searched for
 ///   once the page has stayed open for `dwell`, and a play of that episode
-///   starts from them (PERF-12). A page only glanced at starts no search: a
+///   starts from them. A page only glanced at starts no search: a
 ///   search uses the same worker, site limits and Cloudflare checks as the
 ///   pages and plays the user is waiting on;
 /// - the address of the preferred source's stream is looked up as soon as
-///   its link arrives (PERF-13).
+///   its link arrives.
 ///
 /// One show at a time: opening another page lets go of the previous one.
 /// It holds at most one worker pin, so the player's own pin always fits.
@@ -42,7 +42,7 @@ final class TitleWarmup {
         return PlayerViewModel.isPreferredSource(link, remembered: remembered, preferences: UserPreferences.shared.sourcePreferences)
     }
 
-    // MARK: Worker (PERF-11)
+    // MARK: Worker
 
     private struct Hold {
         let provider: String
@@ -56,7 +56,7 @@ final class TitleWarmup {
     /// The provider whose worker is held, while it is.
     var heldProvider: String? { hold?.provider }
 
-    // MARK: Early links (PERF-12)
+    // MARK: Early links
 
     private struct Early {
         let provider: String
@@ -112,7 +112,7 @@ final class TitleWarmup {
         var entry = Early(provider: details.providerKey, detailsURL: details.url, data: data, feed: feed,
                           expiresAt: ContinuousClock.now.advanced(by: earlyLifetime))
         // The preferred source's address is looked up as soon as its link is
-        // in (PERF-13): one lookup per search, nothing sent to the host.
+        // in: one lookup per search, nothing sent to the host.
         let (lookUp, isPreferred) = (lookUpAddress, isPreferred)
         entry.watcher = Task {
             do {
@@ -229,7 +229,7 @@ final class TitleWarmup {
 }
 
 /// Looks a host's address up through the system resolver, so the player's
-/// own lookup a moment later is answered from the cache (PERF-13). Nothing
+/// own lookup a moment later is answered from the cache. Nothing
 /// is sent to the host itself; the result is not used.
 enum AddressLookup {
     static func warm(_ host: String) async {

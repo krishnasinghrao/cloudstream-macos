@@ -627,13 +627,13 @@ final class UserPreferences {
     }
 
     /// Artwork disk cache limit, one of `artworkCacheLimitOptions`
-    /// (Settings ▸ Storage, PERF-05, D2). Not part of backups: it is this Mac's.
+    /// (Settings ▸ Storage). Not part of backups: it is this Mac's.
     var artworkCacheLimitBytes: Int64 {
         didSet { defaults.set(artworkCacheLimitBytes, forKey: "artworkCacheLimitBytes") }
     }
 
     /// The artwork limits Settings ▸ Storage offers and the
-    /// default (PERF-01). Here, not in `ImageCache`, so the preference
+    /// default. Here, not in `ImageCache`, so the preference
     /// policy builds without the UI.
     nonisolated static let artworkCacheLimitOptions: [Int64] = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000]
     nonisolated static let defaultArtworkCacheLimitBytes: Int64 = 1_000_000_000

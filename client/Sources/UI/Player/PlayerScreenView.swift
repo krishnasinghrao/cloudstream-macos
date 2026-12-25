@@ -128,7 +128,7 @@ struct PlayerScreenView: View {
 // MARK: - Scrim
 
 /// Clear glass over media needs a dark scrim for legibility over bright
-/// frames (Liquid Glass media rule, D6).
+/// frames (Liquid Glass media rule).
 private struct PlayerScrim: View {
     var body: some View {
         VStack(spacing: 0) {

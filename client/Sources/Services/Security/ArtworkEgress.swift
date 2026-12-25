@@ -27,7 +27,9 @@ final class ArtworkEgress {
     /// engine may still be starting when the first cards appear. Unit tests
     /// have no engine, so a load there asks once.
     var waitLimit: Duration = AppEnvironment.isUnitTestHost ? .zero : .seconds(30)
-    var retryInterval: Duration = .seconds(1)
+    /// Short, because at launch the first pictures wait for the engine; asking
+    /// one that isn't up yet costs nothing.
+    var retryInterval: Duration = .milliseconds(250)
 
     private var generation: UInt64 = 0
     private var cached: (generation: UInt64, session: URLSession)?

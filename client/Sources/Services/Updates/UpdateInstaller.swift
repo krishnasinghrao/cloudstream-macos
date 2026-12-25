@@ -210,15 +210,21 @@ enum UpdateInstaller {
         try verifySignature(of: app, requirement: requirement(bundleIdentifier: bundleIdentifier, teamIdentifier: teamIdentifier))
     }
 
+    /// macOS now and then refuses a good image for a moment while its disk
+    /// image service is busy, so a refusal is tried again before it counts.
     private static func attach(_ image: URL, under directory: URL) async throws -> URL {
-        let result = try await run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen",
-                                                        "-mountrandom", directory.path, "-plist", image.path])
-        guard result.status == 0,
-              let plist = try? PropertyListSerialization.propertyList(from: result.output, format: nil) as? [String: Any],
-              let entities = plist["system-entities"] as? [[String: Any]],
-              let path = entities.compactMap({ $0["mount-point"] as? String }).first
-        else { throw InstallError.mountFailed }
-        return URL(fileURLWithPath: path, isDirectory: true)
+        for attempt in 1...3 {
+            if attempt > 1 { try await Task.sleep(for: .seconds(1)) }
+            let result = try await run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen",
+                                                            "-mountrandom", directory.path, "-plist", image.path])
+            if result.status == 0,
+               let plist = try? PropertyListSerialization.propertyList(from: result.output, format: nil) as? [String: Any],
+               let entities = plist["system-entities"] as? [[String: Any]],
+               let path = entities.compactMap({ $0["mount-point"] as? String }).first {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        throw InstallError.mountFailed
     }
 
     private static func detach(_ mountPoint: URL) {

@@ -418,7 +418,7 @@ internal fun Route.mediaRoutes() {
     }
 
     // POST /workers/warm — starts the Home provider's worker while the app
-    // is still starting, so the first Home request finds it running (PERF-02).
+    // is still starting, so the first Home request finds it running.
     post("/workers/warm") {
         Metrics.recordRequest("workers/warm")
         val request = call.receive<WorkerPinRequestDto>()
@@ -617,7 +617,7 @@ internal fun Route.mediaRoutes() {
     post("/settings/network/clearCache") {
         Metrics.recordRequest("settings/network/clearCache")
         NetworkSetup.clearCache()
-        // Every worker keeps its own cache (PERF-04).
+        // Every worker keeps its own cache.
         com.lagradost.macos.worker.WorkerPool.clearHttpCaches()
         ProviderExecutor.invalidateCaches()
         call.respond(networkSettingsDto())

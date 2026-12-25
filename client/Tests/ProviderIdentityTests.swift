@@ -193,7 +193,7 @@ final class ProviderIdentityTests: XCTestCase {
 }
 
 
-/// Audit A33: provider settings are unchanged / set / clear, and the Keychain
+/// Provider settings are unchanged / set / clear, and the Keychain
 /// and the engine must agree before success is reported.
 @MainActor
 final class ProviderConfigurationTests: XCTestCase {

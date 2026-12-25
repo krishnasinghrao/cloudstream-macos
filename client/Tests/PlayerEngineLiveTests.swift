@@ -86,7 +86,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         XCTAssertLessThanOrEqual(presented, 40, "Frames are presented only when mpv has a new one (R3) (got \(presented))")
     }
 
-    /// Audit A36: command outcomes come back from the real engine, tagged.
+    /// Command outcomes come back from the real engine, tagged.
     /// Latest rendered frame, sampled as BGRA at fractional positions.
     private final class FrameProbe: @unchecked Sendable {
         private let lock = NSLock()

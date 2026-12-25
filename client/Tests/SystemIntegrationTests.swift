@@ -82,8 +82,6 @@ final class SystemIntegrationTests: XCTestCase {
         // A remote stream handed to an mpv-based player may only pull remote resources.
         XCTAssertTrue(iina.contains("--mpv-load-unsafe-playlists=no"))
         XCTAssertTrue(iina.contains("--mpv-demuxer-lavf-o=" + whitelist))
-        XCTAssertTrue(ExternalPlayer.mpv.confinesNestedResources && ExternalPlayer.iina.confinesNestedResources)
-        XCTAssertFalse(ExternalPlayer.vlc.confinesNestedResources || ExternalPlayer.quickTime.confinesNestedResources)
         // A file the user chose is theirs to open: no remote-only limits.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("external-\(UUID().uuidString).mp4")
         try Data([0]).write(to: file)

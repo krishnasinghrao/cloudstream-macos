@@ -57,7 +57,7 @@ final class StoredMediaItem {
     /// nil = not placed yet (shown first, newest first).
     var sortPosition: Double?
     var favoriteSortPosition: Double?
-    /// Episodes the provider listed at the last check (Phase 6 new-episode
+    /// Episodes the provider listed at the last check (new-episode
     /// badges). 0 = never checked.
     var knownEpisodeCount: Int = 0
     /// Episodes that appeared since the user last opened the title.

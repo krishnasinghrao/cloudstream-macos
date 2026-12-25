@@ -1884,8 +1884,8 @@ final class LibraryStore {
         try withMutation(shared: false) { context in
             guard !episodes.isEmpty else { return }
             let item = try ensureItem(for: details, in: context)
-            // One fetch for the title's rows, not one per episode (Phase 10:
-            // "mark season watched" on 1 000-episode shows).
+            // One fetch for the title's rows, not one per episode
+            // ("mark season watched" on 1 000-episode shows).
             let itemID = item.id
             let existing = (try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })))
             let index = EpisodeHistory.Index(details.episodes.isEmpty ? episodes : details.episodes)

@@ -298,7 +298,7 @@ data class HomePageDto(
     val skipped: List<SkippedLinkDto> = emptyList(),
     /**
      * Names of the provider's homepage sections that did not load, in the
-     * provider's order, so the app can show each one's error in place (PERF-02).
+     * provider's order, so the app can show each one's error in place.
      */
     val failedSections: List<String> = emptyList(),
 ) {
