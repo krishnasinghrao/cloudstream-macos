@@ -2572,6 +2572,11 @@ final class PlayerIntentTests: XCTestCase {
         XCTAssertEqual(try position(resumeAt: 100) { $0.handleProgress(elapsed: 120, duration: 1440) }, 120, "past the old point")
         XCTAssertEqual(try position {
             $0.seek(to: 60)
+            $0.handleProgress(elapsed: 20, duration: 1440)
+        }, 900, "the source can't go there")
+        XCTAssertEqual(try position {
+            $0.handleSeekable(true)
+            $0.seek(to: 60)
             $0.handleProgress(elapsed: 60, duration: 1440)
         }, 60, "the user chose this place")
     }

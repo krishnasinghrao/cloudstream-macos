@@ -698,6 +698,12 @@ class MediaRelayTest {
         val day = harness.raw(paths[1])
         assertEquals(200, day.status)
         assertEquals(50_000, String(day.bytes).lineSequence().count { it.startsWith("/media/relay/") })
+        // A live one under a long signed path: only what is sent counts.
+        val folder = "/size/" + "s".repeat(600)
+        serve(origin, "$folder/live.m3u8", "application/vnd.apple.mpegurl",
+            "#EXTM3U\n" + (0 until 21_600).joinToString("") { "#EXTINF:2,\nsegment-$it.ts\n" })
+        val (_, live) = register(harness, url("$folder/live.m3u8") to emptyMap())
+        assertEquals(200, harness.raw(live[0]).status)
     }
 
     /** Fewer addresses than the limit can still pass the size a rewritten manifest may have. */

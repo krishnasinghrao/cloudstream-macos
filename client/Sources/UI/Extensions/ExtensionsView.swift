@@ -140,6 +140,7 @@ struct ExtensionsView: View {
         .onAppear(perform: consumePendingRepository)
         .onChange(of: windowSession.pendingRepoAdd) { _, _ in consumePendingRepository() }
         .onChange(of: store.isAddingRepository) { _, _ in if !addRepoSheetIsUp { consumePendingRepository() } }
+        .onChange(of: AppLock.shared.isLocked) { _, _ in if !addRepoSheetIsUp { consumePendingRepository() } }
         .onChange(of: selectedTab) { _, _ in query = "" }
     }
 
@@ -344,7 +345,8 @@ struct ExtensionsView: View {
     private func consumePendingRepository() {
         // While a repository is being added its sheet stays as it is, and the
         // link waits until that failed or the sheet has closed.
-        guard let pending = windowSession.pendingRepoAdd, !store.isAddingRepository else { return }
+        // Behind the lock it waits too: a sheet would open above the lock screen.
+        guard let pending = windowSession.pendingRepoAdd, !store.isAddingRepository, !AppLock.shared.isLocked else { return }
         repoURLInput = pending
         windowSession.pendingRepoAdd = nil
         showAddRepoSheet = true
