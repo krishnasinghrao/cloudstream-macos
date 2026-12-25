@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# run.sh <App.app> <label> <titles> [samples dir] — seeds a library, then measures one launch.
+set -uo pipefail
+app="$1"; label="$2"; titles="$3"; samples="${4:-}"
+bin="$app/Contents/MacOS/CloudStream"
+repo="$(cd "$(dirname "$0")/../.." && pwd)"
+pkill -x CloudStream; sleep 1
+rm -rf "$HOME/Library/Application Support/CloudStream"* "$HOME/Library/Caches/CloudStreamMac" "$HOME/.cloudstream-macos"
+defaults delete com.lagradost.CloudStreamMac 2>/dev/null
+export CS_PROBE_TITLES="$titles" CS_PROBE_LABEL="$label" CS_PROBE_EXTENSIONS="$repo/engine/src/test/resources/extensions"
+CS_PROBE=seed "$bin" 2>&1 | grep PROBE
+ls -la "$HOME/Library/Application Support/" | grep -i cloudstream
+log="$(mktemp)"
+if [[ -n "$samples" ]]; then mkdir -p "$samples"; export CS_PROBE_SAMPLE="$samples"; fi
+CS_PROBE=run "$bin" > "$log" 2>&1 &
+pid=$!
+if [[ "$titles" == 500 && "$label" == *1 ]]; then (sleep 14; screencapture -x "$RUNNER_TEMP/shot.png") & fi
+( sleep 900; kill -9 $pid 2>/dev/null ) & killer=$!
+wait $pid; echo "exit $?"
+kill $killer 2>/dev/null
+grep PROBE "$log" || tail -40 "$log"
+ls -la "$HOME/Library/Application Support/" | grep -i store

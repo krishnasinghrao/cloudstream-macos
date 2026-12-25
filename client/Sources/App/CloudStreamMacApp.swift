@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !AppEnvironment.isUnitTestHost else { return }
         setupSignalHandlers()
         MainActor.assumeIsolated {
+            if SpeedProbe.seedIfAsked() { exit(0) }
             #if DEBUG
             // App-scoped visual tests must not change the Mac's appearance.
             if AppEnvironment.isIsolated() {
@@ -45,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SpotlightIndexer.shared.scheduleReindex()
             SoftwareUpdater.shared.start()
             MCPBridgeService.shared.startIfEnabled()
+            SpeedProbe.startIfAsked()
         }
     }
 
