@@ -44,9 +44,9 @@ struct LibraryView: View {
         }
 
         private var storeKey: StoreKey?
-        private var cachedAll: [StoredMediaItem] = []
+        private var cachedAll: [SavedTitle] = []
         private var key: Key?
-        private(set) var all: [StoredMediaItem] = []
+        private(set) var all: [SavedTitle] = []
         /// Read at most once per library change, and only for a selection:
         /// every render of one needs them.
         var allIDs: Set<String> {
@@ -57,7 +57,7 @@ struct LibraryView: View {
         }
 
         private var readIDs: Set<String>?
-        private(set) var arranged: [StoredMediaItem] = []
+        private(set) var arranged: [SavedTitle] = []
         private(set) var artwork: [LibraryArtworkItem] = []
         private(set) var artworkByID: [String: LibraryArtworkItem] = [:]
         private(set) var itemsByID: [String: StoredMediaItem] = [:]
@@ -72,7 +72,7 @@ struct LibraryView: View {
         private(set) var providerNames: Set<String> = []
         private(set) var providers: [String] = []
 
-        func update(_ key: Key, unfiltered: () -> [StoredMediaItem], arranged: ([StoredMediaItem]) -> [StoredMediaItem]) {
+        func update(_ key: Key, unfiltered: () -> [SavedTitle], arranged: ([SavedTitle]) -> [SavedTitle]) {
             guard key != self.key else { return }
             let currentStoreKey = StoreKey(version: key.version, collection: key.collection)
             if currentStoreKey != self.storeKey {
@@ -87,7 +87,7 @@ struct LibraryView: View {
             self.arranged = arranged(all)
             artwork = self.arranged.map { LibraryArtworkItem(id: $0.id, url: LibraryStore.shared.displayPosterURL(for: $0) ?? $0.bannerURL) }
             artworkByID = Dictionary(artwork.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            itemsByID = Dictionary(self.arranged.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            itemsByID = Dictionary(self.arranged.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
             if key.options.sort == .releaseYear {
                 let undated = self.arranged.filter { $0.releaseDate == nil }
                 undatedIDs = undated.map(\.id)
@@ -301,7 +301,7 @@ struct LibraryView: View {
     }
 
     private func libraryCard(_ item: StoredMediaItem, entry: LibraryArtworkItem, geometry: ArtworkGeometry?,
-                             catalog: LibraryArtworkCatalog, items: [StoredMediaItem], rearrangeable: Bool) -> some View {
+                             catalog: LibraryArtworkCatalog, items: [SavedTitle], rearrangeable: Bool) -> some View {
         Button {
             if selection != nil {
                 toggleSelection(item.id)
@@ -349,6 +349,7 @@ struct LibraryView: View {
             accepts: acceptsDrop(on: entry, catalog: catalog),
         ))
         .contextMenu {
+            let details = LibraryStore.shared.detailsPreview(for: item)
             WatchStatusMenu(current: item.watchType) { LibraryStore.shared.setWatchType($0, on: item) }
             // In Favorites this is what removing means, at the end of the menu.
             if collection != .favorites {
@@ -359,9 +360,9 @@ struct LibraryView: View {
                           systemImage: item.isFavorite ? "heart.slash" : "heart")
                 }
             }
-            AddToPageMenu(details: LibraryStore.shared.detailsPreview(for: item))
-            SavePosterToGalleryButton(details: LibraryStore.shared.detailsPreview(for: item))
-            ChangePosterMenuItems(details: LibraryStore.shared.detailsPreview(for: item))
+            AddToPageMenu(details: details)
+            SavePosterToGalleryButton(details: details)
+            ChangePosterMenuItems(details: details)
             if item.mediaType != "Download", appState.isProviderMissing(item.providerID) {
                 Button("Choose Provider…") {
                     providerAssignment = ProviderAssignment(id: item.id, title: item.title,
@@ -462,7 +463,7 @@ struct LibraryView: View {
         .help("Sort and filter")
     }
 
-    private func bulkBar(selection: Set<String>, items: [StoredMediaItem]) -> some View {
+    private func bulkBar(selection: Set<String>, items: [SavedTitle]) -> some View {
         HStack(spacing: 12) {
             Text(selection.isEmpty ? "Select titles" : "\(selection.count) selected")
                 .font(.callout.weight(.medium))
@@ -520,25 +521,25 @@ struct LibraryView: View {
 
     // MARK: - Query & Sort Helpers
 
-    private func unfilteredItems() -> [StoredMediaItem] {
+    private func unfilteredItems() -> [SavedTitle] {
         let _ = storeVersion
-        return Self.items(in: collection)
+        return Self.titles(in: collection)
     }
 
     /// Every title of a collection, unsorted (the Home shelf reads the same).
-    static func items(in collection: LibraryCollection) -> [StoredMediaItem] {
+    static func titles(in collection: LibraryCollection) -> [SavedTitle] {
         let store = LibraryStore.shared
         switch collection {
-        case .watching: return store.readForDisplay(or: [], { try store.items(withWatchType: .watching) })
-        case .planToWatch: return store.readForDisplay(or: [], { try store.items(withWatchType: .planToWatch) })
-        case .completed: return store.readForDisplay(or: [], { try store.items(withWatchType: .completed) })
-        case .onHold: return store.readForDisplay(or: [], { try store.items(withWatchType: .onHold) })
-        case .dropped: return store.readForDisplay(or: [], { try store.items(withWatchType: .dropped) })
-        case .favorites: return store.readForDisplay(or: [], { try store.favorites })
+        case .watching: return store.readForDisplay(or: [], { try store.titles(withWatchType: .watching) })
+        case .planToWatch: return store.readForDisplay(or: [], { try store.titles(withWatchType: .planToWatch) })
+        case .completed: return store.readForDisplay(or: [], { try store.titles(withWatchType: .completed) })
+        case .onHold: return store.readForDisplay(or: [], { try store.titles(withWatchType: .onHold) })
+        case .dropped: return store.readForDisplay(or: [], { try store.titles(withWatchType: .dropped) })
+        case .favorites: return store.readForDisplay(or: [], { try store.favoriteTitles })
         }
     }
 
-    private func filteredAndSortedItems(_ all: [StoredMediaItem]) -> [StoredMediaItem] {
+    private func filteredAndSortedItems(_ all: [SavedTitle]) -> [SavedTitle] {
         var raw = all
         let filters = activeFilters()
         if let category = filters.category {
@@ -552,8 +553,8 @@ struct LibraryView: View {
 
     /// A collection's titles in its remembered sort (the Home shelf shows
     /// the same order as the collection's own page).
-    static func arranged(_ items: [StoredMediaItem], query: String = "", options: LibraryViewOptions,
-                         collection: LibraryCollection) -> [StoredMediaItem] {
+    static func arranged<Title: LibraryTitle>(_ items: [Title], query: String = "", options: LibraryViewOptions,
+                                              collection: LibraryCollection) -> [Title] {
         filterAndSort(items, query: query, order: options.sort, reversed: options.reversed,
                       customPosition: collection == .favorites ? \.favoriteSortPosition : \.sortPosition)
     }
@@ -572,7 +573,7 @@ struct LibraryView: View {
 
     /// Slides the dragged card into the target's place, starting from
     /// whatever order is shown. Nothing is saved until the drag ends.
-    private func move(_ dragged: String, onto target: String, in items: [StoredMediaItem]) {
+    private func move(_ dragged: String, onto target: String, in items: [SavedTitle]) {
         guard canRearrange, Date().timeIntervalSince(lastShift) > Self.shiftDuration,
               let order = Self.reordered(items.map(\.id), moving: dragged, onto: target) else { return }
         lastShift = Date()
@@ -590,7 +591,7 @@ struct LibraryView: View {
     }
 
     /// The keyboard and VoiceOver route to the same arrangement as dragging.
-    private func place(_ item: StoredMediaItem, atFront: Bool, in items: [StoredMediaItem]) {
+    private func place(_ item: StoredMediaItem, atFront: Bool, in items: [SavedTitle]) {
         let order = (atFront ? [item.id] : []) + items.map(\.id).filter { $0 != item.id } + (atFront ? [] : [item.id])
         guard saveCustomOrder(order) else { return }
         withAnimation(reduceMotion ? nil : .smooth(duration: Self.shiftDuration)) {
@@ -632,7 +633,7 @@ struct LibraryView: View {
     /// Pure: `items` in the order of `ids`; titles the order does not name keep
     /// their relative order at the end. Each ID is read once and nothing is
     /// sorted: this runs on every render of a drag.
-    static func applying(_ ids: [String]?, to items: [StoredMediaItem]) -> [StoredMediaItem] {
+    static func applying<Title: LibraryTitle>(_ ids: [String]?, to items: [Title]) -> [Title] {
         guard let ids else { return items }
         let keyed = items.map { (id: $0.id, item: $0) }
         let byID = Dictionary(keyed.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
@@ -653,9 +654,9 @@ struct LibraryView: View {
     /// Ties fall back to recent activity (Release Date: to the name);
     /// `reversed` flips the primary key only, and titles without a release
     /// date or year stay last either way.
-    static func filterAndSort(_ items: [StoredMediaItem], query rawQuery: String, order: SortOrder,
-                              reversed: Bool = false,
-                              customPosition: KeyPath<StoredMediaItem, Double?> = \.sortPosition) -> [StoredMediaItem] {
+    static func filterAndSort<Title: LibraryTitle>(_ items: [Title], query rawQuery: String, order: SortOrder,
+                                                   reversed: Bool = false,
+                                                   customPosition: KeyPath<Title, Double?> = \.sortPosition) -> [Title] {
         var raw = items
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty {
@@ -664,8 +665,8 @@ struct LibraryView: View {
         // Each title's keys are read once: reading a SwiftData property inside
         // the comparator cost ~0.8 s for 10,000 titles.
         /// `primary`: negative when `lhs` leads in the natural direction.
-        func sorted<Key>(_ items: [StoredMediaItem], by key: (StoredMediaItem) -> Key,
-                         _ primary: (Key, Key) -> Int) -> [StoredMediaItem] {
+        func sorted<Key>(_ items: [Title], by key: (Title) -> Key,
+                         _ primary: (Key, Key) -> Int) -> [Title] {
             items.map { (item: $0, key: key($0), updated: $0.lastUpdated, id: $0.id) }
                 .sorted { lhs, rhs in
                     let result = primary(lhs.key, rhs.key)

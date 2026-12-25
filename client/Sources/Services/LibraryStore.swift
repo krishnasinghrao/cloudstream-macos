@@ -48,7 +48,12 @@ final class LibraryStore {
     @ObservationIgnored private var customPosterRepairs = Set<String>()
     /// Stills whose credits are being asked of TMDB now.
     @ObservationIgnored var galleryCreditsInFlight = Set<String>()
-    @ObservationIgnored private var libraryContext: ModelContext?
+    @ObservationIgnored private var libraryContext: ModelContext? {
+        didSet { savedTitles = nil }
+    }
+    /// The open library's titles, once something asked for all of them;
+    /// `save` keeps them current (see `titles(in:)`).
+    @ObservationIgnored private var savedTitles: [SavedTitle]?
     @ObservationIgnored private var downloadsContext: ModelContext?
     @ObservationIgnored private let containerFactory: (Schema, [ModelConfiguration]) throws -> ModelContainer
     @ObservationIgnored private var schemaRecoverySnapshots: [String: URL] = [:]
@@ -749,9 +754,77 @@ final class LibraryStore {
     private func save(context: ModelContext, notify: Bool = true) throws {
         try persistenceFault?(.mutationCommit)
         let touchesGallery = context === libraryContext && Self.touchesGallery(context)
+        let titles = savedTitles == nil ? nil : TitleChanges(context)
         try context.save()
+        if let titles, !titles.isEmpty { apply(titles, savedIn: context) }
         if notify, context === libraryContext || context === downloadsContext { version += 1 }
         if touchesGallery { galleryVersion &+= 1 }
+    }
+
+    /// The titles a context is about to save.
+    private struct TitleChanges {
+        let inserted: [StoredMediaItem]
+        let changed: [ObjectIdentifier: StoredMediaItem]
+        let deleted: Set<ObjectIdentifier>
+        var isEmpty: Bool { inserted.isEmpty && changed.isEmpty && deleted.isEmpty }
+
+        init(_ context: ModelContext) {
+            func titles(_ models: [any PersistentModel]) -> [StoredMediaItem] { models.compactMap { $0 as? StoredMediaItem } }
+            let new = titles(context.insertedModelsArray)
+            let gone = Set(titles(context.deletedModelsArray).map(ObjectIdentifier.init))
+            let settled = gone.union(new.map(ObjectIdentifier.init))
+            inserted = new.filter { !gone.contains(ObjectIdentifier($0)) }
+            changed = Dictionary(titles(context.changedModelsArray).map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { first, _ in first })
+                .filter { !settled.contains($0.key) }
+            deleted = gone
+        }
+    }
+
+    /// Brings `savedTitles` up to what was just saved. Anything that doesn't
+    /// match them exactly (a title of another context, an insert that
+    /// replaced a row with its ID) has them read again instead.
+    private func apply(_ changes: TitleChanges, savedIn context: ModelContext) {
+        guard context === libraryContext, var titles = savedTitles else {
+            savedTitles = nil
+            return
+        }
+        savedTitles = nil
+        var updated = 0
+        for index in titles.indices {
+            guard let item = changes.changed[ObjectIdentifier(titles[index].item)] else { continue }
+            titles[index] = SavedTitle(item)
+            updated += 1
+        }
+        let before = titles.count
+        if !changes.deleted.isEmpty { titles.removeAll { changes.deleted.contains(ObjectIdentifier($0.item)) } }
+        guard updated == changes.changed.count, before - titles.count == changes.deleted.count else { return }
+        if !changes.inserted.isEmpty {
+            let new = Set(changes.inserted.map(\.id))
+            guard new.count == changes.inserted.count, !titles.contains(where: { new.contains($0.id) }) else { return }
+            titles += changes.inserted.map(SavedTitle.init)
+        }
+        savedTitles = titles
+    }
+
+    /// Every title in `context`. For the open library they are read once and
+    /// then kept: SwiftData builds each title anew on every read, which held
+    /// the window up whenever a list was opened or changed. A context with
+    /// unsaved changes is always read.
+    private func titles(in context: ModelContext) throws -> [SavedTitle] {
+        guard context === libraryContext, !context.hasChanges else {
+            return try context.fetch(FetchDescriptor<StoredMediaItem>()).map(SavedTitle.init)
+        }
+        if let savedTitles { return savedTitles }
+        let titles = try context.fetch(FetchDescriptor<StoredMediaItem>()).map(SavedTitle.init)
+        savedTitles = titles
+        return titles
+    }
+
+    /// The open library's titles, merged sources included.
+    func titles() throws -> [SavedTitle] {
+        guard let context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return try titles(in: context)
     }
 
     /// Whether a context's unsaved changes include gallery rows.
@@ -784,11 +857,13 @@ final class LibraryStore {
             // every later write fail with `pendingChanges`.
             if context.hasChanges {
                 context.rollback()
+                savedTitles = nil
                 DaemonLog.client("library.unsaved_rolled_back")
             }
             return result
         } catch {
             context.rollback()
+            savedTitles = nil
             throw error
         }
     }
@@ -1363,34 +1438,22 @@ final class LibraryStore {
     /// How many library titles (any watch status, or a favourite) come from
     /// each provider; the engine keeps the extensions behind them running.
     func libraryTitlesByProvider() throws -> [String: Int] {
-        var seen = Set<String>()
-        var counts: [String: Int] = [:]
-        for item in try allEntries() + favorites where seen.insert(item.id).inserted {
-            counts[item.providerName, default: 0] += 1
+        try titles().reduce(into: [:]) { counts, title in
+            if title.isListed { counts[title.providerName, default: 0] += 1 }
         }
-        return counts
     }
 
     /// `watchType == nil` means "All": every entry with an explicit status.
     /// A source merged into another title (ADR-0020) is shown through its
     /// primary, never as a card of its own (Remediation 4.1).
     func items(withWatchType watchType: WatchType?) throws -> [StoredMediaItem] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        if let watchType {
-            let raw = watchType.rawValue
-            let descriptor = FetchDescriptor<StoredMediaItem>(
-                predicate: #Predicate { $0.watchTypeRaw == raw && $0.mergedIntoID == nil },
-                sortBy: [SortDescriptor(\.lastUpdated, order: .reverse)],
-            )
-            return (try context.fetch(descriptor))
-        }
-        let descriptor = FetchDescriptor<StoredMediaItem>(
-            predicate: #Predicate { $0.watchTypeRaw != -1 && $0.mergedIntoID == nil },
-            sortBy: [SortDescriptor(\.lastUpdated, order: .reverse)],
-        )
-        return (try context.fetch(descriptor))
+        try titles(withWatchType: watchType).map(\.item)
+    }
+
+    func titles(withWatchType watchType: WatchType?) throws -> [SavedTitle] {
+        try titles().filter { title in
+            title.mergedIntoID == nil && (watchType.map { $0.rawValue == title.watchTypeRaw } ?? (title.watchTypeRaw != -1))
+        }.latestFirst()
     }
 
     /// Tally for sidebar badges. Counted in the store (six COUNT queries):
@@ -1422,17 +1485,11 @@ final class LibraryStore {
     }
 
     var favorites: [StoredMediaItem] {
-        get throws {
-            let context = context
-            guard let context else { throw ImportError.storeUnavailable }
-            try persistenceFault?(.queryRead)
-            let descriptor = FetchDescriptor<StoredMediaItem>(
-                predicate: #Predicate { $0.isFavorite && $0.mergedIntoID == nil },
-                sortBy: [SortDescriptor(\.lastUpdated, order: .reverse)],
-            )
-            return (try context.fetch(descriptor))
+        get throws { try favoriteTitles.map(\.item) }
+    }
 
-        }
+    var favoriteTitles: [SavedTitle] {
+        get throws { try titles().filter { $0.isFavorite && $0.mergedIntoID == nil }.latestFirst() }
     }
 
     func isFavorite(details: DetailsDto) throws -> Bool {
@@ -1484,17 +1541,7 @@ final class LibraryStore {
     /// Titles with real resume positions. A title whose duration is unknown
     /// (total == 0) stays eligible — it can never reach a fraction threshold.
     var continueWatching: [StoredMediaItem] {
-        get throws {
-            let context = context
-            guard let context else { throw ImportError.storeUnavailable }
-            try persistenceFault?(.queryRead)
-            let descriptor = FetchDescriptor<StoredMediaItem>(
-                predicate: #Predicate { $0.progressSeconds > 10 },
-                sortBy: [SortDescriptor(\.lastUpdated, order: .reverse)],
-            )
-            let items = (try context.fetch(descriptor))
-            return items.filter(Self.isInProgress)
-        }
+        get throws { try titles().filter(\.isInProgress).latestFirst().map(\.item) }
     }
 
     /// Whether Continue Watching lists the title.
@@ -2063,7 +2110,7 @@ final class LibraryStore {
         try persistenceFault?(.queryRead)
         var stats = WatchStats()
         let played = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.positionSeconds > 0 || $0.watched }))
-        let titles = Set(try context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
+        let titles = Set(try self.titles(in: context).map(\.id))
         let owned = played.filter { titles.contains($0.itemID) }
         stats.unownedEntries = played.count - owned.count
         // An episode saved twice counts once, as watched when either row is.
@@ -2088,7 +2135,7 @@ final class LibraryStore {
     }
 
     private func identityPlan(in context: ModelContext, providers: [LibraryIdentityMigration.Provider], assignments: [String: LibraryIdentityMigration.Provider] = [:]) throws -> LibraryIdentityMigration.Report {
-        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>())
+        let rows = try titles(in: context)
         let downloads: [LibraryIdentityMigration.Download]
         if assignments.isEmpty, rows.contains(where: { $0.mediaType == "Download" }) {
             downloads = try downloadRecords().map { .init(id: $0.id, path: $0.destinationPath) }
@@ -2141,13 +2188,13 @@ final class LibraryStore {
     /// become one entry, after a recovery copy like any rekey. Not one the
     /// user took apart, nor two that belong to different merged titles.
     private func mirrorPlan(in context: ModelContext) throws -> LibraryIdentityMigration.Report {
-        func activity(_ item: StoredMediaItem) -> Date { max(item.lastUpdated, item.progressUpdatedAt ?? .distantPast) }
+        func activity(_ title: SavedTitle) -> Date { max(title.lastUpdated, title.item.progressUpdatedAt ?? .distantPast) }
         var report = LibraryIdentityMigration.Report()
-        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>()).filter { !$0.keptSeparate }
+        let rows = try titles(in: context).filter { !$0.keptSeparate }
         let places = Dictionary(grouping: rows.compactMap { row in TitleAddress(row).map { (row: row, address: $0) } }) { $0.address.key }
         for (_, entries) in places.filter({ $0.value.count > 1 }).sorted(by: { $0.key < $1.key }) {
             let latestFirst = entries.sorted { activity($0.row) != activity($1.row) ? activity($0.row) > activity($1.row) : $0.row.id < $1.row.id }
-            var titles: [[(row: StoredMediaItem, address: TitleAddress)]] = []
+            var titles: [[(row: SavedTitle, address: TitleAddress)]] = []
             for entry in latestFirst {
                 if let index = titles.firstIndex(where: { $0[0].address.isSameTitle(as: entry.address) }) { titles[index].append(entry) }
                 else { titles.append([entry]) }
@@ -2229,8 +2276,13 @@ final class LibraryStore {
     }
 
     private static func isReassignable(_ row: StoredMediaItem, providers: [LibraryIdentityMigration.Provider]) -> Bool {
-        row.mediaType != "Download"
-            && (row.providerID?.isEmpty != false || !providers.contains(where: { $0.id == row.providerID }))
+        isReassignable(mediaType: row.mediaType, providerID: row.providerID, installed: Set(providers.map(\.id)))
+    }
+
+    private static func isReassignable(mediaType: String, providerID: String?, installed: Set<String>) -> Bool {
+        guard mediaType != "Download" else { return false }
+        guard let providerID, !providerID.isEmpty else { return true }
+        return !installed.contains(providerID)
     }
 
     /// What an explicit choice for one title may also cover: the other
@@ -2253,8 +2305,11 @@ final class LibraryStore {
             throw ImportError.identityConflict("This title is no longer available for reassignment.")
         }
         let host = URLComponents(string: row.providerURL)?.host?.lowercased()
-        let siblings = try context.fetch(FetchDescriptor<StoredMediaItem>()).filter {
-            $0.id != row.id && $0.providerName == row.providerName && Self.isReassignable($0, providers: providers)
+        let installed = Set(providers.map(\.id))
+        let (rowID, providerName) = (row.id, row.providerName)
+        let siblings = try titles(in: context).filter {
+            $0.id != rowID && $0.providerName == providerName
+                && Self.isReassignable(mediaType: $0.mediaType, providerID: $0.providerID, installed: installed)
                 && URLComponents(string: $0.providerURL)?.host?.lowercased() == host
         }.map(\.id).sorted()
         return ReassignmentGroup(providerName: row.providerName, host: host, url: row.providerURL, siblings: siblings)
@@ -2266,7 +2321,7 @@ final class LibraryStore {
     func reassignableBatch(itemID: String, siblings: [String], providerID: String) throws -> [String] {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
-        let known = try Set(context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
+        let known = try Set(titles(in: context).map(\.id))
         var batch: [String] = []
         for id in [itemID] + siblings where known.contains(id) && !batch.contains(id) {
             batch.append(id)
@@ -2291,13 +2346,14 @@ final class LibraryStore {
     }
 
     func unresolvedGroups(providers: [LibraryIdentityMigration.Provider]) throws -> [UnresolvedGroup] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        let rows = try context.fetch(FetchDescriptor<StoredMediaItem>())
-        let served = Set(rows.compactMap { Self.isReassignable($0, providers: providers) ? nil : $0.mergedIntoID })
+        let rows = try titles()
+        let installed = Set(providers.map(\.id))
+        func isReassignable(_ row: SavedTitle) -> Bool {
+            Self.isReassignable(mediaType: row.mediaType, providerID: row.providerID, installed: installed)
+        }
+        let served = Set(rows.compactMap { $0.mergedIntoID == nil || isReassignable($0) ? nil : $0.mergedIntoID })
         var groups: [String: UnresolvedGroup] = [:]
-        for row in rows where row.mergedIntoID == nil && (row.watchType != nil || row.isFavorite)
-            && Self.isReassignable(row, providers: providers) && !served.contains(row.id) {
+        for row in rows where row.isListed && isReassignable(row) && !served.contains(row.id) {
             let host = URLComponents(string: row.providerURL)?.host?.lowercased()
             var group = UnresolvedGroup(providerName: row.providerName, host: host, titles: [])
             group = groups[group.id] ?? group
@@ -2341,6 +2397,14 @@ final class LibraryStore {
         try flushPendingProgress()
         guard let owner = profileContainer ?? container, let facade = context else { throw ImportError.storeUnavailable }
         guard !facade.hasChanges, sharedContext?.hasChanges != true else { throw ImportError.pendingChanges }
+        // Nearly every pass finds nothing to do, and the open library already
+        // knows; only a real change is planned again in its own transaction.
+        // (`foldMirroredTitlesLogged` has looked before it asks.)
+        if !mirrors {
+            let preview = try identityPlan(in: facade, providers: providers, assignments: assignments)
+            guard preview.canApply else { throw ImportError.identityConflict(preview.conflicts.joined(separator: " ")) }
+            guard !preview.changes.isEmpty || !preview.localChanges.isEmpty || !preview.merges.isEmpty else { return preview }
+        }
         let transaction = ModelContext(owner)
         transaction.autosaveEnabled = false
         defer { if transaction.hasChanges { transaction.rollback() } }
@@ -3015,50 +3079,19 @@ final class LibraryStore {
         try persistenceFault?(.queryRead)
         let now = now ?? mutationClock()
         let onPages = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID))
-        // One condition per query keeps SwiftData's predicates quick to
-        // type-check; the rest is filtered below.
-        let sort = [SortDescriptor(\StoredMediaItem.lastUpdated, order: .reverse)]
-        var fetched = try context.fetch(FetchDescriptor<StoredMediaItem>(
-            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.providerMetadataAt == nil },
-            sortBy: sort,
-        ))
-        // Titles filed before their facts were kept (ADR-0027) load once more.
-        let listed = Set(fetched.map(\.id))
-        fetched += try context.fetch(FetchDescriptor<StoredMediaItem>(
-            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.factsAt == nil },
-            sortBy: sort,
-        )).filter { !listed.contains($0.id) }
         // Titles still without a poster ask their provider again once a week
-        // (ADR-0025).
+        // (ADR-0025). An empty address counts as none, as `absorbMetadata`
+        // treats it (review 2026-12, L-10).
         let posterRecheck = now.addingTimeInterval(-Self.missingPosterRecheckInterval)
-        // An empty address counts as none, as `absorbMetadata` treats it
-        // (review 2026-12, L-10).
-        let empty: String? = ""
-        let unposted = try context.fetch(FetchDescriptor<StoredMediaItem>(
-            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.posterURL == nil },
-            sortBy: sort,
-        )) + context.fetch(FetchDescriptor<StoredMediaItem>(
-            predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.posterURL == empty },
-            sortBy: sort,
-        ))
-        let blank = unposted.filter { row in
-            guard let checked = row.providerMetadataAt else { return false }
-            return checked < posterRecheck
-        }
-        if !blank.isEmpty {
-            let known = Set(fetched.map(\.id))
-            fetched += blank.filter { !known.contains($0.id) }
-            fetched.sort { $0.lastUpdated > $1.lastUpdated }
-        }
-        if includeTMDb {
-            let known = Set(fetched.map(\.id))
-            let unchecked = try context.fetch(FetchDescriptor<StoredMediaItem>(
-                predicate: #Predicate<StoredMediaItem> { item in item.mergedIntoID == nil && item.tmdbCheckedAt == nil },
-                sortBy: sort,
-            ))
-            fetched += unchecked.filter { !known.contains($0.id) }
-            fetched.sort { $0.lastUpdated > $1.lastUpdated }
-        }
+        let fetched = try titles(in: context)
+            .filter { $0.mergedIntoID == nil && ($0.mayNeedProvider || (includeTMDb && $0.mayNeedTMDb)) }
+            .latestFirst()
+            .map(\.item)
+            .filter { row in
+                // Titles filed before their facts were kept (ADR-0027) load once more.
+                guard let checked = row.providerMetadataAt, row.factsAt != nil else { return true }
+                return ((row.posterURL ?? "").isEmpty && checked < posterRecheck) || (includeTMDb && row.tmdbCheckedAt == nil)
+            }
         func isKept(_ row: StoredMediaItem) -> Bool { row.watchTypeRaw != -1 || row.isFavorite || onPages.contains(row.id) }
         let rows = fetched.filter { row in
             // What was watched without being saved says as much about taste.
@@ -3323,11 +3356,8 @@ final class LibraryStore {
     /// The hand-made places of the titles that have one, for undoing a new
     /// arrangement (`restoreCustomPositions`).
     func customPositions(favorites: Bool) throws -> [String: Double] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        let keyPath = Self.customPosition(favorites: favorites)
-        let placed = try context.fetch(FetchDescriptor<StoredMediaItem>()).compactMap { item in
-            item[keyPath: keyPath].map { (item.id, $0) }
+        let placed = try titles().compactMap { title in
+            (favorites ? title.favoriteSortPosition : title.sortPosition).map { (title.id, $0) }
         }
         return Dictionary(placed, uniquingKeysWith: { first, _ in first })
     }
@@ -3351,8 +3381,9 @@ final class LibraryStore {
         try withMutation(shared: false) { context in
             let keyPath = Self.customPosition(favorites: favorites)
             var changed = false
-            for item in try context.fetch(FetchDescriptor<StoredMediaItem>()) {
-                guard let position = positions[item.id] else { continue }
+            for title in try titles(in: context) {
+                guard let position = positions[title.id] else { continue }
+                let item = title.item
                 if item[keyPath: keyPath] != position {
                     item[keyPath: keyPath] = position
                     changed = true
@@ -5580,6 +5611,10 @@ extension LibraryStore {
     /// provider's.
     func displayPosterURL(for item: StoredMediaItem) -> String? {
         customPoster(forItemID: item.id) ?? item.posterURL
+    }
+
+    func displayPosterURL(for title: SavedTitle) -> String? {
+        customPoster(forItemID: title.id) ?? title.posterURL
     }
 
     func displayPosterURL(for details: DetailsDto) -> String? {

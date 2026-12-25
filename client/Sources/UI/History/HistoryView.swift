@@ -158,12 +158,13 @@ struct HistoryView: View {
 
     @MainActor
     static func rows(limit: Int = 500, in store: LibraryStore = .shared) throws -> [Row] {
-        var items: [String: StoredMediaItem?] = [:]
-        return try store.watchHistory(limit: limit).compactMap { entry in
-            if !items.keys.contains(entry.itemID) {
-                items[entry.itemID] = try store.item(id: entry.itemID)
-            }
-            guard let item = items[entry.itemID] as? StoredMediaItem else { return nil }
+        let entries = try store.watchHistory(limit: limit)
+        let played = Set(entries.map(\.itemID))
+        var titles = Dictionary(try store.titles().filter { played.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // An older entry can name its title by an ID the title had before.
+        for id in played where titles[id] == nil { titles[id] = try store.item(id: id).map(SavedTitle.init) }
+        return entries.compactMap { entry in
+            guard let item = titles[entry.itemID] else { return nil }
             let label: String?
             switch (entry.season, entry.episode) {
             case _ where entry.isMovie: label = item.mediaType == "Download" ? "Download" : MediaTypeDisplay.name(for: item.mediaType)
