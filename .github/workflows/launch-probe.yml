@@ -22,14 +22,13 @@ jobs:
       - uses: actions/checkout@v7
         with: {persist-credentials: false, fetch-depth: 0}
       - run: |
-          rm -rf client/Sources
-          git archive ${{ matrix.ref }} client/Sources | tar x
+          rm -rf client/Sources client/MCPServer
+          git archive ${{ matrix.ref }} client/Sources client/MCPServer client/project.yml | tar x
           python3 probe/patch.py client
       - uses: ./.github/actions/mac-toolchain
       - run: |
           (cd client && xcodegen generate)
-          ./scripts/package_app.sh --development 2>&1 | tail -60
-          grep -hE "error:" client/build/Release/logs/*.log | sort -u | head -40 || true
+          ./scripts/package_app.sh --development > pkg.log 2>&1 || { tail -5 pkg.log; grep -hE "error:" client/build/Release/logs/*.log | sort -u | head -40; exit 1; }
           dmg="$(ls dist/*.dmg client/build/Release/*/*.dmg 2>/dev/null | head -1)"; echo "$dmg"
           cp "$dmg" "$RUNNER_TEMP/app.dmg"
       - uses: actions/upload-artifact@v7
