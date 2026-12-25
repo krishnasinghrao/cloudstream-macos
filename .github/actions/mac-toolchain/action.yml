@@ -52,14 +52,25 @@ runs:
     - name: Install xcodegen
       shell: bash
       run: brew install xcodegen
-    # The key covers everything that decides the result; a restored cache is
-    # still verified by the steps that stage it.
-    - name: Cache media stack
+    # The key covers everything that decides the result, and of project.yml
+    # only the minimum macOS: a new version number keeps the stack. A restored
+    # cache is still verified by the steps that stage it.
+    - name: Media stack key
+      id: media-key
+      shell: bash
+      env:
+        INPUTS_HASH: ${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh') }}
+      run: |
+        set -euo pipefail
+        minimum="$(awk -F'"' '/MACOSX_DEPLOYMENT_TARGET:/ {print $2; exit}' client/project.yml)"
+        [[ -n "$minimum" ]] || { echo "::error::client/project.yml names no minimum macOS"; exit 1; }
+        echo "key=media-stack-$RUNNER_OS-$RUNNER_ARCH-macos$minimum-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+    - name: Cached media stack
       id: media-cache
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
         path: client/build/media-stack
-        key: media-stack-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_media_stack.sh', 'scripts/media-build-requirements.txt', 'scripts/check_min_os.sh', 'client/project.yml') }}
+        key: ${{ steps.media-key.outputs.key }}
     - name: Build media stack
       if: steps.media-cache.outputs.cache-hit != 'true'
       shell: bash
@@ -68,3 +79,10 @@ runs:
         python3 -m venv "$RUNNER_TEMP/media-venv"
         "$RUNNER_TEMP/media-venv/bin/pip" install -r scripts/media-build-requirements.txt
         PATH="$RUNNER_TEMP/media-venv/bin:$PATH" scripts/build_media_stack.sh
+    # Kept at once, so that a failing test doesn't have it built again.
+    - name: Keep the media stack
+      if: steps.media-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: client/build/media-stack
+        key: ${{ steps.media-key.outputs.key }}
