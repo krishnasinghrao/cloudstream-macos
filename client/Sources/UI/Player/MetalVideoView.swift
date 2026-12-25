@@ -593,7 +593,7 @@ final class MetalVideoView: NSView {
     }
 
     /// How long an opened file may take to reach its exact start position.
-    static let nearStartDelay: Duration = .milliseconds(1500)
+    static var nearStartDelay: Duration = .milliseconds(1500)
     /// Where the loading file is to start, until it shows a picture or the
     /// user seeks.
     private var nearStartPosition: Double?

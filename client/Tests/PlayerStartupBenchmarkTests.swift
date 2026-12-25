@@ -160,6 +160,18 @@ final class PlayerStartupBenchmarkTests: XCTestCase {
         XCTAssertEqual(near.firstPos ?? 0, 30, accuracy: 1.5, "starts at the keyframe before the position")
     }
 
+    func testProbeSlowStartVariants() async throws {
+        try requireBench()
+        let slow = ProcessInfo.processInfo.environment["CS_BENCH_BASE_SLOW"] ?? ""
+        MetalVideoView.nearStartDelay = .seconds(600)
+        _ = try await run("before slow", url: "\(slow)/long_gop.mp4", start: 39, seconds: 50)
+        MetalVideoView.nearStartDelay = .milliseconds(1500)
+        MetalVideoView.optionOverridesForTesting = [("ao", "coreaudio")]
+        _ = try await run("after slow coreaudio", url: "\(slow)/long_gop.mp4", start: 39, seconds: 12)
+        _ = try await run("after fast coreaudio", url: "\(base)/long_gop.mp4", start: 39, seconds: 4)
+        MetalVideoView.optionOverridesForTesting = []
+    }
+
     /// Sources mpv cannot seek: a server that ignores Range, and an MP4 whose
     /// index (moov) sits at the end of the file.
     func testUnseekableSourcesResume() async throws {

@@ -36,13 +36,5 @@ jobs:
           TEST_RUNNER_CS_MPV_ENGINE_TESTS=1 TEST_RUNNER_CS_IN_MEMORY_DB=1 TEST_RUNNER_CS_MPV_BENCH=1 \
           TEST_RUNNER_CS_BENCH_BASE="$base" TEST_RUNNER_CS_BENCH_BASE_NORANGE="$norange" TEST_RUNNER_CS_BENCH_BASE_SLOW="$slow" TEST_RUNNER_CS_YT_DIR="$dir" \
           xcodebuild -project client/CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS' test \
-            -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests/testResumeIsExactUnlessTheSourceIsTooSlow \
-            -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests/testMuxedFreshAndResume \
-            -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests/testHLSFreshAndResume \
-            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testStartOptionOpensAtResumePoint \
-            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testSetupOptionsAreAllAccepted \
-            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testHlsStreamPlaysSeeksAndSendsHeadersOnSegments \
-            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testScreenshotAndSeekRepliesReportRealOutcomes \
-            -only-testing:CloudStreamMacTests/PlayerViewModelLiveTests \
-            -only-testing:CloudStreamMacTests/ScrubPreviewTests \
+            -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests/testProbeSlowStartVariants \
             2>&1 | tee /tmp/live.log | grep -E "BENCH|Test Case|error:|Executed|\*\* TEST" ; exit "${PIPESTATUS[0]}"
