@@ -395,13 +395,13 @@ final class BackupProfileTests: XCTestCase {
         try prefs.applyBackupValues([
             "seekStepSeconds": .int(30),
             "resumeBehavior": .string("alwaysResume"),
-            "sourcePriority": .strings(["  VidPlay "]),
+            "sourcePriority": .strings(["  MirrorOne "]),
             "downloadDirectory": .string("/etc"),
         ])
         XCTAssertEqual(prefs.seekStepSeconds, 30)
         XCTAssertEqual(prefs.nextEpisodeCountdown, 10)
         XCTAssertEqual(prefs.resumeBehavior, .alwaysResume)
-        XCTAssertEqual(prefs.sourcePriority, ["vidplay"])
+        XCTAssertEqual(prefs.sourcePriority, ["mirrorone"])
         XCTAssertNotEqual(prefs.downloadDirectory.path, "/etc", "paths never travel in a backup")
         XCTAssertNil(prefs.backupValues()["downloadDirectory"])
     }

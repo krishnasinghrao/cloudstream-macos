@@ -314,10 +314,10 @@ final class BackupValidationTests: XCTestCase {
         ]))
         XCTAssertEqual(preferences.seekStepSeconds, previousStep)
         XCTAssertNil(defaults.object(forKey: "seekStepSeconds"))
-        try preferences.applyBackupValues(["maxConcurrentDownloads": .double(3), "sourcePriority": .strings([" VidPlay "]),
+        try preferences.applyBackupValues(["maxConcurrentDownloads": .double(3), "sourcePriority": .strings([" MirrorOne "]),
                                           "downloadDirectory": .string("/etc")])
         XCTAssertEqual(preferences.maxConcurrentDownloads, 3)
-        XCTAssertEqual(preferences.sourcePriority, ["vidplay"])
+        XCTAssertEqual(preferences.sourcePriority, ["mirrorone"])
         XCTAssertNotEqual(preferences.downloadDirectory.path, "/etc")
     }
 

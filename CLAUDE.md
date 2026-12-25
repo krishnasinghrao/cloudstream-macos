@@ -23,6 +23,8 @@ Rules for every Claude session that changes this repository.
   <anonymous@cloudstream-macos.invalid>`, an address no GitHub account can
   own, so commits add no one to the contributors list. No commit, pull
   request or changelog line names a person or account.
+- Never name an extension, its provider or a video host anywhere in the
+  repository, a commit or a pull request; say what the change does instead.
 - Commit messages carry no AI attribution: no `AI use` line and no
   `Co-authored-by` trailer.
 - Build and test what you changed (`make build`, `make test`) and say in the

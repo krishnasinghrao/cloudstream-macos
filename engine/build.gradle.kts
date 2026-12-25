@@ -46,7 +46,7 @@ dependencies {
     implementation(project(":library"))
     // `app` (the global nicehttp Requests client) is part of the public API surface
     implementation(libs.nicehttp)
-    // NewPipeExtractor is delegated to by the official YouTube provider; the
+    // NewPipeExtractor is delegated to by some extensions; the
     // daemon initializes it with its own OkHttp downloader (NewPipeBridge).
     implementation(libs.newpipeextractor)
     // Android DataStore exposes the stable mapper ABI to community extensions.

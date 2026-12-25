@@ -9,7 +9,7 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 
 /**
- * Bridges NewPipeExtractor (used by the official YouTube provider) to a plain
+ * Bridges NewPipeExtractor (used by some extensions) to a plain
  * OkHttp client on the headless JVM. Mirrors the Android app's downloader:
  * NewPipe must be initialized once at daemon startup (`NewPipe.init(...)`)
  * or every provider that delegates to it fails with `downloader is null`.
