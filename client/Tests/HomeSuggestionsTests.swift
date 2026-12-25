@@ -336,9 +336,10 @@ final class HomeSuggestionsTests: XCTestCase {
         try fill(store)
         let service = try makeService(store)
         XCTAssertFalse(service.isReady)
-        XCTAssertFalse(service.expectsHero, "a first launch keeps no place")
+        XCTAssertTrue(service.expectsHero, "titles to suggest: the first launch keeps the hero's place too")
         await service.refresh(trigger(store, service))
         XCTAssertTrue(service.isReady)
+        XCTAssertFalse(service.expectsHero, "nothing left to wait for")
         let first = service.plan
         XCTAssertEqual(first.hero.count, RecommendationEngine.heroLimit)
         XCTAssertFalse(first.rows.isEmpty)
@@ -362,6 +363,21 @@ final class HomeSuggestionsTests: XCTestCase {
         try service.reset()
         await service.refresh(trigger(store, service))
         XCTAssertEqual(service.plan.hero.map(\.id), first.hero.map(\.id), "a reset starts from the same library")
+    }
+
+    /// The page must not make room for a hero that doesn't come.
+    func testAnEmptyOrUnreadableLibraryKeepsNoPlaceForAHero() async throws {
+        let store = makeStore()
+        let empty = try makeService(store)
+        XCTAssertFalse(empty.expectsHero)
+
+        try fill(store, count: 15)
+        let service = try makeService(store)
+        XCTAssertTrue(service.expectsHero)
+        store.suspendProfileAfterStartupFailure(URLError(.cannotOpenFile))
+        XCTAssertFalse(service.expectsHero, "not a single title can be read")
+        await service.refresh(trigger(store, service))
+        XCTAssertFalse(service.expectsHero)
     }
 
     func testAnAnswerThatDoesNotKnowOfARefusalYetDoesNotBringItBack() async throws {

@@ -83,9 +83,16 @@ final class RecommendationService {
     /// than saying there is nothing.
     var isReady: Bool { current?.profile == library.profileGeneration }
 
-    /// Home opened with a hero last time: its place is kept while the first
-    /// answer of this launch is worked out, so the page doesn't jump.
-    var expectsHero: Bool { !isReady && defaults.bool(forKey: Self.heroKey) }
+    /// Home will most likely open with a hero: its place is kept while the
+    /// first answer of this launch is worked out, so the page doesn't jump.
+    /// As last time; the first time ever, when there are titles to suggest.
+    /// Not once the library could not be read.
+    var expectsHero: Bool {
+        guard !isReady, failedProfile != library.profileGeneration else { return false }
+        return defaults.object(forKey: Self.heroKey) as? Bool ?? ((try? library.isEmptyLibrary()) == false)
+    }
+    /// The profile whose first answer failed.
+    private var failedProfile: UInt64?
     private static let heroKey = "recommendationsHadHero"
 
     private var engine: RecommendationEngine? {
@@ -169,7 +176,10 @@ final class RecommendationService {
     }
 
     private func compute(_ wanted: Stamp, revision: UInt64) async {
-        guard let owner = try? library.captureProfileOperation(), let stores = library.recommendationStores else { return }
+        guard let owner = try? library.captureProfileOperation(), let stores = library.recommendationStores else {
+            failedProfile = library.profileGeneration
+            return
+        }
         let candidates = wanted.homepage == nil ? [] : await homepage()
         let date = now()
         let calendar = calendar
@@ -184,7 +194,11 @@ final class RecommendationService {
         }.value
         lastCost = ContinuousClock.now - started
         // A failed read keeps what is shown; the next change tries again.
-        guard let result, library.owns(owner) else { return }
+        guard library.owns(owner) else { return }
+        guard let result else {
+            failedProfile = library.profileGeneration
+            return
+        }
         computations += 1
         stamp = wanted
         computedRevision = revision
@@ -195,7 +209,7 @@ final class RecommendationService {
             .without(hidden)
         current = (wanted.profile, Result(plan: settled, engine: result.engine))
         if revision == self.revision { hidden = [] }
-        if defaults.bool(forKey: Self.heroKey) == settled.hero.isEmpty { defaults.set(!settled.hero.isEmpty, forKey: Self.heroKey) }
+        if defaults.object(forKey: Self.heroKey) as? Bool != !settled.hero.isEmpty { defaults.set(!settled.hero.isEmpty, forKey: Self.heroKey) }
     }
 
     /// The day turned while the app stayed open.

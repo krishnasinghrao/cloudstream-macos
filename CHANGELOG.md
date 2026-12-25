@@ -74,6 +74,11 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **CloudStream opens without flickering**: while the app started, the sidebar
+  could jump between a narrow and its normal width several times, with its
+  names cut off, and Home's hero showed as an empty box and then as white text
+  on nothing before its picture came. The sidebar now keeps its width, and the
+  hero fades in once, with its picture.
 - Light appearance: the text and buttons on a title's page are readable again
   (they were white on a white fade), and on macOS 26 episode rows, download
   cards, loading shelves and artwork placeholders stand out from the page.

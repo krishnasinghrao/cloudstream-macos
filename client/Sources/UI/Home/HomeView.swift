@@ -4,7 +4,10 @@ import SwiftUI
 /// Continue Watching, a library row the user picks (a watch status, Favorites
 /// or one of their pages, in the same order as its own Library screen), a few
 /// rows of suggestions, then the provider's homepage.
-struct HomeView: View {
+struct HomeView: View, Equatable {
+    /// The window's passes make this view anew; only another service is news.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.service === rhs.service }
+
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     @Environment(\.colorScheme) private var colorScheme
@@ -34,11 +37,8 @@ struct HomeView: View {
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 32) {
-                if !plan.hero.isEmpty {
-                    HomeHero(picks: plan.hero, page: page, onShown: service.noteShown)
-                        .padding(.bottom, -8)
-                } else if hasHero {
-                    HomeHeroPlaceholder(page: page)
+                if hasHero {
+                    HomeHeroSlot(picks: plan.hero, page: page, onShown: service.noteShown)
                         .padding(.bottom, -8)
                 }
                 if isNew {
@@ -71,13 +71,7 @@ struct HomeView: View {
         // empty title keeps its place, so the search field doesn't move.
         .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
         .navigationTitle(clearToolbar ? "" : "Home")
-        .task(id: service.trigger(appState: appState)) {
-            await service.refresh(service.trigger(appState: appState))
-            LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
-            service.dayChanged()
-        }
+        .background(SuggestionsRefresh(service: service))
     }
 
     /// About the title bar and toolbar together.
@@ -143,6 +137,25 @@ struct HomeView: View {
                 .scrollIndicators(.hidden)
             }
         }
+    }
+}
+
+/// Keeps the suggestions up to date while Home is open. A view of its own,
+/// because it follows the engine and the provider's page: read by Home, each
+/// of their changes read the library and laid the page out again.
+private struct SuggestionsRefresh: View {
+    @Environment(AppState.self) private var appState
+    let service: RecommendationService
+
+    var body: some View {
+        Color.clear
+            .task(id: service.trigger(appState: appState)) {
+                await service.refresh(service.trigger(appState: appState))
+                LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+                service.dayChanged()
+            }
     }
 }
 

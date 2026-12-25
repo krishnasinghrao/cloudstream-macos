@@ -433,7 +433,67 @@ struct HomeHero: View {
     }
 }
 
-/// Keeps the hero's place while the first answer of a launch is worked out.
+/// The hero's place on Home. The hero comes in once, with its picture: shown
+/// as soon as its titles were known, it was an empty page, then white text on
+/// nothing, then the artwork, all within a second of opening the app.
+struct HomeHeroSlot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let picks: [HomePick]
+    let page: HomePageSize
+    var onShown: (String) -> Void = { _ in }
+    @State private var isReady = false
+
+    /// How long the first picture may keep the hero waiting. After that the
+    /// hero shows on its dark surface, and the picture follows.
+    static let patience: Duration = .seconds(2)
+
+    var body: some View {
+        ZStack {
+            if isReady, !picks.isEmpty {
+                HomeHero(picks: picks, page: page, onShown: onShown)
+                    .transition(.opacity)
+            } else {
+                HomeHeroPlaceholder(page: page)
+                    .transition(.opacity)
+            }
+        }
+        .task(id: picks.first?.id) {
+            guard !isReady, let first = picks.first else { return }
+            await Self.prepare(first.title)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) { isReady = true }
+        }
+    }
+
+    /// Returns once what the hero opens with (its picture, and the logo that
+    /// is already known) is in memory, where its first frame finds it, or can't
+    /// be had, or `patience` ran out. The pictures go on loading then.
+    static func prepare(_ title: RecommendationTitle, cache: ImageCache = .shared, patience: Duration = HomeHeroSlot.patience) async {
+        let artwork = [ArtworkRequest(url: title.backdropURL ?? title.posterURL, headers: title.posterHeaders, rendition: .full),
+                       TitleLogos.request(title.logoURL, headers: title.posterHeaders) ?? TitleLogos.shared.found(for: title.logoTitle)]
+            .compactMap { $0 }.filter { cache.synchronousMemoryImage(for: $0.url, headers: $0.headers, rendition: $0.rendition) == nil }
+        guard !artwork.isEmpty else { return }
+        let (finished, signal) = AsyncStream.makeStream(of: Void.self)
+        let loads = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for request in artwork {
+                    group.addTask { _ = await cache.image(for: request.url, headers: request.headers, rendition: request.rendition, urgent: true) }
+                }
+            }
+            signal.finish()
+        }
+        let limit = Task {
+            try? await Task.sleep(for: patience)
+            signal.finish()
+        }
+        for await _ in finished {}
+        limit.cancel()
+        _ = loads
+    }
+}
+
+/// Keeps the hero's place while the first answer of a launch is worked out
+/// and its picture loads.
 struct HomeHeroPlaceholder: View {
     @Environment(\.colorScheme) private var colorScheme
     let page: HomePageSize
@@ -494,7 +554,7 @@ private struct HeroBackdrop: View {
                 case .poster(let height):
                     ZStack(alignment: .trailing) {
                         blurred(url)
-                        PosterImage(url: url, headers: title.posterHeaders, rendition: .full, urgent: true)
+                        PosterImage(url: url, surface: ArtworkHero.surface, headers: title.posterHeaders, rendition: .full, urgent: true)
                             .aspectRatio(2 / 3, contentMode: .fit)
                             .frame(height: height)
                             .clipShape(.rect(cornerRadius: 12, style: .continuous))
@@ -517,7 +577,7 @@ private struct HeroBackdrop: View {
 
     /// Cut, when it has to be, at the bottom: faces are in the upper half.
     private func image(_ url: String) -> some View {
-        PosterImage(url: url, alignment: .top, headers: title.posterHeaders, rendition: .full, urgent: true)
+        PosterImage(url: url, alignment: .top, placeholderIcon: nil, surface: ArtworkHero.surface, headers: title.posterHeaders, rendition: .full, urgent: true)
             .frame(maxWidth: .infinity)
             .frame(height: size.height)
             .clipped()

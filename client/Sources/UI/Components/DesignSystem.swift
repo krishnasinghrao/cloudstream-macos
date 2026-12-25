@@ -28,6 +28,10 @@ extension Color {
 /// appearance it can't, since the text would end up white on white: there it
 /// is shaded behind the text as in dark, and ends in a clean edge.
 enum ArtworkHero {
+    /// Behind the white text until the picture is there. Dark in light
+    /// appearance too, where a card's surface is close to white.
+    static let surface = Color(white: 0.14)
+
     /// The artwork may run up behind a clear toolbar. Before macOS 26 a
     /// toolbar's controls have no background of their own, and in light
     /// appearance they are dark: they keep the toolbar's.
