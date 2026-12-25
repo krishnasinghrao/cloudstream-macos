@@ -173,6 +173,11 @@ internal object OperationFailures {
     private val UNRESOLVED_OVERRIDES = setOf("provider_no_data", "provider_failure", "network_failure")
     private const val DNS_FAILURE_MESSAGE = "The provider's site address couldn't be found. The site may be down, or blocked by your DNS; try another DNS server in Settings ▸ Network, or a VPN."
 
+    /** The engine was quitting and stopped the extension itself: that says nothing about the provider. */
+    fun stoppedByQuitting(failure: OperationFailureDto): Boolean =
+        // The code first: only the control plane sees it, and a worker has no pool to ask.
+        failure.code == "worker_terminated" && com.lagradost.macos.worker.WorkerPool.isShuttingDown
+
     fun status(failure: OperationFailureDto): Int = when (failure.code) {
         in INCOMPATIBLE, "unsupported_capability", "rejected_media_resource", "unsupported_sources" -> 422
         "timeout" -> 504

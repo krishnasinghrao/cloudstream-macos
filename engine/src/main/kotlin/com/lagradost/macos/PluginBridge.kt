@@ -172,7 +172,7 @@ object PluginBridge {
         ProviderOverrides.apply(registration.providers)
         return LoadedPlugin(record.id, record.generation, record.artifactHash, manifestName, instance,
             registration.providers.toList(), registration.extractors.toList(), jarHashes,
-            registration.unsupported.toList() + oversized.flatten().take(16).map { "${it.label} (too large to translate)" } +
+            registration.unsupported.toList() + oversized.flatten().take(16).map { it.label + TOO_LARGE } +
                 listOfNotNull("Android settings screens".takeIf { hasAndroidUi },
                     // Workers serve WebViews through the app's WebKit; an
                     // engine without that host (in-process development) cannot.
@@ -184,6 +184,12 @@ object PluginBridge {
             ExtensionPreferenceStore(context, ExtensionStorage.directory(record.id),
                 runCatching { PreferenceSchemaScanner.scan(jars) }.getOrDefault(PreferenceSchema())))
     }
+
+    private const val TOO_LARGE = " (too large to translate)"
+
+    /** Of an extension's [unsupportedFeatures], the methods left out for their size, as `Class.method`. */
+    internal fun partsTooLarge(unsupportedFeatures: List<String>): List<String> =
+        unsupportedFeatures.filter { it.endsWith(TOO_LARGE) }.map { it.removeSuffix(TOO_LARGE) }
 
     /** One translated DEX: the JAR, the methods stubbed because they were too
      * large to translate, and whether the JAR was the cached one. */

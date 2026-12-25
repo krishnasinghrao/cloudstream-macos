@@ -102,6 +102,8 @@ internal class WorkerHandle(
      * deadline never cancels (and kills) a worker that is still loading. */
     @Volatile private var starting: kotlinx.coroutines.Deferred<WorkerClient>? = null
 
+    private val partsReported = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /**
      * The running worker, starting it if needed. [waitForCapacity] false refuses
      * at once when the pool is full instead of waiting [WorkerPool.capacityWaitMs].
@@ -168,7 +170,7 @@ internal class WorkerHandle(
             val views = "${record.id}:${java.util.UUID.randomUUID()}"
             val worker = WorkerClient(record.id, workerCommand(home, artifact), launcher.workingDirectory(home), launcher.environment(home),
                 // The worker's agent is not used: the app's WebKit always solves as SolveBridge.SOLVER_USER_AGENT.
-                solve = { request -> SolveBridge.solveForWorker(request.targetUrl) },
+                solve = { request -> SolveBridge.solveForWorker(request.targetUrl, record.id) },
                 extract = { request -> com.lagradost.macos.ExtractorRouter.answer(record.id, request) },
                 resolveMedia = { spec -> com.lagradost.macos.MediaResolveBridge.resolve(spec) },
                 webView = { request -> com.lagradost.macos.WebViewSessionBridge.handle(views, request) },
@@ -212,7 +214,7 @@ internal class WorkerHandle(
                 published = true
             }
             val now = System.nanoTime()
-            DaemonLog.info("worker.started", mapOf("installation" to record.id, "pid" to worker.pid, "sandboxed" to launcher.sandboxed,
+            DaemonLog.info("worker.started", mapOf("installation" to record.id, "extension" to record.internalName, "pid" to worker.pid, "sandboxed" to launcher.sandboxed,
                 // ms: from the request for a worker to its first answer;
                 // waitMs: the part spent waiting for a free slot.
                 "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000,
@@ -223,6 +225,12 @@ internal class WorkerHandle(
                 "homeMs" to (prepared - admitted) / 1_000_000, "spawnMs" to (spawned - prepared) / 1_000_000,
                 "initMs" to (initialized - spawned) / 1_000_000) +
                 result.phasesMs.entries.associate { (name, ms) -> "${name}Ms" to ms })
+            // Said once for a version: every later start of it lacks the same parts.
+            val leftOut = PluginBridge.partsTooLarge(result.unsupportedFeatures)
+            if (leftOut.isNotEmpty() && partsReported.compareAndSet(false, true)) {
+                DaemonLog.warn("extension.parts_left_out", mapOf("installation" to record.id, "extension" to record.internalName,
+                    "reason" to "too_large_to_translate", "count" to leftOut.size, "parts" to leftOut.joinToString(", ")))
+            }
             val registered = result.providers.map { it.name }.toSet()
             val given = givenProviders
             if (given == null) {
@@ -1175,7 +1183,8 @@ internal class WorkerExtensionRuntime(private val launcher: WorkerLauncher = Wor
             // The worker's typed record names the stage and, for linkage errors, the missing class or member
             // (never URLs or data). Keep it: "failed to start" alone tells neither the user nor support why.
             val cause = failure.failure?.redactedCause?.take(240)
-            DaemonLog.warn("worker.init_failed", mapOf("installation" to record.id, "code" to (failure.failure?.code ?: failure.code),
+            DaemonLog.warn("worker.init_failed", mapOf("installation" to record.id, "extension" to record.internalName,
+                "code" to (failure.failure?.code ?: failure.code),
                 "cause" to cause))
             if (failure.code in setOf("unsupported", "unsupported_capability")) throw PluginBridge.UnsupportedExtensionException(failure.message.orEmpty())
             val incompatible = failure.failure?.code in com.lagradost.macos.OperationFailures.INCOMPATIBLE

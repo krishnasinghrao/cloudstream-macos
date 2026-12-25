@@ -2839,6 +2839,30 @@ final class LivePlaybackTests: XCTestCase {
         XCTAssertEqual(refreshes, 2)
     }
 
+    /// A channel whose address is gone never showed a picture: it didn't
+    /// "keep stopping". One that played and then went away did.
+    func testAChannelThatNeverStartedIsNotSaidToKeepStopping() async {
+        func giveUp(afterPlaying played: Bool, reason: String) async -> String? {
+            let (vm, _) = start(links: [link("a")])
+            defer { vm.close() }
+            if played { vm.handlePlaybackRestart() }
+            for _ in 0..<vm.recoveryBudget.maximumLoads {
+                vm.handlePlaybackError(reason: reason)
+                await settle { vm.phase == .loading }
+            }
+            vm.handlePlaybackError(reason: reason)
+            XCTAssertEqual(vm.phase, .failed)
+            XCTAssertEqual(vm.error, "This channel isn't available right now.")
+            return vm.errorDetail
+        }
+        let gone = await giveUp(afterPlaying: false, reason: "loading_failed/http_404")
+        XCTAssertEqual(gone?.contains("not found"), true, gone ?? "no detail")
+        let silent = await giveUp(afterPlaying: false, reason: "loading_failed")
+        XCTAssertEqual(silent?.contains("didn’t start"), true, silent ?? "no detail")
+        let stopped = await giveUp(afterPlaying: true, reason: "loading_failed/http_404")
+        XCTAssertEqual(stopped?.contains("keeps stopping"), true, stopped ?? "no detail")
+    }
+
     /// Try Again always means play, whatever a key or the sleep timer paused
     /// while the error card was up.
     func testTryAgainReconnectsAfterAPauseOnTheErrorCard() async {
