@@ -1,42 +1,111 @@
 import SwiftUI
 
-/// Home: Continue Watching rail plus a library row the user picks: a watch
-/// status, Favorites or one of their pages, in the same order as its own
-/// Library screen.
+/// Home (ADR-0027): a hero of suggestions from the user's own library,
+/// Continue Watching, a library row the user picks (a watch status, Favorites
+/// or one of their pages, in the same order as its own Library screen), a few
+/// rows of suggestions, then the provider's homepage.
 struct HomeView: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
+    var service: RecommendationService = .shared
+    /// The page's size; only the hero reads it, so resizing the window does
+    /// not read the library again.
+    @State private var page = HomePageSize()
+    /// The hero is behind the toolbar, not yet scrolled out from under it.
+    @State private var heroUnderToolbar = true
 
     /// Reading the store version registers observation: any library mutation
     /// invalidates this body. No `.id()` identity nukes.
     private var storeVersion: UInt64 { LibraryStore.shared.version }
 
     var body: some View {
+        let _ = storeVersion
+        let store = LibraryStore.shared
+        let plan = appState.preferences.showSuggestions ? service.plan : HomePlan()
+        let inProgress = store.readForDisplay(or: [], { try store.continueWatching })
+        // A brand new library gets one hint instead of a row of empty boxes.
+        let isNew = inProgress.isEmpty && store.readForDisplay(or: false, { try store.isEmptyLibrary() })
+        let hasHero = !plan.hero.isEmpty || (appState.preferences.showSuggestions && service.expectsHero)
+        // Where the toolbar is solid the hero starts below it, as on a
+        // title's page.
+        let bleeds = hasHero && ArtworkHero.runsUnderToolbar(in: windowSession, colorScheme: colorScheme)
+        let clearToolbar = bleeds && heroUnderToolbar
+
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 32) {
-                continueWatchingSection
-                if appState.preferences.showDiscoverOnHome {
-                    DiscoverSection()
+                if !plan.hero.isEmpty {
+                    HomeHero(picks: plan.hero, page: page, onShown: service.noteShown)
+                        .padding(.bottom, -8)
+                } else if hasHero {
+                    HomeHeroPlaceholder(page: page)
+                        .padding(.bottom, -8)
                 }
-                customCollectionSection
+                if isNew {
+                    welcome
+                } else {
+                    if !inProgress.isEmpty || plan.isEmpty {
+                        continueWatchingSection(inProgress)
+                    }
+                    customCollectionSection
+                }
+                ForEach(plan.rows) { row in
+                    HomeSuggestionRow(row: row, onShown: service.noteShown)
+                }
+                if appState.preferences.showDiscoverOnHome {
+                    // Beside suggestions the provider's page starts short, so
+                    // the user's own titles are not buried again.
+                    DiscoverSection(startsShort: !plan.isEmpty && !isNew)
+                }
             }
-            .padding(.vertical, 24)
+            .padding(.top, hasHero ? 0 : 24)
+            .padding(.bottom, 24)
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { page.size = $0 }
+        .onScrollGeometryChange(for: Bool.self) {
+            $0.contentOffset.y < HomeHero.size(in: $0.containerSize).height - HomeHero.fade / 2 - Self.toolbarHeight
+        } action: { _, under in heroUnderToolbar = under }
+        .ignoresSafeArea(edges: bleeds ? .top : [])
+        // Over the artwork the toolbar shows its controls alone; its own
+        // background and title come back once the rows pass under it. An
+        // empty title keeps its place, so the search field doesn't move.
+        .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
+        .navigationTitle(clearToolbar ? "" : "Home")
+        .task(id: service.trigger(appState: appState)) {
+            await service.refresh(service.trigger(appState: appState))
+            LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            service.dayChanged()
+        }
+    }
+
+    /// About the title bar and toolbar together.
+    private static let toolbarHeight: CGFloat = 60
+
+    private var welcome: some View {
+        ContentUnavailableView {
+            Label("Your Home grows with you", systemImage: "sparkles.tv")
+        } description: {
+            Text("Save titles or start watching something. CloudStream then brings back what you meant to watch, and what fits your taste, right here.")
+        } actions: {
+            Button("Search for a Title") { windowSession.navigateTo(.search) }
+        }
+        .frame(height: 220)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, HomeHero.margin)
     }
 
     // MARK: - Continue Watching
 
-    private var continueWatchingSection: some View {
-        let _ = storeVersion
-        let items = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.continueWatching })
-
-        return VStack(alignment: .leading, spacing: 12) {
+    private func continueWatchingSection(_ items: [StoredMediaItem]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Continue Watching")
                     .font(.title3.weight(.semibold))
                 Spacer()
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             if items.isEmpty {
                 ContentUnavailableView(
@@ -45,7 +114,7 @@ struct HomeView: View {
                     description: Text("Start watching any movie or episode to pick up where you left off."),
                 )
                 .frame(height: 180)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 16) {
@@ -68,7 +137,7 @@ struct HomeView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, HomeHero.margin)
                     .padding(.vertical, 6)
                 }
                 .scrollIndicators(.hidden)
@@ -134,7 +203,7 @@ struct HomeView: View {
 
                 Spacer()
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             switch content {
             case .titles(let collection, let items) where items.isEmpty:
@@ -170,13 +239,13 @@ struct HomeView: View {
     private func emptyShelf(_ title: String, systemImage: String, message: String) -> some View {
         ContentUnavailableView(title, systemImage: systemImage, description: Text(message))
             .frame(height: 180)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
     }
 
     private func shelfRow(@ViewBuilder _ cards: () -> some View) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 16) { cards() }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
                 .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
@@ -203,6 +272,10 @@ struct DiscoverSection: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     @Environment(\.openSettings) private var openSettings
+    /// Shows the first shelves and a button for the rest.
+    var startsShort = false
+    @State private var showsAll = false
+    static let shortCount = 2
     private var store: DiscoverStore { DiscoverStore.shared }
     private var provider: String { store.effectiveProvider(appState.preferences) }
 
@@ -247,7 +320,7 @@ struct DiscoverSection: View {
                 .disabled(store.state == .loading || provider.isEmpty)
                 .help("Reload homepage")
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             content
         }
@@ -302,10 +375,18 @@ struct DiscoverSection: View {
     private var shelves: some View {
         LazyVStack(alignment: .leading, spacing: 28) {
             status
-            ForEach(store.rows) { row in
+            let isShort = startsShort && !showsAll && store.rows.count > Self.shortCount
+            ForEach(isShort ? Array(store.rows.prefix(Self.shortCount)) : store.rows) { row in
                 shelf(row)
             }
-            ForEach(store.failedSections, id: \.self) { name in
+            if isShort {
+                HStack {
+                    Spacer()
+                    Button("Show All \(store.rows.count) Shelves") { showsAll = true }
+                    Spacer()
+                }
+            }
+            ForEach(isShort ? [] : store.failedSections, id: \.self) { name in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(name)
                         .font(.headline)
@@ -316,9 +397,9 @@ struct DiscoverSection: View {
                             .disabled(store.state == .loading)
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
             }
-            if store.hasNextPage {
+            if store.hasNextPage, !isShort {
                 HStack {
                     Spacer()
                     Button(store.isLoadingMore ? "Loading…" : "Load More") { store.loadMore() }
@@ -344,7 +425,7 @@ struct DiscoverSection: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
         }
     }
 
@@ -364,7 +445,7 @@ struct DiscoverSection: View {
                         .help("This section didn't load. It shows the earlier copy.")
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(row.items) { item in
@@ -384,7 +465,7 @@ struct DiscoverSection: View {
                         .contextMenu { DiscoverItemMenu(item: item) }
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
                 .padding(.vertical, 4)
             }
             .scrollIndicators(.hidden)
@@ -458,7 +539,7 @@ struct SkeletonShelves: View {
                 }
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, HomeHero.margin)
         .opacity(pulse ? 0.55 : 1)
         // Restarted when the window becomes active; cancelled when it is not or the view goes away.
         .task(id: appearsActive && !reduceMotion) {

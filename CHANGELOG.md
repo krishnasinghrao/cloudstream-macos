@@ -9,6 +9,22 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Added
 
+- **Suggestions from your own library**: Home now opens with a few titles
+  worth watching tonight in edge-to-edge artwork, each with its reason
+  ("Because you liked…", "You left off at S2 · E4", "Saved 8 months ago"), and
+  Play starts them right there. Your library row now sits right below Continue
+  Watching, and up to three rows after it bring back what got buried: Picked
+  for You, a page that is still waiting, shows you left behind, a genre you
+  like and more, chosen fresh each day. They come from your library, history,
+  ratings, pages, notes, downloads and the title pages you opened. They are
+  worked out on your Mac, without any recommendation service. Right-click a
+  title and choose **Not Interested** to stop seeing it. **Settings → Library
+  → Home** turns suggestions off or resets them.
+- **More title logos**: Home's hero and title pages also show a title's logo
+  from TMDB when its provider lists none or its logo doesn't load. Until one
+  is there, or when there is none, the name shows as text.
+- **Your titles in More Like This**: title pages mix titles from your own
+  library into the provider's list, and show yours when the provider has none.
 - **Show posters only** (**Settings → Library → Title Cards**, off by
   default): title cards on Home, in the Library, on pages, in Search and on
   title pages show just the artwork, without the title, episode, year or
@@ -25,6 +41,10 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Changed
 
+- **Home is calmer**: Continue Watching disappears when nothing is in
+  progress, a new library starts with one hint instead of empty boxes, and
+  next to suggestions the provider's homepage starts with two shelves and a
+  **Show All** button.
 - **Specials come last.** Play starts a show at its first regular episode, a
   finished show no longer runs on into its specials, and the season menu lists
   Specials, so they can be picked, marked and downloaded.
@@ -47,6 +67,11 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- Light appearance: the text and buttons on a title's page are readable again
+  (they were white on a white fade), and on macOS 26 episode rows, download
+  cards, loading shelves and artwork placeholders stand out from the page.
+- Window tabs: a title's page now names its tab, which was blank, and its
+  artwork starts below the tab bar instead of running behind it.
 - **Extensions without internet on macOS 15 and 26**: the extension sandbox
   refused an extension's connection to CloudStream itself, so searches and
   links from every extension failed (seen on macOS 15.8.3 and 26.7.3).

@@ -161,6 +161,16 @@ final class DiscoverStore {
         return saved ?? pages
     }
 
+    /// Titles on the saved homepages, each once: suggestions for a library
+    /// still too small to suggest from (ADR-0027).
+    func savedTitles() async -> [SearchResultDto] {
+        let pages = await savedPagesLoaded()
+        var seen = Set<String>()
+        let first = loadedProvider ?? ""
+        return pages.sorted { ($0.key == first ? 0 : 1, $0.key) < ($1.key == first ? 0 : 1, $1.key) }
+            .flatMap { $0.value.lists.flatMap(\.items) }.filter { seen.insert($0.id).inserted }
+    }
+
     /// Saves a freshly loaded page 1; the file keeps the newest providers.
     private func save(_ lists: [HomePageListDto], provider: String, name: String) {
         let page = HomePageStore.Page(providerName: name, savedAt: Date(), lists: lists)

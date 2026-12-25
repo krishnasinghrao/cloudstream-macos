@@ -257,6 +257,7 @@ struct SettingsView: View {
     // MARK: - Library
 
     @State private var confirmClearHistory = false
+    @State private var confirmResetSuggestions = false
 
     private var libraryTab: some View {
         @Bindable var preferences = appState.preferences
@@ -313,8 +314,18 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Home") {
+            Section {
+                Toggle("Suggest titles from my library", isOn: $preferences.showSuggestions)
+                LabeledContent("Suggestions") {
+                    Button("Reset…") { confirmResetSuggestions = true }
+                }
+                .help("Forgets which titles you marked Not Interested, what was suggested and which title pages you opened.")
                 Toggle("Show provider homepage (Discover)", isOn: $preferences.showDiscoverOnHome)
+            } header: {
+                Text("Home")
+            } footer: {
+                Text("Suggestions bring back titles you saved, started or looked at, on Home and under More Like This. They are worked out on this Mac from your library, history, ratings, pages and downloads. Nothing is sent anywhere.")
+                    .foregroundStyle(.secondary)
             }
 
             Section("Watch History") {
@@ -335,6 +346,11 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog("Reset suggestions?", isPresented: $confirmResetSuggestions) {
+            Button("Reset Suggestions", role: .destructive) { LibraryStore.shared.perform { try RecommendationService.shared.reset() } }
+        } message: {
+            Text("Titles marked Not Interested can be suggested again, and CloudStream forgets which title pages you opened. Your library and history stay.")
+        }
         .confirmationDialog("Clear all watch history?", isPresented: $confirmClearHistory) {
             Button("Clear History", role: .destructive) { LibraryStore.shared.perform { try LibraryStore.shared.clearAllWatchHistory() } }
         } message: {

@@ -43,6 +43,14 @@ U-75). Run before each release cut and after any player/settings change.
 - [ ] Library "Date Added" differs from "Recent Activity" for old entries; "Release Date" orders titles of one year by day, then name, and keeps titles with no date or year last in both directions; Pages offer the same sort.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
+- [ ] Home's hero: Play starts the title (or resumes it at the place the button names), a click anywhere else on the hero opens its page (More ▸ More Info too, and VoiceOver on the title), the dots and arrows turn it, it stops turning while pointed at and after one round, and its text reads well in light and dark appearance.
+- [ ] Home's hero runs edge to edge behind the toolbar. In dark appearance it fades into the page, in light it ends in a clean edge, and the same goes for a title's page; its text, badges and buttons read well in both. The whole backdrop shows in a normal window; in a very wide one it keeps its shape on the right. Scrolling the rows under the toolbar brings its background and title back, and in full screen the hero starts below it.
+- [ ] Window tabs (⌘N windows merged, or View ▸ Show Tab Bar): every tab names its screen (Home, the title, the page), also the ones behind; on Home and a title's page the artwork starts below the bar. Closing the last extra tab or hiding the bar brings the artwork back behind the toolbar. The same in full screen.
+- [ ] Titles whose provider lists no logo show TMDB's in the hero and on their page (text first, then the logo fades in; at once the next time). On a network that blocks TMDB the name stays as text and nothing waits.
+- [ ] A suggestion's reason is true. Not Interested removes it at once; Undo brings it back; Settings ▸ Library ▸ Home ▸ Reset allows all of them again.
+- [ ] Rating or marking a title on Home does not reshuffle the hero or the rows; a watched title leaves them.
+- [ ] Settings ▸ Library ▸ Suggest titles from my library off: no hero, no suggestion rows, and More Like This is the provider's list alone.
+- [ ] More Like This on a title whose provider lists nothing shows the user's own similar titles, or no row at all.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
 - [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).

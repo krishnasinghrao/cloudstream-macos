@@ -9,6 +9,7 @@ import SwiftUI
 struct MediaDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
 
     let details: DetailsDto
     /// Re-fetches details bypassing the daemon cache (toolbar ⌘R).
@@ -128,9 +129,7 @@ struct MediaDetailView: View {
                         .padding(.top, 24)
                 }
 
-                if let recommendations = details.recommendations, !recommendations.isEmpty {
-                    recommendationsSection(recommendations)
-                }
+                MoreLikeThisSection(details: details)
             }
             .padding(.bottom, 60)
         }
@@ -433,6 +432,7 @@ struct MediaDetailView: View {
                     .frame(height: height)
                     .blur(radius: 40, opaque: true)
                     .opacity(0.55)
+                    .background(colorScheme == .dark ? .clear : .black)
                     .clipped()
                     .accessibilityHidden(true)
                 PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
@@ -446,7 +446,10 @@ struct MediaDetailView: View {
             }
             .frame(height: height)
         case .none:
-            LinearGradient(colors: [Color.accentColor.opacity(0.28), Color.canvas], startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(colors: colorScheme == .dark ? [Color.accentColor.opacity(0.28), Color.canvas]
+                               : [Color.accentColor.opacity(0.75), Color.accentColor.opacity(0.4)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .background(colorScheme == .dark ? .clear : .black)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .accessibilityHidden(true)
@@ -465,6 +468,11 @@ struct MediaDetailView: View {
         let reloadToken: Int
     }
 
+    private var logoTitle: TitleLogos.Title {
+        TitleLogos.Title(id: (try? LibraryStore.shared.persistedItemID(for: details)) ?? details.id, name: details.name,
+                         mediaType: details.type, year: details.year, externalIDs: TitleMetadata.externalIDs(from: details.syncIds))
+    }
+
     private var heroSection: some View {
         let shapeRequest = posterShapeRequest
         let posterShape = shapeRequest.flatMap {
@@ -478,24 +486,12 @@ struct MediaDetailView: View {
                 // ⌘R retries artwork that failed to load (memory hits stay instant).
                 .id(artworkReloadToken)
 
-            // Smooth bottom gradient transition into canvas behind the title, metadata, and buttons.
-            // Upper 55% remains completely clear so artwork typography and faces are unobscured.
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .clear, location: 0.55),
-                    .init(color: Color.canvas.opacity(0.4), location: 0.72),
-                    .init(color: Color.canvas.opacity(0.85), location: 0.88),
-                    .init(color: Color.canvas, location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            heroShade
 
             // Content inside the hero pinned to the bottom: Title, Metadata, Action Buttons
             VStack(alignment: .leading, spacing: 10) {
-                // 1. Title: the provider's logo artwork when it has one, else text
-                HeroTitle(name: details.name, logoURL: details.logoUrl, headers: details.posterHeaders)
+                // 1. Title: logo artwork when there is any, else text
+                HeroTitle(title: logoTitle, logoURL: details.logoUrl, headers: details.posterHeaders)
 
                 // 2. Metadata Badges Row (Left badges, Right provider pill)
                 metadataBadges
@@ -508,7 +504,7 @@ struct MediaDetailView: View {
                 actionBar
             }
             .padding(.horizontal, 36)
-            .padding(.bottom, 16)
+            .padding(.bottom, colorScheme == .dark ? 16 : 24)
         }
         .frame(height: heroHeight)
         // Right-click the artwork; the buttons keep their own menus.
@@ -518,6 +514,30 @@ struct MediaDetailView: View {
         }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
             await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0, urgent: true)
+        }
+    }
+
+    /// Behind the title, badges and buttons; the upper half stays clear, so
+    /// the artwork's own lettering and faces are unobscured (`ArtworkHero`).
+    @ViewBuilder
+    private var heroShade: some View {
+        if colorScheme == .dark {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .clear, location: 0.55),
+                    .init(color: Color.canvas.opacity(0.4), location: 0.72),
+                    .init(color: Color.canvas.opacity(0.85), location: 0.88),
+                    .init(color: Color.canvas, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black.opacity(0.4), location: 0.75),
+                                   .init(color: .black.opacity(0.6), location: 0.9)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: .black.opacity(0.4), location: 0), .init(color: .clear, location: 0.55)],
+                           startPoint: .leading, endPoint: .trailing)
         }
     }
 
@@ -960,41 +980,6 @@ struct MediaDetailView: View {
         .padding(.top, 24)
     }
 
-    // MARK: - More Like This
-
-    private func recommendationsSection(_ items: [SearchResultDto]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Divider()
-                .padding(.top, 8)
-            Text("More Like This")
-                .font(.title3.weight(.semibold))
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(items) { item in
-                        Button {
-                            windowSession.openDetails(item)
-                        } label: {
-                            PosterCard(
-                                title: item.name,
-                                subtitle: [item.year.map(String.init), MediaTypeDisplay.name(for: item.type)].compactMap { $0 }.first,
-                                posterURL: LibraryStore.shared.displayPosterURL(for: item),
-                                posterHeaders: item.posterHeaders,
-                                layout: .shelf(posterWidth: 150),
-                                onRest: { await appState.prefetchDetails(for: .result(item)) },
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help(item.name)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-            .scrollIndicators(.hidden)
-        }
-        .padding(.horizontal, 36)
-        .padding(.top, 24)
-    }
-
     // MARK: - Episodes Section
 
     private var episodeSection: some View {
@@ -1274,19 +1259,30 @@ enum HeroTitlePresentation: Equatable {
     }
 }
 
-private struct HeroTitle: View {
-    let name: String
+struct HeroTitle: View {
+    let title: TitleLogos.Title
+    /// The provider's logo; TMDB's stands in when there is none or it fails
+    /// (`TitleLogos`).
     let logoURL: String?
     var headers: [String: String]? = nil
+    /// Keeps a logo's full height for a text title too, so a page doesn't
+    /// move when the logo arrives.
+    var keepsHeight = true
+    /// The most room a logo takes; a text title is as high at most.
+    var logoSize = CGSize(width: 380, height: 100)
     @State private var loader = ArtworkLoader()
     /// The logo failed or is taking too long; the text is shown instead.
     @State private var fellBack = false
+    /// TMDB's logo, once the provider's has failed or it was looked up.
+    @State private var standIn: (source: Source, request: ArtworkRequest)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let patience: Duration = .seconds(2.5)
 
     var body: some View {
-        let request = ArtworkRequest(url: logoURL, headers: headers)
+        let own = TitleLogos.request(logoURL, headers: headers)
+        let source = Source(id: title.id, own: own)
+        let request = (standIn?.source == source ? standIn?.request : nil) ?? own ?? TitleLogos.shared.found(for: title)
         let phase = loader.phase(for: request)
         let failed: Bool = if case .failure = phase { true } else { false }
         let presentation = HeroTitlePresentation.of(hasLogoRequest: request != nil, logoLoaded: phase.asset != nil,
@@ -1298,10 +1294,10 @@ private struct HeroTitle: View {
                 Image(nsImage: asset.image)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: 380, maxHeight: 100, alignment: .bottomLeading)
+                    .frame(maxWidth: logoSize.width, maxHeight: logoSize.height, alignment: .bottomLeading)
                     .transition(.opacity)
             } else {
-                Text(name)
+                Text(title.name)
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
                     .lineLimit(3)
@@ -1309,23 +1305,37 @@ private struct HeroTitle: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100, alignment: .bottomLeading)
+        .frame(maxWidth: .infinity, minHeight: keepsHeight ? logoSize.height : nil, maxHeight: logoSize.height, alignment: .bottomLeading)
+        .fixedSize(horizontal: false, vertical: !keepsHeight)
         .shadow(color: .black.opacity(0.6), radius: 8, y: 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
+        .accessibilityLabel(title.name)
         .accessibilityAddTraits(.isHeader)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: asset != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: waitingForLogo)
-        .task(id: request) {
-            fellBack = false
-            await loader.load(request, urgent: true)
-        }
-        .task(id: request) {
-            guard request != nil else { return }
+        .task(id: source) { await load(source) }
+        .task(id: source) {
             try? await Task.sleep(for: Self.patience)
-            guard !Task.isCancelled, loader.phase(for: request).asset == nil else { return }
-            fellBack = true
+            if !Task.isCancelled { fellBack = true }
         }
+    }
+
+    /// What this title's logo is loaded for.
+    private struct Source: Equatable {
+        let id: String
+        let own: ArtworkRequest?
+    }
+
+    private func load(_ source: Source) async {
+        fellBack = false
+        let first = source.own ?? TitleLogos.shared.found(for: title)
+        await loader.load(first, urgent: true)
+        guard !Task.isCancelled, loader.phase(for: first).asset == nil else { return }
+        // The name stays as text until the other logo is there.
+        fellBack = true
+        guard let found = await TitleLogos.shared.find(for: title), found != first, !Task.isCancelled else { return }
+        standIn = (source, found)
+        await loader.load(found, urgent: true)
     }
 }
 
@@ -1334,7 +1344,7 @@ private struct HeroTitle: View {
 /// The hero's action capsules: one prominent white Play pill, the rest
 /// translucent. Hover and press feedback match the rest of the app, and
 /// the press never animates scale under Reduce Motion.
-private struct HeroPillButtonStyle: ButtonStyle {
+struct HeroPillButtonStyle: ButtonStyle {
     var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -1350,6 +1360,8 @@ private struct HeroPillButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
+                // The pill sits on dark artwork: a progress ring in it too.
+                .environment(\.colorScheme, prominent ? .light : .dark)
                 .font(.body.weight(prominent ? .bold : .medium))
                 .foregroundStyle(prominent ? Color.black : Color.white)
                 .padding(.horizontal, prominent ? 22 : 14)

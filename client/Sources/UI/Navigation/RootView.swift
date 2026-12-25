@@ -129,14 +129,23 @@ struct RootView: View {
                         .transition(bannerTransition)
                 }
                 if let notice = appState.transientNotice {
-                    Label(notice, systemImage: "checkmark.circle.fill")
-                        .font(.callout)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                        .transition(bannerTransition)
-                        .accessibilityAddTraits(.isStaticText)
+                    HStack(spacing: 12) {
+                        Label(notice, systemImage: "checkmark.circle.fill")
+                            .accessibilityAddTraits(.isStaticText)
+                        if let undo = appState.noticeUndo {
+                            Button("Undo") {
+                                undo()
+                                appState.dismissNotice()
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                    .transition(bannerTransition)
                 }
             }
             .padding(.top, 10)
@@ -181,7 +190,6 @@ struct RootView: View {
         switch windowSession.selection {
         case .home:
             HomeView()
-                .navigationTitle("Home")
         case .search:
             SearchView()
                 .navigationTitle("Search")
@@ -236,6 +244,7 @@ struct DetailsDestinationView: View {
     let coordinate: DetailCoordinate
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
     @State private var details: DetailsDto?
     @State private var loadError: String?
     @State private var reloadToken = 0
@@ -247,6 +256,16 @@ struct DetailsDestinationView: View {
 
     private func refresh() {
         reloadToken += 1
+    }
+
+    private var runsUnderToolbar: Bool {
+        ArtworkHero.runsUnderToolbar(in: windowSession, colorScheme: colorScheme)
+    }
+
+    /// The page's hero names the title, so the toolbar doesn't repeat it,
+    /// except where the window's tab needs a name.
+    private var tabTitle: String {
+        AppLock.shared.isLocked ? "CloudStream" : details?.name ?? searchableTitle ?? "Title"
     }
 
     /// The title to look for elsewhere: the search result's name, or the
@@ -293,12 +312,12 @@ struct DetailsDestinationView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // Windowed, the artwork runs under a transparent toolbar; in full
-        // screen the toolbar is solid and the artwork starts below it.
-        .ignoresSafeArea(edges: windowSession.isFullScreen ? [] : .top)
-        .navigationTitle("")
+        // The artwork runs under a transparent toolbar, or starts below a
+        // solid one (`ArtworkHero`).
+        .ignoresSafeArea(edges: runsUnderToolbar ? .top : [])
+        .navigationTitle(windowSession.showsTabBar ? tabTitle : "")
         .toolbarTitleDisplayMode(.inline)
-        .toolbarBackgroundVisibility(windowSession.isFullScreen ? .visible : .hidden, for: .windowToolbar)
+        .toolbarBackgroundVisibility(runsUnderToolbar ? .hidden : .visible, for: .windowToolbar)
         // Details shown from an earlier engine or provider configuration are
         // revalidated as soon as a usable engine can answer.
         .onChange(of: appState.isEngineBootstrapped) { _, usable in
@@ -327,6 +346,8 @@ struct DetailsDestinationView: View {
                 // Only a current page counts as having seen its episodes.
                 if savedAt == nil {
                     LibraryStore.shared.perform { try LibraryStore.shared.acknowledgeEpisodes(details: loaded) }
+                    // For suggestions only: a failure is no reason to interrupt.
+                    if appState.preferences.showSuggestions { try? LibraryStore.shared.recordOpen(details: loaded) }
                 }
             case .failure(let error):
                 if details != nil, savedAt != nil {

@@ -78,35 +78,17 @@ Built as a native SwiftUI `NavigationSplitView` sidebar (`List(selection:)` + `.
 
 ### 4.1 Home Screen (`Home`)
 
-Directly mirroring the Apple TV Home experience (Screenshot 2):
+Few rows, each with a purpose ([ADR-0027](adr/0027-on-device-recommendations.md)). In order:
 
-#### Section 1: "Continue Watching >" (16:9 Landscape Shelf)
-* **Header:** `"Continue Watching"` in `SF Pro Display 19pt Bold` with trailing chevron `>` (clicking navigates to full watch history).
-* **Card Dimensions:** `280pt` width × `158pt` height (16:9 widescreen aspect ratio).
-* **Corner Geometry:** `12pt` continuous squircle (`.rect(cornerRadius: 12, style: .continuous)`).
-* **Visual Layers:**
-  1. **High-Res Backdrop:** Scraped episode/movie backdrop artwork (`.aspectRatio(16/9, contentMode: .fill)`).
-  2. **Top-Right Provider Tag:** Translucent badge displaying source provider logo or name (e.g., `Sample`).
-  3. **Bottom Shading Vignette:** Linear dark gradient (`.clear` to `Color.black.opacity(0.85)`).
-  4. **Progress Bar:**
-     - Capsule track height: `3pt`.
-     - Inactive background: `Color.white.opacity(0.3)`.
-     - Active progress fill: Pure white `#FFFFFF`.
-  5. **Metadata Row:**
-     - Play Glyph: `play.fill` (`10pt`).
-     - Time Remaining / Episode Code: `"2h 26m"` or `"S1, E2 • 26m"` in `11pt Medium` white.
-     - Ellipsis Button: `ellipsis` triggering context menu:
-       - *Resume Playback*
-       - *Play from Beginning*
-       - *Mark as Watched*
-       - *Download Episode*
-       - *Remove from Continue Watching*
-* **Hover Interaction:** Scales up `1.04x` with `.spring(response: 0.28, dampingFraction: 0.75)` and soft drop shadow.
+1. **Hero:** up to five suggestions from the user's library, one at a time, as a backdrop that runs edge to edge, up behind a clear toolbar: no card, corners or border. It takes the artwork's own 16:9 shape at the page's width, is never under 400 pt, and always leaves 130 pt for the next row; where that makes it wider than about 2:1, the picture keeps its shape on the trailing side and melts into a blurred copy of itself. It has the title page's own parts: backdrop or lone poster, logo (at most 300 × 76 pt) or title, facts with the reason after them (on its own line when both don't fit), two lines of plot (at most 420 pt wide), a wide white Play pill (at least 194 pt) and the translucent More pill. A click anywhere else on it opens the title's page. Home's margin is 40 pt, for the hero's text and every row; the arrows stand in the middle of it, half way up. It turns by itself once through, every 9 s, and never while pointed at, in the background, off screen, with VoiceOver or Reduce Motion. Arrows and dots turn it by hand.
+2. **Continue Watching:** posters with progress; hidden when nothing is in progress and there are suggestions.
+3. **Library row:** a watch status, Favorites or a page, chosen from the menu in its heading. Directly below the hero when nothing is in progress.
+4. **Suggestion rows:** at most three (Picked for You and two themes). The same `PosterCard` shelf as every other row (168 pt posters, `.title3` semibold heading). The reason is the subtitle where the heading doesn't already say it.
+5. **Discover:** the selected provider's homepage; two shelves and **Show All** when there are suggestions, whole otherwise.
 
-#### Section 2: Dynamic Provider Shelves (2:3 Portrait Shelves)
-* **Data Source:** Dynamically generated from the selected provider's `MainAPI.getMainPage()` (e.g. *Popular Movies >*, *Trending Series >*, *Latest Releases >*).
-* **Card Dimensions:** `170pt` width × `255pt` height (2:3 aspect ratio).
-* **Content:** Edge-to-edge poster artwork, show title in `13pt Bold`, genre/year in `11pt tvTextSecondary`.
+A library with nothing in it shows one hint in place of 2 to 4. The arrangement holds for the day.
+
+**Artwork heroes in light and dark** (`ArtworkHero`, Home and title pages): white text on shaded artwork in both. In dark appearance the artwork dissolves into the page. In light it is shaded the same way and ends in a clean edge, because a fade into a white page leaves white text on white. In full screen, and before macOS 26 in light appearance, the toolbar keeps its background and the hero starts below it. The same holds while the window shows its tab bar, and the screen then has a title too, because the tab takes its name from it.
 
 ---
 

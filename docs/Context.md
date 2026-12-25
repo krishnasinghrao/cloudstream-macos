@@ -54,7 +54,7 @@ Free streaming hosts and video mirrors are fraught with aggressive ad networks, 
 * Native binaries (`ffmpeg`, `libmpv`, Kotlin runtime) are statically bundled with pinned SHA-256 hashes, requiring no internet downloads of executables.
 
 ### Principle 3: Desktop-First Workstation Ergonomics
-* We eliminate the mobile "Discover / Recommendations" dashboard and account login hurdles.
+* No account and no cloud recommendations. Home suggests titles from the user's own library, worked out on the Mac ([ADR-0027](adr/0027-on-device-recommendations.md)).
 * Instant cold startup (< 1 second).
 * Keyboard shortcuts (Space for pause, `Cmd+F` for search, Left/Right for seek, `Cmd+D` for download).
 * Deep macOS system integration (Finder reveal, native notifications on download completion, system menu bar controls, Dark Mode vibrancy).
