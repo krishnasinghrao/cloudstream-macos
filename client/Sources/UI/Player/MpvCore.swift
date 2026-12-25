@@ -56,6 +56,8 @@ struct MpvTrack: Identifiable, Sendable, Hashable {
     var isCommentary = false
     var isAudioDescription = false
     var channels: Int64? = nil
+    /// The shape the file gives its picture, known before the first frame.
+    var displaySize: CGSize? = nil
 
     /// Identifies "the same track" across mirrors and reloads, where native
     /// IDs change: language, title, codec, channel count and role.
@@ -209,8 +211,18 @@ enum MpvNodeReader {
                 isCommentary: string("title")?.lowercased().contains("commentary") == true || flag("commentary"),
                 isAudioDescription: flag("visual-impaired"),
                 channels: { if case .int(let count) = map["demux-channel-count"] { return count }; return nil }(),
+                displaySize: displaySize(map),
             )
         }
+    }
+
+    /// Width and height with the pixel shape and rotation applied, as mpv shows them.
+    static func displaySize(_ track: [String: NodeValue]) -> CGSize? {
+        guard case .int(let width) = track["demux-w"], case .int(let height) = track["demux-h"], width > 0, height > 0 else { return nil }
+        var size = CGSize(width: CGFloat(width), height: CGFloat(height))
+        if case .double(let pixelShape) = track["demux-par"], pixelShape.isFinite, pixelShape > 0 { size.width *= pixelShape }
+        if case .int(let degrees) = track["demux-rotation"], degrees % 180 != 0 { size = CGSize(width: size.height, height: size.width) }
+        return size
     }
 }
 

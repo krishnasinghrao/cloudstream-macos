@@ -3368,6 +3368,11 @@ final class PlayerViewModel {
     func updateTracks(_ tracks: [MpvTrack]) {
         audioTracks = tracks.filter { $0.type == "audio" }
         subtitleTracks = tracks.filter { $0.type == "sub" }
+        // The window takes the video's shape while it is still black, not
+        // during the first frames. `handleVideoSize` has the last word.
+        if phase == .loading, let size = tracks.first(where: { $0.type == "video" && $0.isSelected })?.displaySize {
+            windowController?.setVideoAspectRatio(size)
+        }
         applyRememberedTracks()
         selectPendingLocalSubtitleIfListed()
     }

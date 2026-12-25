@@ -80,7 +80,9 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
             around: NSPoint(x: content.midX, y: content.midY),
             in: Self.usableArea(of: window.screen),
         )
-        window.setFrame(window.frameRect(forContentRect: target), display: true, animate: window.isVisible)
+        // At once: an animated change holds the main thread, and with it every
+        // frame, for its whole length, just as the video starts.
+        window.setFrame(window.frameRect(forContentRect: target), display: true)
     }
 
     // MARK: - Window geometry

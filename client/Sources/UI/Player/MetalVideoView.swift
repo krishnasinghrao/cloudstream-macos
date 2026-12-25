@@ -94,6 +94,7 @@ final class MetalVideoView: NSView {
     nonisolated(unsafe) private var lastDrawableSize = CGSize(width: 1280, height: 720)
     nonisolated(unsafe) private var videoSize = CGSize.zero
     nonisolated(unsafe) private var presentedFrames = 0
+    nonisolated(unsafe) private var startPace = StartPace()
 
     /// Frames presented to the drawable since setup — diagnostics and the
     /// live pipeline tests.
@@ -145,6 +146,46 @@ final class MetalVideoView: NSView {
     /// forwarded tick is a main-actor hop plus a SwiftUI invalidation.
     nonisolated static let timePosForwardInterval: Double = 0.25
     private var lastForwardedTimePos: Double = -1
+
+    /// How evenly a video's first seconds reach the screen, for the log.
+    struct StartPace {
+        /// The most one frame took to draw since the load.
+        var slowestDraw: Duration = .zero
+        /// Pictures shown, and the longest wait between two, since playback began.
+        var pictures = 0
+        var longestGap: Duration = .zero
+        var lastPicture: ContinuousClock.Instant?
+
+        mutating func shown(at now: ContinuousClock.Instant) {
+            pictures += 1
+            if let lastPicture { longestGap = max(longestGap, now - lastPicture) }
+            lastPicture = now
+        }
+    }
+
+    private var startPaceTask: Task<Void, Never>?
+    private var startPaceLogged = false
+
+    /// Logs the first five seconds of each file as `player.start_pace`. A
+    /// pause or a seek in them says nothing about the start, so it logs none.
+    private func watchStartPace() {
+        startPaceTask?.cancel()
+        guard !startPaceLogged else { return }
+        startPaceLogged = true
+        renderLock.withLock {
+            startPace.pictures = 0
+            startPace.longestGap = .zero
+        }
+        startPaceTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self else { return }
+            let pace = self.renderLock.withLock { self.startPace }
+            DaemonLog.client("player.start_pace", fields: [
+                "pictures": String(pace.pictures), "longest_gap_ms": String(Int(pace.longestGap / .milliseconds(1))),
+                "slowest_draw_ms": String(Int(pace.slowestDraw / .milliseconds(1))), "renderer": self.rendererName,
+            ])
+        }
+    }
 
     /// Upper bound for the CPU-rendered frame's longest side. The GPU scales
     /// the result to the Retina drawable.
@@ -447,6 +488,7 @@ final class MetalVideoView: NSView {
                 },
                 onPlaybackRestart: { [weak self] in
                     self?.cancelNearStart()
+                    self?.watchStartPace()
                     self?.onPlaybackRestart?()
                 },
                 onChapters: { [weak self] chapters in
@@ -517,6 +559,9 @@ final class MetalVideoView: NSView {
         fileLoaded = false
         eofReported = false
         cancelNearStart()
+        startPaceTask?.cancel()
+        startPaceLogged = false
+        renderLock.withLock { startPace = StartPace() }
         nearStartPosition = startAt.flatMap { $0 > 1 ? $0 : nil }
         lastForwardedTimePos = -1
         currentElapsed = max(0, startAt ?? 0)
@@ -732,6 +777,8 @@ final class MetalVideoView: NSView {
             if value.boolValue == true {
                 reportEndOfFile()
             }
+        case "pause":
+            if value.boolValue == true { startPaceTask?.cancel() }
         case "dwidth", "dheight":
             if let dimension = value.int64Value {
                 renderLock.lock()
@@ -1218,6 +1265,11 @@ final class MetalVideoView: NSView {
             return
         }
 
+        let drawStarted = ContinuousClock.now
+        defer {
+            let took = ContinuousClock.now - drawStarted
+            renderLock.withLock { startPace.slowestDraw = max(startPace.slowestDraw, took) }
+        }
         if let gl {
             let rendered = Self.renderGPU(ctx, gl: gl, buffer: buffer, poolChanged: buffers.takePoolChanged(), width: width, height: height)
             Self.reportSwap(ctx)
@@ -1300,6 +1352,7 @@ final class MetalVideoView: NSView {
         commandBuffer.commit()
         renderLock.lock()
         presentedFrames += 1
+        startPace.shown(at: .now)
         renderLock.unlock()
     }
 
@@ -1709,6 +1762,7 @@ final class MetalVideoView: NSView {
     /// never come. Off the main thread.
     func shutdown(whenDestroyed: @escaping @Sendable () -> Void) {
         cancelNearStart()
+        startPaceTask?.cancel()
         stopDisplayLink()
         if let observedWindow {
             NotificationCenter.default.removeObserver(
