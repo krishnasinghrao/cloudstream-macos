@@ -134,7 +134,7 @@ struct LibraryView: View {
     private var storeVersion: UInt64 { LibraryStore.shared.version }
 
     /// Library titles without a working source, read once per library,
-    /// provider or profile change (DATA-04).
+    /// provider or profile change.
     @MainActor
     final class UnresolvedSummary {
         struct Key: Equatable {
@@ -862,7 +862,7 @@ struct ProviderAssignmentSheet: View {
     }
 }
 
-/// "N titles need a source" (DATA-04): each group of library titles saved
+/// "N titles need a source": each group of library titles saved
 /// from a provider that is unknown or no longer installed, with the
 /// installed providers that may serve it. Nothing is picked for the user;
 /// a choice goes through the same checked, snapshot-backed rekey as

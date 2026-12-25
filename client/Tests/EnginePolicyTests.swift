@@ -179,7 +179,7 @@ final class EnginePolicyTests: XCTestCase {
         XCTAssertNil(CDSArchivePolicy.validatedArchive(archive: archive, jar: jar, java: java))
     }
 
-    // MARK: Engine output logs (audit A53)
+    // MARK: Engine output logs
 
     private func launch(_ script: String, in directory: URL, id: UUID, maxBytes: UInt64 = EngineOutputLog.maxBytes) throws -> EngineLaunchConfiguration {
         let process = Process()

@@ -10,7 +10,7 @@ import kotlin.jvm.functions.Function1;
 
 /**
  * Sends every URL back to the host extension, which sends it back here: a route
- * cycle (RT-12). Its domain must stay dissimilar from host.invalid, or the
+ * cycle. Its domain must stay dissimilar from host.invalid, or the
  * library's mirror-domain match (Levenshtein &gt; 80) claims host URLs locally.
  */
 public class LoopExtractor extends ExtractorApi {

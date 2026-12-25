@@ -129,8 +129,8 @@ enum LibraryIdentityMigration {
 }
 
 extension LibraryIdentityMigration {
-    /// An installed provider that may serve titles saved from another
-    /// (DATA-04). Only ever offered; the user picks.
+    /// An installed provider that may serve titles saved from another.
+    /// Only ever offered; the user picks.
     struct Candidate: Sendable, Equatable, Identifiable {
         enum Reason: Sendable, Equatable { case nameAndSite, name, site }
         let provider: Provider

@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 /**
  * `JwPlayerHelper.extractStreamLinks` reads `sources` and `tracks` whether the
  * page writes their keys bare (`file:`) or quoted (`"file":`), and never
- * rewrites text inside a value (LIB-02).
+ * rewrites text inside a value.
  *
  * The sources are progressive files, so no playlist is fetched.
  */

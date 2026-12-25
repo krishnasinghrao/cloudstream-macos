@@ -161,7 +161,7 @@ struct ExtensionSettingsDto: Codable, Sendable, Hashable {
     var legacyArtifactsPending: Int = 0
     /// Outcome of the engine's last periodic catalog refresh.
     var lastBackgroundRefresh: BackgroundRefreshDto?
-    /// Local `.cs3` imports are enabled (plan D5).
+    /// Local `.cs3` imports are enabled.
     var developerMode = false
     /// False when an organization policy forbids developer mode.
     var developerModeAllowed = true
@@ -260,13 +260,13 @@ struct CompatibilityDto: Codable, Sendable, Hashable {
     var hasCoreGaps: Bool { !coreCode.isEmpty }
 }
 
-/// A provider name two installed extensions both register (X2).
+/// A provider name two installed extensions both register.
 struct SharedProviderNameDto: Codable, Sendable, Hashable {
     let provider: String
     let alsoIn: [String]
 }
 
-/// RT-16: last outcome of one provider operation stage for the installed version.
+/// Last outcome of one provider operation stage for the installed version.
 struct OperationHealthDto: Codable, Sendable, Hashable {
     let provider: String
     let providerId: String
@@ -328,15 +328,15 @@ struct PluginDto: Codable, Sendable, Identifiable, Hashable {
     var extractorCount: Int? = nil
     var providerIds: [String]? = nil
     var unsupportedFeatures: [String]? = nil
-    /// Android/app APIs the extension references that this Mac engine lacks (RT-05).
+    /// Android/app APIs the extension references that this Mac engine lacks.
     var compatibility: CompatibilityDto? = nil
-    /// `not_started`, `running` or `in_process` (RT-16).
+    /// `not_started`, `running` or `in_process`.
     var process: String? = nil
     var health: [OperationHealthDto]? = nil
     var verificationMode: String? = nil
     var publisherHash: String? = nil
     var proofFormatVersion: Int? = nil
-    /// Provider names other installed extensions also register (X2).
+    /// Provider names other installed extensions also register.
     var sharedProviderNames: [SharedProviderNameDto]? = nil
 
     var verificationLabel: String {
@@ -355,7 +355,7 @@ struct PluginDto: Codable, Sendable, Identifiable, Hashable {
     /// Newest outcome, when it was a failure: the stage the user last saw break.
     var latestFailure: OperationHealthDto? { health?.first.flatMap { $0.ok ? nil : $0 } }
     var isExtractorOnly: Bool { providers.isEmpty }
-    /// Hashless installs: the catalog cannot show a republished file, so the user can download and compare (RT-08).
+    /// Hashless installs: the catalog cannot show a republished file, so the user can download and compare.
     var canRecheck: Bool { verificationMode == "local_observation" && updateAvailable != true && repositoryPresent != false }
 }
 

@@ -2,7 +2,7 @@ package com.lagradost.macos
 
 import kotlin.test.*
 
-/** X2/X3: what can never work is said at install; shared provider names are visible. */
+/** What can never work is said at install; shared provider names are visible. */
 class InstallClarityTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
     @AfterTest fun after() = ExtensionTestSupport.resetHome()

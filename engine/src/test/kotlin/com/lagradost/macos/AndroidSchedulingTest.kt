@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import kotlin.test.*
 
-/** Plan RT-14: Android scheduling performs its work, in order, on a worker-owned loop. */
+/** Android scheduling performs its work, in order, on a worker-owned loop. */
 class AndroidSchedulingTest {
     private fun await(latch: CountDownLatch) = assertTrue(latch.await(5, TimeUnit.SECONDS), "callback did not run")
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native editor for an extension's own settings (plan RT-15). The engine reads
+/// Native editor for an extension's own settings. The engine reads
 /// the extension's preference keys, types and defaults from its code; this
 /// sheet edits them with matching controls. Keys are shown exactly as the
 /// extension defines them — no labels are invented — and text values are

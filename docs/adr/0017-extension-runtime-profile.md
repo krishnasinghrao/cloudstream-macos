@@ -12,4 +12,4 @@ Native WebKit must separately support challenge solving and media resolution, in
 
 Positive Android-compiled fixtures, real worker execution, packaged startup/search/details/extraction, resource/settings fixtures, and actual synthetic media playback are release gates. The implementation plan remains open for any required affected-extension facility not covered by the named profile.
 
-This decision supersedes the five-second provider timeout in Rules §4.3 for extension compatibility. It does not remove hard deadlines or resource bounds. See [implementation plan](../archive/plans/Extensions-Runtime-Implementation-Plan.md).
+This decision supersedes the five-second provider timeout in Rules §4.3 for extension compatibility. It does not remove hard deadlines or resource bounds.

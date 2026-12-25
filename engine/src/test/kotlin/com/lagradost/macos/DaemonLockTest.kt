@@ -80,7 +80,7 @@ class DaemonLockTest {
         // So does what finding a download's links may need from the app: a check to solve or a page to run
         for (path in linkSupportReads) assertEquals(200, http.get(path).status, path)
         for ((path, body) in linkSupportWrites) assertNotEquals(423, http.post(path, body).status, path)
-        for (path in listOf("/search?q=x", "/providers")) assertEquals(423, http.get(path).status, path)
+        for (path in listOf("/search/stream?q=x", "/providers")) assertEquals(423, http.get(path).status, path)
         assertEquals(423, http.post("/links/stream", """{"plugin":"x","data":"y"}""").status)
 
         // /lock remains accessible when locked

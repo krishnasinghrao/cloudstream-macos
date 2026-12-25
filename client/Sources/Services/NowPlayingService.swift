@@ -140,7 +140,7 @@ final class NowPlayingService {
         artworkHeaders: [String: String]? = nil,
     ) {
         // macOS routes media keys and the Now Playing widget by
-        // `playbackState`; the info dictionary alone is not enough (N1).
+        // `playbackState`; the info dictionary alone is not enough.
         center.playbackState = isPlaying ? .playing : .paused
         var info = [String: Any]()
         info[MPMediaItemPropertyTitle] = title
@@ -215,7 +215,3 @@ final class NowPlayingService {
         currentArtwork = nil
     }
 }
-
-// Picture-in-Picture: the placebo toggle is removed (UI-Remediation-Plan
-// DP-5). A real detachable PiP window needs its own window-management
-// feature work (tracked in Implementation-Plan N-12).

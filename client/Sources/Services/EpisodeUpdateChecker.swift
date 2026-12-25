@@ -1,8 +1,7 @@
 import Foundation
 import UserNotifications
 
-/// New-episode checks for titles on the Watching list (Offline-Features-Plan
-/// Phase 6). Uses only the installed providers — no tracker API. Runs a small
+/// New-episode checks for titles on the Watching list. Uses only the installed providers — no tracker API. Runs a small
 /// batch at a time, sequentially and spaced out, so a large library never
 /// hammers a provider; the daemon's details cache absorbs repeats.
 @MainActor
@@ -172,8 +171,8 @@ final class EpisodeUpdateChecker {
 }
 
 /// Background provider requests (the episode checker and the release-year
-/// hydrator) leave a provider alone once its site's address stops resolving
-/// (ENG-05): for 1 hour after a DNS failure, then 6 hours, then 24 hours. Any
+/// hydrator) leave a provider alone once its site's address stops resolving:
+/// for 1 hour after a DNS failure, then 6 hours, then 24 hours. Any
 /// answer from the provider resets it. The user's own requests are never held
 /// back. Kept for this launch only.
 @MainActor

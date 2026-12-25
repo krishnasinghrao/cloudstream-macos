@@ -33,7 +33,7 @@ final class LibraryStore {
     /// The app-wide store: download records plus the default profile's
     /// library (the original single-user database, unchanged on disk).
     private(set) var container: ModelContainer?
-    /// A non-default profile's library store (Phase 7.2); nil = default.
+    /// A non-default profile's library store; nil = default.
     private var profileContainer: ModelContainer?
     private let inMemory: Bool
     @ObservationIgnored private let storeDirectory: URL?
@@ -147,7 +147,7 @@ final class LibraryStore {
 
     /// Bumped only when the gallery's stills, boards or filings change, or
     /// the store behind them does: the Gallery screen redraws on this, not
-    /// on every library change (review 2026-12, L-8).
+    /// on every library change.
     private(set) var galleryVersion: UInt64 = 0
 
     /// Unlike `version`, this changes only when the selected store's ownership
@@ -699,7 +699,7 @@ final class LibraryStore {
 
     /// Deletes a local download's history, playback settings and page
     /// entries: they belong to the file and go with it. Left behind, they
-    /// made every backup fail validation (DATA-01).
+    /// made every backup fail validation.
     private static func deleteLocalDownloadRows(itemID: String, in context: ModelContext) throws -> Int {
         var removed = 0
         for row in try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == itemID })) {
@@ -749,8 +749,8 @@ final class LibraryStore {
     }
 
     /// - Parameter notify: false for high-frequency, non-structural writes
-    ///   (playback progress) that must not re-render every library view
-    ///   (Player-Remediation-Plan U2). The next notifying save publishes them.
+    ///   (playback progress) that must not re-render every library view.
+    ///   The next notifying save publishes them.
     private func save(context: ModelContext, notify: Bool = true) throws {
         try persistenceFault?(.mutationCommit)
         let touchesGallery = context === libraryContext && Self.touchesGallery(context)
@@ -932,8 +932,7 @@ final class LibraryStore {
 
     /// Page cards keep their own copy of a title's artwork (ADR-0021). A
     /// poster or banner found after the title was put on a page fills the
-    /// copies that have none, its merged sources' included (review 2026-12,
-    /// M-3). Runs in the item's own context, saved with it.
+    /// copies that have none, its merged sources' included. Runs in the item's own context, saved with it.
     private func fillPageArtwork(of item: StoredMediaItem) {
         guard let context = item.modelContext else { return }
         let id: String? = item.id
@@ -965,7 +964,7 @@ final class LibraryStore {
     }
 
     /// Page entries left blank before their titles' posters were found
-    /// (review 2026-12, M-3) get them once, when the profile opens.
+    /// get them once, when the profile opens.
     private func repairPageArtworkLogged() {
         do {
             try withMutation(shared: false) { context in
@@ -1445,7 +1444,7 @@ final class LibraryStore {
 
     /// `watchType == nil` means "All": every entry with an explicit status.
     /// A source merged into another title (ADR-0020) is shown through its
-    /// primary, never as a card of its own (Remediation 4.1).
+    /// primary, never as a card of its own.
     func items(withWatchType watchType: WatchType?) throws -> [StoredMediaItem] {
         try titles(withWatchType: watchType).map(\.item)
     }
@@ -1718,7 +1717,7 @@ final class LibraryStore {
         throw ResumeError.episodeUnavailable
     }
 
-    // MARK: - Per-episode history (Offline-Features-Plan Phase 1)
+    // MARK: - Per-episode history
 
     /// A live channel has a visit, not a resumable movie position. Reuse the
     /// existing title-backed history identity so portable backups and old
@@ -2164,7 +2163,7 @@ final class LibraryStore {
     }
 
     /// The installed provider catalog from the last identity reconcile; the
-    /// evidence for binding a legacy title when it is used (Remediation 4.3).
+    /// evidence for binding a legacy title when it is used.
     @ObservationIgnored var installedProviders: [LibraryIdentityMigration.Provider] = []
 
     /// A verified physical store copy precedes the one atomic rekey commit.
@@ -2224,7 +2223,7 @@ final class LibraryStore {
 
     /// Records which legacy rows the last pass could not resolve, so the state
     /// is visible in backups and diagnostics; a later pass that finds a single
-    /// candidate still resolves them (Remediation 4.3).
+    /// candidate still resolves them.
     private func markUnresolvedLegacy(_ ids: Set<String>) throws {
         guard !ids.isEmpty else { return }
         try withMutation(shared: false) { context in
@@ -2329,7 +2328,7 @@ final class LibraryStore {
         return batch
     }
 
-    /// Library titles that need a source (DATA-04): titles in a collection
+    /// Library titles that need a source: titles in a collection
     /// or Favorites whose provider is unknown or no longer installed,
     /// grouped like `reassignmentGroup` by the provider name and host they
     /// were saved from. A title one of whose merged sources still works is
@@ -2368,7 +2367,7 @@ final class LibraryStore {
     }
 
     /// Takes these titles out of every collection and Favorites in one
-    /// save; history, notes and settings stay (DATA-04's Remove).
+    /// save; history, notes and settings stay.
     func removeFromLibrary(itemIDs: [String]) throws {
         try withMutation(shared: false) { context in
             var changed = false
@@ -2507,7 +2506,7 @@ final class LibraryStore {
             preferenceOwners[itemID] = row
         }
         // Learned sources follow their title; one that would collide is
-        // dropped, as use relearns it (PLAY-21).
+        // dropped, as use relearns it.
         let learned = try transaction.fetch(FetchDescriptor<LearnedSource>())
         var learnedKeys = Set(learned.filter { mapping[$0.itemID] == nil }.map { "\($0.itemID)|\($0.sourceKey)" })
         for row in learned {
@@ -2693,7 +2692,7 @@ final class LibraryStore {
         // share a name and serve the same address. The legacy row for this
         // exact address is found only with the evidence the identity migration
         // accepts: exactly one installed provider has its name, and it is the
-        // one in use (Remediation 4.3); the next write to it binds it
+        // one in use; the next write to it binds it
         // (`bindLegacyOwner`). Otherwise a separate record is created; a title
         // with a known year is folded into one by the strong-match merge
         // (ADR-0020), and an explicit choice binds the row.
@@ -2796,7 +2795,7 @@ final class LibraryStore {
         }
     }
 
-    /// One-time cleanup per profile store (DATA-01): history, playback
+    /// One-time cleanup per profile store: history, playback
     /// settings and page entries of downloads that no longer exist, left
     /// behind before deleting a download deleted them too. Housekeeping: a
     /// failure is logged, retried at the next opening, and never blocks
@@ -2862,7 +2861,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Learned source ranking (3.5, PLAY-21)
+    // MARK: - Learned source ranking
 
     /// A title's learned sources.
     func learnedSources(details: DetailsDto) throws -> [SourceLearning.Record] {
@@ -2930,7 +2929,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Per-title playback memory (Phase 4.3)
+    // MARK: - Per-title playback memory
 
     func playbackPrefs(itemID: String) throws -> TitlePlaybackSnapshot? {
         guard let context else { throw ImportError.storeUnavailable }
@@ -2970,7 +2969,7 @@ final class LibraryStore {
     }
 
     /// Forgets the mirror remembered for every title of this profile; the
-    /// source order in Settings applies again (DATA-05). Audio, subtitles
+    /// source order in Settings applies again. Audio, subtitles
     /// and speed stay. Returns how many titles had one.
     @discardableResult
     func forgetRememberedSources() throws -> Int {
@@ -2988,7 +2987,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - New-episode tracking (Phase 6)
+    // MARK: - New-episode tracking
 
     /// Distinct episodes a provider lists (sub and dub of one episode count once).
     static func episodeCount(_ details: DetailsDto) -> Int {
@@ -3081,7 +3080,7 @@ final class LibraryStore {
         let onPages = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID))
         // Titles still without a poster ask their provider again once a week
         // (ADR-0025). An empty address counts as none, as `absorbMetadata`
-        // treats it (review 2026-12, L-10).
+        // treats it.
         let posterRecheck = now.addingTimeInterval(-Self.missingPosterRecheckInterval)
         let fetched = try titles(in: context)
             .filter { $0.mergedIntoID == nil && ($0.mayNeedProvider || (includeTMDb && $0.mayNeedTMDb)) }
@@ -3242,7 +3241,7 @@ final class LibraryStore {
             .map { $0 }
     }
 
-    // MARK: - Notes & rating (Phase 6)
+    // MARK: - Notes & rating
 
     func setUserNote(details: DetailsDto, note: String?) throws {
         try withMutation(shared: false) { context in
@@ -3313,7 +3312,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Bulk library edits (Phase 6)
+    // MARK: - Bulk library edits
 
     func setWatchType(itemIDs: Set<String>, watchType: WatchType?) throws {
         try withMutation(shared: false) { context in
@@ -3393,7 +3392,7 @@ final class LibraryStore {
         }
     }
 
-    // MARK: - Backup & restore (Phase 7)
+    // MARK: - Backup & restore
 
     struct LibrarySnapshot: Sendable {
         var items: [BackupDocument.Item]
@@ -3424,7 +3423,7 @@ final class LibraryStore {
     }
 
     /// History and settings of local downloads stay on this Mac with them,
-    /// including rows a deleted download left behind (DATA-01): not exported,
+    /// including rows a deleted download left behind: not exported,
     /// and not removed by a restore.
     /// - Parameter stored: IDs of the library's "Download" rows.
     nonisolated private static func isLocalDownload(_ itemID: String, stored: Set<String>) -> Bool {
@@ -3729,7 +3728,7 @@ final class LibraryStore {
         for entry in snapshot.items where !entry.id.isEmpty {
             // A legacy entry names its provider only by display name: it joins
             // an identified title only when exactly one has that name and URL.
-            // Otherwise it stays unresolved under its own key (DATA-02).
+            // Otherwise it stays unresolved under its own key.
             let candidates = entry.providerID == nil ? existingByProviderAndURL["\(entry.providerName)|\(entry.providerURL)"] ?? [] : []
             let legacyMatch = candidates.count == 1 ? candidates.first : nil
             let stableMatch = entry.providerID.flatMap {
@@ -5097,7 +5096,7 @@ extension LibraryStore {
         galleryFiles.removeFiles(stillID: id, storeName: storeName)
     }
 
-    /// Removes gallery images no still points to (review 2026-12, M-2): a
+    /// Removes gallery images no still points to: a
     /// frame written as the player closed, or an import cut short by a quit.
     private func tidyGalleryFiles() {
         guard let context, !context.hasChanges else { return }
@@ -5257,8 +5256,7 @@ extension LibraryStore {
     /// What exporting `scope` writes: a board with the boards inside it as
     /// folders, Unsorted, or the whole gallery (each top-level board a
     /// folder, unfiled stills in "Unsorted"). Reads every still, board and
-    /// filing once, so a large gallery costs one pass, not one per board
-    /// (review 2026-12, L-7).
+    /// filing once, so a large gallery costs one pass, not one per board.
     func galleryExportPlan(_ scope: GalleryScope) throws -> GalleryTransfer.Plan {
         let context = context
         guard let context else { throw ImportError.storeUnavailable }
@@ -5397,7 +5395,7 @@ extension LibraryStore {
             report.added += 1
             if let target = board {
                 // A board deleted during the import: the rest go to Unsorted
-                // rather than failing the import (review 2026-12, L-2).
+                // rather than failing the import.
                 do { try setGalleryMembership(stillID: id, boardID: target, isMember: true) }
                 catch GalleryError.boardNotFound { board = nil; report.boardGone = true }
             }
@@ -5484,7 +5482,7 @@ extension LibraryStore {
             }
             for boardID in still.boardIDs.compactMap({ local[$0] }) {
                 // A board deleted during the import loses its stills, not
-                // the import (review 2026-12, L-2).
+                // the import.
                 do { try setGalleryMembership(stillID: still.id, boardID: boardID, isMember: true) }
                 catch GalleryError.boardNotFound { report.boardGone = true }
             }

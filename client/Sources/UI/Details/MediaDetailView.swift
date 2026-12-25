@@ -23,7 +23,7 @@ struct MediaDetailView: View {
     @State private var isPlotExpanded = false
     @State private var preferDub = false
 
-    /// Library state cached per store version (P2-20): the hero screen
+    /// Library state cached per store version: the hero screen
     /// re-renders often (hover, selection), and re-running four synchronous
     /// SwiftData fetches per render stalls the main thread. `.task(id:)` on
     /// the store version refreshes the cache off the render path and doubles
@@ -36,7 +36,7 @@ struct MediaDetailView: View {
     @State private var cachedSources: [SourceState] = []
     /// The library entry this page shows, so the Sources row can mark it.
     @State private var cachedItemID: String?
-    /// Per-episode history keyed by `EpisodeDto.data` (Phase 1).
+    /// Per-episode history keyed by `EpisodeDto.data`.
     @State private var cachedProgress: [String: EpisodeProgressSnapshot] = [:]
     /// Episode waiting on the "Resume / Start Over" choice.
     @State private var resumePrompt: ResumePrompt?
@@ -152,8 +152,7 @@ struct MediaDetailView: View {
         }
         // The safe-area edge, title and toolbar background belong to the one
         // container that hosts this view (DetailsDestinationView): applied at
-        // both levels they fought in full screen and clipped the toolbar
-        // (Remediation 1.2).
+        // both levels they fought in full screen and clipped the toolbar.
         .task(id: LibraryStore.shared.version) {
             refreshLibraryState()
             // Starts finding the links the Play button would need (PERF-12);
@@ -389,7 +388,7 @@ struct MediaDetailView: View {
 
     // MARK: - Hero Section
 
-    /// What the hero can show (Remediation 1.3): a widescreen backdrop fills
+    /// What the hero can show: a widescreen backdrop fills
     /// the full-height banner; a lone portrait poster is centred over a
     /// blurred copy of itself instead of being stretched; with no artwork the
     /// banner collapses to a compact gradient instead of a vacant 580 pt box.
@@ -893,7 +892,7 @@ struct MediaDetailView: View {
         }
     }
 
-    // MARK: - Personal rating & note (Phase 6)
+    // MARK: - Personal rating & note
 
     /// Where the title's rating and note live: its primary source when merged.
     private var titleEntry: SourceState? { cachedSources.first ?? cachedResume }

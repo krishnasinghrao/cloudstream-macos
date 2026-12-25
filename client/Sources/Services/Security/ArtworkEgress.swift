@@ -1,8 +1,7 @@
 import Foundation
 import Network
 
-/// Where artwork, subtitle sidecars and saved posters are fetched from
-/// (review 2026-12, M-1).
+/// Where artwork, subtitle sidecars and saved posters are fetched from.
 ///
 /// Their addresses come from extensions, and the app process is not
 /// sandboxed. `LocalDestination` refuses local spellings, but a public name

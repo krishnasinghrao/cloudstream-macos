@@ -6,7 +6,7 @@ import android.util.Base64
 import java.io.File
 import kotlin.test.*
 
-/** Android API contracts the stubs must honor (plan T6.4/T6.5, fact-check N06/N07). */
+/** Android API contracts the stubs must honor. */
 class AndroidStubConformanceTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
 
@@ -51,7 +51,7 @@ class AndroidStubConformanceTest {
         assertEquals("x%20y", uri.getEncodedFragment())
     }
 
-    /** ENG-11: a scraped URL that ends in a line break keeps its scheme and host, as on Android. */
+    /** A scraped URL that ends in a line break keeps its scheme and host, as on Android. */
     @Test fun `uri keeps scheme and host when the string has a line break`() {
         for (end in listOf("\n", "\r\n")) {
             val uri = Uri.parse("https://example.com/watch?id=1$end")

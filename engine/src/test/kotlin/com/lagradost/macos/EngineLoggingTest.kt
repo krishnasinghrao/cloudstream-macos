@@ -13,7 +13,7 @@ object Slf4jProbe {
     }
 }
 
-/** ENG-10: the engine and its workers start without SLF4J's "no providers" warning on stderr. */
+/** The engine and its workers start without SLF4J's "no providers" warning on stderr. */
 class EngineLoggingTest {
     private fun stderrOf(vararg args: String): String {
         val java = ProcessHandle.current().info().command().orElse("java")

@@ -2,7 +2,7 @@ import AppIntents
 import AppKit
 import SwiftUI
 
-// Offline-Features-Plan Phase 9: menu bar extra, Dock, Handoff activity
+// Menu bar extra, Dock, Handoff activity
 // types, App Intents and the keyboard shortcut reference.
 
 enum UserActivityType {

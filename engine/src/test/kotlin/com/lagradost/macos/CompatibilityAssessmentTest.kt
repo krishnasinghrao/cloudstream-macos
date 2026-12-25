@@ -8,7 +8,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.*
 
-/** Plan RT-05: static host-compatibility evidence, classified by where the missing type is used. */
+/** Static host-compatibility evidence, classified by where the missing type is used. */
 class CompatibilityAssessmentTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
     @AfterTest fun after() = ExtensionTestSupport.resetHome()

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings ▸ Network (Offline-Features-Plan Phase 3): DNS-over-HTTPS
+/// Settings ▸ Network: DNS-over-HTTPS
 /// resolver and retries — all applied inside the daemon, where every
 /// provider request is made — plus a per-provider reachability test. The
 /// HTTP cache is in Settings ▸ Storage (PERF-05).
@@ -169,7 +169,7 @@ struct NetworkSettingsView: View {
         return draft.dns != "custom" || Self.isValidDoHURL(customURL)
     }
 
-    /// The picker row: filtering resolvers say so (ENG-04).
+    /// The picker row: filtering resolvers say so.
     static func resolverLabel(_ option: ResolverOptionDto) -> String {
         if option.id == "system" { return "System Default" }
         return option.filtering == true ? "\(option.label) (may block streaming sites)" : option.label

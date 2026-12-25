@@ -64,7 +64,7 @@ data class WebViewEventDto(val session: String, val event: WebViewEvent)
 
 /**
  * Backs extension-created `android.webkit.WebView` objects with real WebKit
- * views in the macOS app (follow-up to plan RT-11). Extensions use a hidden
+ * views in the macOS app (a follow-up to the hidden resolver). Extensions use a hidden
  * WebView as a JavaScript engine: load a page, evaluate scripts, receive calls
  * on a JavaScript interface. The worker's WebView is a handle; each session is
  * an isolated, non-persistent WebKit view owned by one worker process of one
@@ -119,7 +119,7 @@ internal object WebViewSessionBridge {
             }
             require(request.baseUrl == null || web(request.baseUrl)) { "WebView base URL must be a web URL" }
             // The page runs in the app's WebKit, outside the worker sandbox: never
-            // this Mac or the local network, as a page or as a page's origin (H1).
+            // this Mac or the local network, as a page or as a page's origin.
             request.url?.let { WebDestination.requireRemote(it, "WebView URL") }
             request.baseUrl?.let { WebDestination.requireRemote(it, "WebView base URL") }
         }

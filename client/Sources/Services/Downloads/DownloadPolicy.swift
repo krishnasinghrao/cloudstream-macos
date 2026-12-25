@@ -82,10 +82,10 @@ enum DownloadPolicy {
         case providerUnavailable(provider: String, reason: String?)
         case linkResolution(String)
         /// The transfer finished, but the part file could not be renamed to
-        /// its final name. The part is kept and the rename retried (audit M2).
+        /// its final name. The part is kept and the rename retried.
         case finalizeFailed(String)
         /// A credentialed stream could not be routed through the engine relay;
-        /// its credentials are never handed to ffmpeg instead (audit A2).
+        /// its credentials are never handed to ffmpeg instead.
         case relayUnavailable
         case unknown(String)
 
@@ -322,7 +322,7 @@ enum DownloadPolicy {
     /// Protocols ffmpeg may open for the input and anything it references
     /// (HLS segments, keys). `data` carries inline bytes only (DASH
     /// initialization segments and keys written into the manifest, which the
-    /// DASH demuxer needs, Remediation 3.2); it reaches no file or host, so it
+    /// DASH demuxer needs); it reaches no file or host, so it
     /// widens nothing a playlist could not already serve over http. Excludes
     /// `file`, `concat`, `subfile`, `pipe`, `udp`, `rtmp`…
     nonisolated static let ffmpegProtocolWhitelist = "http,https,tls,tcp,crypto,httpproxy,data"

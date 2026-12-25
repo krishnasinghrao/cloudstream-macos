@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// PLAY-13: every start records where its time goes, from the play request
+/// Every start records where its time goes, from the play request
 /// to the first frame, as offsets only.
 @MainActor
 final class StartTimelineTests: XCTestCase {

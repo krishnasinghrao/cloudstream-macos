@@ -126,7 +126,7 @@ class AggregateCatalogTest {
         assertEquals(children.takeLast(3), outcome.repository.skippedRepositories.map { it.url })
     }
 
-    /** RT-10: a slow page keeps what loaded; failed, timed-out and never-admitted children are reported, not dropped silently. */
+    /** A slow page keeps what loaded; failed, timed-out and never-admitted children are reported, not dropped silently. */
     @Test fun `discovery commits loaded children and reports the rest within one deadline`() = runBlocking<Unit> {
         // More hanging children than transport lanes, so some are never admitted.
         val hanging = (1..RepositoryTransport.LANES + 2).map { "https://hang$it.invalid/repo.json" }

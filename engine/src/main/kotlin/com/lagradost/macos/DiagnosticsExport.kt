@@ -12,7 +12,7 @@ import kotlinx.serialization.json.put
 import java.io.File
 
 /**
- * Support bundle (plan T8.5): extension and repository state, recent audit
+ * Support bundle: extension and repository state, recent audit
  * entries and recent engine log lines, with credentials, cookies, tokens and
  * URL secrets removed. Everything is local; the user decides where it goes.
  */

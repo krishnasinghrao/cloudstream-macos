@@ -1,6 +1,6 @@
 import Foundation
 
-/// Provider homepages on Home (Offline-Features-Plan Phase 6 — Android's
+/// Provider homepages on Home (Android's
 /// main Home screen, which macOS lacked). Rows are loaded per provider and
 /// paginated; a failed load keeps whatever was already shown.
 ///

@@ -11,7 +11,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import kotlin.test.*
 
-/** T8.5: the support bundle never carries credentials, cookies, tokens or URL secrets. */
+/** The support bundle never carries credentials, cookies, tokens or URL secrets. */
 class DiagnosticsExportTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
     @AfterTest fun after() = ExtensionTestSupport.resetHome()

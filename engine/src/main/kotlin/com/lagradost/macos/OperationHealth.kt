@@ -7,7 +7,7 @@ import com.lagradost.macos.worker.RemoteProvider
 
 /**
  * Last outcome of each provider operation stage, per installation generation
- * (plan RT-16). Registration is not health: an extension is only shown as
+ *. Registration is not health: an extension is only shown as
  * working for a stage after that stage succeeded for its current generation.
  * A new generation starts unknown. Entries hold the redacted public failure
  * record only — never URLs, queries or provider data — and are bounded.

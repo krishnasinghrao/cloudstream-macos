@@ -3,7 +3,7 @@ import Synchronization
 import XCTest
 @testable import CloudStream
 
-/// Real loopback transport tests, including UTF-8 splits and batch fallback.
+/// Real loopback transport tests, including UTF-8 splits.
 @MainActor
 final class DaemonClientTests: XCTestCase {
     /// What the app shows for an engine error is plain: no "daemon", "IPC"
@@ -200,41 +200,27 @@ final class DaemonClientTests: XCTestCase {
         XCTAssertEqual(events.first?.result?.provider, "Café")
     }
 
-    func testLinksStreamFallsBackOnlyForUnsupportedEndpoints() async throws {
-        for status in [404, 405, 403] {
-            let server = try RangeHTTPServer()
-            server.set("/links/stream", .init(body: Data(), status: status))
-            let batch = LinksResponseDto(provider: "inst:Provider", links: [
-                StreamLinkDto(url: "https://example.com/video", name: "mirror", source: "test", quality: 720, type: "video")
-            ], subtitles: [SubtitleDto(url: "https://example.com/subtitle", language: "English", label: nil, mimeType: nil)])
-            server.set("/links", .init(body: try JSONEncoder().encode(batch), contentType: "application/json", requiredHeader: "Authorization: Bearer fallback-token"))
-            let client = DaemonClient()
-            await client.updateEndpoint(.init(port: server.port, token: "fallback-token"))
-            var events: [LinksStreamEventDto] = []
-            do {
-                for try await event in client.linksStream(provider: "inst:Provider", data: "episode") { events.append(event) }
-                XCTAssertNotEqual(status, 403)
-                XCTAssertEqual(events.map(\.type), ["link", "subtitle", "done"])
-                XCTAssertEqual(events.first?.link?.name, "mirror")
-                XCTAssertEqual(server.requests.count, 2)
-                XCTAssertTrue(server.requests.allSatisfy { $0.hasPrefix("POST ") && $0.contains("Authorization: Bearer fallback-token") && $0.contains("Content-Type: application/json") })
-                for body in server.requestBodies {
-                    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
-                    XCTAssertEqual(request["plugin"] as? String, "inst:Provider")
-                    XCTAssertEqual(request["data"] as? String, "episode")
-                    XCTAssertEqual(request["refresh"] as? Bool, false, "ordinary resolution keeps the engine's caches")
-                    XCTAssertNil(request["budgetMs"])
-                }
-            } catch {
-                guard case DaemonClient.DaemonError.http(let code, _) = error else { throw error }
-                XCTAssertEqual(status, 403)
-                XCTAssertEqual(code, 403)
-                XCTAssertEqual(server.requests.count, 1, "authorization failures must not call the batch endpoint")
-            }
+    func testLinksStreamSendsItsRequestAndReportsARefusal() async throws {
+        let server = try RangeHTTPServer()
+        server.set("/links/stream", .init(body: Data(), status: 403))
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: server.port, token: "links-token"))
+        do {
+            for try await _ in client.linksStream(provider: "inst:Provider", data: "episode") { XCTFail("a refusal has no events") }
+            XCTFail("a refusal must be thrown")
+        } catch DaemonClient.DaemonError.http(let code, _) {
+            XCTAssertEqual(code, 403)
         }
+        XCTAssertEqual(server.requests.count, 1)
+        XCTAssertTrue(server.requests.allSatisfy { $0.hasPrefix("POST ") && $0.contains("Authorization: Bearer links-token") && $0.contains("Content-Type: application/json") })
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(server.requestBodies.first)) as? [String: Any])
+        XCTAssertEqual(request["plugin"] as? String, "inst:Provider")
+        XCTAssertEqual(request["data"] as? String, "episode")
+        XCTAssertEqual(request["refresh"] as? Bool, false, "ordinary resolution keeps the engine's caches")
+        XCTAssertNil(request["budgetMs"])
     }
 
-    // MARK: - Stream completion (audit M1)
+    // MARK: - Stream completion
 
     private struct Lines: AsyncSequence, Sendable {
         typealias Element = String

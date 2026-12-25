@@ -64,7 +64,7 @@ object URLSanitizer {
     /**
      * SEC-04 for playable media (stream, audio, subtitle URLs): strips only
      * unambiguous marketing parameters and otherwise preserves the query
-     * byte-for-byte (Player-Remediation-Plan A4).
+     * byte-for-byte.
      */
     private val SIGNATURE_PARAMETERS = setOf(
         "sig", "signature", "hmac", "hash", "s", "policy", "hdnts", "hdnea",

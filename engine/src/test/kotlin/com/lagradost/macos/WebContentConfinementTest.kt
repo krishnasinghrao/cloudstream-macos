@@ -8,9 +8,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.*
 
 /**
- * Security audit 2026-11: extension-driven WebKit content runs in the app,
- * outside the worker sandbox (H1), and the loopback listener must not answer
- * a DNS-rebinding page (L1) or let the connectivity test reach local hosts (L2).
+ * Extension-driven WebKit content runs in the app,
+ * outside the worker sandbox, and the loopback listener must not answer
+ * a DNS-rebinding page or let the connectivity test reach local hosts.
  */
 class WebContentConfinementTest {
     @Test fun `local destinations are recognised in every spelling browsers accept`() {

@@ -109,8 +109,8 @@ struct GalleryFiles: Sendable {
     }
 
     /// Removes the images of stills the gallery no longer has: a frame
-    /// written as the player closed, or an import cut short by a quit
-    /// (review 2026-12, M-2). Files written in the last `grace` seconds are
+    /// written as the player closed, or an import cut short by a quit.
+    /// Files written in the last `grace` seconds are
     /// kept, because a still's image is written before its row is saved;
     /// files that aren't a still's image are left alone.
     /// - Returns: how many files were removed.

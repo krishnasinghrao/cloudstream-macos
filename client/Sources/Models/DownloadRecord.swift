@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-/// Persisted download state (plan WS-3.6): the queue survives app restarts
+/// Persisted download state: the queue survives app restarts
 /// (incomplete items re-enqueue on launch, safe because link resolution is
 /// Just-In-Time) and the "Downloaded Titles" tab reflects real files.
 @Model

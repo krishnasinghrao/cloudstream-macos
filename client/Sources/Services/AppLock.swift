@@ -1,7 +1,7 @@
 import AppKit
 import LocalAuthentication
 
-/// Touch ID / password lock (Offline-Features-Plan Phase 7.3). Uses the
+/// Touch ID / password lock. Uses the
 /// system owner-authentication policy: Touch ID when available, otherwise
 /// the Mac account password. Nothing secret is stored by the app.
 @MainActor

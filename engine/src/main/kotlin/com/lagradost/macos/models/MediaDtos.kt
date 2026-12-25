@@ -68,7 +68,7 @@ data class DetailsDto(
     val episodes: List<EpisodeDto> = emptyList(),
     /** For movies: the data string to hand to /links. */
     val movieData: String? = null,
-    // ---- IPC v3: metadata the provider already returned (Offline-Features-Plan Phase 2)
+    // ---- IPC v3: metadata the provider already returned
     val recommendations: List<SearchResultDto>? = null,
     val trailers: List<TrailerDto>? = null,
     /** "Ongoing" | "Completed" */
@@ -126,7 +126,7 @@ data class StreamLinkDto(
     val isPlaylist: Boolean = false,
     val playlist: List<String> = emptyList(),
     val audioTracks: List<AudioTrackDto> = emptyList(),
-    /** ClearKey decryption for this stream (L4); null for unencrypted streams. */
+    /** ClearKey decryption for this stream; null for unencrypted streams. */
     val drm: ClearKeyDto? = null,
 )
 
@@ -142,7 +142,7 @@ data class ClearKeyDto(
     val key: String,
 )
 
-/** A link the provider returned that the Mac app does not offer (L3/L4), without its URL. */
+/** A link the provider returned that the Mac app does not offer, without its URL. */
 @Serializable
 data class SkippedLinkDto(
     val source: String,
@@ -175,7 +175,7 @@ data class LinksResponseDto(
 }
 
 /**
- * One NDJSON line of POST /links/stream (Player-Remediation-Plan A2).
+ * One NDJSON line of POST /links/stream.
  * `link` / `subtitle` events arrive as each extractor produces them; `done`
  * closes the stream; `error` reports an invalid request before any work.
  */
@@ -230,7 +230,7 @@ data class WorkerLibraryRequestDto(
     val titles: Map<String, Int> = emptyMap(),
 )
 
-/** POST /workers/pin — keep a provider's extension worker running while the player uses it (ENG-02). */
+/** POST /workers/pin — keep a provider's extension worker running while the player uses it. */
 @Serializable
 data class WorkerPinRequestDto(
     val provider: String,

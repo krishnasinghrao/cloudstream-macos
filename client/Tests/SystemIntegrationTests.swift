@@ -4,7 +4,7 @@ import CoreSpotlight
 import MediaPlayer
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 9: deep links, external players, Spotlight.
+/// Deep links, external players, Spotlight.
 @MainActor
 final class SystemIntegrationTests: XCTestCase {
     private func route(_ string: String) -> DeepLinkRoute {
@@ -41,7 +41,7 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(route("cloudstreamapp://search?q=" + String(repeating: "a", count: 5000)), .ignored)
     }
 
-    /// Audit-Fix M8: Keychain reads can block, so resending credentials after
+    /// Keychain reads can block, so resending credentials after
     /// an engine start never reads them on the main actor.
     func testCredentialResendReadsTheKeychainOffTheMainActor() async throws {
         let provider = "m8-\(UUID().uuidString):Provider"
@@ -57,7 +57,7 @@ final class SystemIntegrationTests: XCTestCase {
     }
 
     func testLegacyImportFailureIsShownOncePerEngineGeneration() {
-        // Q8: retried silently on later bootstrap passes, shown again only for a new engine.
+        // Retried silently on later bootstrap passes, shown again only for a new engine.
         var notice = OncePerGeneration()
         XCTAssertTrue(notice.shouldShow(generation: 4))
         XCTAssertFalse(notice.shouldShow(generation: 4))

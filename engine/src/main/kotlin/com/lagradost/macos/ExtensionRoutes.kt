@@ -146,7 +146,7 @@ internal fun Route.extensionRoutes() {
         }
     }
 
-    // ---- Extension settings (plan RT-15): the extension's own preference keys, typed, edited natively.
+    // ---- Extension settings: the extension's own preference keys, typed, edited natively.
 
     get("/plugins/preferences") {
         Metrics.recordRequest("plugins/preferences")
@@ -258,7 +258,7 @@ internal fun Route.extensionRoutes() {
         }
     }
 
-    /** Developer mode (plan D5): import a local `.cs3` the user picked; never enabled automatically. */
+    /** Developer mode: import a local `.cs3` the user picked; never enabled automatically. */
     post("/extensions/developer/install") {
         if (!limited("write")) return@post
         val request = call.receive<com.lagradost.macos.models.DeveloperInstallRequestDto>()

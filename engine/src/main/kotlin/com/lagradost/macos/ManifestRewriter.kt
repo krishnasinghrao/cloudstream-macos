@@ -70,7 +70,7 @@ internal object ManifestRewriter {
     /**
      * [reference] with `[` and `]` percent-encoded, since segment names may
      * hold them, except in the authority of an absolute or scheme-relative
-     * reference, where they enclose an IPv6 literal (ENG-14).
+     * reference, where they enclose an IPv6 literal.
      */
     internal fun escapeBrackets(reference: String): String {
         fun escape(part: String) = part.replace("[", "%5B").replace("]", "%5D")

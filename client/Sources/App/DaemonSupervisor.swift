@@ -43,7 +43,7 @@ final class DaemonSupervisor {
     private final class Launch {
         let id = UUID()
         let configuration: EngineLaunchConfiguration
-        /// The port becomes known when the engine announces it (audit M1).
+        /// The port becomes known when the engine announces it.
         var endpoint: DaemonEndpoint
         var stopping = false
         init(_ configuration: EngineLaunchConfiguration) {
@@ -76,7 +76,7 @@ final class DaemonSupervisor {
     @ObservationIgnored private let healthProbe: @Sendable (DaemonEndpoint) async -> Bool
     @ObservationIgnored private let now: @Sendable () -> TimeInterval
     @ObservationIgnored private let sleep: @Sendable (TimeInterval) async throws -> Void
-    /// Stops an orphaned engine that holds the data-root lock (Remediation 1.4).
+    /// Stops an orphaned engine that holds the data-root lock.
     @ObservationIgnored private let reapOrphan: @Sendable () async -> StaleEngineReaper.Outcome
     /// Stops a process (terminate, then kill); true once it has exited. Tests replace it.
     @ObservationIgnored private let terminateProcess: @Sendable (Process, TimeInterval, TimeInterval) async -> Bool
@@ -484,9 +484,9 @@ final class DaemonSupervisor {
         }.value
     }
 
-    /// Healthy only when the listener proves it holds this launch's token
-    /// (audit M1); the token is never sent. Uses its own connection pool, so
-    /// application traffic cannot delay it into a false restart (audit A1).
+    /// Healthy only when the listener proves it holds this launch's token;
+    /// the token is never sent. Uses its own connection pool, so
+    /// application traffic cannot delay it into a false restart.
     nonisolated static func isHealthy(_ endpoint: DaemonEndpoint) async -> Bool {
         let clock = ContinuousClock()
         let started = clock.now
@@ -514,7 +514,7 @@ final class DaemonSupervisor {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: java)
         // Nothing from the app's own environment reaches the engine, and so its
-        // extension workers: no agent sockets, credentials or JVM options (H1).
+        // extension workers: no agent sockets, credentials or JVM options.
         process.environment = Self.engineEnvironment(temporary: temporary)
         // JDK 17 matches an AppCDS archive against the class path as written.
         // The packaged archive is recorded as `tools/daemon.jar` relative to
@@ -544,10 +544,10 @@ final class DaemonSupervisor {
             if let verified { arguments.append("-XX:SharedArchiveFile=\(verified.path)") }
         }
         // Follow the Mac's proxy settings (System Settings ▸ Network ▸ Proxies),
-        // as Android traffic follows a VPN; workers inherit it (N1).
+        // as Android traffic follows a VPN; workers inherit it.
         arguments += ["-Djava.net.useSystemProxies=true",
                       "-Dcs.cloudstream.home=\(root.path)", "-Djava.io.tmpdir=\(temporary.path)", "-jar", bundledJar ? "tools/daemon.jar" : jar,
-                      // The OS picks a free port; the engine reports it on stdout (audit M1).
+                      // The OS picks a free port; the engine reports it on stdout.
                       "0"]
         process.arguments = arguments
         let input = Pipe()

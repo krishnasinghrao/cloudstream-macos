@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import CloudStream
 
-/// Remediation 1.3: the hero sizes itself to the artwork it actually has.
+/// The hero sizes itself to the artwork it actually has.
 final class DetailsHeroTests: XCTestCase {
     private func details(banner: String?, poster: String?) -> DetailsDto {
         DetailsDto(provider: "P", url: "https://p.invalid/t", name: "Title", type: "Movie",

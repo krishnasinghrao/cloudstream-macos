@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Per-episode watch history (Offline-Features-Plan Phase 1).
+/// Per-episode watch history.
 @MainActor
 final class WatchHistoryTests: XCTestCase {
     func testLiveVisitKeepsHistoryWithoutResumablePositionOrCompletionAndBacksUp() throws {
@@ -357,7 +357,7 @@ final class WatchHistoryTests: XCTestCase {
         XCTAssertEqual(try store.watchHistory().count, 2)
     }
 
-    // MARK: Movies, deletion and migration (audit A22/A23/A24/A26)
+    // MARK: Movies, deletion and migration
 
     func testMoviePlaybackHasHistoryAndStatsIndependentOfRotatingLink() throws {
         let store = makeStore()

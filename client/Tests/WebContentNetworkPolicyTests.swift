@@ -2,7 +2,7 @@ import WebKit
 import XCTest
 @testable import CloudStream
 
-/// Security audit 2026-11 (H1, L2): WebKit content an extension asks for, and
+/// WebKit content an extension asks for, and
 /// artwork it names, never reaches this Mac or the local network.
 @MainActor
 final class WebContentNetworkPolicyTests: XCTestCase {
@@ -200,7 +200,7 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertTrue(WebViewSolverService.shared.canSolve(targetUrl: "https://example.com/"))
     }
 
-    /// ENG-16: an attempt that ends without a clearance (timeout, page or
+    /// An attempt that ends without a clearance (timeout, page or
     /// network failure) tells the engine, so its parked request ends at once.
     @MainActor
     func testASolveThatGivesUpIsReportedToTheEngine() async throws {
@@ -257,7 +257,7 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertTrue(solver.canStartAnother)
     }
 
-    /// ENG-19: an attempt whose task the engine withdrew (nobody waits for
+    /// An attempt whose task the engine withdrew (nobody waits for
     /// it) stops without reporting a failure; one started from a newer list,
     /// or still listed, carries on.
     @MainActor
@@ -278,8 +278,8 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertEqual(reported, [], "a withdrawn task is not a failure")
     }
 
-    /// PLAY-17: a challenge that fails while offline or just after waking is
-    /// not reported, so the site is not put in the back-off (ENG-18).
+    /// A challenge that fails while offline or just after waking is
+    /// not reported, so the site is not put in the back-off.
     @MainActor
     func testAnAttemptThatFailsWhileTheNetworkIsDownIsNotHeldAgainstTheSite() async throws {
         let solver = WebViewSolverService.shared

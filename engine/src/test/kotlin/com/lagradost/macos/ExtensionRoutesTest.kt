@@ -12,7 +12,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlin.test.*
 
-/** IPC v4 contract through the real HTTP stack (plan T2.1–T2.5). */
+/** IPC v4 contract through the real HTTP stack. */
 class ExtensionRoutesTest {
     private val repo = SignedCatalogFixture("https://routes.invalid/repo.json")
     private val bytes = "route fixture artifact".toByteArray()
@@ -42,7 +42,7 @@ class ExtensionRoutesTest {
         assertEquals(id, dto.str("id"))
         assertEquals("Ext", dto.str("internalName"))
         assertEquals("1", dto.str("version"))
-        // Signed by the fixture's own key, which no policy pins (M4).
+        // Signed by the fixture's own key, which no policy pins.
         assertEquals("false", dto.str("verified"))
         assertEquals("signed", dto.str("tier"))
         assertEquals("running", dto.str("state"))

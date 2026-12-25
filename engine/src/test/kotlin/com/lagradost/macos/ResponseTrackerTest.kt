@@ -12,7 +12,7 @@ import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
-/** Response bodies an extension never closes are reclaimed once no operation is running (Remediation 5.1). */
+/** Response bodies an extension never closes are reclaimed once no operation is running. */
 class ResponseTrackerTest {
     private lateinit var server: HttpServer
     private val pool = ConnectionPool(5, 30, TimeUnit.SECONDS)

@@ -22,7 +22,7 @@ object DaemonState {
         /** Unsigned catalog installable only after explicit consent and truthful byte evidence. */
         COMMUNITY,
 
-        /** Imported from a local file in developer mode (plan D5); loads only while developer mode is on. */
+        /** Imported from a local file in developer mode; loads only while developer mode is on. */
         DEVELOPER,
     }
 
@@ -109,9 +109,9 @@ object DaemonState {
         val missingFromCatalog: Boolean = false,
         /** Provider metadata from the last successful load; lets a worker start lazily (ADR-0016). */
         val providerDescriptors: List<com.lagradost.macos.worker.ProviderDescriptor> = emptyList(),
-        /** Host types the extension references that this engine lacks (RT-05), from the last translation. */
+        /** Host types the extension references that this engine lacks, from the last translation. */
         val compatibility: com.lagradost.macos.CapabilityReport? = null,
-        /** Extractors the extension registered at its last load; routes hosts to a stopped worker (RT-12). */
+        /** Extractors the extension registered at its last load; routes hosts to a stopped worker. */
         val extractorDescriptors: List<com.lagradost.macos.worker.ExtractorDescriptor> = emptyList(),
         val verificationMode: ArtifactVerification = ArtifactVerification.legacy(tier),
         val publisherHash: String? = RepositoryService.normalizedHash(metadata.fileHash),
@@ -165,7 +165,7 @@ object DaemonState {
     @Serializable
     data class ExtensionSettings(
         val autoUpdate: Boolean = false,
-        /** Allows importing extensions from local files (plan D5). Off by default. */
+        /** Allows importing extensions from local files. Off by default. */
         val developerMode: Boolean = false,
     )
 
@@ -182,7 +182,7 @@ object DaemonState {
         /** Cached artifacts from pre-receipt versions that could not be matched to a catalog. */
         val unmatchedLegacyArtifacts: List<LegacyArtifact> = emptyList(),
         val extensionSettings: ExtensionSettings = ExtensionSettings(),
-        /** Resolver, HTTP cache and retry policy (Offline-Features-Plan Phase 3). */
+        /** Resolver, HTTP cache and retry policy. */
         val network: NetworkSettings = NetworkSettings(),
     )
 
@@ -195,7 +195,7 @@ object DaemonState {
         val httpCacheMb: Int = 50,
         /** One jittered retry for idempotent requests on transport errors. */
         val retryOnNetworkError: Boolean = true,
-        /** Fetch GitHub-hosted repositories and extensions through jsDelivr (N2); off unless the user turns it on. */
+        /** Fetch GitHub-hosted repositories and extensions through jsDelivr; off unless the user turns it on. */
         val githubMirror: Boolean = false,
     )
 

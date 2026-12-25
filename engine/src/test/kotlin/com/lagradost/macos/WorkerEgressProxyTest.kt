@@ -10,7 +10,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import kotlin.test.*
 
-/** The worker's only route to the network (security audit H1, LAN follow-up). */
+/** The worker's only route to the network. */
 class WorkerEgressProxyTest {
     private val echo = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
     private val listener = Thread {
@@ -126,7 +126,7 @@ class WorkerEgressProxyTest {
     }
 
     @Test fun `a client that hangs up mid-handshake raises nothing and frees its slot`() {
-        // ENG-15: an EOF during the greeting escaped serve() as an uncaught
+        // An EOF during the greeting escaped serve() as an uncaught
         // exception on a "worker-egress" thread (daemon-stderr.log).
         val uncaught = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -245,7 +245,7 @@ class WorkerEgressProxyTest {
         }
     }
 
-    /** ENG-12: a worker that half-closes after its request still gets the whole reply. */
+    /** A worker that half-closes after its request still gets the whole reply. */
     @Test fun `a client that half-closes still receives the full response`() {
         val reply = "reply-after-the-request-ended".repeat(2_000)
         // Answers only once it has read the request to its end, as a peer that waits for EOF does.
@@ -266,7 +266,7 @@ class WorkerEgressProxyTest {
         }
     }
 
-    /** ENG-12: waiting for the reply after a half-close is still bounded by the idle timeout. */
+    /** Waiting for the reply after a half-close is still bounded by the idle timeout. */
     @Test fun `a half-closed tunnel to a silent upstream is closed when idle`() {
         val silent = origin { socket -> socket.getInputStream().readAllBytes(); Thread.sleep(30_000) }
         val proxy = WorkerEgressProxy(addressAllowed = { true }, maxConnections = 1, idleTimeoutMs = 300)

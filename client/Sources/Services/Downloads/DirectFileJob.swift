@@ -198,7 +198,7 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
         completionHandler: @escaping @Sendable (URLRequest?) -> Void,
     ) {
         // A redirect must not escape to file:// or other schemes, and
-        // credentials stay on the origin they were issued for (audit M3).
+        // credentials stay on the origin they were issued for.
         let original = task.originalRequest?.url ?? response.url
         guard let original, let redirected = Self.redirectedRequest(request, from: original) else {
             fail(.protocolUnsupported)
@@ -273,7 +273,7 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
             return
         }
 
-        // Manifests are not files: ffmpeg downloads what they name (Q6).
+        // Manifests are not files: ffmpeg downloads what they name.
         if let mimeType, mimeType.contains("mpegurl") || mimeType.contains("dash+xml") {
             finishNotDirect(mimeType.contains("mpegurl") ? .hls : .dash)
             completionHandler(.cancel)

@@ -4,7 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 /**
- * Plan RT-08: a hashless install is backed by the bytes this Mac observed, and
+ * A hashless install is backed by the bytes this Mac observed, and
  * that evidence can be neither dropped nor relabeled as a publisher digest.
  */
 class HashlessProvenanceTest {

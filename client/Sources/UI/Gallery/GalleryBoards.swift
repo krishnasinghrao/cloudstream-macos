@@ -224,8 +224,7 @@ struct AddToBoardMenu: View {
     let stillID: String
     /// Nil where no board sheet can open (the player window).
     var onNewBoard: (() -> Void)? = nil
-    /// Runs once the still is on a board: the player hides its button then
-    /// (review 2026-12, L-11).
+    /// Runs once the still is on a board: the player hides its button then.
     var onFiled: (() -> Void)? = nil
 
     var body: some View {

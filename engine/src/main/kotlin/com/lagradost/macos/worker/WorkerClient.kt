@@ -44,23 +44,23 @@ internal class WorkerClient(
     private val installationId: String,
     command: List<String>,
     workingDirectory: File,
-    /** The worker's complete environment; the engine's own is never inherited (H1). */
+    /** The worker's complete environment; the engine's own is never inherited. */
     environment: Map<String, String> = WorkerLauncher.isolatedEnvironment(WorkerLauncher.canonical(workingDirectory.path)),
     /** Solves an anti-bot challenge for this worker; returns cookies or null. */
     private val solve: suspend (SolveRequest) -> String?,
-    /** Has the app resolve a WebViewResolver page for this worker (RT-11); bounded by the worker's live calls. */
+    /** Has the app resolve a WebViewResolver page for this worker; bounded by the worker's live calls. */
     private val resolveMedia: suspend (com.lagradost.macos.MediaResolveSpec) -> com.lagradost.macos.MediaResolveOutcome? = { null },
-    /** Serves this worker's extension-created WebViews (RT-14). */
+    /** Serves this worker's extension-created WebViews. */
     private val webView: suspend (com.lagradost.macos.WebViewRequest) -> com.lagradost.macos.WebViewResponse = {
         com.lagradost.macos.WebViewResponse(alive = false)
     },
-    /** Routes this worker's nested extraction to other extensions (RT-12). */
+    /** Routes this worker's nested extraction to other extensions. */
     private val extract: suspend (ExtractRequest) -> com.lagradost.macos.models.LinksResponseDto = {
         com.lagradost.macos.models.LinksResponseDto(provider = "extractor")
     },
     /** Called once when the process exits; [expected] is false for crashes and kills. */
     private val onExit: (client: WorkerClient, expected: Boolean, reason: String) -> Unit,
-    /** Called when the worker is marked for recycling and has no call left (ENG-01). */
+    /** Called when the worker is marked for recycling and has no call left. */
     private val onRecycleDue: () -> Unit = {},
 ) {
     private class Pending(val deferred: CompletableDeferred<JsonElement>, val onEvent: ((JsonElement) -> Unit)?,
@@ -73,7 +73,7 @@ internal class WorkerClient(
 
     private fun monotonicMs() = System.nanoTime() / 1_000_000
 
-    /** Time left on the latest-ending live call: work a worker starts on its own (a challenge) must fit in it (RT-10). */
+    /** Time left on the latest-ending live call: work a worker starts on its own (a challenge) must fit in it. */
     private fun liveCallRemainingMs(): Long {
         val now = monotonicMs()
         return pending.values.filter { it.abandonedAt == 0L && !it.callerCancelled }.maxOfOrNull { it.deadlineAt - now } ?: 0L
@@ -88,7 +88,7 @@ internal class WorkerClient(
     private val ids = AtomicLong(0)
     private val stopping = AtomicBoolean(false)
     private val solvesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
-    /** Challenges, pages and extractions this worker is waiting on, withdrawn when no caller is left to use them (ENG-19). */
+    /** Challenges, pages and extractions this worker is waiting on, withdrawn when no caller is left to use them. */
     private val withdrawable = ConcurrentHashMap.newKeySet<Deferred<*>>()
     /** All requests this worker started and waits on; set before the reader starts. */
     private val requestsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
@@ -197,7 +197,7 @@ internal class WorkerClient(
      * search was left). The worker is asked to stop the call, which may still
      * finish; its answer is then discarded. It is never killed for this, so
      * the worker's other calls carry on and the exit is not counted against
-     * the extension (ENG-01). The call stays busy until it ends, and its own
+     * the extension. The call stays busy until it ends, and its own
      * deadline still applies: a call that overruns it is killed as before.
      * Past [MAX_ABANDONED_CALLS] such calls the worker is recycled once idle.
      */
@@ -219,10 +219,10 @@ internal class WorkerClient(
     }
 
     /**
-     * ENG-19: once no caller waits on any of this worker's calls (the user
+     * Once no caller waits on any of this worker's calls (the user
      * skipped on, the player closed, the last call ran out of time), what it
      * asked for serves nobody: the call that raised it keeps running only to
-     * finish (ENG-01). Its challenges, pages and extractions are withdrawn, so
+     * finish. Its challenges, pages and extractions are withdrawn, so
      * the app's solver and page slots, and this worker's own, go to requests
      * someone wants; the worker is told at once and its call ends sooner.
      */
@@ -483,7 +483,7 @@ internal class WorkerClient(
     }
 
     /**
-     * Extension stderr is untrusted and often carries tokens (L1). By default
+     * Extension stderr is untrusted and often carries tokens. By default
      * only a per-minute line count is recorded; with [verboseStderr] each line
      * is kept, redacted at write time by [DaemonLog].
      */
@@ -560,7 +560,7 @@ internal class WorkerClient(
          */
         @Volatile var verboseStderr: Boolean = System.getProperty("cs.extensionLogs") == "verbose"
         const val CANCEL_GRACE_MS = 3_000L
-        /** Calls left running by their callers before the worker is recycled once idle (decision D9). */
+        /** Calls left running by their callers before the worker is recycled once idle. */
         const val MAX_ABANDONED_CALLS = 4
         /** 128 + SIGTERM: how the JVM reports termination by that signal. */
         internal const val SIGTERM_EXIT = 143
@@ -579,9 +579,9 @@ internal class WorkerClient(
         private const val MAX_ADDRESS_CHARS = 64 * 1024
         private const val MAX_SOLVES = 4
         private const val MIN_SOLVE_BUDGET_MS = 2_000L
-        /** Nested extractions one worker may have running (RT-12). */
+        /** Nested extractions one worker may have running. */
         const val MAX_NESTED_EXTRACTS = 4
-        /** WebViewResolver pages one worker may have open (RT-11). */
+        /** WebViewResolver pages one worker may have open. */
         const val MAX_MEDIA = 2
         /** A poll per session (four per installation) plus commands. */
         const val MAX_WEBVIEW = 8

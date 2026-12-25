@@ -1,8 +1,8 @@
 # ADR-0021: library pages for titles and single episodes
 
 **Status:** Accepted. 2026-10-08.
-**[To-dos](../archive/plans/To-dos/to-dos.md):** feature ideas 1 (custom library pages), 2 (individual episodes on
-a page) and 5 (Favorites, and now pages, on the Home row).
+**Covers:** custom library pages, single episodes on a page, and Favorites and
+pages on the Home row.
 
 ## Context
 

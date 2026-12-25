@@ -28,7 +28,7 @@ final class MediaResourcePolicyTests: XCTestCase {
         }
     }
 
-    /// PLAY-06: the engine percent-encodes file names with spaces, brackets and
+    /// The engine percent-encodes file names with spaces, brackets and
     /// the like (`MediaResourcePolicy.normalizedURL`, the same table). What it
     /// hands on must pass this boundary unchanged; the boundary itself still
     /// never repairs a URL (the rejections above).
@@ -148,7 +148,7 @@ final class MediaResourcePolicyTests: XCTestCase {
         XCTAssertEqual(failures, 2)
     }
 
-    // MARK: Split-stream header scope (audit A35)
+    // MARK: Split-stream header scope
 
     func testSplitHeadersMustBeExpressibleAndNeverLeakCredentialsAcrossOrigins() throws {
         func audio(_ url: String, _ headers: [String: String] = [:]) -> AudioTrackDto { AudioTrackDto(url: url, label: nil, language: nil, headers: headers) }
@@ -319,7 +319,7 @@ final class MediaResourcePolicyTests: XCTestCase {
 
     @MainActor
     func testFailoverReportsWhetherTheLoadWasIssuedAndKeepsALastMirrorsFailure() async {
-        // Q1: failover clears the error and resumes only for a load it actually issued.
+        // Failover clears the error and resumes only for a load it actually issued.
         struct Unavailable: Error {}
         // Ranked above the 1080p split mirror, so the split one is the last mirror.
         let plain = StreamLinkDto(url: "https://cdn.example/plain.mp4", name: "plain", source: "p", quality: 2160, type: "video")
@@ -340,7 +340,7 @@ final class MediaResourcePolicyTests: XCTestCase {
 
     @MainActor
     func testARelayedFirstMirrorStartsTheSession() async {
-        // Q1: a session whose first mirror needs the relay is presented and playing.
+        // A session whose first mirror needs the relay is presented and playing.
         let player = PlayerViewModel()
         defer { player.close() }
         player.registerRelay = { resources in
@@ -356,7 +356,7 @@ final class MediaResourcePolicyTests: XCTestCase {
 
     @MainActor
     func testRapidRelayedMirrorSwitchesLeaveAtMostOneLiveSession() async {
-        // M6a: switches while registrations are in flight never leak a session.
+        // Switches while registrations are in flight never leak a session.
         let player = PlayerViewModel()
         var issued: [String] = []
         var revoked: [String] = []
@@ -419,7 +419,7 @@ final class MediaResourcePolicyTests: XCTestCase {
         XCTAssertEqual(alone.errorDetail, MediaResourcePolicy.Rejection.unsupportedSplitHeaders.localizedDescription)
     }
 
-    // MARK: - ClearKey streams (L4)
+    // MARK: - ClearKey streams
 
     func testClearKeyLinksDecodeValidateAndBecomePerFileDemuxerOptions() throws {
         let json = #"{"url":"https://live.example/a.mpd","name":"Live","source":"live","quality":1080,"type":"DASH","#
@@ -438,7 +438,7 @@ final class MediaResourcePolicyTests: XCTestCase {
         XCTAssertNil(plain.drm)
     }
 
-    /// Remediation 3.3: request headers reach FFmpeg's demuxer as one
+    /// Request headers reach FFmpeg's demuxer as one
     /// length-prefixed `headers` value, so delimiters in values are inert.
     func testRequestHeadersBecomeALengthPrefixedPerFileDemuxerOption() throws {
         let split = MetalVideoView.splitHeaders(["Referer": "https://ref.example/a,b=c", "Origin": "https://ref.example",

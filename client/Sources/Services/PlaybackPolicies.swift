@@ -83,7 +83,7 @@ struct PlaybackHealthWindow {
     }
 }
 
-// Pure playback policies (Offline-Features-Plan Phase 4). No UI, no engine,
+// Pure playback policies. No UI, no engine,
 // no persistence — everything here is deterministic and unit-tested.
 
 // MARK: - Skip segments

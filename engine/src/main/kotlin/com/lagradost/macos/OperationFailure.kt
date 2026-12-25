@@ -110,7 +110,7 @@ internal object OperationFailures {
     private const val MAX_DETAIL_CHARS = 300
 
     /**
-     * ENG-13: what a TLS failure was, for logs and diagnostics, never the
+     * What a TLS failure was, for logs and diagnostics, never the
      * host: the classes from the TLS exception down its causes, the alert the
      * server sent ("Received fatal alert: handshake_failure"), and the kind
      * of failure when JSSE's message names one (as [ExtensionErrors] reads it
@@ -160,7 +160,7 @@ internal object OperationFailures {
     }
 
     /**
-     * ENG-05: a call during which the site's name didn't resolve reports a
+     * A call during which the site's name didn't resolve reports a
      * DNS failure, whatever the extension made of it (an extension that
      * catches the error returns no data). An HTTP answer, a timeout or an
      * incompatible extension keeps its own code; the cause stays for

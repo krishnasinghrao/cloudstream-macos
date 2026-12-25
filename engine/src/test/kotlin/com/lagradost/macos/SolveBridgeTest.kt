@@ -107,7 +107,7 @@ class SolveBridgeTest {
         assertEquals(null, SolveBridge.cookieHeaderFor("https://original.example:8443/path"))
     }
 
-    /** ENG-16: the app's solver gave up; the parked request ends now, not after 90 s, and is not offered again. */
+    /** The app's solver gave up; the parked request ends now, not after 90 s, and is not offered again. */
     @Test fun `a failed solve ends the parked request at once and leaves the list`() = runBlocking {
         val started = System.currentTimeMillis()
         val answer = async { SolveBridge.solveForWorker("https://gave-up.example/page") }
@@ -124,7 +124,7 @@ class SolveBridgeTest {
         assertFalse(SolveBridge.complete(task.taskId, null, "cf_clearance=late"), "a late clearance cannot revive it")
     }
 
-    @Test fun `a site whose challenge just failed is not parked again until its back-off ends (ENG-18)`() = runBlocking<Unit> {
+    @Test fun `a site whose challenge just failed is not parked again until its back-off ends`() = runBlocking<Unit> {
         val saved = SolveBridge.failedForMs
         try {
             SolveBridge.failedForMs = 400

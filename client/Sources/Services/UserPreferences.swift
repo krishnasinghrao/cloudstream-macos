@@ -90,7 +90,7 @@ final class UserPreferences {
         didSet { defaults.set(resumeBehavior.rawValue, forKey: "resumeBehavior") }
     }
 
-    // MARK: Playback (Offline-Features-Plan Phase 4)
+    // MARK: Playback
 
     /// Seconds of "Up Next" countdown before auto-advancing; 0 = advance
     /// only when the episode ends.
@@ -135,7 +135,7 @@ final class UserPreferences {
         didSet { defaults.set(playbackMaxQuality, forKey: "playbackMaxQuality") }
     }
 
-    /// What playback does when a source keeps buffering (PLAY-01).
+    /// What playback does when a source keeps buffering.
     var stallAction: StallAction {
         didSet { defaults.set(stallAction.rawValue, forKey: "stallAction") }
     }
@@ -152,7 +152,7 @@ final class UserPreferences {
 
     /// Sources seen in real provider sessions, most recently used first, so
     /// the priority editor can offer them. Capped; the least recently used
-    /// goes first (DATA-05).
+    /// goes first.
     var knownSources: [KnownSource] {
         didSet { Self.storeKnownSources(knownSources, in: defaults) }
     }
@@ -161,7 +161,7 @@ final class UserPreferences {
         didSet { defaults.set(screenshotDirectory.path, forKey: "screenshotDirectory") }
     }
 
-    // MARK: Subtitles (Offline-Features-Plan Phase 5)
+    // MARK: Subtitles
 
     /// Turn subtitles on automatically in the first available language of
     /// `preferredSubtitleLanguages`.
@@ -199,7 +199,7 @@ final class UserPreferences {
     static let knownSourcesLimit = 200
 
     /// Remembers the sources of a real provider session and when they were
-    /// last used (DATA-05). The caller leaves out trailers and local files.
+    /// last used. The caller leaves out trailers and local files.
     func noteSources(_ links: [StreamLinkDto], providerID: String, now: Date = Date()) {
         let seen = links.compactMap { link -> KnownSource? in
             guard let name = Self.sourceName(of: link) else { return nil }
@@ -264,7 +264,7 @@ final class UserPreferences {
         return Array(sorted.prefix(knownSourcesLimit))
     }
 
-    /// Names only, as builds before DATA-05 kept them: they become sources
+    /// Names only, as older builds kept them: they become sources
     /// last used at `seen`, from no known extension.
     static func sourcesFromNames(_ names: [String], seen: Date) -> [KnownSource] {
         mergingSources([], names.compactMap { name -> KnownSource? in
@@ -315,7 +315,7 @@ final class UserPreferences {
     }
 
     /// Groups of library titles without a source the user kept as they
-    /// are, by profile ID (DATA-04). The Library banner leaves them out.
+    /// are, by profile ID. The Library banner leaves them out.
     var keptUnresolvedGroups: [String: [String]] {
         didSet { defaults.set(keptUnresolvedGroups, forKey: "keptUnresolvedGroups") }
     }
@@ -331,7 +331,7 @@ final class UserPreferences {
         keptUnresolvedGroups[profileID.uuidString] = kept
     }
 
-    /// Provider whose homepage Home shows (Phase 6).
+    /// Provider whose homepage Home shows.
     var discoverProvider: String {
         didSet { defaults.set(discoverProvider, forKey: "discoverProvider") }
     }
@@ -366,7 +366,7 @@ final class UserPreferences {
         didSet { defaults.set(showSuggestions, forKey: "showSuggestions") }
     }
 
-    /// Periodically check Watching series for new episodes (Phase 6).
+    /// Periodically check Watching series for new episodes.
     var checkForNewEpisodes: Bool {
         didSet { defaults.set(checkForNewEpisodes, forKey: "checkForNewEpisodes") }
     }
@@ -517,7 +517,7 @@ final class UserPreferences {
         recentlySearched.removeAll { $0.id == result.id }
     }
 
-    // MARK: - Backup (Phase 7)
+    // MARK: - Backup
 
     /// Preference keys that travel in a backup: behaviour and appearance
     /// only — no paths (machine-specific), no onboarding/migration flags, no
@@ -617,11 +617,11 @@ final class UserPreferences {
         }
     }
 
-    /// Require Touch ID / password to open the app (Phase 7.3).
+    /// Require Touch ID / password to open the app.
     var requireUnlock: Bool {
         didSet {
             defaults.set(requireUnlock, forKey: "requireUnlock")
-            // The app lock also keeps library titles out of Spotlight (L4).
+            // The app lock also keeps library titles out of Spotlight.
             if oldValue != requireUnlock { spotlightPreferenceChanged?() }
         }
     }
@@ -632,7 +632,7 @@ final class UserPreferences {
         didSet { defaults.set(artworkCacheLimitBytes, forKey: "artworkCacheLimitBytes") }
     }
 
-    /// The artwork limits Settings ▸ Storage offers (decision D2) and the
+    /// The artwork limits Settings ▸ Storage offers and the
     /// default (PERF-01). Here, not in `ImageCache`, so the preference
     /// policy builds without the UI.
     nonisolated static let artworkCacheLimitOptions: [Int64] = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000]
@@ -644,7 +644,7 @@ final class UserPreferences {
         didSet { defaults.set(lockAfterMinutes, forKey: "lockAfterMinutes") }
     }
 
-    // MARK: System integration (Phase 9)
+    // MARK: System integration
 
     /// Bound by the application-owned indexer. Keeping this a Foundation-only
     /// callback preserves preference validation in the isolated backup harness.
@@ -665,7 +665,7 @@ final class UserPreferences {
         didSet { defaults.set(showDockBadge, forKey: "showDockBadge") }
     }
 
-    /// Daily rolling backups in Application Support (Phase 7).
+    /// Daily rolling backups in Application Support.
     var autoBackupEnabled: Bool {
         didSet { defaults.set(autoBackupEnabled, forKey: "autoBackupEnabled") }
     }
@@ -692,7 +692,7 @@ final class UserPreferences {
     }
 }
 
-/// A source the priority editor offers (DATA-05).
+/// A source the priority editor offers.
 struct KnownSource: Codable, Sendable, Hashable {
     static let providerLimit = 16
 
@@ -705,8 +705,8 @@ struct KnownSource: Codable, Sendable, Hashable {
     var providerIDs: [String]
 }
 
-/// What Settings ▸ Playback ▸ Source priority ▸ Clean Up… offers to remove
-/// (DATA-05): sources only uninstalled extensions offered, and Default
+/// What Settings ▸ Playback ▸ Source priority ▸ Clean Up… offers to remove:
+/// sources only uninstalled extensions offered, and Default
 /// sources not used for 90 days. Preferred and Avoided sources are listed
 /// but start unticked.
 enum SourceCleanup {
@@ -764,7 +764,7 @@ enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Settings ▸ Playback ▸ "When a source keeps buffering" (PLAY-01).
+/// Settings ▸ Playback ▸ "When a source keeps buffering".
 /// The player never asks: it moves to the next source on its own, or, with
 /// Do Nothing, stays where it is.
 enum StallAction: String, CaseIterable, Identifiable, Sendable {

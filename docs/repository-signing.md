@@ -58,4 +58,4 @@ Rotation is an explicit user action (Extensions → repository → Trust New Sig
 
 ## Release status
 
-Signed-chain, expiry, replay, rotation, removal, community-consent and policy-pinning behavior are covered by the daemon suite (`CatalogTrustTest`, `RepositoryTrustTest`, `InstallationLifecycleTest`, `RepositorySignerTest`). Committed installation receipts, transactional generations, hash-bound translated bytecode and the engine sandbox are implemented; the verification record is in [Extensions-Remediation-Plan](archive/plans/Extensions-Remediation-Plan.md) and open work is in [Remaining-Work](Remaining-Work.md).
+Signed-chain, expiry, replay, rotation, removal, community-consent and policy-pinning behavior are covered by the daemon suite (`CatalogTrustTest`, `RepositoryTrustTest`, `InstallationLifecycleTest`, `RepositorySignerTest`). Committed installation receipts, transactional generations, hash-bound translated bytecode and the engine sandbox are implemented.

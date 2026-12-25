@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Transport seam (plan WS-7): lets PlayerViewModel be unit-tested without a
+/// Transport seam: lets PlayerViewModel be unit-tested without a
 /// live mpv view. `MetalVideoView` conforms. Every call is fire-and-forget —
 /// the engine reports resulting state back through property observation.
 @MainActor
@@ -43,7 +43,7 @@ extension PlayerTransport {
 
 /// High-frequency playback clock, isolated from `PlayerViewModel` so only the
 /// views that actually display time (the scrubber) are invalidated on each
-/// tick — not the whole HUD with its menus (Player-Remediation-Plan U1).
+/// tick — not the whole HUD with its menus.
 @MainActor
 @Observable
 final class PlaybackClock {
@@ -53,7 +53,7 @@ final class PlaybackClock {
 
 /// One stream load handed to the engine. The representable loads exactly
 /// once per `id` — the single load path that makes mirror failover and
-/// episode changes race-free (T3).
+/// episode changes race-free.
 struct StreamLoadRequest: Equatable {
     let id: Int
     let resource: PlaybackResource
@@ -64,7 +64,7 @@ struct StreamLoadRequest: Equatable {
     let startAt: Double?
     /// Switch to the entry queued by `queueNext` instead of loading anew.
     var usesQueuedNext = false
-    /// ClearKey content key for this stream only (L4).
+    /// ClearKey content key for this stream only.
     var decryption: ClearKeyDto? = nil
     /// The highest HLS variant (bits/s) this connection is known to carry;
     /// nil for the top one.
@@ -75,7 +75,7 @@ struct StreamLoadRequest: Equatable {
 /// transport state, and progress persistence. Owns the player window (via
 /// `PlayerWindowController`).
 ///
-/// State flows one way (T2): intents go to the engine; the engine's observed
+/// State flows one way: intents go to the engine; the engine's observed
 /// properties are projected back here. Nothing writes engine state back
 /// through a SwiftUI binding.
 @MainActor
@@ -173,7 +173,7 @@ final class PlayerViewModel {
     @ObservationIgnored var isOnline: @MainActor () -> Bool = { ConnectivityMonitor.shared.isOnline }
     /// What this connection has delivered per host. Tests use their own.
     @ObservationIgnored var connectionSpeed = ConnectionSpeed.shared
-    /// False just after the Mac woke from sleep (PLAY-17).
+    /// False just after the Mac woke from sleep.
     @ObservationIgnored var networkSettled: @MainActor () -> Bool = { ConnectivityMonitor.shared.isSettled }
     var wakeRetryDelay: Duration {
         get { giveUp.wakeRetryDelay }
@@ -213,7 +213,7 @@ final class PlayerViewModel {
     private(set) var isFloatingOnTop = false
 
     /// Cached at session start — the HUD reads these on every render, and
-    /// recomputing them meant linear `EpisodeDto` scans (U1).
+    /// recomputing them meant linear `EpisodeDto` scans.
     private(set) var hasPreviousEpisode = false
     private(set) var hasNextEpisode = false
 
@@ -248,7 +248,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var announcesResumeOf: String?
 
     /// Embedded tracks discovered by mpv's `track-list` observation — the only
-    /// source of track IDs (T10).
+    /// source of track IDs.
     private(set) var audioTracks: [MpvTrack] = []
     private(set) var subtitleTracks: [MpvTrack] = []
 
@@ -269,7 +269,7 @@ final class PlayerViewModel {
     // MARK: Private bookkeeping
 
     /// Bumped by every `play()` and `close()`; an in-flight resolution whose
-    /// generation is stale discards its results (T5).
+    /// generation is stale discards its results.
     @ObservationIgnored private var playGeneration = 0
     @ObservationIgnored private var loadRequestCounter = 0
     @ObservationIgnored private var resolutionTask: Task<Void, Never>?
@@ -295,7 +295,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var silentSourceTask: Task<Void, Never>?
     /// The load request whose stream opened (mpv's file-loaded).
     @ObservationIgnored private var openedLoad: Int?
-    /// Extractor keep-alive owned by the active link (audit A47).
+    /// Extractor keep-alive owned by the active link.
     @ObservationIgnored var startVerifier: @MainActor (_ source: String, _ extractorData: String) async throws -> String?
         = { try await DaemonClient.shared.startExtractorVerifier(source: $0, extractorData: $1) }
     @ObservationIgnored var stopVerifier: @MainActor (_ jobID: String) async -> Void
@@ -303,7 +303,7 @@ final class PlayerViewModel {
     @ObservationIgnored var verifierRetryDelays: [Duration] = [.seconds(2), .seconds(8)]
     /// Keeps the title's extension worker running while the player is open,
     /// so the next episode, a refresh or a retry doesn't wait for it to start
-    /// again (ENG-02).
+    /// again.
     @ObservationIgnored var pinWorker: @MainActor (_ provider: String) async throws -> String?
         = { try await DaemonClient.shared.pinWorker(provider: $0) }
     @ObservationIgnored var unpinWorker: @MainActor (_ pinID: String) async -> Void
@@ -314,7 +314,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var verifierJobID: String?
     @ObservationIgnored private var verifierTask: Task<Void, Never>?
     /// Per-resource transport for a split stream whose audio needs different
-    /// headers than its video (audit A35), owned by the active load.
+    /// headers than its video, owned by the active load.
     @ObservationIgnored var registerRelay: @MainActor ([MediaRelayResourceDto]) async throws -> DaemonClient.MediaRelaySession
         = { try await DaemonClient.shared.registerMediaRelay($0) }
     @ObservationIgnored var revokeRelay: @MainActor (_ sessionID: String) async -> Void
@@ -348,7 +348,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var pendingResumeCheck: Double?
     /// When the current play request (first play or episode change) began.
     @ObservationIgnored private var playRequestedAt: ContinuousClock.Instant?
-    /// Where the time of the start in progress goes (PLAY-13).
+    /// Where the time of the start in progress goes.
     @ObservationIgnored private var startTimeline: StartTimeline?
     /// The solver's challenge count when that start began.
     @ObservationIgnored private var startChallengeBase = 0
@@ -411,7 +411,7 @@ final class PlayerViewModel {
     private(set) var sleepTimer: SleepTimer?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
 
-    /// Title-level playback memory loaded at session start (Phase 4.3).
+    /// Title-level playback memory loaded at session start.
     @ObservationIgnored private var titlePrefs: TitlePlaybackSnapshot?
     /// Load request whose tracks already received the remembered languages.
     @ObservationIgnored private var trackPrefsAppliedForLoad: Int?
@@ -423,12 +423,12 @@ final class PlayerViewModel {
     /// A session that had to start over leaves the saved position alone until
     /// it has played this long: a short look must not cost the place.
     static let restartKeepsPosition: Double = 300
-    /// Progress persistence cadence (U2).
+    /// Progress persistence cadence.
     static let progressPersistInterval: Double = 15
-    /// Fraction of runtime after which the next episode's links are warmed (A3).
+    /// Fraction of runtime after which the next episode's links are warmed.
     static let prefetchThreshold: Double = 0.8
     /// ...but no earlier than this many seconds before the end, so the links
-    /// are still within their lifetime at the preload and at the end (PLAY-04).
+    /// are still within their lifetime at the preload and at the end.
     static let prefetchLeadTime: Double = 150
 
     var activeLink: StreamLinkDto? {
@@ -507,7 +507,7 @@ final class PlayerViewModel {
                 && prepared.data == episode?.data && ContinuousClock.now < prepared.expiresAt ? prepared : nil
         }
         // The prefetch of exactly this episode is still running: wait for it
-        // rather than cancel it and resolve the same links again (PLAY-05).
+        // rather than cancel it and resolve the same links again.
         let prefetched: PrefetchFeed? = prepared == nil && localMediaURL == nil ? prefetch.flatMap { prefetch in
             prefetch.generation == playGeneration && prefetch.provider == details.providerKey
                 && prefetch.detailsURL == details.url && prefetch.data == episode?.data ? prefetch.feed : nil
@@ -572,7 +572,7 @@ final class PlayerViewModel {
         lastPlayRequest = (details, episode, resumeAt, localMediaURL)
 
         // Local playback (Downloaded Titles): the file path is the stream —
-        // no daemon /links resolution (P0-4).
+        // no daemon /links resolution.
         if let localMediaURL {
             let resource: PlaybackResource
             do { resource = try .authorizedLocal(localMediaURL) }
@@ -597,7 +597,7 @@ final class PlayerViewModel {
             return
         }
         // Offline: said at once, instead of a search that can only fail
-        // and count against the sources (PLAY-17).
+        // and count against the sources.
         if !isOnline() {
             fail("Offline: nothing was searched for.")
             return
@@ -612,7 +612,7 @@ final class PlayerViewModel {
         }
 
         // Open the window immediately with a "Finding streams…" state: the
-        // user sees progress and every failure (D1).
+        // user sees progress and every failure.
         phase = .resolving
         PlayerWindowController.shared.present(player: self, activates: activatesWindow)
 
@@ -769,21 +769,21 @@ final class PlayerViewModel {
         var subtitles: [SubtitleDto] = []
         var started = false
         /// The source this start would rather have: the title's remembered
-        /// one, else the first in the user's order (PLAY-20).
+        /// one, else the first in the user's order.
         var usualSource: String?
         /// When playback started, while a better link may still replace the
         /// one loading; nil once the first frame shows or the user picks a
-        /// mirror (PLAY-08).
+        /// mirror.
         var switchWindowStart: ContinuousClock.Instant?
         /// A start switches to a better link at most once.
         var switched = false
     }
 
-    /// Consumes the progressive `/links/stream` (A2). Playback starts on the
+    /// Consumes the progressive `/links/stream`. Playback starts on the
     /// first link that may start at once, else after the grace window or at
     /// `done`, with the best link collected so far; later links and
     /// subtitles join the live session's mirror list and subtitle menu, and
-    /// one that ranks higher can still replace the start (PLAY-08).
+    /// one that ranks higher can still replace the start.
     /// - Parameters:
     ///   - events: the link events to read; the extension is asked when nil.
     ///   - failsWhenEmpty: when false, events that end without a usable link
@@ -811,7 +811,7 @@ final class PlayerViewModel {
         startTimeline?.mark(.linksRequested)
         defer { if generation == playGeneration { resolutionStreaming = false } }
         // A usable first link starts at once instead of after the grace
-        // period that collects alternatives (PLAY-08).
+        // period that collects alternatives.
         let remembered = preferences.rememberPlaybackPerTitle
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })?.rememberedSource
             : nil
@@ -829,7 +829,7 @@ final class PlayerViewModel {
                 case "link":
                     guard let link = event.link else { continue }
                     linkEvents += 1
-                    // One unusable link never ends playback: the others may play (L1).
+                    // One unusable link never ends playback: the others may play.
                     do { try MediaResourcePolicy.validate(link) }
                     catch {
                         firstRejection = firstRejection ?? error.localizedDescription
@@ -849,7 +849,7 @@ final class PlayerViewModel {
                     } else {
                         resolution?.links.append(link)
                         // The links in hand arrive together: rank them as one
-                        // batch before the first load (PLAY-08).
+                        // batch before the first load.
                         guard linkEvents >= inHand else { continue }
                         if linkEvents == inHand {
                             startFromLinksInHand(generation: generation, remembered: remembered, preferences: sourcePreferences)
@@ -938,14 +938,14 @@ final class PlayerViewModel {
         }
     }
 
-    /// Whether a first link starts playback at once (PLAY-08): the title's
+    /// Whether a first link starts playback at once: the title's
     /// remembered source at its quality, the user's first-priority source, or
     /// any source not avoided at or below the quality cap (an unknown quality
     /// counts as below). A link that ranks higher and arrives soon after
     /// still replaces it before the first frame. A Dolby Vision-only stream
     /// waits, since every other stream ranks above it.
     /// A source this show learned "often fails" waits too: a better one may
-    /// come (PLAY-22).
+    /// come.
     nonisolated static func startsImmediately(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences,
                                               learnedScore: Double? = nil) -> Bool {
         guard !LinkRanker.isDolbyVisionOnly(link) else { return false }
@@ -957,13 +957,13 @@ final class PlayerViewModel {
     }
 
     /// The title's remembered source or the user's first-priority source:
-    /// the link a start is really waiting for (PLAY-13).
+    /// the link a start is really waiting for.
     nonisolated static func isPreferredSource(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences) -> Bool {
         let key = LinkRanker.sourceKey(link)
         return key == remembered?.key || key == preferences.priority.first
     }
 
-    // MARK: - Start timeline (PLAY-13)
+    // MARK: - Start timeline
 
     private func beginStartTimeline(_ path: StartTimeline.Path) {
         endStartTimeline("replaced")
@@ -1020,7 +1020,7 @@ final class PlayerViewModel {
     /// Before the first frame, within `startSwitchWindow` of the start, a
     /// link that ranks above the one loading replaces it without a notice:
     /// nothing has played yet. The replaced link stays as an untried mirror,
-    /// and the title's remembered source is not changed (PLAY-08). Once per
+    /// and the title's remembered source is not changed. Once per
     /// start: every switch is another request to the sites, and a burst of
     /// them is answered with "too many requests".
     private func switchToBetterStartIfNeeded(_ link: StreamLinkDto, generation: Int) {
@@ -1105,13 +1105,13 @@ final class PlayerViewModel {
         titlePrefs = persistsProgress && preferences.rememberPlaybackPerTitle
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })
             : nil
-        // User source priority + quality cap; stable for ties (Phase 4.4).
+        // User source priority + quality cap; stable for ties.
         // The mirror picked for this title before goes first, then what the
-        // show learned (PLAY-22).
+        // show learned.
         loadLearnedSources(details, persistsProgress: persistsProgress)
         let ordered = rankLinks(links, remembered: titlePrefs?.rememberedSource)
         // Trailers, extras and local files would fill the editor with names
-        // nobody ranks (DATA-05).
+        // nobody ranks.
         if persistsProgress, localResource == nil {
             preferences.noteSources(links, providerID: details.providerKey)
         }
@@ -1215,7 +1215,7 @@ final class PlayerViewModel {
         if !isPlaying { videoView?.setPlaying(false) }
     }
 
-    /// Hands one load to the engine through `loadRequest` (T3).
+    /// Hands one load to the engine through `loadRequest`.
     @discardableResult
     private func issueLoad(link: StreamLinkDto, startAt: Double?) -> Bool {
         let startAt = isLive ? nil : startAt
@@ -1305,7 +1305,7 @@ final class PlayerViewModel {
             DaemonLog.client("player.mirror_unsupported", fields: ["mirror": String(session.selectedLinkIndex + 1)])
             failedLinkURLs.insert(link.url)
             // What failover reports, not whether a load request exists: a relayed
-            // mirror registers its relay first and has none yet (audit Q1).
+            // mirror registers its relay first and has none yet.
             return failover(to: session.selectedLinkIndex + 1, startAt: startAt)
         }
         fail(error.localizedDescription)
@@ -1340,7 +1340,7 @@ final class PlayerViewModel {
             do {
                 // Shielded: even a cancelled relayTask (close) receives the
                 // session, so the stale check below revokes it instead of the
-                // engine keeping an orphaned session (audit M6a).
+                // engine keeping an orphaned session.
                 let registration = Task { try await register(resources) }
                 let relay = try await registration.value
                 guard let self, self.relayToken == token else {
@@ -1377,7 +1377,7 @@ final class PlayerViewModel {
     ///
     /// A stream that is not relayed but keeps its link alive through an
     /// extractor verifier gets a new keep-alive job: the old one ended with
-    /// the old engine (audit M7). The relayed branch gets one through
+    /// the old engine. The relayed branch gets one through
     /// failover → commitLoad. Downloads keep their behaviour: a link that dies
     /// fails over and is resolved again.
     func engineReconnected() {
@@ -1406,7 +1406,7 @@ final class PlayerViewModel {
     }
 
     /// [cancelPending] only on close: otherwise an in-flight registration is
-    /// left to finish, and the token check revokes it (audit M6a).
+    /// left to finish, and the token check revokes it.
     private func releaseRelay(cancelPending: Bool = false) {
         relayToken &+= 1
         if cancelPending { relayTask?.cancel() }
@@ -1438,7 +1438,7 @@ final class PlayerViewModel {
         }
     }
 
-    /// PLAY-14: a source that sends nothing gives way to the next mirror
+    /// A source that sends nothing gives way to the next mirror
     /// after `silentSourceDeadline`. The maintainer's log had runs of two and
     /// three mirrors each spending the full 45 s before the next was tried.
     /// The last mirror keeps loading, but fresh links are fetched behind it.
@@ -1559,7 +1559,7 @@ final class PlayerViewModel {
             }
             guard let self, self.verifierToken == token else { return }
             // Playback continues; the link may simply expire sooner. If it
-            // does, the player fetches fresh links on its own (PLAY-02).
+            // does, the player fetches fresh links on its own.
             DaemonLog.client("player.verifier_gave_up")
         }
     }
@@ -1663,7 +1663,7 @@ final class PlayerViewModel {
     ///   silent, ran each track on its own connection, and let a starved
     ///   video track fall behind free-running audio (measured ~1 s drift and
     ///   a snap-back on resume).
-    /// * Playlist links concatenate through EDL (A5).
+    /// * Playlist links concatenate through EDL.
     /// * Everything else loads as-is.
     struct LoadPlan {
         let resource: PlaybackResource
@@ -1674,7 +1674,7 @@ final class PlayerViewModel {
     static func loadPlan(for link: StreamLinkDto) throws -> LoadPlan {
         try MediaResourcePolicy.validate(link)
         // Credentials go only to the engine, which adds them per resource on
-        // the provider's own origin (Security M2, Audit-Fix A2 decision 2).
+        // the provider's own origin.
         // Checked before every branch: a segment list with a cookie used to
         // reach the player, which refuses credential headers outright.
         if MediaResourcePolicy.carriesCredentials(link) { throw MediaResourcePolicy.Rejection.credentialedStream }
@@ -1692,7 +1692,7 @@ final class PlayerViewModel {
 
     /// Playlist links (segmented extractor output) play through mpv's EDL
     /// concatenation; every segment URL is length-prefixed so `;`/`,` in
-    /// query strings cannot break the syntax (A5).
+    /// query strings cannot break the syntax.
     static func playableURL(for link: StreamLinkDto) throws -> String {
         try MediaResourcePolicy.validate(link)
         guard link.isPlaylist, !link.playlist.isEmpty else { return link.url }
@@ -1732,7 +1732,7 @@ final class PlayerViewModel {
         }.map(\.element)
     }
 
-    // MARK: - Local subtitle files (Phase 5)
+    // MARK: - Local subtitle files
 
     static let subtitleFileExtensions: Set<String> = ["srt", "vtt", "ass", "ssa", "sub", "ttml", "smi"]
 
@@ -1875,7 +1875,7 @@ final class PlayerViewModel {
     ///   automatic switch (nil) plays on or stays paused, as it was.
     /// Returns whether the load was issued. The error is cleared and
     /// playback goes on only then: a mirror that fails at once (the last one
-    /// rejected by policy, say) keeps the failure it reported (audit Q1).
+    /// rejected by policy, say) keeps the failure it reported.
     @discardableResult
     func failover(to index: Int, startAt: Double? = nil, resumes: Bool? = nil) -> Bool {
         guard let session, session.links.indices.contains(index) else { return false }
@@ -1923,7 +1923,7 @@ final class PlayerViewModel {
         let link = session.links[index]
         let playing: (link: StreamLinkDto, position: Double)? = phase == .ready && !isLive && session.links.indices.contains(session.selectedLinkIndex)
             ? (link: session.links[session.selectedLinkIndex], position: elapsed) : nil
-        // The user's pick is not replaced by a link that arrives later (PLAY-08).
+        // The user's pick is not replaced by a link that arrives later.
         resolution?.switchWindowStart = nil
         // A source whose load failed is not remembered for the title.
         manualPickPending = true
@@ -2018,7 +2018,7 @@ final class PlayerViewModel {
         }
         let rateLimited = kind == .rateLimited
         // Held until another source plays: when every source fails, the
-        // fault is not theirs (PLAY-21).
+        // fault is not theirs.
         if countsAgainstSource, let current = learningLoad, current.load == loadRequestCounter {
             if current.firstFrameAt == nil { pendingFailures.append(current.link) } else { learn(.failed, current.link) }
         }
@@ -2143,7 +2143,7 @@ final class PlayerViewModel {
         }
     }
 
-    // MARK: - Fresh links (PLAY-03)
+    // MARK: - Fresh links
 
     /// The progressive resolution is still delivering links.
     @ObservationIgnored private var resolutionStreaming = false
@@ -2326,7 +2326,7 @@ final class PlayerViewModel {
 
     /// mpv reports a stream it can no longer read (an expired address, a
     /// connection that stays broken after FFmpeg's reconnects) as the end of
-    /// the file. Short of the real end, that is an interruption (PLAY-02).
+    /// the file. Short of the real end, that is an interruption.
     static func isPrematureEnd(elapsed: Double, duration: Double) -> Bool {
         guard duration > 0, duration.isFinite, elapsed.isFinite else { return false }
         return elapsed < duration - max(30, 0.03 * duration)
@@ -2351,7 +2351,7 @@ final class PlayerViewModel {
                 return false
             }
             // Broke off again soon after: its address has likely expired, so
-            // fresh links (PLAY-03) come before the other mirrors.
+            // fresh links come before the other mirrors.
             fields["outcome"] = "failed_again"
             DaemonLog.client("player.premature_eof", fields: fields)
             if canRefreshLinks {
@@ -2395,7 +2395,7 @@ final class PlayerViewModel {
             rebuildSkipSegments()
             pickFallback = nil
             learnFirstFrame()
-            // The first frame: a better link no longer replaces this one (PLAY-08).
+            // The first frame: a better link no longer replaces this one.
             resolution?.switchWindowStart = nil
             noteUsualSourceIfMissing(searchDone: !resolutionStreaming)
             loadDeadlineTask?.cancel()
@@ -2530,7 +2530,7 @@ final class PlayerViewModel {
         audioBitrate = 0
     }
 
-    // MARK: - Starvation (PLAY-01: on-demand video changes source only when it starves)
+    // MARK: - Starvation (on-demand video changes source only when it starves)
 
     typealias StarvationPolicy = GiveUpPolicy.Starvation
     var starvationPolicy: StarvationPolicy {
@@ -2906,7 +2906,7 @@ final class PlayerViewModel {
         return (next..<links.count).first { host($0) != starvedHost } ?? next
     }
 
-    // MARK: - Learned source ranking: what each source did (3.5, PLAY-21)
+    // MARK: - Learned source ranking: what each source did
 
     /// Records one play event for a title's source. Tests replace it.
     @ObservationIgnored var recordSourceSignal: @MainActor (SourceLearning.Signal, DetailsDto, StreamLinkDto) -> Void = { signal, details, link in
@@ -2952,7 +2952,7 @@ final class PlayerViewModel {
 
     private func learn(_ signal: SourceLearning.Signal, _ link: StreamLinkDto) {
         guard learnsSources, let session else { return }
-        // Offline or just after waking, what goes wrong is not the source's fault (PLAY-17).
+        // Offline or just after waking, what goes wrong is not the source's fault.
         if signal.weight < 0, !isOnline() || !networkSettled() { return }
         DaemonLog.client("player.source_learned", fields: ["signal": signal.rawValue])
         recordSourceSignal(signal, session.details, link)
@@ -2990,7 +2990,7 @@ final class PlayerViewModel {
         }
     }
 
-    // MARK: - Learned source ranking: using it (3.5, PLAY-22)
+    // MARK: - Learned source ranking: using it
 
     /// A title's learned records and the same extension's other titles'.
     /// Tests replace it.
@@ -3006,7 +3006,7 @@ final class PlayerViewModel {
     }
 
     /// "Usually works" / "Often fails" beside a source in the picker, once
-    /// this title has enough history with it (PLAY-23).
+    /// this title has enough history with it.
     func learnedLabel(for link: StreamLinkDto) -> String? {
         guard preferences.learnSourceRanking else { return nil }
         let key = SourceLearning.key(link)
@@ -3052,7 +3052,7 @@ final class PlayerViewModel {
     }
 
     /// Once playback runs and the search is over: if the source this start
-    /// would rather have was not among the links, log it, once (PLAY-20).
+    /// would rather have was not among the links, log it, once.
     /// The player says nothing about it: the user picked a video, not a source.
     private func noteUsualSourceIfMissing(searchDone: Bool) {
         guard searchDone, !usualSourceNoted, phase == .ready, let usual = resolution?.usualSource,
@@ -3301,7 +3301,7 @@ final class PlayerViewModel {
     }
 
     /// Tracks come from mpv's `track-list` only — mpv assigns the IDs, so any
-    /// IDs derived from the link's `audioTracks` were wrong (T10).
+    /// IDs derived from the link's `audioTracks` were wrong.
     func updateTracks(_ tracks: [MpvTrack]) {
         audioTracks = tracks.filter { $0.type == "audio" }
         subtitleTracks = tracks.filter { $0.type == "sub" }
@@ -3334,7 +3334,7 @@ final class PlayerViewModel {
         if plan.isComplete { trackPrefsAppliedForLoad = request.id }
     }
 
-    // MARK: - Chapters & skip (Phase 4.2)
+    // MARK: - Chapters & skip
 
     func updateChapters(_ chapters: [MpvChapter]) {
         self.chapters = chapters
@@ -3401,7 +3401,7 @@ final class PlayerViewModel {
 
     var hasLearnedIntro: Bool { titlePrefs?.introSegment != nil }
 
-    // MARK: - Up Next (Phase 4.1)
+    // MARK: - Up Next
 
     private func evaluateUpNext(elapsed time: Double) {
         guard let session, session.persistsProgress, preferences.continuousPlayback, session.details.isSeries,
@@ -3570,8 +3570,8 @@ final class PlayerViewModel {
     }
 
     /// The video view closed before mpv answered these stills, and mpv's core
-    /// is gone, so each frame is either written in full or never will be
-    /// (review 2026-12, M-2). A written frame is filed as usual; a missing
+    /// is gone, so each frame is either written in full or never will be.
+    /// A written frame is filed as usual; a missing
     /// one is reported, because the player that would have said so is gone.
     func settleUnansweredStills(fromView viewID: ObjectIdentifier) {
         let unanswered = pendingStills.filter { $0.value.viewID == viewID }
@@ -3615,7 +3615,7 @@ final class PlayerViewModel {
     }
 
     /// Hands the current stream (with its headers and position) to an
-    /// external player and pauses here (Phase 9).
+    /// external player and pauses here.
     /// A stream with headers the external player can't be given safely is
     /// handed over as an engine relay address with none (see
     /// `ExternalPlayer.needsRelay`). The relay session lives while the player
@@ -3739,7 +3739,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var episodeTransition: UInt64 = 0
 
     /// Warms the daemon's link cache for the next episode so auto-advance
-    /// starts instantly (A3), and keeps the links for the preload. Failures
+    /// starts instantly, and keeps the links for the preload. Failures
     /// are irrelevant: the next episode then resolves as usual.
     private func prefetchNextEpisodeLinks() {
         guard !prefetchIssued, let session, let next = nextEpisode(), !next.data.isEmpty else { return }
@@ -3782,7 +3782,7 @@ final class PlayerViewModel {
         prefetch = nil
     }
 
-    /// When the next episode's links are fetched (PLAY-04): late enough that
+    /// When the next episode's links are fetched: late enough that
     /// they are still within their lifetime when the preload queues them and
     /// when this episode ends, with time to resolve before then. Earlier if
     /// Up Next or the credits begin first, since either can start the next
@@ -3805,7 +3805,7 @@ final class PlayerViewModel {
     }
 
     /// Prepared links that outlived their lifetime before the preload window
-    /// (a long pause, say) are fetched again in the background, once (PLAY-04).
+    /// (a long pause, say) are fetched again in the background, once.
     private func renewPreparedEpisodeIfExpired(elapsed: Double) {
         guard !prefetchRenewed, let session, clock.duration > 0, clock.duration - elapsed <= Self.preloadLeadTime,
               let prepared = nextEpisodeLinks, ContinuousClock.now >= prepared.expiresAt,
@@ -3887,7 +3887,7 @@ final class PlayerViewModel {
 
     /// - Parameter fromWindow: true when the window itself is closing
     ///   (`windowWillClose`), so the controller must not be asked to close it
-    ///   again (T11).
+    ///   again.
     func close(fromWindow: Bool = false) {
         guard isActive || error != nil else { return }
         learnNearEnd()
@@ -3984,7 +3984,7 @@ final class PlayerViewModel {
 
     /// Pushes the hide deadline forward. One long-lived task sleeps until the
     /// (possibly moved) deadline — mouse-move bursts no longer allocate a Task
-    /// per event (U3).
+    /// per event.
     func scheduleHUDHide() {
         guard !isInteractingWithHUD, isPlaying, phase == .ready || phase == .loading || phase == .recovering else {
             hudHideDeadline = nil
@@ -4025,7 +4025,7 @@ final class PlayerViewModel {
             // Chapter ends at the file end depend on the duration.
             if !chapters.isEmpty { rebuildSkipSegments() }
         }
-        // U4: until the engine confirms the seek, pre-seek ticks would snap
+        // Until the engine confirms the seek, pre-seek ticks would snap
         // the scrubber back to the old position.
         if let target = seekTarget {
             guard abs(newElapsed - target) < 2 else { return }
@@ -4044,7 +4044,7 @@ final class PlayerViewModel {
         if isLive { return }
 
         // Time-based throttle on forward playback; a backward jump resets the
-        // mark so the next tick persists promptly (P2-11).
+        // mark so the next tick persists promptly.
         if newElapsed < lastPersistedAt {
             lastPersistedAt = newElapsed
         } else if newElapsed - lastPersistedAt >= Self.progressPersistInterval {
@@ -4082,11 +4082,11 @@ final class PlayerViewModel {
 
     /// - Parameter notify: progress-only writes during playback skip the
     ///   library's observation bump, which re-rendered and re-queried the
-    ///   whole main window every few seconds (U2). Session boundaries notify.
+    ///   whole main window every few seconds. Session boundaries notify.
     ///
     /// A failed periodic write is logged every time but shown at most once
     /// per session: the store keeps the unsaved position (journal) and later
-    /// writes retry it. A session boundary (`notify`) always reports (audit Q9).
+    /// writes retry it. A session boundary (`notify`) always reports.
     /// - Parameter finished: the episode is over whatever its position says.
     private func persistProgress(notify: Bool, finished: Bool = false) {
         // A live channel is a visit, not a position (recordLiveVisitIfNeeded).
@@ -4124,7 +4124,7 @@ final class PlayerViewModel {
     /// The periodic progress failure has been shown for this session.
     @ObservationIgnored private var progressFailureShown = false
 
-    // MARK: - Display sleep (U5)
+    // MARK: - Display sleep
 
     /// Whether playback keeps the display and the Mac awake now.
     var holdsDisplayAwake: Bool { displaySleepActivity != nil }

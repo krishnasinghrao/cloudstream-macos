@@ -549,7 +549,7 @@ struct DownloadedRow: View {
             let film = saved[EpisodeProgress.moviePlaybackData]
             let resumes = film?.isResumable == true && UserPreferences.shared.resumeBehavior != .alwaysStartOver
             // The local path is the stream — mpv plays filesystem paths
-            // directly, no daemon /links resolution (P0-4).
+            // directly, no daemon /links resolution.
             await AppState.shared.player.play(
                 details: details,
                 episode: nil,

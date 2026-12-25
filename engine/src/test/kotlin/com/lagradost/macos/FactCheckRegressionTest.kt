@@ -12,7 +12,7 @@ import kotlinx.coroutines.withTimeout
 import java.io.File
 import kotlin.test.*
 
-/** Regressions for defects found while fact-checking the remediation (2026-09-30). */
+/** Regressions for defects found while checking earlier fixes. */
 class FactCheckRegressionTest {
     private val repo = SignedCatalogFixture("https://factcheck.invalid/repo.json")
     private val artifact = "fact check extension".toByteArray()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# CloudStream macOS — release packaging (plan WS-6, audit A41–A43).
+# CloudStream macOS — release packaging.
 #
 #   package_app.sh                  development DMG: ad-hoc signed, not notarized
 #   package_app.sh --distribution   signed with Developer ID, notarized, stapled

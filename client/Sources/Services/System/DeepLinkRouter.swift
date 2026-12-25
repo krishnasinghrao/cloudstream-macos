@@ -1,6 +1,6 @@
 import Foundation
 
-/// URL-scheme routing (Offline-Features-Plan Phase 9). Pure: parses a URL
+/// URL-scheme routing. Pure: parses a URL
 /// into a route; `AppState.handleDeepLink` performs it.
 ///
 /// * `cloudstreamrepo://`, `cloudstream://`, `cs.repo://`, `cs3://` → add a repository

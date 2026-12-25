@@ -263,7 +263,7 @@ final class GalleryTransferService {
             let update: (Int, Int) -> Void = { [weak self] done, total in self?.report(done, total) }
             do {
                 let report: GalleryTransfer.ImportReport
-                // Read off the main thread, and refused when too large (review 2026-12, L-6).
+                // Read off the main thread, and refused when too large.
                 let folder = urls.count == 1 ? urls[0] : nil
                 let manifest = try await Task.detached(priority: .userInitiated) { () throws -> GalleryTransfer.Manifest? in
                     guard let folder else { return nil }

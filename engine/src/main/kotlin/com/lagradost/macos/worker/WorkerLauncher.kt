@@ -118,7 +118,7 @@ internal class WorkerLauncher(
     private fun classpathEntries(): List<String> = classpath.split(File.pathSeparator).filter { it.isNotBlank() }
 
     /**
-     * The worker's complete environment (H1). Nothing is inherited from the
+     * The worker's complete environment. Nothing is inherited from the
      * engine: no `SSH_AUTH_SOCK`, agent sockets, credentials, `CS_DAEMON_*`
      * launch values or `JAVA_TOOL_OPTIONS`. `HOME` and `TMPDIR` point into the
      * worker's own sandboxed home.
@@ -130,7 +130,7 @@ internal class WorkerLauncher(
      *
      * Rules later in a profile take precedence, and the imported `system.sb`
      * grants every `sysctl-read`, so the narrowing below comes after the
-     * import (H1, M2):
+     * import:
      * - sysctl: only hardware, CPU and OS-version names the JVM needs; never
      *   `kern.proc*` / `kern.procargs*`, which expose other processes' command
      *   lines (ffmpeg headers, other apps' secrets).
@@ -243,7 +243,7 @@ internal class WorkerLauncher(
             "LANG" to (System.getenv("LANG")?.takeIf { SAFE_LANG.matches(it) } ?: "en_US.UTF-8"),
         )
         const val DEFAULT_HEAP_MB = 256
-        /** The cap after an extension's worker ran out of memory once (W2). */
+        /** The cap after an extension's worker ran out of memory once. */
         const val RAISED_HEAP_MB = 512
         val SANDBOX_AVAILABLE: Boolean get() = File(SANDBOX_EXEC).canExecute() &&
             System.getProperty("os.name").orEmpty().startsWith("Mac")

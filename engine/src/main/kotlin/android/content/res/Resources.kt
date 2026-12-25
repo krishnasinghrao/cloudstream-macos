@@ -5,7 +5,7 @@ import java.io.ByteArrayInputStream
 import java.io.InputStream
 
 /**
- * An extension's own compiled resources (plan RT-13), read from the verified
+ * An extension's own compiled resources, read from the verified
  * archive's `resources.arsc`. Values, names and identifiers work as on
  * Android. Layouts and drawables are Android UI, which the Mac engine does not
  * render: those methods are absent, so such code fails where it runs (only

@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
-/** Lifecycle invariants (plan P3/P4) with a runtime double; the real loader is covered by PluginBridgeTest. */
+/** Lifecycle invariants with a runtime double; the real loader is covered by PluginBridgeTest. */
 class InstallationLifecycleTest {
     private val repo = SignedCatalogFixture("https://lifecycle.invalid/repo.json")
     private val v1 = "extension version one".toByteArray()
@@ -200,7 +200,7 @@ class InstallationLifecycleTest {
         assertTrue(manager.lastError(record.id)!!.contains("organization"))
     }
 
-    /** RT-08: the catalog cannot show a republished hashless file, so updates download and compare. */
+    /** The catalog cannot show a republished hashless file, so updates download and compare. */
     @Test fun `hashless rechecks compare bytes and automatic updates stay conservative`() = runBlocking<Unit> {
         val community = SignedCatalogFixture("https://hashless-update.invalid/repo.json")
         val manifest = """{"name":"c","pluginLists":["list.json"]}"""

@@ -11,7 +11,7 @@ import kotlin.coroutines.Continuation;
 import kotlin.jvm.functions.Function1;
 
 /**
- * A video-host extractor shipped by an extractor-only extension (RT-12). Resolves
+ * A video-host extractor shipped by an extractor-only extension. Resolves
  * {@code https://host.invalid/v/<id>} without network access; {@code /loop} asks
  * loadExtractor for a URL only the other fixture extension claims.
  */

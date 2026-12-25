@@ -1,7 +1,6 @@
 # ADR-0020: one library title, several sources
 
 **Status:** Accepted. 2026-10-08.
-**Plan:** Compatibility-Fix-Plan U3 (decision: merge copies into one entry).
 
 ## Context
 

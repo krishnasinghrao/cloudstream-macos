@@ -7,7 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.*
 
 /**
- * Plan RT-17: an offline engine restart with every kind of installation
+ * An offline engine restart with every kind of installation
  * present — signed, community with a publisher digest, hashless (locally
  * observed), disabled and quarantined — and with a state file written before
  * this runtime's newer receipt fields existed. Real translation and loading.

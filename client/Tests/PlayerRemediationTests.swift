@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Pure-logic coverage for docs/archive/plans/Player-Remediation-Plan.md.
+/// Pure-logic coverage for the player.
 @MainActor
 final class PlayerRemediationTests: XCTestCase {
     // MARK: - A1: render sizing
@@ -192,7 +192,7 @@ final class PlayerRemediationTests: XCTestCase {
     }
 }
 
-/// U2: progress writes during playback must not re-render the library.
+/// Progress writes during playback must not re-render the library.
 @MainActor
 final class QuietProgressPersistenceTests: XCTestCase {
     private func details() -> DetailsDto {
@@ -239,8 +239,7 @@ final class QuietProgressPersistenceTests: XCTestCase {
     }
 }
 
-/// Split-stream merging, audio preference, and metadata sanity
-/// (Player-Remediation-Plan phase 6).
+/// Split-stream merging, audio preference, and metadata sanity.
 @MainActor
 final class SplitStreamPlanTests: XCTestCase {
     private let video = "https://cdn.example/v.mp4?sparams=a,b;c"

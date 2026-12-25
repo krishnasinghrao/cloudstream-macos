@@ -444,7 +444,7 @@ final class AppState {
     ///
     /// A pass with the same provider catalog and library as the last one can
     /// change nothing, so it is skipped, and the unresolved count is logged
-    /// only when it changes (Remediation 4.3).
+    /// only when it changes.
     func reconcileLibraryIdentities() {
         let catalog = LibraryIdentityMigration.catalog(plugins: providers)
         let fingerprint = IdentityReconcileFingerprint(catalog: catalog, store: LibraryStore.shared)
@@ -487,7 +487,7 @@ final class AppState {
     }
 
     /// Provider IDs and names of the installed extensions, or nil while the
-    /// list is incomplete (DATA-05).
+    /// list is incomplete.
     var installedProviderKeys: Set<String>? {
         guard isEngineBootstrapped, extensions.refreshError == nil else { return nil }
         return Set(providers.flatMap { ($0.providerIds ?? []) + $0.providers })
@@ -522,7 +522,7 @@ final class AppState {
                 preferences.repositoryMigrationComplete = true
             } catch {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
-                // Retried on later bootstrap passes, but shown once per engine (audit Q8).
+                // Retried on later bootstrap passes, but shown once per engine.
                 DaemonLog.client("repositories.legacy_import_failed", fields: ["error": error.localizedDescription])
                 if legacyImportNotice.shouldShow(generation: generation) {
                     presentError("Couldn't import saved repositories: \(error.localizedDescription)")
@@ -601,11 +601,11 @@ final class AppState {
         noticeUndo = nil
     }
 
-    // MARK: - Anti-bot solve polling (plan WS-1.3)
+    // MARK: - Anti-bot solve polling
 
     /// While the engine is ready, long-polls `/solve/pending` and drives the
     /// offscreen WebKit solver for parked challenges, and `/media/pending`
-    /// for extensions waiting on a WebViewResolver page (RT-11). Each request
+    /// for extensions waiting on a WebViewResolver page. Each request
     /// is held by the engine until something is parked (up to 25 s), so an
     /// idle app and engine do not wake each other every few seconds.
     private func startSolvePolling() {
@@ -620,7 +620,7 @@ final class AppState {
                 let pending: [SolvePendingDto]
                 // While attempts run, the list is asked for without holding
                 // the request, so a withdrawn task is noticed within about 2 s
-                // even when it was the last one (ENG-19).
+                // even when it was the last one.
                 let solving = WebViewSolverService.shared.isSolving
                 let askedAt = Date()
                 do { pending = try await DaemonClient.shared.pendingSolves(waitMs: solving ? 0 : Self.longPollMilliseconds) }
@@ -663,7 +663,7 @@ final class AppState {
         }
     }
 
-    /// Extension-created WebViews (RT-14): each command runs in the app's WebKit.
+    /// Extension-created WebViews: each command runs in the app's WebKit.
     private func startWebViewPolling() {
         webViewPollTask?.cancel()
         webViewPollTask = Task { [weak self] in

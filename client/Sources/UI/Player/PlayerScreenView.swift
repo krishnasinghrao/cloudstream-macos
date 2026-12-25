@@ -5,7 +5,7 @@ import SwiftUI
 /// Window chrome is the system's (PlayerWindowController); this view carries
 /// no traffic-light compensation.
 ///
-/// Interaction model (Player-Remediation-Plan D2): like QuickTime, a single
+/// Interaction model: like QuickTime, a single
 /// click does nothing (it would otherwise delay every click by the
 /// double-click interval); double-click toggles full screen; Space / K pause.
 struct PlayerScreenView: View {
@@ -104,7 +104,7 @@ struct PlayerScreenView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
-        // Drop a subtitle file onto the video to load it (Phase 5).
+        // Drop a subtitle file onto the video to load it.
         .dropDestination(for: URL.self) { urls, _ in
             guard player.session != nil else { return false }
             return urls.contains { player.addLocalSubtitleFile($0) }
@@ -146,7 +146,7 @@ private struct PlayerScrim: View {
 // MARK: - Loading / buffering
 
 /// A bare system spinner while links resolve, the stream loads, or it
-/// re-buffers — no card or copy, matching the TV app and QuickTime (D1).
+/// re-buffers — no card or copy, matching the TV app and QuickTime.
 /// The title is already shown by the top title bar. Never blocks the HUD.
 private struct PlayerStatusOverlay: View {
     let player: PlayerViewModel
@@ -211,7 +211,7 @@ struct PlayerTopTitleView: View {
 
 // MARK: - Error Card
 
-/// Playback failure: one plain line, Try Again and Close (D9). What went
+/// Playback failure: one plain line, Try Again and Close. What went
 /// wrong in detail is in the log, not on screen.
 struct PlayerErrorCard: View {
     let message: String

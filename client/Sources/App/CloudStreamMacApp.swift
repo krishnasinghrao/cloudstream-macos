@@ -3,7 +3,7 @@ import SwiftData
 import AppKit
 
 /// Application delegate: guarantees the daemon never outlives the app
-/// (plan WS-2.3) — `onDisappear` is unreliable on quit.
+/// — `onDisappear` is unreliable on quit.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sigtermSource: (any DispatchSourceSignal)?
     private var sigintSource: (any DispatchSourceSignal)?
@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // then arm the lock (locks immediately if enabled).
             ProfileStore.shared.activateStoredProfile()
             AppLock.shared.start()
-            // Engine responses older builds left in the shared HTTP cache (audit M3).
+            // Engine responses older builds left in the shared HTTP cache.
             if !AppEnvironment.isIsolated(), EngineTransport.purgeLegacyResponseCache() { DaemonLog.client("ipc.legacy_cache_purged") }
             AppState.shared.observeEngine()
             DaemonSupervisor.shared.start()
@@ -132,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Dock menu: Continue Watching shortcuts (Phase 9).
+    /// Dock menu: Continue Watching shortcuts.
     @MainActor
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         guard !AppLock.shared.isLocked else { return nil }
@@ -361,7 +361,7 @@ private struct MainWindowCommand: View {
     }
 }
 
-/// Playback menu (Player-Remediation-Plan D4): every HUD action also lives in
+/// Playback menu: every HUD action also lives in
 /// the menu bar, disabled — never hidden — without a session. Selections use
 /// `Picker` so the current value carries a native checkmark.
 private struct PlaybackCommands: View {
@@ -511,7 +511,7 @@ private enum IdentityMigrationProcessProbe {
 
 /// A separate debug app process runs one real download through the
 /// production queue, store and file operations and stops at a finalization
-/// boundary to be killed (audit A30). A second process, started with
+/// boundary to be killed. A second process, started with
 /// `reconcile`, reopens the same store and reports what launch
 /// reconciliation decided. Release builds contain no probe.
 @MainActor

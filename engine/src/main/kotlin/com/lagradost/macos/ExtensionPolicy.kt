@@ -34,8 +34,8 @@ data class ExtensionPolicy(
     /** False forbids developer mode (local extension files). */
     val allowDeveloperExtensions: Boolean = true,
     /**
-     * Extension code must never run outside the macOS sandbox. On by default
-     * (L6): a Mac without `sandbox-exec` refuses extensions instead of running
+     * Extension code must never run outside the macOS sandbox. On by default:
+     * a Mac without `sandbox-exec` refuses extensions instead of running
      * them unconfined. An organization may turn it off explicitly.
      */
     val requireSandbox: Boolean = true,
@@ -87,7 +87,7 @@ data class ExtensionPolicy(
     /**
      * True when the organization vouches for [url]'s publisher key: a policy
      * pin. A signature by itself only proves the catalog came from whoever
-     * holds *some* key (trust on first use), so it never stands in for this (M4).
+     * holds *some* key (trust on first use), so it never stands in for this.
      */
     fun keyPinned(url: String): Boolean = pinnedKeyFor(url) != null
 
@@ -101,7 +101,7 @@ data class ExtensionPolicy(
     /**
      * [url] is required for a signed catalog when community repositories are
      * off: "signed only" then means signed by a pinned key, or explicitly
-     * allow-listed, never merely signed by a key the publisher generated (M4).
+     * allow-listed, never merely signed by a key the publisher generated.
      */
     fun requireTier(tier: DaemonState.TrustTier, url: String? = null) {
         if (tier == DaemonState.TrustTier.COMMUNITY && !allowCommunityTier) {
@@ -130,7 +130,7 @@ data class ExtensionPolicy(
     }
 
     /**
-     * The form policy compares (M5): lower-case scheme and host (IDN in ASCII),
+     * The form policy compares: lower-case scheme and host (IDN in ASCII),
      * no default port, dot segments resolved, no query, fragment or
      * credentials. `http` counts as `https`, since repositories are upgraded.
      * A bare host (`evil.example`) reads as `https://evil.example/`.

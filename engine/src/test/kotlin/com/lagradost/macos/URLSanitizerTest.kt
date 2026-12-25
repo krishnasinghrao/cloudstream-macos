@@ -84,7 +84,7 @@ class URLSanitizerTest {
         assertNull(null as String?) // placeholder to keep assert count honest
     }
 
-    // --- Stream URLs (Player-Remediation-Plan A4) ---------------------------
+    // --- Stream URLs ---------------------------
 
     @Test
     fun `stream sanitizer keeps ambiguous keys that CDNs sign over`() {

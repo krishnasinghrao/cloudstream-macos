@@ -12,4 +12,4 @@ For a consented hashless catalog, compute the downloaded bytes' SHA-256 and pers
 
 Version proofs and migrate state schema 2 to 3 with readers for existing signed/community receipts. Preserve transactional install/update/rollback/restore guarantees. Present publisher-digest, signed-catalog, and local-observation evidence accurately in native consent/status UI and support documentation. Managed policy can restrict community sources and weaker artifact modes.
 
-This decision supersedes Rules SEC-07 and the mandatory publisher-digest choice in the historical remediation plan for consented legacy catalogs. Verification of exact executing bytes remains mandatory. See [implementation plan](../archive/plans/Extensions-Runtime-Implementation-Plan.md).
+This decision supersedes Rules SEC-07 and the mandatory publisher-digest choice in the historical remediation plan for consented legacy catalogs. Verification of exact executing bytes remains mandatory.

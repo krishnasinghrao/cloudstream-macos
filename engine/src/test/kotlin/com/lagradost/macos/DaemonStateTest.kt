@@ -6,7 +6,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Persisted state round-trips (plan WS-2.1) against the isolated test home. */
+/** Persisted state round-trips against the isolated test home. */
 class DaemonStateTest {
     @kotlin.test.BeforeTest fun before() = ExtensionTestSupport.resetHome()
 

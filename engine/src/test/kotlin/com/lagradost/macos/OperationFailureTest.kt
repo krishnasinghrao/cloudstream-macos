@@ -115,7 +115,7 @@ class OperationFailureTest {
         }
     }
 
-    @Test fun `a TLS failure records its causes and the server's alert, never the host (ENG-13)`() {
+    @Test fun `a TLS failure records its causes and the server's alert, never the host`() {
         fun cause(error: Throwable) = OperationFailures.capture(null, "load", error).failure.also {
             assertEquals("tls_failure", it.code)
         }.redactedCause.orEmpty()

@@ -13,7 +13,7 @@ import kotlin.coroutines.Continuation;
 /**
  * Provider registered by the fixture extensions (lives in classes2.dex for the
  * multi-DEX variant). Declares main-page requests like community providers do,
- * so the engine's homepage path runs against Android-compiled bytecode (T6.7).
+ * so the engine's homepage path runs against Android-compiled bytecode.
  */
 public class FixtureApi extends MainAPI {
     public FixtureApi() {

@@ -30,7 +30,7 @@ final class MergedTitlesTests: XCTestCase {
     }
 
     func testAMergedSourceThatKeepsItsOwnStatusIsNeverShownOrCountedTwice() throws {
-        // Remediation 4.1: e.g. a restored backup whose source row still carries a status and a favorite.
+        // E.g. a restored backup whose source row still carries a status and a favorite.
         let store = LibraryStore(inMemory: true)
         func row(_ id: String, merged: String?) -> BackupDocument.Item {
             var item = BackupDocument.Item(id: id, title: "Community", posterURL: nil, bannerURL: nil, providerName: "P",

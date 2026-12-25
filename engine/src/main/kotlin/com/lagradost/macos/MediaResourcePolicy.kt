@@ -19,7 +19,7 @@ internal object MediaResourcePolicy {
     }
 
     /**
-     * PLAY-06: percent-encodes what a URL's path, query and fragment may not
+     * Percent-encodes what a URL's path, query and fragment may not
      * contain (spaces, `" < > ^ ` { | } [ ]`, non-ASCII as UTF-8, a `%` that
      * starts no escape) and reads a path's backslash as a slash, as OkHttp
      * does before it sends a request, so `…/[Group] Show - 01.mkv` plays as it
@@ -119,7 +119,7 @@ internal object MediaResourcePolicy {
      * Extensions often reuse their request headers (`Host`, `Connection`…) for
      * a stream. Those describe one HTTP connection, not the media, and the
      * player sets them itself, so they are dropped rather than failing the
-     * whole link (L2). Names that differ only in case collapse to the last
+     * whole link. Names that differ only in case collapse to the last
      * one, as a map lookup on Android would. Everything else is left for
      * [headers] to validate.
      */

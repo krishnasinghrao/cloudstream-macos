@@ -56,7 +56,7 @@ internal class SignedCatalogFixture(val url: String = "https://signed-fixture.in
     /**
      * Signed catalog + artifact server for [artifacts]; returns the fetcher used.
      * [consent]: the user allows installs from this repository after its first
-     * sync, as the app asks for every repository whose key policy has not pinned (M4).
+     * sync, as the app asks for every repository whose key policy has not pinned.
      */
     suspend fun publish(artifacts: Map<String, ByteArray>, revision: Long, version: Int = 1, status: Int = 1,
         consent: Boolean = true): RepositoryFetcher {

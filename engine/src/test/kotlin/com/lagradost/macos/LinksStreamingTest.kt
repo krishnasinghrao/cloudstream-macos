@@ -27,7 +27,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Progressive link resolution (Player-Remediation-Plan A2/A3/A4): links are
+ * Progressive link resolution: links are
  * reported as extractors produce them, the complete response is sorted and
  * cached, and stream URLs keep their signed query strings.
  */
@@ -96,7 +96,7 @@ class LinksStreamingTest {
     }
 
     @Test
-    fun `identical requests in flight share one resolution and each receives every link (ENG-07)`() = runBlocking {
+    fun `identical requests in flight share one resolution and each receives every link`() = runBlocking {
         val api = GatedApi("Shared-${System.nanoTime()}")
         val firstLinks = Collections.synchronizedList(mutableListOf<String>())
         val secondLinks = Collections.synchronizedList(mutableListOf<String>())
@@ -123,7 +123,7 @@ class LinksStreamingTest {
     }
 
     @Test
-    fun `cancelling one request leaves the shared resolution running, cancelling the last stops it (ENG-07)`() = runBlocking {
+    fun `cancelling one request leaves the shared resolution running, cancelling the last stops it`() = runBlocking {
         val api = GatedApi("Cancel-${System.nanoTime()}")
         val kept = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-cancel", onLink = {}, onSubtitle = {}) }
         api.firstSent.await()

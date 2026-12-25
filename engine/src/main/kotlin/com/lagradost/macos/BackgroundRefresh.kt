@@ -5,7 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 
 /**
- * Periodic catalog refresh (plan T3.9). Repository sync is otherwise only
+ * Periodic catalog refresh. Repository sync is otherwise only
  * user-initiated, so without this job publisher revocations would not be seen
  * and automatic updates would never run. Each top-level repository is synced
  * without user attribution (policy still applies; discovered child repositories

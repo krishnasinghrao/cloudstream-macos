@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Session-scoped transport for split streams whose video and audio need
- * different request headers (audit A35). The native player sends one header
+ * different request headers. The native player sends one header
  * set to every resource of a merged stream; here each registered resource is
  * fetched with its own headers and the player reads it from this listener.
  *
@@ -56,14 +56,14 @@ import java.util.concurrent.TimeUnit
  *    chunk is flushed so the player gets its first bytes at once.
  */
 internal object MediaRelay {
-    /** One player session plus parallel credentialed downloads (each relayed, audit A2). */
+    /** One player session plus parallel credentialed downloads (each relayed). */
     const val MAX_SESSIONS = 12
     /** One video plus the player's limit of 32 audio tracks. */
     const val MAX_RESOURCES = 33
     /** Since the last open stream ended; a session with an open stream never expires or is evicted. */
     const val IDLE_LIFETIME_MS = 15 * 60 * 1000L
     private const val MIN_EVICTION_IDLE_MS = 60 * 1000L
-    /** A session registered but never read (its client went away first, audit M6) may be evicted sooner. */
+    /** A session registered but never read (its client went away first) may be evicted sooner. */
     internal const val NEVER_READ_EVICTION_MS = 10 * 1000L
     private const val MAX_REDIRECTS = 5
     private const val BUFFER_BYTES = 64 * 1024
@@ -368,9 +368,9 @@ internal object MediaRelay {
         networkInterceptors().clear()
         cache(null)
         cookieJar(CookieJar.NO_COOKIES)
-        // The engine runs with useSystemProxies (N1). Through an HTTP proxy or
+        // The engine runs with useSystemProxies. Through an HTTP proxy or
         // PAC file OkHttp never resolves the target, which would skip the
-        // address check below (L2): media fetches always connect directly.
+        // address check below: media fetches always connect directly.
         proxy(java.net.Proxy.NO_PROXY)
         followRedirects(false)
         followSslRedirects(false)

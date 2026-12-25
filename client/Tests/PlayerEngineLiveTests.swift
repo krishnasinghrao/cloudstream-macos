@@ -2,8 +2,7 @@ import AppKit
 import XCTest
 @testable import CloudStream
 
-/// Live libmpv pipeline checks for Player-Remediation-Plan (A1, R1–R4, T1,
-/// T4, T9). Gated like the other engine tests: set CS_MPV_ENGINE_TESTS=1 and
+/// Live libmpv pipeline checks. Gated like the other engine tests: set CS_MPV_ENGINE_TESTS=1 and
 /// provide /tmp/test_stereo.mp4 (a few seconds of H.264 + AAC), e.g.
 ///   ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine \
 ///          -t 4 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest /tmp/test_stereo.mp4
@@ -35,7 +34,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         )
         window.isReleasedWhenClosed = false
         // Keep the window unoccluded: an occluded window intentionally skips
-        // rasterization (R4), which would make frame counting meaningless.
+        // rasterization, which would make frame counting meaningless.
         window.level = .floating
         window.contentView = view
         window.orderFrontRegardless()
@@ -77,7 +76,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         XCTAssertEqual(width, 1280, "dwidth drives native-resolution rendering (A1)")
         XCTAssertEqual(positions, positions.sorted(), "Events are delivered in order (T6)")
 
-        // R1/R2: frames reach the drawable at (close to) the source rate —
+        // Frames reach the drawable at (close to) the source rate —
         // 30 fps fixture, measured over one second of steady playback.
         let before = view.presentedFrameCount
         try await Task.sleep(for: .seconds(1))
@@ -242,7 +241,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         print("Switch to the queued episode took \(ContinuousClock.now - started)")
     }
 
-    /// RT-17: streams resolved by extensions in an engine worker (exported to
+    /// Streams resolved by extensions in an engine worker (exported to
     /// /tmp/cs_live_links.json) through the app's own load plan and player.
     /// `scripts/run_full_client_tests.sh` provisions it with LocalMediaLinksTest:
     /// an Android-compiled extension in a sandboxed worker resolving links to a
@@ -519,7 +518,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         XCTAssertNotEqual(second["User-Agent"], "Mozilla/5.0 (KHTML, like Gecko) CSTest", "User-Agent leaked")
     }
 
-    /// Plan RT-17: most extensions return HLS. A segmented stream with a caption plays, seeks, and its
+    /// Most extensions return HLS. A segmented stream with a caption plays, seeks, and its
     /// segment requests — not only the playlist — carry the headers the provider required.
     func testHlsStreamPlaysSeeksAndSendsHeadersOnSegments() async throws {
         try requireEngine()
@@ -580,7 +579,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         XCTAssertEqual(Set(requests.compactMap { $0["User-Agent"] }).count, 1, "one User-Agent on every request")
     }
 
-    /// Remediation 3.3: the DASH demuxer opens each segment through its own
+    /// The DASH demuxer opens each segment through its own
     /// nested HTTP context; the stream's request headers must reach those too.
     func testDashStreamSendsHeadersOnEverySegment() async throws {
         try requireEngine()
@@ -805,7 +804,7 @@ final class PlayerViewModelLiveTests: XCTestCase {
         XCTAssertNil(player.error)
     }
 
-    /// T2: replacing a playing session (episode change) used to receive the
+    /// Replacing a playing session (episode change) used to receive the
     /// old session's late `pause=true` echo and start the new one paused.
     func testReplayingStartsUnpaused() async throws {
         try requireEngine()
@@ -819,7 +818,7 @@ final class PlayerViewModelLiveTests: XCTestCase {
         XCTAssertGreaterThan(player.elapsed, 0.3, "…and its clock must advance")
     }
 
-    /// U4: after a seek, stale pre-seek ticks must not snap the clock back.
+    /// After a seek, stale pre-seek ticks must not snap the clock back.
     func testSeekDoesNotSnapBack() async throws {
         try requireEngine()
         let player = try await startPlaying()

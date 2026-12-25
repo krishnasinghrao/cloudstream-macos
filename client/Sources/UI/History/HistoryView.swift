@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Watch history (Offline-Features-Plan Phase 6): every episode and movie
+/// Watch history: every episode and movie
 /// played, most recent first, grouped by day, with lifetime stats.
 struct HistoryView: View {
     @Environment(WindowSession.self) private var windowSession

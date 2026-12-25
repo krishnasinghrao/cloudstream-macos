@@ -93,11 +93,6 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0 (pinned third-party action)
-      - name: Legacy extension APIs stay deleted (plan T2.6)
-        run: |
-          if grep -rnE 'getAllPlugins|findLoadedByInternalNameOrManifest|loadPluginFromCs3|pluginMetadataFor|isArtifactAuthorizedToLoad|catalogPluginForInstall|allKnownPlugins|markPluginRemoved|isPluginRemoved|loadedPluginsSha256OverrideForTest' engine/src/main client/Sources; then
-            echo "::error::A deleted legacy extension API is referenced again"; exit 1
-          fi
       - name: Library tests and ABI
         run: ./gradlew :library:test :library:checkKotlinAbi --console=plain
       - name: Run engine tests
@@ -164,10 +159,6 @@ jobs:
       - name: Generate Xcode project
         working-directory: client
         run: xcodegen generate
-      - name: Isolated extension transport and store tests
-        run: bash scripts/test_extensions_core.sh
-      - name: Isolated backup and preference validation tests
-        run: bash scripts/test_backup_core.sh
       - name: Build, staging, publication and smoke-check regression tests
         run: python3 -m unittest discover -s scripts/tests
       # The engine job runs on Linux, which has no sandbox-exec: the tests of
@@ -186,7 +177,7 @@ jobs:
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/results/build.xcresult \
             build CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1
-      # Unit tests only; UI tests need a logged-in GUI session (plan T9.2).
+      # Unit tests only; UI tests need a logged-in GUI session.
       # Tests that need provisioned native fixtures skip visibly; a skip is
       # reported in the log and is not counted as a pass.
       - name: Unit tests

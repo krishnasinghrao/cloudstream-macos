@@ -14,13 +14,13 @@ struct GiveUpPolicy: Sendable {
     // MARK: Starting
 
     /// A first link that should not start at once (an avoided source, above
-    /// the quality cap) waits this long for better links (A2, PLAY-08).
+    /// the quality cap) waits this long for better links.
     var betterFirstLinkWait: Duration = .milliseconds(1500)
     /// After a start, a higher-ranked link that arrives within this time,
-    /// before the first frame, replaces the one loading (PLAY-08).
+    /// before the first frame, replaces the one loading.
     var startSwitchWindow: Duration = .seconds(3)
     /// A link whose stream has not opened by now gives way to the next one
-    /// when there is one (PLAY-14). The last link keeps the full deadline.
+    /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
     /// How long one load may stay without a first frame before it counts as
     /// failed. Longer than the engine's own 20 s network timeout, so that
@@ -101,7 +101,7 @@ struct GiveUpPolicy: Sendable {
 
         /// The site refused the request (401 or 403).
         var isRefusal: Bool { self == .unauthorized || self == .forbidden }
-        /// The site no longer accepts the link's address (403, 404, 410; PLAY-15).
+        /// The site no longer accepts the link's address (403, 404, 410).
         var mayBeExpired: Bool { self == .forbidden || self == .gone }
     }
 
@@ -115,7 +115,7 @@ struct GiveUpPolicy: Sendable {
         var wakeRetryUsed = false
         /// The same link was already retried after a 429.
         var rateLimitRetryUsed = false
-        /// The failed load was the reload of a stream that broke off (PLAY-02).
+        /// The failed load was the reload of a stream that broke off.
         var reloadAfterBreakOff = false
         /// The provider can be asked for fresh links now.
         var canRefreshLinks = true
@@ -135,7 +135,7 @@ struct GiveUpPolicy: Sendable {
         /// A live stream reconnects.
         case reconnectLive
         /// Offline: the failure says nothing about the source, and the start
-        /// keeps its place for Try Again (PLAY-17).
+        /// keeps its place for Try Again.
         case waitForNetwork
         /// The same link again after `wakeRetryDelay`.
         case retryAfterWake
@@ -172,7 +172,7 @@ struct GiveUpPolicy: Sendable {
             }
         }
         // A busy site, a refusal and a hand pick say nothing about how the
-        // source usually does (PLAY-21).
+        // source usually does.
         let counts = facts.kind != .rateLimited && !facts.kind.isRefusal && !facts.handPicked
         return .moveOn(countsAgainstSource: counts)
     }

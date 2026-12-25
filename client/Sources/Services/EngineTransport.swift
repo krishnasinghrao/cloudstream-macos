@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Dedicated URL sessions for the loopback engine (audit A1, M3). Engine
+/// Dedicated URL sessions for the loopback engine. Engine
 /// traffic never shares `URLSession.shared`: that session's disk cache kept
 /// engine responses (links, per-link headers, keys, viewing history) and the
 /// bearer-token request headers in `Cache.db`, and its small per-host pool
@@ -43,7 +43,7 @@ enum EngineTransport {
     private static let purgeMarker = "engineHTTPCachePurged-v2"
 
     /// One-time removal of what earlier builds left in the app's shared HTTP
-    /// cache (audit M3): engine responses and TMDB answers. The app keeps no
+    /// cache: engine responses and TMDB answers. The app keeps no
     /// other data there that a purge could lose; it is only a cache. Returns
     /// whether it purged now.
     @discardableResult
@@ -56,7 +56,7 @@ enum EngineTransport {
     }
 }
 
-/// How the app authenticates its engine before trusting it (audit M1). The
+/// How the app authenticates its engine before trusting it. The
 /// engine binds port 0 and announces the port on its own stdout pipe; each
 /// health probe sends a fresh nonce and accepts the listener only if it
 /// answers `HMAC-SHA256(token, "cloudstream-health-v1:" + nonce)`. The token
@@ -116,7 +116,7 @@ enum EngineHealthProbe {
     }
 }
 
-/// Confirms a TCP listener belongs to a given process (audit M1, optional
+/// Confirms a TCP listener belongs to a given process (an optional
 /// check): the engine is our child, so the port it announced must be one of
 /// its own listening sockets.
 enum EngineSocketOwnership {
@@ -146,7 +146,7 @@ enum EngineSocketOwnership {
 
 /// Reads the engine's stdout pipe: every line is appended to the engine's
 /// stdout log, and the first `CLOUDSTREAM-ENGINE-LISTENING {"port":…}` line
-/// supplies the port it bound (audit M1). Nothing else can write to this pipe.
+/// supplies the port it bound. Nothing else can write to this pipe.
 final class EnginePortAnnouncement: @unchecked Sendable {
     static let prefix = "CLOUDSTREAM-ENGINE-LISTENING "
     /// Bounds a line without a newline, so a misbehaving engine cannot grow memory.

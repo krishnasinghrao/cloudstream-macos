@@ -43,7 +43,7 @@ class RepositoryServiceTest {
     }
 
     /**
-     * Live network sync and install (P2-16), gated behind CS_LIVE_REPO_TESTS=1
+     * Live network sync and install, gated behind CS_LIVE_REPO_TESTS=1
      * so CI and ordinary dev runs stay deterministic. The project names no
      * third-party repository: the target comes from the environment.
      * CS_LIVE_REPO_URL is a repository address or shortcode, CS_LIVE_EXTENSION

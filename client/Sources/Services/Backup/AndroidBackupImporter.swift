@@ -2,7 +2,7 @@ import Foundation
 
 /// Imports the CloudStream **Android** backup (Settings ▸ Backup on the phone)
 /// into the Mac library — bookmarks with their watch status, favorites, and
-/// Continue Watching positions (Offline-Features-Plan Phase 7).
+/// Continue Watching positions.
 ///
 /// Android layout (`BackupUtils.BackupFile`): `datastore._String` maps
 /// `"<account>/<folder>/<id>"` to JSON strings:

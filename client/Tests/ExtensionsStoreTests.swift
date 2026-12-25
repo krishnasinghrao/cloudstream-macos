@@ -183,7 +183,7 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertEqual(announced.count, 1, "a refresh without updates posts nothing")
     }
 
-    /// DATA-05: the source list learns which providers went away.
+    /// The source list learns which providers went away.
     func testUninstallReportsTheProvidersItTookAway() async throws {
         let api = ExtensionAPIFixture()
         var gone = plugin("gone")
@@ -505,7 +505,7 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertFalse(clean.hasCoreGaps)
     }
 
-    /// RT-01: a typed engine failure reaches the user as its public message and code, not a generic HTTP error.
+    /// A typed engine failure reaches the user as its public message and code, not a generic HTTP error.
     func testTypedOperationFailureIsSurfacedFromAnErrorResponse() throws {
         let body = #"{"error":"provider failure","detail":"The provider returned no data for this operation.","failure":{"code":"provider_no_data","stage":"extraction","requestId":"r-1","publicMessage":"The provider returned no data for this operation.","retryable":false,"installationId":null,"providerId":"x:P","redactedCause":"ProviderNoDataException","remoteStatus":null,"elapsedMs":0}}"#
         let response = HTTPURLResponse(url: URL(string: "http://127.0.0.1/links")!, statusCode: 404, httpVersion: nil, headerFields: nil)!
@@ -520,7 +520,7 @@ final class ExtensionsStoreTests: XCTestCase {
         }
     }
 
-    /// RT-06: a fresh store has no repositories of its own; everything comes from the engine.
+    /// A fresh store has no repositories of its own; everything comes from the engine.
     func testNoRepositoriesExistUntilTheUserAddsOne() async {
         let store = ExtensionsStore(api: ExtensionAPIFixture(), defaults: AppEnvironment.scratchDefaults("fresh-\(UUID().uuidString)")!)
         XCTAssertTrue(store.repositories.isEmpty)
@@ -528,7 +528,7 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertTrue(store.repositories.isEmpty, "the app ships no preset repositories")
     }
 
-    /// RT-15: the settings sheet sends only what changed, typed as the extension defines it.
+    /// The settings sheet sends only what changed, typed as the extension defines it.
     func testExtensionSettingsSendOnlyChangedValues() throws {
         let json = #"{"fields":[{"key":"server","type":"string","isSet":false},{"key":"page_size","type":"int","default":"10","value":"25","isSet":true},{"key":"show_adult","type":"boolean","default":"false","value":"true","isSet":true},{"key":"mirrors","type":"string_set","values":["a","b"],"isSet":true}],"truncated":false}"#
         let fields = try JSONDecoder().decode(ExtensionPreferencesDto.self, from: Data(json.utf8)).fields
@@ -546,7 +546,7 @@ final class ExtensionsStoreTests: XCTestCase {
                        [ExtensionPreferenceUpdateDto(key: "page_size", value: nil, values: nil, remove: true)], "Use Default removes the stored value")
     }
 
-    /// RT-16: the per-extension diagnostic tests that extension's providers and names the failing stage.
+    /// The per-extension diagnostic tests that extension's providers and names the failing stage.
     func testDiagnoseTestsTheExtensionsProvidersAndReportsFailedStages() async throws {
         let api = ExtensionAPIFixture()
         await api.setTestResults([ProviderTestResultDto(provider: "P", status: "partial", steps: [
@@ -562,7 +562,7 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertEqual(store.operationError, "Test found problems: P — links: No links")
     }
 
-    /// RT-16: a registered extension that has not started is usable, and the last failed stage is surfaced.
+    /// A registered extension that has not started is usable, and the last failed stage is surfaced.
     func testReadyStateAndLatestFailedStage() throws {
         var dto = plugin("health")
         dto.state = "ready"

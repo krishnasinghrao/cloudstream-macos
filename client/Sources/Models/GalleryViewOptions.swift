@@ -1,8 +1,5 @@
 import Foundation
 
-// Kept free of other app types: the isolated preferences tests
-// (scripts/test_swift_core.sh backup) compile it with UserPreferences.
-
 // MARK: - Gallery view options (ADR-0024, redesign)
 
 /// What the Gallery tab shows: every still, or the boards.

@@ -238,7 +238,7 @@ final class WindowSession {
                 RecentSearchResults.shared.remember(searchBuffer, for: query)
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
-                // Results that arrived before the failure stay visible next to it (audit M1).
+                // Results that arrived before the failure stay visible next to it.
                 searchResults = searchBuffer
                 searchError = error.localizedDescription
                 isSearching = false
@@ -354,11 +354,11 @@ extension WindowSession {
     }
 
     /// Executes a route from a URL, Spotlight, Handoff, App Intents or the
-    /// Dock/menu bar menus (Phase 9).
+    /// Dock/menu bar menus.
     /// - Parameter fromLink: the route came from a link another app opened
     ///   (a web page, a message). Such a link never starts playback by
     ///   itself: Continue Watching opens the title's page instead, where one
-    ///   click plays it (review 2026-12, L-9).
+    ///   click plays it.
     func perform(_ route: DeepLinkRoute, fromLink: Bool = false) {
         // Links, Spotlight, Shortcuts and the menus must not reach the
         // library while it is locked; the lock screen is showing instead.

@@ -125,7 +125,7 @@ final class ProviderIdentityTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.id != oldKey }?.providerID, "identified")
     }
 
-    // DATA-02: a legacy backup names its provider by display name only.
+    // A legacy backup names its provider by display name only.
     func testALegacyBackupJoinsAnIdentifiedTitleOnlyWhenItIsTheOnlyOneWithThatNameAndURL() throws {
         let one = details("repository-one/provider"), two = details("repository-two/provider")
         let unknown = details(nil) // the same display name and URL as both

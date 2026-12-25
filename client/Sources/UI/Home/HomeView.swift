@@ -536,7 +536,7 @@ struct DiscoverItemMenu: View {
 
 /// Placeholder shelves while the homepage loads (no spinners on Home). The pulse is driven by a
 /// task that exists only while this view is on screen in an active window,
-/// and it settles after `maximumPulses` (Remediation 1.1): a load that never
+/// and it settles after `maximumPulses`: a load that never
 /// finishes, or a window in the background, no longer repaints forever.
 struct SkeletonShelves: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

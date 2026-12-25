@@ -40,7 +40,7 @@ object SolveBridge {
         /**
          * False for a worker's challenge: its cookies go back to that worker only
          * and never into the engine's shared cache, which engine-side and
-         * repository requests read (L3).
+         * repository requests read.
          */
         val shared: Boolean = true,
     ) {
@@ -117,7 +117,7 @@ object SolveBridge {
      * WebKit claims to be.
      */
     suspend fun solveForWorker(targetUrl: String): String? {
-        // The app's WebKit opens the target outside the worker sandbox (H1).
+        // The app's WebKit opens the target outside the worker sandbox.
         WebDestination.requireRemote(targetUrl, "Challenge target")
         if (recentlyFailed(targetUrl)) return null
         val task = newTask(targetUrl, shared = false)
@@ -173,7 +173,7 @@ object SolveBridge {
      * The app's solver gave up on this task (its 30 s attempt timed out, or
      * the page could not load): end the parked request now as unsolved
      * instead of holding it for [SOLVE_TIMEOUT_MS], during which the app
-     * would be handed the same task again (ENG-16).
+     * would be handed the same task again.
      */
     fun fail(taskId: String): Boolean = synchronized(pending) {
         val task = pending[taskId] ?: return false
@@ -214,7 +214,7 @@ object SolveBridge {
     /**
      * Origins whose last challenge the app gave up on, until when. Another
      * challenge from one of them ends at once as unsolved instead of waiting
-     * for an attempt that would most likely time out again (ENG-18).
+     * for an attempt that would most likely time out again.
      */
     private val failedUntil = ConcurrentHashMap<String, Long>()
     internal var failedForMs = 5 * 60_000L

@@ -148,8 +148,7 @@ final class ImageCache {
     private var memoryPressure: (any DispatchSourceMemoryPressure)?
 
     /// Decoded pixels kept while the app is in use; in the background half of
-    /// it, because thumbnails on disk make the rest cheap to bring back
-    /// (decision D3).
+    /// it, because thumbnails on disk make the rest cheap to bring back.
     ///
     /// Core Animation keeps a second copy of every picture it has drawn for
     /// as long as the picture is kept, so the app grows by twice this budget:
@@ -158,14 +157,14 @@ final class ImageCache {
     nonisolated static func memoryBudget(physicalMemory: UInt64) -> Int {
         (physicalMemory < 12 << 30 ? 128 : 256) * 1024 * 1024
     }
-    /// Kept when macOS reports memory pressure (decision D3).
+    /// Kept when macOS reports memory pressure.
     nonisolated static let pressureMemoryBudget = 48 * 1024 * 1024
 
-    /// Default disk cache ceiling (decision D2).
+    /// Default disk cache ceiling.
     nonisolated static let defaultMaxDiskBytes: Int64 = UserPreferences.defaultArtworkCacheLimitBytes
     /// Disk cache ceiling, enforced least-recently-used first on launch and while running.
     private(set) var maxDiskBytes: Int64
-    /// The limits Settings ▸ Storage offers (decision D2).
+    /// The limits Settings ▸ Storage offers.
     nonisolated static let diskLimitOptions: [Int64] = UserPreferences.artworkCacheLimitOptions
     /// Bytes written between runtime prunes; keeps directory scans rare.
     nonisolated static let pruneIntervalBytes: Int64 = 20_000_000
@@ -250,7 +249,7 @@ final class ImageCache {
     }
 
     /// Called when macOS reports memory pressure: artwork then counts
-    /// against the idle budget (decision D3).
+    /// against the idle budget.
     nonisolated func trimForMemoryPressure() {
         memory.trim(to: Self.pressureMemoryBudget)
     }

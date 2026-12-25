@@ -2,7 +2,7 @@ import Foundation
 
 /// Learned source ranking per show (3.5): what worked for this show before
 /// moves up, what kept failing moves down. Cheap counters, updated only on
-/// play events (PLAY-21).
+/// play events.
 ///
 /// Trust order, highest first: the title's hand-picked source (the user's
 /// explicit choice always wins), the global source order, the quality

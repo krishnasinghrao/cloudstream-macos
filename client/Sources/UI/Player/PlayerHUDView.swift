@@ -5,7 +5,7 @@ import AppKit
 /// Floating glass HUD over the video (media-overlay context — clear glass
 /// over a scrim is correct here, per the Liquid Glass media rule).
 ///
-/// Observation discipline (Player-Remediation-Plan U1): this body never reads
+/// Observation discipline: this body never reads
 /// the playback clock. Only `ClockedTimelineScrubber` observes
 /// `PlaybackClock`, so the 4 Hz progress ticks re-evaluate the scrubber alone —
 /// not the transport, menus, and episode list.
@@ -204,7 +204,7 @@ struct PlayerHUDView: View {
 
     /// Audio & subtitles, episodes, speed, aspect ratio, mirrors, full screen.
     /// Every menu uses `Picker` so selection renders as native menu
-    /// checkmarks (D5).
+    /// checkmarks.
     private var trailingControlsSection: some View {
         HStack(spacing: 8) {
             captionsMenu
@@ -320,7 +320,7 @@ struct PlayerHUDView: View {
 // MARK: - HUD surface
 
 /// Clear glass on macOS 26+, a dark material before it, and an opaque dark
-/// surface under Reduce Transparency (D6).
+/// surface under Reduce Transparency.
 struct PlayerHUDSurface: ViewModifier {
     let cornerRadius: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -436,7 +436,7 @@ struct PlayerTrackMenuContent: View {
 }
 
 /// Episodes of the current season only — a full anime run can be 1000+
-/// items, far too many for a menu (D12).
+/// items, far too many for a menu.
 struct PlayerEpisodeMenuContent: View {
     let session: PlayerViewModel.Session
     let player: PlayerViewModel
@@ -526,7 +526,7 @@ struct PlayerMirrorPicker: View {
             set: { player.selectMirror($0) },
         )) {
             ForEach(Array(session.links.enumerated()), id: \.offset) { index, link in
-                // What this title learned about the source (PLAY-23).
+                // What this title learned about the source.
                 let learned = player.learnedLabel(for: link).map { " · \($0)" } ?? ""
                 Text("\(link.qualityLabel) — \(link.name)\(learned)").tag(index)
             }
@@ -541,7 +541,7 @@ struct PlayerMirrorPicker: View {
 
 // MARK: - Scrubber
 
-/// The only HUD view that observes the playback clock (U1).
+/// The only HUD view that observes the playback clock.
 struct ClockedTimelineScrubber: View {
     let clock: PlaybackClock
     let player: PlayerViewModel
@@ -800,7 +800,7 @@ struct PlayerTimelineScrubber: View {
 }
 
 /// Thumbnail and time above the scrubber. The only view that observes the
-/// preview frame, so arriving frames re-render nothing else (U1).
+/// preview frame, so arriving frames re-render nothing else.
 struct ScrubPreviewBubble: View {
     let store: ScrubPreviewStore
     let time: String
@@ -848,7 +848,7 @@ struct ScrubPreviewBubble: View {
 
 // MARK: - Volume
 
-/// Always-visible compact volume control (D10): discoverable without hover,
+/// Always-visible compact volume control: discoverable without hover,
 /// and reachable with ↑/↓ and the Playback menu.
 struct VolumeControlPill: View {
     @Bindable var player: PlayerViewModel

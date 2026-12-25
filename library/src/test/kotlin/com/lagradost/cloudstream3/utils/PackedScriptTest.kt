@@ -12,7 +12,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * `getPacked` / `getAndUnpack` on real P.A.C.K.E.R. output (LIB-01).
+ * `getPacked` / `getAndUnpack` on real P.A.C.K.E.R. output.
  *
  * The decoder body packers emit contains `e(parseInt(c/a)))`, so a pattern that
  * stops at the first `))` cuts the script before its `}('…'.split('|'))` tail,

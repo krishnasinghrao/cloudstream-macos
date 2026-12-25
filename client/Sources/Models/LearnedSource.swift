@@ -1,7 +1,7 @@
 import Foundation
 import SwiftData
 
-/// One source's learned record for one title (3.5, PLAY-21): a fading
+/// One source's learned record for one title: a fading
 /// score and an event count, updated only on play events. Additive schema:
 /// a new model whose every field has a default (ADR-0011), so existing
 /// stores migrate lightweight. Not part of backups: it is relearned by use.

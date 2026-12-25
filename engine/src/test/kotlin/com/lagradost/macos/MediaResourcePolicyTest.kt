@@ -30,7 +30,7 @@ class MediaResourcePolicyTest {
         }
     }
 
-    /** PLAY-06: raw provider URL to what the engine hands on. */
+    /** Raw provider URL to what the engine hands on. */
     private val normalizations = listOf(
         "https://files.invalid/[Group] Show - 01 (1080p).mkv" to "https://files.invalid/%5BGroup%5D%20Show%20-%2001%20(1080p).mkv",
         "https://files.invalid/Movie Name 2024.mp4" to "https://files.invalid/Movie%20Name%202024.mp4",
