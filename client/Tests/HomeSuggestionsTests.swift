@@ -380,6 +380,23 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertFalse(service.expectsHero)
     }
 
+    /// A small library's hero comes from the provider's saved page: the first
+    /// answer must know it, or the hero's place closes and opens again.
+    func testTheFirstAnswerKnowsTheSavedHomepage() async throws {
+        let store = makeStore()
+        let page = (0..<12).map { index in
+            SearchResultDto(name: "Homepage \(index)", url: "https://a.test/home/\(index)", provider: "Fixture", providerId: "p1", type: "Movie",
+                            posterUrl: "https://a.test/\(index).jpg", quality: nil, score: 70, language: nil, episodes: nil, year: 2020, isMovie: true)
+        }
+        let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults("cloudstream-homepage-\(UUID().uuidString)"))
+        let service = RecommendationService(library: store, defaults: defaults, embed: { _ in nil }, homepage: { page },
+                                            now: { RecommendationFixtures.now }, calendar: RecommendationFixtures.calendar)
+        var trigger = trigger(store, service)
+        trigger.usesHomepage = true
+        await service.refresh(trigger)
+        XCTAssertFalse(service.plan.hero.isEmpty, "before the page itself is on screen")
+    }
+
     func testAnAnswerThatDoesNotKnowOfARefusalYetDoesNotBringItBack() async throws {
         let store = makeStore()
         try fill(store, count: 15)
