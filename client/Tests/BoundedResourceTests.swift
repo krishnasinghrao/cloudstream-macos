@@ -415,11 +415,13 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(ImageMemoryBox.decodedCost(of: NSImage(size: NSSize(width: 20, height: 10))), 20 * 10 * 4)
     }
 
-    /// PERF-01, D3: the background keeps 128 MB of artwork; memory pressure
-    /// trims to 48 MB, oldest first.
+    /// PERF-01, D3: the background keeps 128 MB of artwork (64 MB on a Mac
+    /// with 8 GB, which keeps half); memory pressure trims to 48 MB, oldest
+    /// first.
     @MainActor
-    func testDeactivationKeeps128MBAndMemoryPressureTrimsTo48MB() {
-        let cache = ImageCache(directory: directory)
+    func testDeactivationKeepsHalfAndMemoryPressureTrimsTo48MB() {
+        XCTAssertEqual(ImageCache.memoryBudget(physicalMemory: 8 << 30), 128 << 20)
+        let cache = ImageCache(directory: directory, memoryBudget: ImageCache.memoryBudget(physicalMemory: 16 << 30))
         let megabyte = 1_048_576
         // 16 MB of decoded pixels each, counted without allocating them.
         for index in 0..<16 {

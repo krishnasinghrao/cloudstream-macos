@@ -145,10 +145,17 @@ final class ImageCache {
     private var inFlight: [String: Task<NSImage?, Never>] = [:]
     private var memoryPressure: (any DispatchSourceMemoryPressure)?
 
-    nonisolated static let activeMemoryBudget = 256 * 1024 * 1024
-    /// Kept while the app is in the background: thumbnails on disk make the
-    /// rest cheap to bring back (decision D3).
-    nonisolated static let inactiveMemoryBudget = 128 * 1024 * 1024
+    /// Decoded pixels kept while the app is in use; in the background half of
+    /// it, because thumbnails on disk make the rest cheap to bring back
+    /// (decision D3).
+    ///
+    /// Core Animation keeps a second copy of every picture it has drawn for
+    /// as long as the picture is kept, so the app grows by twice this budget:
+    /// 256 MB of posters took 520 MB. A Mac with 8 GB gets half, still more
+    /// cards than its screen shows at once.
+    nonisolated static func memoryBudget(physicalMemory: UInt64) -> Int {
+        (physicalMemory < 12 << 30 ? 128 : 256) * 1024 * 1024
+    }
     /// Kept when macOS reports memory pressure (decision D3).
     nonisolated static let pressureMemoryBudget = 48 * 1024 * 1024
 
@@ -208,20 +215,21 @@ final class ImageCache {
 
     /// - Parameter directory: tests pass a private cache directory.
     init(directory: URL? = nil, session: URLSession? = nil, maxResponseBytes: Int = BoundedHTTPResource.imageBytes,
-         maxDiskBytes: Int64 = ImageCache.defaultMaxDiskBytes) {
+         maxDiskBytes: Int64 = ImageCache.defaultMaxDiskBytes,
+         memoryBudget: Int = ImageCache.memoryBudget(physicalMemory: ProcessInfo.processInfo.physicalMemory)) {
         self.session = session
         self.maxResponseBytes = maxResponseBytes
         self.maxDiskBytes = maxDiskBytes
         geometries.countLimit = 2000
         memory.cache.countLimit = 600
         // Phase 10 memory budget: large backdrops cost far more than posters.
-        memory.cache.totalCostLimit = Self.activeMemoryBudget
+        memory.cache.totalCostLimit = memoryBudget
         // While the app is in the background, keep what the screens in use
         // need; under memory pressure keep only the idle budget's share. The
         // disk thumbnails bring scrolled-away artwork back quickly.
         let box = memory
         _ = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { _ in
-            box.trim(to: Self.inactiveMemoryBudget)
+            box.trim(to: memoryBudget / 2)
         }
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
