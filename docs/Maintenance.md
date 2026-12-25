@@ -58,7 +58,9 @@ or changing a shim. Preserve legacy durable keys and backup readers for the
 same reason.
 
 Engine dependencies are locked in `engine/gradle.lockfile`; media versions
-are pinned in `scripts/build_media_stack.sh`. Review an upgrade against
+are pinned in `scripts/build_media_stack.sh`, which also applies the fixes in
+`scripts/media-patches/`; each file there names the release that makes it
+unnecessary. Review an upgrade against
 [Dependency-Review.md](Dependency-Review.md), extension ABI tests, the runtime
 module closure and the packaged application. A cleanup alone is not a reason
 to change these versions or the minimum macOS release.

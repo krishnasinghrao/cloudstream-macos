@@ -88,6 +88,14 @@ fetch() {
         echo "error: $name $tag is at $actual, expected $commit — refusing to build" >&2
         exit 1
     fi
+    # Fixes the pinned release doesn't have yet; each file says when it can go.
+    git -C "$dir" checkout --quiet -- .
+    local patch
+    for patch in "$SCRIPT_DIR/media-patches/$name"-*.patch; do
+        [[ -f "$patch" ]] || continue
+        step "Applying $(basename "$patch")"
+        git -C "$dir" apply "$patch"
+    done
 }
 
 source_dir() { echo "$WORK/$1"; }

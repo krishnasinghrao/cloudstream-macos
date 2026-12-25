@@ -42,6 +42,7 @@ on:
       - scripts/check_min_os.sh
       - scripts/stage_media.py
       - scripts/build_media_stack.sh
+      - scripts/media-patches/**
       - scripts/media-build-requirements.txt
       - client/project.yml
       - client/*.entitlements

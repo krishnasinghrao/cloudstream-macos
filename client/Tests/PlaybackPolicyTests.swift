@@ -270,6 +270,21 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(plan, .init(audioTrack: 2, subtitleTrack: 4, isComplete: true))
     }
 
+    func testAFileOpensWithTheLanguagesThePlanWillPick() {
+        var remembered = TitlePlaybackSnapshot()
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: nil, preferredSubtitleLanguages: ["en"], autoSelectSubtitles: false), .init(),
+                       "Nothing asked for: the file's own default tracks")
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: remembered, preferredSubtitleLanguages: ["en", "spa"], autoSelectSubtitles: true),
+                       .init(subtitles: ["en", "es"]))
+        remembered.audioLanguage = "jpn"
+        remembered.subtitleLanguage = "English (CC)"
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: remembered, preferredSubtitleLanguages: ["es"], autoSelectSubtitles: true),
+                       .init(audio: ["ja"], subtitles: ["en"]))
+        remembered.subtitlesOff = true
+        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: remembered, preferredSubtitleLanguages: ["es"], autoSelectSubtitles: true),
+                       .init(audio: ["ja"]))
+    }
+
     func testNonmatchingAudioKeepsWaitingAndMainDefaultWinsOverCommentary() {
         var remembered = TitlePlaybackSnapshot()
         remembered.audioLanguage = "ja"

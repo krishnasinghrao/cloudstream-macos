@@ -7,6 +7,18 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Fixed
+
+- **Videos start cleanly**: the window changed to the video's shape while the
+  first pictures were already playing. It now has its shape before the video
+  starts.
+- **Sound and picture are in step sooner**: when a video's sound begins a moment
+  after its picture, the picture ran ahead and took a second or two to come
+  back in step. Now it takes about half a second.
+- **Videos with a chosen language start sooner**: the player opened the file's
+  own default sound or subtitles, then switched to the language you picked and
+  loaded the start again. It now opens with your language.
+
 ## 1.6.1
 
 ### Fixed
