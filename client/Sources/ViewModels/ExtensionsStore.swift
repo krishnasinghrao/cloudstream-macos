@@ -22,7 +22,7 @@ protocol ExtensionsAPI: Sendable {
     func setDeveloperMode(_ enabled: Bool) async throws -> ExtensionSettingsDto
     func installExtensionFile(path: String) async throws -> PluginDto
     func dismissLegacyExtensions() async throws -> ExtensionSettingsDto
-    /// Runs home → search → details → links for these providers (RT-16 diagnostic).
+    /// Runs home → search → details → links for these providers.
     func testProviders(_ providerIds: [String]) async throws -> [ProviderTestResultDto]
 }
 
@@ -70,7 +70,7 @@ final class ExtensionsStore {
     @ObservationIgnored var onProvidersChanged: (@MainActor () -> Void)?
     /// Called after an uninstall or a repository removal took extensions
     /// away, with the provider IDs and names they registered and those of
-    /// the extensions still installed (DATA-05).
+    /// the extensions still installed.
     @ObservationIgnored var onExtensionsRemoved: (@MainActor (_ removed: Set<String>, _ installed: Set<String>) -> Void)?
 
     /// Posts the automatic-update summary; replaceable in tests.
@@ -146,21 +146,32 @@ final class ExtensionsStore {
     @discardableResult
     func addRepository(_ url: String) async -> Bool {
         await perform(key: "add:\(url)", activity: "Adding…", repository: url, adding: true) {
-            _ = try await self.api.syncRepo(url, installAll: false)
+            let added = try await self.api.syncRepo(url, installAll: false)
+            self.reportSkipped(in: added, after: "Added")
         }
     }
 
     func syncRepository(_ repo: RepositoryDto) async {
         await perform(key: "repo:\(repo.url)", activity: "Syncing…", repository: repo.url) {
-            _ = try await self.api.syncRepo(repo.url, installAll: false)
+            let synced = try await self.api.syncRepo(repo.url, installAll: false)
+            self.reportSkipped(in: synced, after: "Synced")
         }
     }
 
+    /// A page of repositories can load only in part: the ones left out are
+    /// named by no row, so say how many and why.
+    private func reportSkipped(in repo: RepositoryDto, after done: String) {
+        guard let skipped = repo.skippedRepositories, let first = skipped.first else { return }
+        let count = skipped.count == 1 ? "1 repository on this page was" : "\(skipped.count) repositories on this page were"
+        operationError = "\(done). \(count) skipped: \(first.reason)"
+    }
+
     /// Syncs every top-level repository (discovered child repositories refresh
-    /// through their parent). The engine records each failure on its repository;
+    /// through their parent while that is still here). The engine records each failure on its repository;
     /// the ones that failed are also named in one message here.
     func syncAll() async {
-        let targets = repositories.filter { $0.discoveredVia == nil }
+        let known = Set(repositories.map(\.url))
+        let targets = repositories.filter { repo in repo.discoveredVia.map { !known.contains($0) } ?? true }
         await perform(key: "sync-all", activity: "Syncing…", activityKey: "sync-all") {
             var failed: [String] = []
             for repo in targets where !(await self.syncPaced(repo.url)) {
@@ -235,7 +246,7 @@ final class ExtensionsStore {
         await perform(key: plugin.id, activity: "Updating…") { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
-    /// User-requested diagnostic (RT-16): runs every stage for this extension's providers. Each stage's
+    /// User-requested diagnostic: runs every stage for this extension's providers. Each stage's
     /// outcome is recorded by the engine and shown on the row; failures are summarized here too.
     func diagnose(_ plugin: PluginDto) async {
         let ids = plugin.providerIds ?? []

@@ -1,5 +1,4 @@
-# Master audit (December 2026)
+# Master audit, December 2026
 
-Moved to [archive/audit/Master-Audit-2026-12.md](archive/audit/Master-Audit-2026-12.md)
-once every item was closed. This page stays because released changelog
-entries link here.
+Every item is closed. The report is at the tag v1.5.0:
+[docs/archive/audit/Master-Audit-2026-12.md](https://github.com/krishnasinghrao/cloudstream-macos/blob/v1.5.0/docs/archive/audit/Master-Audit-2026-12.md).

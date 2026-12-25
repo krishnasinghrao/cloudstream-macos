@@ -237,7 +237,12 @@ enum GalleryArrangement {
 extension GalleryKind {
     static func of(_ still: GalleryStillSummary) -> GalleryKind {
         if still.mediaType == GalleryPolicy.importedMediaType { return .image }
-        if still.isPoster { return .poster }
+        switch still.artwork {
+        case .poster: return .poster
+        case .backdrop: return .backdrop
+        case .logo: return .logo
+        case nil: break
+        }
         if still.episode != nil || still.episodeData != nil { return .series }
         return .film
     }

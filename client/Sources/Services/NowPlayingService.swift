@@ -32,10 +32,15 @@ final class NowPlayingService {
     private var currentArtwork: (url: String, artwork: MPMediaItemArtwork)?
     private var artworkTask: (url: String, token: UInt64, task: Task<Void, Never>)?
     private var artworkToken: UInt64 = 0
-    private let loadArtwork: @MainActor (String) async -> NSImage?
+    private let loadArtwork: @MainActor (_ url: String, _ headers: [String: String]?) async -> NSImage?
 
-    init(loadArtwork: @escaping @MainActor (String) async -> NSImage? = { await ImageCache.shared.image(for: $0) }) {
-        self.loadArtwork = loadArtwork
+    init(loadArtworkWithHeaders: @escaping @MainActor (_ url: String, _ headers: [String: String]?) async -> NSImage?
+        = { await ImageCache.shared.image(for: $0, headers: $1) }) {
+        loadArtwork = loadArtworkWithHeaders
+    }
+
+    convenience init(loadArtwork: @escaping @MainActor (String) async -> NSImage?) {
+        self.init(loadArtworkWithHeaders: { url, _ in await loadArtwork(url) })
     }
 
     func installCommands(
@@ -120,6 +125,8 @@ final class NowPlayingService {
         commandCenter.changePlaybackPositionCommand.removeTarget(nil)
     }
 
+    /// - Parameter artworkHeaders: what the artwork's host requires (the
+    ///   provider's `posterHeaders`); nil for a poster the user chose.
     func updateNowPlaying(
         title: String,
         subtitle: String?,
@@ -130,9 +137,10 @@ final class NowPlayingService {
         artworkURL: String?,
         isLive: Bool = false,
         canSeek: Bool = true,
+        artworkHeaders: [String: String]? = nil,
     ) {
         // macOS routes media keys and the Now Playing widget by
-        // `playbackState`; the info dictionary alone is not enough (N1).
+        // `playbackState`; the info dictionary alone is not enough.
         center.playbackState = isPlaying ? .playing : .paused
         var info = [String: Any]()
         info[MPMediaItemPropertyTitle] = title
@@ -168,7 +176,7 @@ final class NowPlayingService {
         let token = artworkToken
         let loadArtwork = loadArtwork
         let task = Task { [weak self] in
-            let image = await loadArtwork(artworkURL)
+            let image = await loadArtwork(artworkURL, artworkHeaders)
             // Only the fetch that still owns the token may publish or clear it.
             guard let self, self.artworkTask?.token == token else { return }
             self.artworkTask = nil
@@ -207,7 +215,3 @@ final class NowPlayingService {
         currentArtwork = nil
     }
 }
-
-// Picture-in-Picture: the placebo toggle is removed (UI-Remediation-Plan
-// DP-5). A real detachable PiP window needs its own window-management
-// feature work (tracked in Implementation-Plan N-12).

@@ -26,7 +26,7 @@ struct HealthDto: Codable, Sendable {
     var policyManaged: Bool? = nil
     /// How extension code is hosted (ADR-0016).
     var isolation: IsolationHealthDto? = nil
-    /// HMAC of the launch token over the probe's nonce (audit M1).
+    /// HMAC of the launch token over the probe's nonce.
     var proof: String? = nil
 
     /// The IPC contract this client build speaks.
@@ -51,8 +51,6 @@ struct OperationFailureDto: Codable, Sendable {
     let redactedCause: String?
     let remoteStatus: Int?
     let elapsedMs: Int
-    /// The error's own message, redacted by the engine; diagnostics only.
-    var redactedDetail: String? = nil
 }
 
 struct ErrorResponseDto: Codable, Sendable {

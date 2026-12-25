@@ -3,7 +3,7 @@ import Synchronization
 import XCTest
 @testable import CloudStream
 
-/// Real loopback transport tests, including UTF-8 splits and batch fallback.
+/// Real loopback transport tests, including UTF-8 splits.
 @MainActor
 final class DaemonClientTests: XCTestCase {
     /// What the app shows for an engine error is plain: no "daemon", "IPC"
@@ -38,6 +38,25 @@ final class DaemonClientTests: XCTestCase {
             XCTAssertEqual(statusCode, 500)
             XCTAssertEqual(detail, "Plugin installation failed")
         }
+    }
+
+    /// The engine decodes a "+" in a query as a space, so one in a title or an
+    /// address has to be escaped.
+    func testQueryValuesReachTheEngineExactly() throws {
+        for value in ["a+b", "a b", "a%2Bb", "ä&=", "https://e.example/?q=a+b&x=1#top"] {
+            let url = try XCTUnwrap(DaemonClient.requestURL(port: 4_000, path: "details", queryItems: [
+                URLQueryItem(name: "plugin", value: "P"), URLQueryItem(name: "url", value: value),
+            ]))
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
+            let pairs = query.split(separator: "&").map { pair -> [String] in
+                pair.split(separator: "=", maxSplits: 1).map {
+                    $0.replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? ""
+                }
+            }
+            XCTAssertEqual(pairs, [["plugin", "P"], ["url", value]])
+        }
+        XCTAssertEqual(DaemonClient.requestURL(port: 4_000, path: "plugins", queryItems: [])?.absoluteString,
+                       "http://127.0.0.1:4000/plugins")
     }
 
     // MARK: - NDJSON decoding
@@ -91,6 +110,64 @@ final class DaemonClientTests: XCTestCase {
         }
     }
 
+    private struct Bytes: AsyncSequence, Sendable {
+        typealias Element = UInt8
+        let values: [UInt8]
+        struct AsyncIterator: AsyncIteratorProtocol {
+            var values: ArraySlice<UInt8>
+            mutating func next() async -> UInt8? { values.popFirst() }
+        }
+        func makeAsyncIterator() -> AsyncIterator { AsyncIterator(values: values[...]) }
+    }
+
+    /// JSON text may hold the line and paragraph separators raw; only a line
+    /// feed ends an event.
+    func testOnlyALineFeedEndsAnEventLine() async throws {
+        let separators = "a\u{2028}b\u{2029}c\u{0085}d\u{000B}e\u{000C}f\rg"
+        var lines: [String] = []
+        for try await line in NDJSONLines(Bytes(values: Array("\(separators)\r\n\n東京\nlast".utf8))) { lines.append(line) }
+        XCTAssertEqual(lines, [separators, "", "東京", "last"], "one CR before the LF goes, the unfinished last line stays")
+
+        var none: [String] = []
+        for try await line in NDJSONLines(Bytes(values: [])) { none.append(line) }
+        XCTAssertEqual(none, [])
+    }
+
+    func testTitlesWithUnicodeLineSeparatorsArriveWhole() async throws {
+        let name = "Line\u{2028}Paragraph\u{2029}Next\u{0085}東京"
+        let body = Data("""
+        {"type":"provider_result","provider":"P","results":[{"name":"\(name)","url":"https://e.example/1","provider":"P","type":"movie","isMovie":true}]}
+        {"type":"done","results":[]}
+
+        """.utf8)
+        // Cut inside the last character of the name, as a TCP segment may.
+        let cut = try XCTUnwrap(body.range(of: Data("京".utf8))).lowerBound + 1
+        let server = try NWListenerMock(body: [body.subdata(in: 0..<cut), body.subdata(in: cut..<body.count)])
+        defer { server.stop() }
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: server.port, token: "t"))
+        var names: [String] = []
+        var types: [String] = []
+        for try await event in client.searchStream("q") {
+            types.append(event.type)
+            names.append(contentsOf: event.results.map(\.name))
+        }
+        XCTAssertEqual(types, ["provider_result", "done"])
+        XCTAssertEqual(names, [name])
+    }
+
+    /// `syncRepo` normalises what the caller already normalised, so a link
+    /// hidden inside a link must not come out only then.
+    func testANormalisedRepositoryAddressStaysTheSame() {
+        for raw in ["[a](https://good.example/repo.json#[b](evil.example/repo.json)", "[a]([b]([c](https://x.example/r.json)",
+                    "cs.repo://cs.repo/url=https://example.com/repo.json", "example.com/repo.json", "abcd", ""] {
+            let address = DaemonClient.normalizeRepoUrl(raw)
+            XCTAssertEqual(DaemonClient.normalizeRepoUrl(address), address, raw)
+        }
+        XCTAssertEqual(DaemonClient.normalizeRepoUrl("[a](https://good.example/repo.json#[b](evil.example/repo.json)"),
+                       "https://evil.example/repo.json")
+    }
+
     func testPostStreamsDecodeEventsAndStopAtDone() async throws {
         let linksBody = """
         {"type":"link","link":{"url":"https://example.com/video","name":"東京 🎬","source":"test","quality":720,"type":"video"}}
@@ -123,41 +200,27 @@ final class DaemonClientTests: XCTestCase {
         XCTAssertEqual(events.first?.result?.provider, "Café")
     }
 
-    func testLinksStreamFallsBackOnlyForUnsupportedEndpoints() async throws {
-        for status in [404, 405, 403] {
-            let server = try RangeHTTPServer()
-            server.set("/links/stream", .init(body: Data(), status: status))
-            let batch = LinksResponseDto(provider: "inst:Provider", links: [
-                StreamLinkDto(url: "https://example.com/video", name: "mirror", source: "test", quality: 720, type: "video")
-            ], subtitles: [SubtitleDto(url: "https://example.com/subtitle", language: "English", label: nil, mimeType: nil)])
-            server.set("/links", .init(body: try JSONEncoder().encode(batch), contentType: "application/json", requiredHeader: "Authorization: Bearer fallback-token"))
-            let client = DaemonClient()
-            await client.updateEndpoint(.init(port: server.port, token: "fallback-token"))
-            var events: [LinksStreamEventDto] = []
-            do {
-                for try await event in client.linksStream(provider: "inst:Provider", data: "episode") { events.append(event) }
-                XCTAssertNotEqual(status, 403)
-                XCTAssertEqual(events.map(\.type), ["link", "subtitle", "done"])
-                XCTAssertEqual(events.first?.link?.name, "mirror")
-                XCTAssertEqual(server.requests.count, 2)
-                XCTAssertTrue(server.requests.allSatisfy { $0.hasPrefix("POST ") && $0.contains("Authorization: Bearer fallback-token") && $0.contains("Content-Type: application/json") })
-                for body in server.requestBodies {
-                    let request = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
-                    XCTAssertEqual(request["plugin"] as? String, "inst:Provider")
-                    XCTAssertEqual(request["data"] as? String, "episode")
-                    XCTAssertEqual(request["refresh"] as? Bool, false, "ordinary resolution keeps the engine's caches")
-                    XCTAssertNil(request["budgetMs"])
-                }
-            } catch {
-                guard case DaemonClient.DaemonError.http(let code, _) = error else { throw error }
-                XCTAssertEqual(status, 403)
-                XCTAssertEqual(code, 403)
-                XCTAssertEqual(server.requests.count, 1, "authorization failures must not call the batch endpoint")
-            }
+    func testLinksStreamSendsItsRequestAndReportsARefusal() async throws {
+        let server = try RangeHTTPServer()
+        server.set("/links/stream", .init(body: Data(), status: 403))
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: server.port, token: "links-token"))
+        do {
+            for try await _ in client.linksStream(provider: "inst:Provider", data: "episode") { XCTFail("a refusal has no events") }
+            XCTFail("a refusal must be thrown")
+        } catch DaemonClient.DaemonError.http(let code, _) {
+            XCTAssertEqual(code, 403)
         }
+        XCTAssertEqual(server.requests.count, 1)
+        XCTAssertTrue(server.requests.allSatisfy { $0.hasPrefix("POST ") && $0.contains("Authorization: Bearer links-token") && $0.contains("Content-Type: application/json") })
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(server.requestBodies.first)) as? [String: Any])
+        XCTAssertEqual(request["plugin"] as? String, "inst:Provider")
+        XCTAssertEqual(request["data"] as? String, "episode")
+        XCTAssertEqual(request["refresh"] as? Bool, false, "ordinary resolution keeps the engine's caches")
+        XCTAssertNil(request["budgetMs"])
     }
 
-    // MARK: - Stream completion (audit M1)
+    // MARK: - Stream completion
 
     private struct Lines: AsyncSequence, Sendable {
         typealias Element = String

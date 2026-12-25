@@ -12,7 +12,7 @@ import java.net.URI
 /**
  * Worker side of [WorkerEgressProxy]: every connection the extension makes
  * through the JDK (OkHttp, URLConnection, plain sockets) is sent to the
- * engine's egress proxy, with that proxy's per-engine credentials. The sandbox
+ * engine's egress proxy, with the credential issued to this process. The sandbox
  * allows no other destination, so anything that bypasses this (NIO channels,
  * an extension's own Authenticator) fails closed instead of reaching the
  * network directly.
@@ -32,7 +32,7 @@ internal object WorkerEgress {
         installed = settings
     }
 
-    /** Connections the proxy refused because their name didn't resolve, since this worker started (ENG-05). */
+    /** Connections the proxy refused because their name didn't resolve, since this worker started. */
     val unresolved = java.util.concurrent.atomic.AtomicLong()
 
     /** Sends every connection to [proxy]. OkHttp and URLConnection report each failed connect here. */
@@ -52,7 +52,7 @@ internal object WorkerEgress {
         failure is java.net.SocketException && failure.message == "SOCKS: Host unreachable"
 }
 
-/** Whether a name failed to resolve since this watch began: one per worker call (ENG-05). */
+/** Whether a name failed to resolve since this watch began: one per worker call. */
 internal class EgressWatch {
     private val start = WorkerEgress.unresolved.get()
     val unresolved: Boolean get() = WorkerEgress.unresolved.get() != start

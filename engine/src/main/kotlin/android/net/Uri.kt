@@ -24,14 +24,13 @@ abstract class Uri : Comparable<Uri> {
         companion object {
             fun from(raw: String): Impl {
                 var rest = raw
-                // DOT_MATCHES_ALL: a trailing line break must not drop the scheme (ENG-11).
+                // DOT_MATCHES_ALL: a trailing line break must not drop the scheme.
                 val schemeMatch = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$", RegexOption.DOT_MATCHES_ALL).matchEntire(rest)
                 val scheme = schemeMatch?.groupValues?.get(1)
-                val isHierarchical = schemeMatch != null && schemeMatch.groupValues[2].startsWith("//")
-                if (scheme != null) {
-                    val afterScheme = schemeMatch.groupValues[2]
-                    rest = if (afterScheme.startsWith("//")) afterScheme.substring(2) else afterScheme
-                }
+                if (scheme != null) rest = schemeMatch.groupValues[2]
+                // Only "//" introduces a host, with a scheme or without one; other text is a path.
+                val hasAuthority = rest.startsWith("//")
+                if (hasAuthority) rest = rest.substring(2)
 
                 val fragment = rest.substringAfter('#', "").ifBlank { null }
                 rest = rest.substringBefore('#')
@@ -39,19 +38,8 @@ abstract class Uri : Comparable<Uri> {
                 val query = rest.substringAfter('?', "").ifBlank { null }
                 rest = rest.substringBefore('?')
 
-                val authority: String?
-                val path: String?
-                if (scheme != null && !isHierarchical) {
-                    authority = null
-                    path = rest
-                } else {
-                    authority = rest.substringBefore('/').ifBlank { null }
-                    path = when {
-                        rest.contains('/') -> "/" + rest.substringAfter('/')
-                        authority != null -> ""
-                        else -> rest
-                    }
-                }
+                val authority = if (hasAuthority) rest.substringBefore('/') else null
+                val path = if (authority != null) rest.substring(authority.length) else rest
 
                 val host = authority?.substringBefore(':')
                 val port = authority?.substringAfter(':', "")?.toIntOrNull() ?: -1
@@ -67,13 +55,22 @@ abstract class Uri : Comparable<Uri> {
         }
     }
 
-    fun getScheme(): String = impl.scheme ?: ""
-    fun getHost(): String = impl.host ?: ""
+    /** Null when absent, like the host and authority: extensions test for that. */
+    fun getScheme(): String? = impl.scheme
+    fun getHost(): String? = impl.host
     fun getPort(): Int = impl.port
-    fun getPath(): String = impl.path ?: ""
+    /** Decoded, as on Android; [getEncodedPath] is the text as written. */
+    fun getPath(): String = decodeComponent(impl.path ?: "", false)
+    fun getEncodedPath(): String? = impl.path
+    /**
+     * Android decodes this one too. Extensions here have only ever been given
+     * the text as written, and [getQueryParameter] decodes each value.
+     */
     fun getQuery(): String? = impl.query
-    fun getFragment(): String? = impl.fragment
-    fun getAuthority(): String = impl.authority ?: ""
+    fun getEncodedQuery(): String? = impl.query
+    fun getFragment(): String? = decode(impl.fragment)
+    fun getEncodedFragment(): String? = impl.fragment
+    fun getAuthority(): String? = impl.authority
     fun isHierarchical(): Boolean = impl.path != null || impl.query != null
     fun isOpaque(): Boolean = !isHierarchical()
     fun isAbsolute(): Boolean = impl.scheme != null
@@ -90,21 +87,26 @@ abstract class Uri : Comparable<Uri> {
 
     fun getLastPathSegment(): String? =
         impl.path?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.substringAfterLast('/')
+            ?.let { decodeComponent(it, false) }
 
+    /** Decoded after splitting: an encoded `/` stays inside its segment. */
     fun getPathSegments(): List<String> =
-        impl.path?.trim('/')?.split('/')?.filter { it.isNotEmpty() } ?: emptyList()
+        impl.path?.trim('/')?.split('/')?.filter { it.isNotEmpty() }?.map { decodeComponent(it, false) } ?: emptyList()
 
-    fun normalizeScheme(): Uri =
-        Uri.parse(toString().replaceFirst(getScheme(), getScheme().lowercase()))
+    fun normalizeScheme(): Uri {
+        val scheme = getScheme() ?: return this
+        return Uri.parse(toString().replaceFirst(scheme, scheme.lowercase()))
+    }
 
     fun getSchemeSpecificPart(): String? = impl.raw.substringAfter("://", "").substringBefore('#').ifBlank { null }
 
+    /** The parts as written: encoding them again would change the address. */
     fun buildUpon(): Builder = Builder()
         .scheme(impl.scheme)
-        .authority(impl.authority)
-        .path(impl.path)
-        .query(impl.query)
-        .fragment(impl.fragment)
+        .encodedAuthority(impl.authority)
+        .encodedPath(impl.path)
+        .encodedQuery(impl.query)
+        .encodedFragment(impl.fragment)
 
     override fun toString(): String = impl.raw
 
@@ -208,15 +210,15 @@ abstract class Uri : Comparable<Uri> {
 
         fun build(): Uri {
             val out = buildString {
-                if (scheme != null) append(scheme).append("://")
-                if (authority != null) append(authority)
-                if (path != null) append(path)
-                val existing = query?.split('&')?.filter { it.isNotBlank() } ?: emptyList()
-                val allParams =
-                    existing.map { Pair(it.substringBefore('='), it.substringAfter('=', "")) } + appendedParams
-                if (allParams.isNotEmpty()) {
-                    append('?').append(allParams.joinToString("&") { (k, v) -> "$k=$v" })
+                if (scheme != null) append(scheme).append(':')
+                if (authority != null) append("//").append(authority)
+                path?.let {
+                    // Otherwise the path would become part of the host name.
+                    if (authority != null && it.isNotEmpty() && !it.startsWith('/')) append('/')
+                    append(it)
                 }
+                val params = listOfNotNull(query?.ifBlank { null }) + appendedParams.map { (k, v) -> "$k=$v" }
+                if (params.isNotEmpty()) append('?').append(params.joinToString("&"))
                 if (fragment != null) append('#').append(fragment)
             }
             return Uri.parse(out)

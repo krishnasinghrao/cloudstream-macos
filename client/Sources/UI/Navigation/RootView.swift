@@ -4,43 +4,19 @@ import SwiftUI
 
 /// RootView: the main window shell — sidebar + detail stack. Playback lives
 /// in its own window (PlayerWindowController), not an overlay here.
-struct RootView: View {
+///
+/// Its body reads only what the shell itself depends on: each pass lays the
+/// split view out again, so what changes by itself (the engine, messages, the
+/// network) is read by the views that show it (`ProblemBanners`).
+struct RootView: View, Equatable {
+    /// The app makes this view anew whenever a menu command changes. It takes
+    /// nothing, so that is no reason to lay the window out again; without
+    /// this the unused session each new copy brings would be one.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { true }
+
     @Environment(AppState.self) private var appState
     @State private var windowSession = WindowSession()
-    @State private var showOnboarding = !UserPreferences.shared.onboardingComplete
-    /// Height of the title bar + toolbar, so top-trailing banners sit below
-    /// the toolbar's search field instead of covering it.
-    @State private var toolbarInset: CGFloat = 52
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Banners slide in from the top; under Reduce Motion they only fade.
-    private var bannerTransition: AnyTransition {
-        reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
-    }
-
-    @ViewBuilder
-    private var libraryFailureBanner: some View {
-        if !AppLock.shared.isLocked, let failure = LibraryStore.shared.readFailure ?? LibraryStore.shared.pendingProgressFailure ?? LibraryStore.shared.identityMigrationFailure {
-            let isIdentityUpdate = LibraryStore.shared.readFailure == nil && LibraryStore.shared.pendingProgressFailure == nil
-            ErrorBanner(message: isIdentityUpdate ? "Couldn't update the library: \(failure)" : LibraryStore.shared.readFailure == nil
-                ? "Couldn't save playback progress: \(failure)" : "Couldn't load the library: \(failure)", isTransient: false,
-                actionTitle: isIdentityUpdate ? "Retry Library Update" : LibraryStore.shared.readFailure == nil ? "Retry Saving" : "Retry Library") {
-                let profile = ProfileStore.shared.active
-                LibraryStore.shared.perform {
-                    if isIdentityUpdate {
-                        try LibraryStore.shared.migrateProviderIdentities(providers: LibraryIdentityMigration.catalog(plugins: appState.providers))
-                        return
-                    }
-                    try LibraryStore.shared.flushPendingProgress()
-                    if LibraryStore.shared.readFailure != nil {
-                        try LibraryStore.shared.retryOpeningStores(profileStoreName: profile.isDefault ? nil : profile.storeName)
-                        try DownloadService.shared.retryRestoringQueue()
-                    }
-                }
-            }
-            .transition(bannerTransition)
-        }
-    }
+    @State private var showOnboarding = !UserPreferences.shared.onboardingComplete && !AppLock.shared.isLocked
 
     /// A still open over this window; not while it fills the screen in
     /// its own window.
@@ -48,17 +24,21 @@ struct RootView: View {
         windowSession.openStill != nil && !windowSession.stillPresented
     }
 
+    /// Overlays end at the title bar, so what must cover the whole window
+    /// takes the toolbar away: its page names, search words and buttons
+    /// would stay readable and usable above the lock screen.
+    static func hidesToolbar(showsStill: Bool, isLocked: Bool) -> Bool {
+        showsStill || isLocked
+    }
+
     var body: some View {
         @Bindable var windowSession = windowSession
+        let isLocked = AppLock.shared.isLocked
 
         // Sidebar is fixed (Apple TV–style): pinned visible, no toggle button,
-        // resizable only within a narrow range. SwiftUI alone still lets the divider be dragged shut (with
-        // no way back), so SidebarPin also locks the underlying split item.
+        // resizable only within a narrow range.
         NavigationSplitView(columnVisibility: .constant(.all)) {
-            SidebarView()
-                .navigationSplitViewColumnWidth(min: SidebarPin.minWidth, ideal: SidebarPin.idealWidth, max: SidebarPin.maxWidth)
-                .toolbar(removing: .sidebarToggle)
-                .background(SidebarPin().frame(width: 0, height: 0))
+            SidebarView().sidebarColumn()
         } detail: {
             NavigationStack(path: $windowSession.detailPath) {
                 detailContent
@@ -75,10 +55,12 @@ struct RootView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        // Keyboard shortcuts and VoiceOver don't reach behind the lock screen.
+        .disabled(isLocked)
+        .accessibilityHidden(isLocked)
         .environment(windowSession)
         .focusedSceneValue(\.windowSession, windowSession)
         .background(WindowSessionAnchor(session: windowSession).frame(width: 0, height: 0))
-        .background(ToolbarInsetReader(inset: $toolbarInset).frame(width: 0, height: 0))
         .sheet(isPresented: $windowSession.showShortcuts) { KeyboardShortcutsView() }
         .pageEditing(windowSession)
         .boardEditing(windowSession)
@@ -91,60 +73,16 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
-        .toolbar(windowShowsStill ? .hidden : .automatic, for: .windowToolbar)
+        .toolbar(Self.hidesToolbar(showsStill: windowShowsStill, isLocked: isLocked) ? .hidden : .automatic, for: .windowToolbar)
         .animation(.easeInOut(duration: 0.18), value: windowShowsStill)
         .overlay {
-            if AppLock.shared.isLocked {
+            if isLocked {
                 LockView()
                     .transition(.opacity)
             }
         }
-        .overlay(alignment: .topTrailing) {
-            // One banner channel, top trailing below the toolbar, for engine
-            // failures, one-off action errors and library store failures.
-            // (The library banner used to sit top leading, over the sidebar.)
-            VStack(alignment: .trailing, spacing: 8) {
-                if appState.player.session == nil {
-                    if let transient = appState.transientError {
-                        ErrorBanner(message: transient, isTransient: true) {
-                            appState.dismissTransientError()
-                        }
-                        .transition(bannerTransition)
-                    } else if case .error(let message) = appState.daemonState {
-                        ErrorBanner(message: message, isTransient: false,
-                                    actionTitle: "Retry") { DaemonSupervisor.shared.restart() }
-                            .transition(bannerTransition)
-                    }
-                }
-                libraryFailureBanner
-            }
-            .padding(.trailing, 16)
-            .padding(.top, toolbarInset + 8)
-            .ignoresSafeArea()
-        }
-        .overlay(alignment: .top) {
-            VStack(spacing: 8) {
-                if !ConnectivityMonitor.shared.isOnline {
-                    OfflineBanner()
-                        .transition(bannerTransition)
-                }
-                if let notice = appState.transientNotice {
-                    Label(notice, systemImage: "checkmark.circle.fill")
-                        .font(.callout)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
-                        .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                        .transition(bannerTransition)
-                        .accessibilityAddTraits(.isStaticText)
-                }
-            }
-            .padding(.top, 10)
-        }
-        .animation(.easeInOut(duration: 0.22), value: appState.transientNotice)
-        .animation(.easeInOut(duration: 0.22), value: appState.transientError)
-        .animation(.easeInOut(duration: 0.22), value: ConnectivityMonitor.shared.isOnline)
-        .animation(.easeInOut(duration: 0.22), value: LibraryStore.shared.readFailure ?? LibraryStore.shared.pendingProgressFailure ?? LibraryStore.shared.identityMigrationFailure)
+        .overlay(alignment: .topTrailing) { ProblemBanners() }
+        .overlay(alignment: .top) { NoticeBanners() }
         .onOpenURL(perform: handleOpenURL)
         // An open window takes the app's links instead of SwiftUI opening a
         // new one for each (APP-03). Only link schemes: "*" also matches the
@@ -174,14 +112,17 @@ struct RootView: View {
         .onChange(of: appState.preferences.onboardingComplete) { _, complete in
             showOnboarding = !complete
         }
+        // Closed like every sheet, and back after unlocking.
+        .onChange(of: isLocked) { _, locked in
+            showOnboarding = !locked && !appState.preferences.onboardingComplete
+        }
     }
 
     @ViewBuilder
     private var detailContent: some View {
         switch windowSession.selection {
         case .home:
-            HomeView()
-                .navigationTitle("Home")
+            HomeView().equatable()
         case .search:
             SearchView()
                 .navigationTitle("Search")
@@ -231,15 +172,123 @@ struct RootView: View {
     }
 }
 
+/// Banners slide in from the top; under Reduce Motion they only fade.
+private func bannerTransition(reduceMotion: Bool) -> AnyTransition {
+    reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
+}
+
+/// The window's one banner channel for problems, top trailing below the
+/// toolbar: engine failures, one-off action errors and library store
+/// failures. (The library banner used to sit top leading, over the sidebar.)
+/// Empty over the lock screen: the messages name titles.
+private struct ProblemBanners: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Height of the title bar + toolbar, so banners sit below the toolbar's
+    /// search field instead of covering it.
+    @State private var toolbarInset: CGFloat = 52
+
+    private var libraryFailure: String? {
+        LibraryStore.shared.readFailure ?? LibraryStore.shared.pendingProgressFailure ?? LibraryStore.shared.identityMigrationFailure
+    }
+
+    var body: some View {
+        let isLocked = AppLock.shared.isLocked
+        VStack(alignment: .trailing, spacing: 8) {
+            if appState.player.session == nil, !isLocked {
+                if let transient = appState.transientError {
+                    ErrorBanner(message: transient, isTransient: true) {
+                        appState.dismissTransientError()
+                    }
+                    .transition(bannerTransition(reduceMotion: reduceMotion))
+                } else if case .error(let message) = appState.daemonState {
+                    ErrorBanner(message: message, isTransient: false,
+                                actionTitle: "Retry") { DaemonSupervisor.shared.restart() }
+                        .transition(bannerTransition(reduceMotion: reduceMotion))
+                }
+            }
+            if !isLocked, let libraryFailure { libraryBanner(libraryFailure) }
+        }
+        .animation(.easeInOut(duration: 0.22), value: appState.transientError)
+        .animation(.easeInOut(duration: 0.22), value: libraryFailure)
+        .padding(.trailing, 16)
+        .padding(.top, toolbarInset + 8)
+        .ignoresSafeArea()
+        .background(ToolbarInsetReader(inset: $toolbarInset).frame(width: 0, height: 0))
+    }
+
+    private func libraryBanner(_ failure: String) -> some View {
+        let isIdentityUpdate = LibraryStore.shared.readFailure == nil && LibraryStore.shared.pendingProgressFailure == nil
+        return ErrorBanner(message: isIdentityUpdate ? "Couldn't update the library: \(failure)" : LibraryStore.shared.readFailure == nil
+            ? "Couldn't save playback progress: \(failure)" : "Couldn't load the library: \(failure)", isTransient: false,
+            actionTitle: isIdentityUpdate ? "Retry Library Update" : LibraryStore.shared.readFailure == nil ? "Retry Saving" : "Retry Library") {
+            let profile = ProfileStore.shared.active
+            LibraryStore.shared.perform {
+                if isIdentityUpdate {
+                    try LibraryStore.shared.migrateProviderIdentities(providers: LibraryIdentityMigration.catalog(plugins: appState.providers))
+                    return
+                }
+                try LibraryStore.shared.flushPendingProgress()
+                if LibraryStore.shared.readFailure != nil {
+                    try LibraryStore.shared.retryOpeningStores(profileStoreName: profile.isDefault ? nil : profile.storeName)
+                    try DownloadService.shared.retryRestoringQueue()
+                }
+            }
+        }
+        .transition(bannerTransition(reduceMotion: reduceMotion))
+    }
+}
+
+/// Top centre: no connection, and short confirmations with their Undo.
+private struct NoticeBanners: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if !ConnectivityMonitor.shared.isOnline {
+                OfflineBanner()
+                    .transition(bannerTransition(reduceMotion: reduceMotion))
+            }
+            if !AppLock.shared.isLocked, let notice = appState.transientNotice {
+                HStack(spacing: 12) {
+                    Label(notice, systemImage: "checkmark.circle.fill")
+                        .accessibilityAddTraits(.isStaticText)
+                    if let undo = appState.noticeUndo {
+                        Button("Undo") {
+                            undo()
+                            appState.dismissNotice()
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+                .font(.callout)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                .transition(bannerTransition(reduceMotion: reduceMotion))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: appState.transientNotice)
+        .animation(.easeInOut(duration: 0.22), value: ConnectivityMonitor.shared.isOnline)
+        .padding(.top, 10)
+    }
+}
+
 /// Destination view for pushed media coordinates on the navigation stack.
 struct DetailsDestinationView: View {
     let coordinate: DetailCoordinate
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
     @State private var details: DetailsDto?
     @State private var loadError: String?
     @State private var reloadToken = 0
-    /// When the shown page was loaded, while it is a saved copy (PERF-03).
+    /// The reload that was answered last, so coming back to the page doesn't
+    /// ask the provider again.
+    @State private var servedToken = 0
+    /// When the shown page was loaded, while it is a saved copy.
     @State private var savedAt: Date?
     /// The saved copy shown could not be updated.
     @State private var updateFailed = false
@@ -247,6 +296,16 @@ struct DetailsDestinationView: View {
 
     private func refresh() {
         reloadToken += 1
+    }
+
+    private var runsUnderToolbar: Bool {
+        ArtworkHero.runsUnderToolbar(in: windowSession, colorScheme: colorScheme)
+    }
+
+    /// The page's hero names the title, so the toolbar doesn't repeat it,
+    /// except where the window's tab needs a name.
+    private var tabTitle: String {
+        AppLock.shared.isLocked ? "CloudStream" : details?.name ?? searchableTitle ?? "Title"
     }
 
     /// The title to look for elsewhere: the search result's name, or the
@@ -293,12 +352,12 @@ struct DetailsDestinationView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // Windowed, the artwork runs under a transparent toolbar; in full
-        // screen the toolbar is solid and the artwork starts below it.
-        .ignoresSafeArea(edges: windowSession.isFullScreen ? [] : .top)
-        .navigationTitle("")
+        // The artwork runs under a transparent toolbar, or starts below a
+        // solid one (`ArtworkHero`).
+        .ignoresSafeArea(edges: runsUnderToolbar ? .top : [])
+        .navigationTitle(windowSession.showsTabBar ? tabTitle : "")
         .toolbarTitleDisplayMode(.inline)
-        .toolbarBackgroundVisibility(windowSession.isFullScreen ? .visible : .hidden, for: .windowToolbar)
+        .toolbarBackgroundVisibility(runsUnderToolbar ? .hidden : .visible, for: .windowToolbar)
         // Details shown from an earlier engine or provider configuration are
         // revalidated as soon as a usable engine can answer.
         .onChange(of: appState.isEngineBootstrapped) { _, usable in
@@ -311,41 +370,65 @@ struct DetailsDestinationView: View {
             loadError = nil
             updateFailed = false
             if details == nil {
-                // A saved copy shows at once and is replaced below (PERF-03).
+                // A saved copy shows at once and is replaced below.
                 if let saved = await appState.savedDetails(for: coordinate) {
                     details = saved
                     savedAt = appState.detailsSavedAt(for: coordinate)
                 }
             }
             isUpdating = true
-            let result = await appState.loadDetails(for: coordinate, refresh: reloadToken > 0 && details != nil)
+            let token = reloadToken
+            let result = await appState.loadDetails(for: coordinate, refresh: token != servedToken && details != nil)
             if !Task.isCancelled { isUpdating = false }
-            switch result {
-            case .success(let loaded):
+            switch Self.outcome(of: result, isCancelled: Task.isCancelled, hasDetails: details != nil, isSaved: savedAt != nil) {
+            case .loaded(let loaded):
+                servedToken = token
                 details = loaded
                 savedAt = appState.detailsSavedAt(for: coordinate)
                 // Only a current page counts as having seen its episodes.
                 if savedAt == nil {
                     LibraryStore.shared.perform { try LibraryStore.shared.acknowledgeEpisodes(details: loaded) }
+                    // For suggestions only: a failure is no reason to interrupt.
+                    if appState.preferences.showSuggestions { try? LibraryStore.shared.recordOpen(details: loaded) }
                 }
-            case .failure(let error):
-                if details != nil, savedAt != nil {
-                    // The saved copy stays, marked as not updated.
-                    updateFailed = true
-                } else if details != nil {
-                    // A failed reload keeps the page; say why instead of
-                    // swapping it for an error screen.
-                    appState.presentError("Couldn't reload: \(error.localizedDescription)")
-                } else {
-                    loadError = error.localizedDescription
-                }
+            case .savedCopyStays:
+                updateFailed = true
+            case .pageStays(let message):
+                appState.presentError("Couldn't reload: \(message)")
+            case .nothingToShow(let message):
+                loadError = message
+            case .ignored:
+                break
             }
         }
     }
 }
 
 extension DetailsDestinationView {
-    /// Marks a saved copy: its age, and whether it is being updated (PERF-03).
+    /// What a finished load means for the page.
+    enum LoadOutcome {
+        case loaded(DetailsDto)
+        /// The saved copy stays, marked as not updated.
+        case savedCopyStays
+        /// A failed reload keeps the page and says why, instead of swapping
+        /// it for an error screen.
+        case pageStays(String)
+        case nothingToShow(String)
+        /// The page was left, or a newer load took over.
+        case ignored
+    }
+
+    nonisolated static func outcome(of result: Result<DetailsDto, Error>, isCancelled: Bool, hasDetails: Bool, isSaved: Bool) -> LoadOutcome {
+        if isCancelled { return .ignored }
+        switch result {
+        case .success(let details): return .loaded(details)
+        case .failure where hasDetails && isSaved: return .savedCopyStays
+        case .failure(let error) where hasDetails: return .pageStays(error.localizedDescription)
+        case .failure(let error): return .nothingToShow(error.localizedDescription)
+        }
+    }
+
+    /// Marks a saved copy: its age, and whether it is being updated.
     @ViewBuilder
     private var savedNotice: some View {
         if let savedAt {
@@ -518,19 +601,34 @@ private struct PagesSectionHeader: View {
     }
 }
 
-/// Shared by the sidebar's footer controls (update row, profile button),
-/// which sit outside the list's cells.
 enum SidebarLayout {
-    static let edgeInset: CGFloat = 10
-}
-
-/// Locks the sidebar's NSSplitViewItem: not collapsible (by divider drag,
-/// window resize or double-click) and a bounded thickness.
-struct SidebarPin: NSViewRepresentable {
     static let minWidth: CGFloat = 230
     static let idealWidth: CGFloat = 240
     static let maxWidth: CGFloat = 300
+    /// Shared by the sidebar's footer controls (update row, profile button),
+    /// which sit outside the list's cells.
+    static let edgeInset: CGFloat = 10
+}
 
+extension View {
+    /// Makes this the main window's fixed sidebar column.
+    ///
+    /// The width comes last. `toolbar(removing:)` around it hides it from the
+    /// split view, which then falls back to its own 140 pt minimum every time
+    /// it is laid out: the sidebar jumped between two widths while the app
+    /// started.
+    func sidebarColumn() -> some View {
+        toolbar(removing: .sidebarToggle)
+            .background(SidebarPin().frame(width: 0, height: 0))
+            .navigationSplitViewColumnWidth(min: SidebarLayout.minWidth, ideal: SidebarLayout.idealWidth, max: SidebarLayout.maxWidth)
+    }
+}
+
+/// Keeps the sidebar open: SwiftUI alone still lets it be collapsed (by
+/// dragging or double-clicking the divider, or making the window small), with
+/// no way back. Its width is SwiftUI's alone (`sidebarColumn`): two owners
+/// would undo each other's on every layout.
+struct SidebarPin: NSViewRepresentable {
     func makeNSView(context: Context) -> PinView { PinView() }
 
     func updateNSView(_ view: PinView, context: Context) {
@@ -558,8 +656,7 @@ struct SidebarPin: NSViewRepresentable {
             enforce(on: item)
             guard pinned !== item else { return }
             pinned = item
-            // SwiftUI rewrites these on its own updates (it puts back a 140pt
-            // minimum, no maximum, and collapsibility), so re-assert each time.
+            // SwiftUI rewrites these on its own updates, so re-assert each time.
             let reassert: @Sendable () -> Void = { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, let item = self.pinned else { return }
@@ -569,16 +666,12 @@ struct SidebarPin: NSViewRepresentable {
             observations = [
                 item.observe(\.canCollapse) { _, _ in reassert() },
                 item.observe(\.isCollapsed) { _, _ in reassert() },
-                item.observe(\.minimumThickness) { _, _ in reassert() },
-                item.observe(\.maximumThickness) { _, _ in reassert() },
             ]
         }
 
         private func enforce(on item: NSSplitViewItem) {
             if item.canCollapse { item.canCollapse = false }
             if item.canCollapseFromWindowResize { item.canCollapseFromWindowResize = false }
-            if item.minimumThickness != SidebarPin.minWidth { item.minimumThickness = SidebarPin.minWidth }
-            if item.maximumThickness != SidebarPin.maxWidth { item.maximumThickness = SidebarPin.maxWidth }
             if item.isCollapsed { item.isCollapsed = false }
         }
     }

@@ -87,7 +87,7 @@ struct MpvChapter: Sendable, Hashable {
     let time: Double
 }
 
-/// Recursive `mpv_node` reader (plan WS-3.2): converts mpv's tagged C tree
+/// Recursive `mpv_node` reader: converts mpv's tagged C tree
 /// into plain Swift values so `track-list` and other NODE properties are
 /// observable without a third-party binding.
 enum MpvNodeReader {
@@ -228,7 +228,7 @@ final class MpvCore: @unchecked Sendable {
     private var lastForwardedDrainTimePos: Double = -1
 
     /// Playlist entry of the file currently loading/playing. END_FILE events
-    /// for any other entry (a replaced mirror) are stale and dropped (T6).
+    /// for any other entry (a replaced mirror) are stale and dropped.
     private var currentEntryId: Int64 = 0
 
     /// The load whose events are being drained (see `enqueueLoad`).
@@ -279,7 +279,7 @@ final class MpvCore: @unchecked Sendable {
     }
 
     /// Delivers on the main queue, FIFO — unlike one `Task { @MainActor }`
-    /// per event, which has no ordering guarantee (T6).
+    /// per event, which has no ordering guarantee.
     /// Internal for deterministic lifetime tests; callers still enqueue from
     /// the core's serial drain queue, exactly like native events.
     /// - Parameter scopedToLoad: dropped when another load began since it was
@@ -293,6 +293,17 @@ final class MpvCore: @unchecked Sendable {
                 body(sink)
             }
         }
+    }
+
+    /// An mpv message as it goes to the system log. mpv and ffmpeg quote
+    /// whole addresses: the website and the query (signed links carry their
+    /// tokens there) are left out.
+    static func logLine(level: String, prefix: String, text: String) -> String {
+        // Without its own scheme, each address inside an edl:// list counts as one.
+        let plain = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "edl://", with: "edl:")
+        let message = LogRedactor.redact(plain)
+            .replacingOccurrences(of: #"(://[^\s?"']*)\?[^\s"']+"#, with: "$1", options: .regularExpression)
+        return "[mpv:\(level)] [\(prefix)] \(message)"
     }
 
     /// The status in ffmpeg's "HTTP error 403 Forbidden" log line, if the
@@ -336,7 +347,7 @@ final class MpvCore: @unchecked Sendable {
                     let prefix = msg.prefix.map { String(cString: $0) } ?? "mpv"
                     let text = msg.text.map { String(cString: $0) } ?? ""
                     let level = msg.level.map { String(cString: $0) } ?? ""
-                    NSLog("%@", "[mpv:\(level)] [\(prefix)] \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+                    NSLog("%@", Self.logLine(level: level, prefix: prefix, text: text))
                     if let status = Self.httpStatus(inLog: text) { lastHTTPStatus = status }
                 }
             case MPV_EVENT_START_FILE:
@@ -396,7 +407,7 @@ final class MpvCore: @unchecked Sendable {
             case MPV_EVENT_PLAYBACK_RESTART:
                 deliver { $0.onPlaybackRestart?() }
             case MPV_EVENT_PROPERTY_CHANGE:
-                guard let data = event.pointee.data else { continue } // keep draining (P0-3b)
+                guard let data = event.pointee.data else { continue } // keep draining
                 let property = data.assumingMemoryBound(to: mpv_event_property.self)
                 let name = property.pointee.name.map { String(cString: $0) } ?? ""
 
@@ -465,8 +476,8 @@ final class MpvCore: @unchecked Sendable {
                 }
                 guard let value else { continue }
 
-                // Gate the high-frequency clock property at the drain queue
-                // (P2-19): monotonic-forward ≥ interval, or any discontinuity.
+                // Gate the high-frequency clock property at the drain queue:
+                // monotonic-forward ≥ interval, or any discontinuity.
                 if name == "time-pos", case .double(let now) = value {
                     let last = lastForwardedDrainTimePos
                     guard last < 0 || now < last || now - last >= MetalVideoView.timePosForwardInterval else { continue }

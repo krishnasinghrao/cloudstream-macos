@@ -1,8 +1,5 @@
 import Foundation
 
-// Kept free of other app types: the isolated preferences tests
-// (scripts/test_swift_core.sh backup) compile it with UserPreferences.
-
 // MARK: - Gallery view options (ADR-0024, redesign)
 
 /// What the Gallery tab shows: every still, or the boards.
@@ -107,6 +104,8 @@ enum GalleryKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case series
     /// A title's poster.
     case poster
+    case backdrop
+    case logo
     case image
 
     var id: String { rawValue }
@@ -115,6 +114,8 @@ enum GalleryKind: String, CaseIterable, Identifiable, Codable, Sendable {
         case .film: "Films"
         case .series: "Series"
         case .poster: "Posters"
+        case .backdrop: "Backdrops"
+        case .logo: "Title Logos"
         case .image: "Imported Images"
         }
     }

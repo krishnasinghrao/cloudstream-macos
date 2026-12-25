@@ -22,19 +22,19 @@ printf '%s' '{"name":"KotlinAbi","pluginClassName":"fixture.KotlinAbiPlugin","ve
 output="$repo_root/engine/src/test/resources/extensions/kotlin-abi.cs3"
 (cd "$work" && zip -X -q -D "$output" manifest.json classes*.dex)
 echo "Rebuilt $output"
-# RT-11: same DEX, WebViewResolver provider as the entry point.
+# Same DEX, WebViewResolver provider as the entry point.
 printf '%s' '{"name":"WebView","pluginClassName":"fixture.WebViewPlugin","version":1,"requiresResources":false}' > "$work/manifest.json"
 webview="$repo_root/engine/src/test/resources/extensions/webview.cs3"
 rm -f "$webview"
 (cd "$work" && zip -X -q -D "$webview" manifest.json classes*.dex)
 echo "Rebuilt $webview"
-# RT-14: same DEX, an extension-created android.webkit.WebView as the entry point.
+# Same DEX, an extension-created android.webkit.WebView as the entry point.
 printf '%s' '{"name":"AndroidWebView","pluginClassName":"fixture.AndroidWebViewPlugin","version":1,"requiresResources":false}' > "$work/manifest.json"
 androidWebview="$repo_root/engine/src/test/resources/extensions/android-webview.cs3"
 rm -f "$androidWebview"
 (cd "$work" && zip -X -q -D "$androidWebview" manifest.json classes*.dex)
 echo "Rebuilt $androidWebview"
-# RT-17: same DEX, links to a local origin for the client's live playback test.
+# Same DEX, links to a local origin for the client's live playback test.
 printf '%s' '{"name":"LocalMedia","pluginClassName":"fixture.LocalMediaPlugin","version":1,"requiresResources":false}' > "$work/manifest.json"
 localMedia="$repo_root/engine/src/test/resources/extensions/local-media.cs3"
 rm -f "$localMedia"

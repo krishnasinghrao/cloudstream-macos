@@ -67,7 +67,7 @@ enum MCPClientSetup: String, CaseIterable, Identifiable, Sendable {
         case .otherStdio:
             return "For any app that starts MCP servers as a program (stdio). Most read this mcpServers JSON; otherwise give the app the command and the environment variable shown."
         case .otherHTTP:
-            return "For apps that connect to an MCP server by URL (Streamable HTTP). The address works only while CloudStream is open; it keeps the same port across restarts unless another program takes it."
+            return "For apps that connect to an MCP server by URL (Streamable HTTP). The address works only while CloudStream is open; it keeps the same port across restarts unless another program takes it. The command setup is safer: it finds CloudStream by itself."
         }
     }
 

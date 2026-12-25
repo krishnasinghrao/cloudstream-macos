@@ -48,6 +48,8 @@ final class StoredMediaItem {
     /// not), and the backoff after failed attempts. Local only, not backed up.
     var providerMetadataAt: Date?
     var tmdbCheckedAt: Date?
+    /// When the provider's details were last read for `TitleFacts` (ADR-0027).
+    var factsAt: Date?
     var metadataFailures: Int = 0
     var metadataRetryAt: Date?
     /// Place in the user's hand-arranged order ("Custom Order" sort) of the
@@ -55,7 +57,7 @@ final class StoredMediaItem {
     /// nil = not placed yet (shown first, newest first).
     var sortPosition: Double?
     var favoriteSortPosition: Double?
-    /// Episodes the provider listed at the last check (Phase 6 new-episode
+    /// Episodes the provider listed at the last check (new-episode
     /// badges). 0 = never checked.
     var knownEpisodeCount: Int = 0
     /// Episodes that appeared since the user last opened the title.
@@ -77,6 +79,9 @@ final class StoredMediaItem {
     /// progress, history and playback settings; its title-level state lives
     /// on the primary.
     var mergedIntoID: String?
+    /// The user took this source out of its title: it is never merged again
+    /// on its own, only when the user merges it.
+    var keptSeparate: Bool = false
     /// The poster the user chose for this title (ADR-0025): a
     /// `cloudstream-poster:<id>` reference to the copy kept in the profile's
     /// poster folder. nil shows the provider's `posterURL`. Refreshes never
@@ -129,6 +134,10 @@ final class StoredMediaItem {
     @Transient var downloadRecordID: UUID? {
         mediaType == "Download" ? LibraryIdentity.downloadID(from: id) : nil
     }
+
+    /// Whether a provider page exists for this title. A downloaded file played
+    /// from Downloads is known only by its path.
+    @Transient var hasDetailsPage: Bool { mediaType != "Download" }
 
     /// Provider reference for daemon requests: the stable ID when known.
     @Transient var providerKey: String { providerID ?? providerName }

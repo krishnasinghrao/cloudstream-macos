@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# CloudStream macOS — media binary dependency closure (plan WS-6.1).
+# CloudStream macOS — media binary dependency closure.
 #
 #   bundle_media.sh [ffmpeg] [libmpv.dylib] [staging dir]
 #

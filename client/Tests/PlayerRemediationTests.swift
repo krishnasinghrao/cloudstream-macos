@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Pure-logic coverage for docs/archive/plans/Player-Remediation-Plan.md.
+/// Pure-logic coverage for the player.
 @MainActor
 final class PlayerRemediationTests: XCTestCase {
     // MARK: - A1: render sizing
@@ -91,7 +91,7 @@ final class PlayerRemediationTests: XCTestCase {
             isPlaylist: true,
             playlist: ["https://a.example/1.ts?x=1;y", "https://a.example/2.ts"],
         )
-        let url = try PlayerViewModel.playableURL(for: link)
+        let url = try PlayerViewModel.loadPlan(for: link).url
         XCTAssertEqual(
             url,
             "edl://%28%https://a.example/1.ts?x=1;y;%22%https://a.example/2.ts",
@@ -101,7 +101,7 @@ final class PlayerRemediationTests: XCTestCase {
 
     func testPlayableURLPassesThroughRegularLinks() throws {
         let link = StreamLinkDto(url: "https://cdn.example/v.m3u8", name: "HLS", source: "x", quality: 1080, type: "M3U8")
-        XCTAssertEqual(try PlayerViewModel.playableURL(for: link), "https://cdn.example/v.m3u8")
+        XCTAssertEqual(try PlayerViewModel.loadPlan(for: link).url, "https://cdn.example/v.m3u8")
     }
 
     // MARK: - T10 / engine projection
@@ -155,6 +155,22 @@ final class PlayerRemediationTests: XCTestCase {
         XCTAssertEqual(vm.elapsed, 0, "No session → no optimistic clock change")
     }
 
+    /// mpv quotes whole stream addresses, and the system log keeps them for days.
+    func testLogLinesNameNoSiteAndCarryNoToken() {
+        let line = MpvCore.logLine(level: "warn", prefix: "ffmpeg", text: "https: HTTP error 403 Forbidden\n")
+        XCTAssertEqual(line, "[mpv:warn] [ffmpeg] https: HTTP error 403 Forbidden")
+        let signed = MpvCore.logLine(level: "error", prefix: "stream",
+                                     text: "Failed to open https://cdn.example/a.m3u8?token=x9secret&Policy=abc: HTTP error 403 Forbidden")
+        for leaked in ["cdn.example", "x9secret", "Policy", "?"] { XCTAssertFalse(signed.contains(leaked), "\(leaked) in \(signed)") }
+        XCTAssertTrue(signed.contains("HTTP error 403"), signed)
+        let list = MpvCore.logLine(level: "warn", prefix: "edl",
+                                   text: "edl://%31%https://one.example/1.ts?sig=aaa;%22%https://two.example/2.ts failed")
+        for leaked in ["one.example", "two.example", "aaa"] { XCTAssertFalse(list.contains(leaked), "\(leaked) in \(list)") }
+        let plainList = MpvCore.logLine(level: "warn", prefix: "edl",
+                                        text: "edl://%24%https://one.example/1.ts;%24%https://two.example/2.ts")
+        for leaked in ["one.example", "two.example"] { XCTAssertFalse(plainList.contains(leaked), "\(leaked) in \(plainList)") }
+    }
+
     func testIdleViewModelIsInactive() {
         let vm = PlayerViewModel()
         XCTAssertEqual(vm.phase, .idle)
@@ -176,7 +192,7 @@ final class PlayerRemediationTests: XCTestCase {
     }
 }
 
-/// U2: progress writes during playback must not re-render the library.
+/// Progress writes during playback must not re-render the library.
 @MainActor
 final class QuietProgressPersistenceTests: XCTestCase {
     private func details() -> DetailsDto {
@@ -223,8 +239,7 @@ final class QuietProgressPersistenceTests: XCTestCase {
     }
 }
 
-/// Split-stream merging, audio preference, and metadata sanity
-/// (Player-Remediation-Plan phase 6).
+/// Split-stream merging, audio preference, and metadata sanity.
 @MainActor
 final class SplitStreamPlanTests: XCTestCase {
     private let video = "https://cdn.example/v.mp4?sparams=a,b;c"
@@ -265,8 +280,8 @@ final class SplitStreamPlanTests: XCTestCase {
     }
 
     func testAudioCodecGuess() {
-        XCTAssertEqual(PlayerViewModel.audioCodecGuess(opus), "opus")
-        XCTAssertEqual(PlayerViewModel.audioCodecGuess(aacLow), "aac")
-        XCTAssertEqual(PlayerViewModel.audioCodecGuess(AudioTrackDto(url: "https://x/y.webm")), "opus")
+        XCTAssertEqual(PlaybackResource.audioCodecGuess(opus), "opus")
+        XCTAssertEqual(PlaybackResource.audioCodecGuess(aacLow), "aac")
+        XCTAssertEqual(PlaybackResource.audioCodecGuess(AudioTrackDto(url: "https://x/y.webm")), "opus")
     }
 }

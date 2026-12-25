@@ -39,6 +39,60 @@ class AggregateCatalogTest {
         assertEquals(setOf(childA, childB), shared.map { it.repositoryUrl }.toSet())
     }
 
+    private fun aggregate(children: () -> List<String>, broken: () -> Set<String> = { emptySet() }) = RepositoryFetcher { url, _ ->
+        val body = when {
+            url == page -> children().joinToString("", "<html><body>", "</body></html>") { """<a href="$it">x</a>""" }
+            url in broken() -> throw java.io.IOException("offline")
+            url == childA || url == childB -> """{"name":"child","manifestVersion":1,"pluginLists":["list.json"]}"""
+            url.endsWith("/list.json") -> list("E" to 1)
+            else -> error("unexpected $url")
+        }
+        RepositoryDocument(body.toByteArray(), url)
+    }
+
+    private fun parentOf(url: String) = DaemonState.snapshot().repos.single { it.url == url }.discoveredVia
+
+    private suspend fun refreshed(): Set<String> {
+        val synced = mutableSetOf<String>()
+        try { BackgroundRefresh.runOnce { synced += it } } finally { BackgroundRefresh.resetForTest() }
+        return synced
+    }
+
+    @Test fun `repositories found through a page are refreshed on their own once the page is removed`() = runBlocking<Unit> {
+        RepositoryService.sync(page, aggregate({ listOf(childA, childB) }))
+        assertEquals(setOf(page), refreshed(), "the page refreshes its children")
+        assertTrue(ExtensionTestSupport.removeRepository(page))
+        assertNull(parentOf(childA))
+        assertNull(parentOf(childB))
+        assertEquals(setOf(childA, childB), refreshed())
+
+        // Saved by an earlier version: still naming a page that is gone.
+        DaemonState.update { state -> state.copy(repos = state.repos.map { it.copy(discoveredVia = page) }) }
+        assertEquals(setOf(childA, childB), refreshed())
+    }
+
+    @Test fun `a repository its page no longer lists is refreshed on its own until it is listed again`() = runBlocking<Unit> {
+        var children = listOf(childA, childB)
+        var broken = emptySet<String>()
+        val fetcher = aggregate({ children }, { broken })
+        RepositoryService.sync(page, fetcher)
+
+        broken = setOf(childB)
+        RepositoryService.sync(page, fetcher)
+        assertEquals(page, parentOf(childB), "a listed repository that failed still belongs to its page")
+
+        broken = emptySet()
+        children = listOf(childA)
+        RepositoryService.sync(page, fetcher)
+        assertEquals(page, parentOf(childA))
+        assertNull(parentOf(childB))
+        assertEquals(setOf(page, childB), refreshed())
+
+        children = listOf(childA, childB)
+        RepositoryService.sync(page, fetcher)
+        assertEquals(setOf(page), refreshed())
+    }
+
     @Test fun `a page linking a repository twice syncs it once and both link forms are one repository`() = runBlocking<Unit> {
         val fetcher = RepositoryFetcher { url, _ ->
             val body = when (url) {
@@ -72,7 +126,7 @@ class AggregateCatalogTest {
         assertEquals(children.takeLast(3), outcome.repository.skippedRepositories.map { it.url })
     }
 
-    /** RT-10: a slow page keeps what loaded; failed, timed-out and never-admitted children are reported, not dropped silently. */
+    /** A slow page keeps what loaded; failed, timed-out and never-admitted children are reported, not dropped silently. */
     @Test fun `discovery commits loaded children and reports the rest within one deadline`() = runBlocking<Unit> {
         // More hanging children than transport lanes, so some are never admitted.
         val hanging = (1..RepositoryTransport.LANES + 2).map { "https://hang$it.invalid/repo.json" }

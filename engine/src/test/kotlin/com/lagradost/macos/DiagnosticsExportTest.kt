@@ -11,7 +11,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import kotlin.test.*
 
-/** T8.5: the support bundle never carries credentials, cookies, tokens or URL secrets. */
+/** The support bundle never carries credentials, cookies, tokens or URL secrets. */
 class DiagnosticsExportTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
     @AfterTest fun after() = ExtensionTestSupport.resetHome()
@@ -45,6 +45,18 @@ class DiagnosticsExportTest {
             assertFalse(secret in redacted, "'$line' leaked as '$redacted'")
             assertTrue("[REDACTED]" in redacted)
         }
+    }
+
+    /** Extensions print whole responses; an encrypted one is a single run of letters and digits. */
+    @Test fun `a long unbroken line is redacted quickly`() {
+        val hex = "0123456789abcdef".repeat(125)
+        val best = (1..5).minOf {
+            val started = System.nanoTime()
+            assertEquals(hex, DiagnosticsExport.redactText(hex))
+            (System.nanoTime() - started) / 1_000_000
+        }
+        assertTrue(best < 50, "took $best ms")
+        assertEquals("$hex.token=[REDACTED]", DiagnosticsExport.redactText("$hex.token=secret-value"))
     }
 
     @Test fun `token-like path segments are redacted while ordinary paths stay readable (L1)`() {
@@ -95,6 +107,14 @@ class DiagnosticsExportTest {
         val text = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))["log"].toString()
         assertFalse("old-site" in text, text)
         assertTrue("network.doh_fallback" in text)
+    }
+
+    @Test fun `the bundle continues into the rotated log, oldest lines first`() {
+        DaemonLog.init()
+        File(CloudDirs.logDir, "daemon.log.1").writeText("""{"event":"marker.before_rotation"}""" + "\n")
+        File(CloudDirs.logDir, "daemon.log").appendText("""{"event":"marker.after_rotation"}""" + "\n")
+        val text = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))["log"].toString()
+        assertTrue(text.indexOf("marker.before_rotation") in 0 until text.indexOf("marker.after_rotation"), text)
     }
 
     @Test fun `values under sensitive keys are replaced wherever they appear`() {

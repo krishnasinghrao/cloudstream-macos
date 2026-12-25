@@ -1,6 +1,8 @@
 """Exercise failure propagation through the real log wrapper and Make recipe."""
 from pathlib import Path
+import fnmatch
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -64,6 +66,66 @@ class BuildGateTests(unittest.TestCase):
             ], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("cannot convert value of type", log.read_text())
+
+
+class WorkflowTests(unittest.TestCase):
+    """What the workflows must cover; read as text, since the runners have no YAML parser."""
+
+    @staticmethod
+    def workflow(name):
+        return (ROOT / ".github/workflows" / name).read_text()
+
+    def test_ci_runs_the_tests_of_both_gradle_modules(self):
+        runs = " ".join(re.findall(r"run: (\./gradlew .*)", self.workflow("ci.yml")))
+        for task in (":library:test", ":library:checkKotlinAbi", ":engine:test"):
+            self.assertIn(task, runs.split())
+
+    def test_the_extension_sandbox_is_tested_on_a_mac(self):
+        client = self.workflow("ci.yml").split("\n  client:\n", 1)[1].split("\n  live-repositories:\n", 1)[0]
+        self.assertIn("runs-on: macos-", client)
+        self.assertIn("run: ./gradlew :engine:test --tests '*WorkerIsolationTest*'", client)
+
+    def test_ci_is_started_for_commits_made_with_the_workflows_own_token(self):
+        # GitHub starts nothing for them, and the pull request would wait for ci-ok forever.
+        job = self.workflow("release.yml").split("\n  back-merge:\n", 1)[1]
+        self.assertIn("\n      actions: write", job.split("\n    steps:\n", 1)[0])
+        merged = job.split('/merges"', 1)[1].split("\n            else\n", 1)[0]
+        self.assertIn('gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"', merged)
+
+    def test_packaging_runs_for_every_file_the_package_is_made_with(self):
+        listed = re.search(r"\n    paths:\n((?:      - .*\n)+)", self.workflow("package.yml")).group(1)
+        patterns = [line.strip()[2:] for line in listed.splitlines()]
+        used = {"client/project.yml", "scripts/package_app.sh"}
+        for script in ("package_app.sh", "lib_artifact.sh"):
+            text = (ROOT / "scripts" / script).read_text()
+            used |= {"scripts/" + name for name in re.findall(r"(?:REPO_ROOT/scripts|ARTIFACT_SCRIPTS)/([\w-]+\.(?:sh|py))", text)}
+            used |= {"client/" + name for name in re.findall(r"ARTIFACT_CLIENT/([\w-]+\.entitlements)", text)}
+        # Skipped on a runner, which brings its own JDK.
+        used.remove("scripts/fetch_vendor_jdk.sh")
+        self.assertIn("scripts/record_cds.py", used)
+        self.assertIn("client/java.entitlements", used)
+        for path in sorted(used):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertTrue(any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns))
+
+    def test_jitpack_serves_only_its_own_modules_and_they_wait_for_a_maintainer(self):
+        lock = (ROOT / "engine/gradle.lockfile").read_text()
+        locked = set(re.findall(r"^(com\.github\.[^:]+):([^:]+):", lock, re.M))
+        # From Maven Central, despite its name.
+        locked.remove(("com.github.albfernandez", "juniversalchardet"))
+        settings = (ROOT / "settings.gradle.kts").read_text()
+        allowed = set(re.findall(r'includeModule\("([^"]+)", "([^"]+)"\)', settings.split("https://jitpack.io", 1)[1]))
+        self.assertEqual(locked, allowed)
+
+        merge, held = self.workflow("dependabot-auto-merge.yml").split("- name: Turn on auto-merge")[1].split("- name: Leave ")
+        dependabot = (ROOT / ".github/dependabot.yml").read_text()
+        for group in sorted({group for group, _ in allowed}):
+            with self.subTest(group=group):
+                condition = f"contains(steps.meta.outputs.dependency-names, '{group}')"
+                self.assertIn(f"&& !{condition}", merge)
+                self.assertIn(f"|| {condition}", held)
+                self.assertIn(f'- "{group}:*"', dependabot)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ internal class FrameWriter(
     output: OutputStream,
     name: String,
     private val onFailure: (Exception) -> Unit,
-    private val maximumBytes: Long = 2L * (FrameCodec.MAX_FRAME_BYTES + 4),
+    private val maximumBytes: Long = 4L * (FrameCodec.MAX_FRAME_BYTES + 4),
     // Tiny streamed link events can legitimately arrive in a burst. The byte
     // cap is the primary budget; this cap bounds object/timer overhead too.
     private val maximumFrames: Int = 4_096,

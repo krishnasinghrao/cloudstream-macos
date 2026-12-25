@@ -1,16 +1,20 @@
 package com.lagradost.macos
 
+import com.lagradost.macos.worker.FrameCodec
 import com.lagradost.macos.worker.Op
+import com.lagradost.macos.worker.SearchRequest
 import com.lagradost.macos.worker.WorkerClient
 import com.lagradost.macos.worker.WorkerFailure
 import com.lagradost.macos.worker.WorkerHandle
 import com.lagradost.macos.worker.WorkerLauncher
 import com.lagradost.macos.worker.WorkerPool
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
@@ -23,7 +27,7 @@ import kotlin.system.measureTimeMillis
 import kotlin.test.*
 
 /**
- * ENG-01: a call its caller cancels (the player closed, the episode changed,
+ * A call its caller cancels (the player closed, the episode changed,
  * a search was left) is asked to stop and left to finish. The worker is not
  * killed for it, its other calls carry on, and nothing counts towards
  * quarantine. A call that overruns its own deadline is still killed.
@@ -73,6 +77,32 @@ class WorkerCancellationTest {
         } finally {
             worker.kill("test cleanup")
             withTimeout(5_000) { exit.await() }
+        }
+    }
+
+    /** The real worker: a request and its cancel read together must not leave the call without an answer. */
+    @Test fun `a call cancelled before its worker took it up is answered`() = runBlocking<Unit> {
+        ExtensionTestSupport.resetHome()
+        ExtensionTestSupport.allowUnsandboxedWorkers()
+        File(home, "tmp").mkdirs()
+        val exit = CompletableDeferred<Pair<Boolean, String>>()
+        val launcher = WorkerLauncher(sandboxed = false)
+        val worker = WorkerClient("cancel-early", launcher.command(home, File(home, "none.cs3")), launcher.workingDirectory(home),
+            launcher.environment(home), solve = { null }, onExit = { _, expected, reason -> exit.complete(expected to reason) })
+        try {
+            // No INIT: every search that runs answers that the provider is unknown.
+            val search = FrameCodec.json.encodeToJsonElement(SearchRequest.serializer(), SearchRequest("Unknown", "query"))
+            repeat(200) {
+                launch(start = CoroutineStart.UNDISPATCHED) { worker.call(Op.SEARCH, search, 30_000) }.cancel()
+            }
+            // Under the calls' own deadline, after which the worker would be killed.
+            withTimeout(20_000) { while (worker.activeCalls > 0) delay(20) }
+            assertTrue(worker.alive)
+            assertFalse(exit.isCompleted)
+        } finally {
+            worker.kill("test cleanup")
+            withTimeout(5_000) { exit.await() }
+            ExtensionTestSupport.resetHome()
         }
     }
 
@@ -154,7 +184,7 @@ class WorkerCancellationTest {
     }
 
     /**
-     * PLAY-13: a first link's wait includes the extension's own start. The
+     * A first link's wait includes the extension's own start. The
      * start is logged with how long it took and how much of that was spent
      * waiting for a free slot, so the log can tell the two apart.
      */
@@ -187,7 +217,7 @@ class WorkerCancellationTest {
     }
 
     /**
-     * ENG-19: the user skipped on while the call's challenge was parked. With
+     * The user skipped on while the call's challenge was parked. With
      * no caller left, the challenge is withdrawn (the app's solver slot goes
      * free) and the worker hears "unsolved" at once; while another caller
      * still waits on the worker, it is left alone.

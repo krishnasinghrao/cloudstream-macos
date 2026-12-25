@@ -175,6 +175,15 @@ final class ArtworkLoader {
         guard !Task.isCancelled, generation == token else { return }
         completion = Completion(request: request, asset: image.flatMap { ArtworkAsset(image: $0) })
     }
+
+    /// Lets go of the picture of a card that is out of sight. A lazy grid can
+    /// keep scrolled-away cards for long, and each would hold its picture
+    /// outside the cache's budget. The card asks the cache again when it is
+    /// back, which usually still has it.
+    func release() {
+        generation = UUID()
+        completion = nil
+    }
 }
 
 /// The ratio placeholder owns layout; bitmap intrinsic size never participates
@@ -183,10 +192,11 @@ struct ArtworkSurface: View {
     let asset: ArtworkAsset?
     var contentMode: ContentMode = .fit
     var alignment: Alignment = .center
-    var placeholderIcon = "film"
+    var placeholderIcon: String? = "film"
+    var surface = Color.cardSurface
 
     var body: some View {
-        Color.cardSurface
+        surface
             .overlay(alignment: alignment) {
                 if let asset {
                     Image(nsImage: asset.image)
@@ -195,7 +205,7 @@ struct ArtworkSurface: View {
                 }
             }
             .overlay {
-                if asset == nil {
+                if asset == nil, let placeholderIcon {
                     Image(systemName: placeholderIcon)
                         .font(.title3)
                         .foregroundStyle(.tertiary)
@@ -215,8 +225,11 @@ enum ArtworkCardLayout {
         return ArtworkCardShape.posterRatio
     }
 
-    func width(for geometry: ArtworkGeometry?) -> CGFloat? {
-        guard case .shelf(let posterWidth, let landscapeHint) = self else { return nil }
+    /// - Parameter scale: the user's poster size (`UserPreferences.posterScale`).
+    ///   A grid's card has no width of its own; its columns are scaled instead.
+    func width(for geometry: ArtworkGeometry?, scale: CGFloat = 1) -> CGFloat? {
+        guard case .shelf(let standardWidth, let landscapeHint) = self else { return nil }
+        let posterWidth = standardWidth * scale
         return geometry?.shelfWidth(posterWidth: posterWidth)
             ?? (landscapeHint ? ArtworkCardShape.landscapeShelfWidth(posterWidth: posterWidth) : posterWidth)
     }

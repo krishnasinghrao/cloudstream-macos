@@ -12,6 +12,9 @@ final class WindowSession {
     /// Kept current by WindowSessionAnchor. In full screen the toolbar stays
     /// visible on a solid background, so artwork starts below it.
     var isFullScreen = false
+    /// Kept current by WindowSessionAnchor. The window's tab bar sits under
+    /// the toolbar and needs a solid background and named screens.
+    var showsTabBar = false
 
     /// Sidebar/menu navigation: switches destination and unwinds any pushed
     /// details so the new screen starts clean.
@@ -61,6 +64,35 @@ final class WindowSession {
     var boardToDelete: GalleryBoardSummary?
     /// The still waiting for delete confirmation.
     var stillToDelete: GalleryStillSummary?
+    /// Closes every sheet and question over the window. They stay above the
+    /// lock screen otherwise, and a later profile would answer them.
+    func closePresentations() {
+        showShortcuts = false
+        pageEditor = nil
+        pageToDelete = nil
+        posterEditor = nil
+        boardEditor = nil
+        boardToDelete = nil
+        stillToDelete = nil
+    }
+
+    /// Saves what the title page on screen holds unsaved (a note being typed).
+    @ObservationIgnored private(set) var commitEdits: (@MainActor () -> Void)?
+    @ObservationIgnored private var editsOwner: UUID?
+
+    /// - Parameter owner: the page. A page that opens over another takes its
+    ///   place before the covered one disappears.
+    func holdEdits(of owner: UUID, commit: @escaping @MainActor () -> Void) {
+        editsOwner = owner
+        commitEdits = commit
+    }
+
+    func releaseEdits(of owner: UUID) {
+        guard editsOwner == owner else { return }
+        editsOwner = nil
+        commitEdits = nil
+    }
+
     /// The still shown large over this window.
     var openStill: GalleryStillSummary?
     /// The stills the open one steps through with the arrow keys, in the
@@ -206,7 +238,7 @@ final class WindowSession {
                 RecentSearchResults.shared.remember(searchBuffer, for: query)
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
-                // Results that arrived before the failure stay visible next to it (audit M1).
+                // Results that arrived before the failure stay visible next to it.
                 searchResults = searchBuffer
                 searchError = error.localizedDescription
                 isSearching = false
@@ -289,7 +321,16 @@ final class WindowSession {
         detailPath.append(.libraryItem(id: id, provider: provider, providerID: providerID, url: url))
     }
 
-    func cancelSearch() {
+    /// - Parameter interrupted: the engine went away. A search it cut off
+    ///   keeps what it found and says so, or the page would claim that
+    ///   nothing matched.
+    func cancelSearch(interrupted: Bool = false) {
+        if interrupted, isSearching {
+            // Still waiting for the typing to end: the results shown belong to the previous words.
+            if runningSearchQuery == nil { searchResults = [] }
+            else if searchFlush != nil { searchResults = searchBuffer }
+            searchError = "CloudStream's engine restarted."
+        }
         searchTask?.cancel()
         searchTask = nil
         searchFlush?.cancel()
@@ -313,11 +354,11 @@ extension WindowSession {
     }
 
     /// Executes a route from a URL, Spotlight, Handoff, App Intents or the
-    /// Dock/menu bar menus (Phase 9).
+    /// Dock/menu bar menus.
     /// - Parameter fromLink: the route came from a link another app opened
     ///   (a web page, a message). Such a link never starts playback by
     ///   itself: Continue Watching opens the title's page instead, where one
-    ///   click plays it (review 2026-12, L-9).
+    ///   click plays it.
     func perform(_ route: DeepLinkRoute, fromLink: Bool = false) {
         // Links, Spotlight, Shortcuts and the menus must not reach the
         // library while it is locked; the lock screen is showing instead.

@@ -1,8 +1,7 @@
 import Foundation
 import Network
 
-/// Where artwork, subtitle sidecars and saved posters are fetched from
-/// (review 2026-12, M-1).
+/// Where artwork, subtitle sidecars and saved posters are fetched from.
 ///
 /// Their addresses come from extensions, and the app process is not
 /// sandboxed. `LocalDestination` refuses local spellings, but a public name
@@ -28,7 +27,9 @@ final class ArtworkEgress {
     /// engine may still be starting when the first cards appear. Unit tests
     /// have no engine, so a load there asks once.
     var waitLimit: Duration = AppEnvironment.isUnitTestHost ? .zero : .seconds(30)
-    var retryInterval: Duration = .seconds(1)
+    /// Short, because at launch the first pictures wait for the engine; asking
+    /// one that isn't up yet costs nothing.
+    var retryInterval: Duration = .milliseconds(250)
 
     private var generation: UInt64 = 0
     private var cached: (generation: UInt64, session: URLSession)?
@@ -39,26 +40,31 @@ final class ArtworkEgress {
     /// Logged once until the proxy answers again, not once per card.
     private var reportedUnavailable = false
 
-    /// A new engine has a new proxy (and password): sessions for the old
-    /// one are finished and the next load asks again.
+    /// A new engine has a new proxy (and password): the next load asks again.
+    ///
+    /// The old session is only let go, not invalidated. A load takes its
+    /// session before it waits for its turn, and starting a request on an
+    /// invalidated session raises an exception that ends the app. Without a
+    /// delegate the session goes with its last user; a load still holding it
+    /// fails against the old proxy.
     func reset() {
         generation &+= 1
         lastFailure = nil
         reportedUnavailable = false
-        cached?.session.finishTasksAndInvalidate()
         cached = nil
     }
 
-    /// The session for one load, waiting up to `waitLimit` for the proxy.
-    /// Throws `BoundedHTTPResource.Failure.egressUnavailable` when there is
-    /// none, and `CancellationError` when the caller stops waiting.
-    func session() async throws -> URLSession {
+    /// The session for one load, waiting up to `waitLimit` (or `limit`, when
+    /// shorter) for the proxy. Throws
+    /// `BoundedHTTPResource.Failure.egressUnavailable` when there is none,
+    /// and `CancellationError` when the caller stops waiting.
+    func session(waitingAtMost limit: Duration? = nil) async throws -> URLSession {
         if let sessionOverride { return sessionOverride }
         // Unit-test fixtures stand in for remote hosts on loopback, which the
         // proxy (rightly) refuses; production never sets this.
         if LocalDestination.testingAllowsLoopback.load(ordering: .relaxed) { return BoundedHTTPResource.session }
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: waitLimit)
+        let deadline = clock.now.advanced(by: min(waitLimit, limit ?? waitLimit))
         while true {
             try Task.checkCancellation()
             if let session = await proxiedSession() { return session }

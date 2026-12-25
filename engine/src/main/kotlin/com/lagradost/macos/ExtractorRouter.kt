@@ -27,10 +27,10 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 /**
- * State of one routed extraction (RT-12), carried in the coroutine context:
+ * State of one routed extraction, carried in the coroutine context:
  * installations already on the route, its depth and its deadline. Absent when
  * a route starts. The deadline is monotonic and local to this process; across
- * processes only the remaining duration is sent (RT-10).
+ * processes only the remaining duration is sent.
  */
 internal class ExtractorRoute private constructor(
     val visited: Set<String>,
@@ -55,7 +55,7 @@ internal class ExtractorRoute private constructor(
 
 /**
  * Routes a URL that no in-process extractor claims to the worker whose
- * extension registered a matching extractor (RT-12). On Android every
+ * extension registered a matching extractor. On Android every
  * extension's extractors share one process; here each extension has its own,
  * so without routing a provider could only use built-ins and its own
  * extractors.
@@ -73,8 +73,10 @@ internal object ExtractorRouter {
     const val MAX_CONCURRENT_ROUTES = 16
     const val MIN_BUDGET_MS = 2_000L
     private const val MAX_VISITED = 16
-    private const val MAX_URL_LENGTH = 8_192
+    const val MAX_URL_LENGTH = 8_192
     private const val MAX_FAILURES = 8
+    /** Unlike the library's [schemaStripRegex], `http:` counts too. */
+    private val ORIGIN_PREFIX = Regex("^(https?:)?//(www\\.)?")
 
     private val routes = Semaphore(MAX_CONCURRENT_ROUTES)
 
@@ -106,13 +108,31 @@ internal object ExtractorRouter {
     fun candidates(url: String, exclude: Set<String>): List<WorkerHandle> {
         val registered = registrations().filter { it.first.installationId !in exclude }
         val compareUrl = url.lowercase().replace(schemaStripRegex, "")
-        fun matching(test: (ExtractorDescriptor) -> Boolean) = registered
-            .filter { (_, extractors) -> extractors.asReversed().any { it.mainUrl.isNotBlank() && test(it) } }
+        val urlHost = hostOf(url)
+        fun matching(test: (ExtractorDescriptor, String) -> Boolean) = registered
+            .filter { (_, extractors) -> extractors.asReversed().any { extractor ->
+                claimedHost(extractor.mainUrl)?.let { test(extractor, it) } == true
+            } }
             .map { it.first }
-        val byPrefix = matching { compareUrl.startsWith(it.mainUrl.replace(schemaStripRegex, "")) }
-        val byMirror = matching { Levenshtein.partialRatio(it.mainUrl, url) > 80 }
+        val byPrefix = matching { extractor, _ -> compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, "")) }
+        // The hosts are compared too: for a short one, the shared "https://" alone makes the addresses look alike.
+        val byMirror = matching { extractor, host ->
+            Levenshtein.partialRatio(extractor.mainUrl, url) > 80 && Levenshtein.partialRatio(host, urlHost) > 60
+        }
         return (byPrefix + byMirror).distinctBy { it.installationId }.take(MAX_CANDIDATES)
     }
+
+    /** The host an address names, without scheme and `www.`. */
+    private fun hostOf(url: String): String =
+        url.lowercase().replace(ORIGIN_PREFIX, "").substringBefore('/').substringBefore('?').substringBefore('#')
+
+    /**
+     * The host an extractor may claim, or null when its address names none
+     * (`https://`, `https://a`): it would match every address, and so receive
+     * the links other extensions ask to have extracted.
+     */
+    private fun claimedHost(mainUrl: String): String? =
+        hostOf(mainUrl).takeIf { it.length >= 4 && it.indexOf('.') > 0 }
 
     /**
      * Tries candidates in order until one yields links or subtitles. Null when

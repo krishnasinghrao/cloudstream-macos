@@ -253,10 +253,12 @@ class RepositoryTransportTest {
 
     @Test fun `reserved and transition addresses are rejected while normal public addresses pass`() {
         for (address in listOf("0.0.0.0", "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1",
-            "169.254.169.254", "198.18.0.1", "224.0.0.1", "::1", "fc00::1", "fe80::1", "2002:a00:1::1", "2001:db8::1", "3fff::1", "192.0.2.1", "192.88.99.1")) {
+            "169.254.169.254", "198.18.0.1", "224.0.0.1", "::1", "fc00::1", "fe80::1", "2002:a00:1::1", "2001:db8::1", "3fff::1", "192.0.2.1", "192.88.99.1",
+            // NAT64: as restricted as the IPv4 address inside; the local-use prefix may stand for anything.
+            "64:ff9b::a00:1", "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::c0a8:101", "64:ff9b:1::101:101", "64:ff9b:0:0:1::101:101", "::101:101")) {
             assertFalse(RepositoryTransport.isPublicAddress(InetAddress.getByName(address)), address)
         }
-        for (address in listOf("8.8.8.8", "1.1.1.1", "192.2.1.1", "2606:4700:4700::1111")) {
+        for (address in listOf("8.8.8.8", "1.1.1.1", "192.2.1.1", "2606:4700:4700::1111", "64:ff9b::101:101", "64:ff9b::808:808")) {
             assertTrue(RepositoryTransport.isPublicAddress(InetAddress.getByName(address)), address)
         }
     }

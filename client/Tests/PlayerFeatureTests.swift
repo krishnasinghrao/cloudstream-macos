@@ -25,7 +25,8 @@ final class FakeTransport: PlayerTransport {
     func selectSubtitleTrack(_ id: Int64) { selectedSubtitles.append(id) }
     func setSubtitleStyle(fontSize: Double?, outlineWidth: Double?, textColor: String?, backgroundColor: String?) {}
     func setSubtitleLayout(font: String?, bold: Bool?, shadowOffset: Double?, position: Int?) {}
-    func setAspectRatio(_ ratio: String) {}
+    var aspectRatios: [String] = []
+    func setAspectRatio(_ ratio: String) { aspectRatios.append(ratio) }
     func setFillsScreen(_ fills: Bool) {}
     func addSubtitles(_ subtitles: [PlaybackSubtitle]) {}
     func takeScreenshot(to url: URL) { screenshots.append(url) }
@@ -41,7 +42,7 @@ final class FakeTransport: PlayerTransport {
     func setBufferPlan(_ plan: StreamFit.BufferPlan) { bufferPlans.append(plan) }
 }
 
-/// Offline-Features-Plan Phase 4: skip, Up Next and trailer isolation,
+/// Skip, Up Next and trailer isolation,
 /// exercised through the view model with a fake engine.
 @MainActor
 final class PlayerFeatureTests: XCTestCase {
@@ -57,7 +58,7 @@ final class PlayerFeatureTests: XCTestCase {
         // Rates one test's plays measure must not judge the next test's stalls.
         ConnectionSpeed.shared.reset()
         // What one test's plays teach the shared store must not reorder the
-        // next test's links (PLAY-22); SourceLearningTests covers learning.
+        // next test's links; SourceLearningTests covers learning.
         savedLearning = UserPreferences.shared.learnSourceRanking
         UserPreferences.shared.learnSourceRanking = false
         UserPreferences.shared.nextEpisodeCountdown = 10
@@ -137,7 +138,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(fake.queued.isEmpty)
     }
 
-    /// PLAY-01: on-demand video leaves a source only when it starves.
+    /// On-demand video leaves a source only when it starves.
     private func startStarving(_ policy: PlayerViewModel.StarvationPolicy) -> (PlayerViewModel, FakeTransport) {
         let (vm, fake) = startWithMirrors()
         vm.isOnline = { true }
@@ -296,7 +297,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(PlayerViewModel.stallFailoverIndex(in: links, after: 2))
     }
 
-    // MARK: PLAY-02: a stream that breaks off mid-file is not the end
+    // MARK: A stream that breaks off mid-file is not the end
 
     func testAnEndFarFromTheDurationIsPremature() {
         XCTAssertTrue(PlayerViewModel.isPrematureEnd(elapsed: 576, duration: 1440))
@@ -365,7 +366,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(unknown.phase, .resolving)
     }
 
-    // MARK: PLAY-03: fresh links when the session's links have expired
+    // MARK: Fresh links when the session's links have expired
 
     private func freshLink(_ name: String) -> StreamLinkDto {
         StreamLinkDto(url: "https://cdn/fresh-\(name).mp4", name: name, source: "fresh", quality: 1080, type: "video")
@@ -451,7 +452,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.links.last?.name, "b", "the other mirror stays, after the fresh one")
     }
 
-    /// DATA-05: trailers and local files never reach the source list.
+    /// Trailers and local files never reach the source list.
     func testOnlyProviderSessionsAddToTheSourceList() async throws {
         let preferences = UserPreferences.shared
         let saved = preferences.knownSources
@@ -531,7 +532,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(refreshes, 0, "resumed in time; a verifier keeps the other link alive")
     }
 
-    // MARK: PLAY-04: prefetched links are still fresh when they are used
+    // MARK: Prefetched links are still fresh when they are used
 
     func testPreparedLinksAreWithinTheirLifetimeAtTheQueueAndAtTheEnd() {
         let lifetime = Double(PlayerViewModel.preparedEpisodeLifetime.components.seconds)
@@ -551,6 +552,24 @@ final class PlayerFeatureTests: XCTestCase {
 
     private func nextEpisodeResponse(_ provider: String, _ url: String) -> LinksResponseDto {
         LinksResponseDto(provider: provider, links: [StreamLinkDto(url: url, name: "A", source: "a", quality: 1080, type: "video")], subtitles: [])
+    }
+
+    func testALongSubtitleListLeavesRoomForTheUsersOwnFileAndLanguage() {
+        let savedLanguages = UserPreferences.shared.preferredSubtitleLanguages
+        UserPreferences.shared.preferredSubtitleLanguages = ["hu"]
+        defer { UserPreferences.shared.preferredSubtitleLanguages = savedLanguages }
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        let subtitles = (0..<30).map {
+            SubtitleDto(url: "https://subs/\($0).srt", language: $0 == 25 ? "Hungarian" : "fr", label: nil, mimeType: nil)
+        }
+        vm.playResolved(details: series(), episode: episode(1),
+                        links: [StreamLinkDto(url: "https://cdn/a.mp4", name: "A", source: "a", quality: 1080, type: "video")],
+                        subtitles: subtitles, persistsProgress: false)
+        XCTAssertEqual(vm.loadRequest?.subtitles.count, SubtitleSelection.cap)
+        XCTAssertEqual(vm.loadRequest?.subtitles.first?.resource.url, "https://subs/25.srt")
+        XCTAssertTrue(vm.addLocalSubtitleFile(URL(fileURLWithPath: "/tmp/mine.srt")))
+        XCTAssertEqual(vm.loadRequest?.subtitles.last?.resource.url, "/tmp/mine.srt")
     }
 
     func testThePrefetchWaitsUntilItsLinksWillStillBeFreshForThePreload() async {
@@ -615,7 +634,7 @@ final class PlayerFeatureTests: XCTestCase {
     }
 
     func testAUsableFirstLinkStartsWithoutTheGracePeriod() {
-        // PLAY-08: any source not avoided, at or below the quality cap.
+        // Any source not avoided, at or below the quality cap.
         let link = StreamLinkDto(url: "https://cdn/x", name: "Fast 1080p", source: "Fast", quality: 1080, type: "video")
         let none = SourcePreferences.none
         XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: none))
@@ -711,7 +730,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(try LibraryStore.shared.resumeItem(for: series(url: "u/trailer-only")), "trailer playback must not create a library entry")
     }
 
-    // MARK: Engine outcomes, load deadline and keep-alive (audit A36/A47)
+    // MARK: Engine outcomes, load deadline and keep-alive
 
     /// The window is closed and presented again in every order the player
     /// can produce (same run-loop turn, after a failure, across a layout
@@ -820,7 +839,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.phase, .ready)
     }
 
-    /// PLAY-14: a mirror that sends nothing gives way to the next one long
+    /// A mirror that sends nothing gives way to the next one long
     /// before the load deadline; one whose stream opened, or the last one,
     /// is left to the deadline.
     func testASilentMirrorGivesWayToTheNextLongBeforeTheLoadDeadline() async {
@@ -969,7 +988,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.phase, .loading)
     }
 
-    /// PLAY-15: a prepared episode whose link the site now refuses gets
+    /// A prepared episode whose link the site now refuses gets
     /// fresh links at once, not the other mirrors fetched at the same time;
     /// a link resolved just now walks its mirrors as before.
     func testAPreparedLinkTheSiteRefusesIsFetchedAgainNotItsStaleMirrors() async {
@@ -998,7 +1017,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
-    /// PLAY-17: offline, a failed load neither walks the mirrors nor asks
+    /// Offline, a failed load neither walks the mirrors nor asks
     /// for fresh links, and a new start says so at once.
     func testOfflineAFailedLoadKeepsItsPlaceAndAStartSaysSoAtOnce() async {
         let vm = PlayerViewModel()
@@ -1017,7 +1036,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(searches, 0, "nothing was searched for")
     }
 
-    /// PLAY-17: just after waking from sleep, a failed load tries the same
+    /// Just after waking from sleep, a failed load tries the same
     /// mirror once more before moving on.
     func testJustAfterWakingAFailedLoadRetriesTheSameMirrorOnce() async {
         let vm = PlayerViewModel()
@@ -1034,7 +1053,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.activeLink?.name, "b", "then on as usual")
     }
 
-    /// PLAY-20: when the user's first-choice source was not among the
+    /// When the user's first-choice source was not among the
     /// links, the start carries on without a word on screen, whether or not
     /// the source was there. The log keeps it (player.usual_source_missing).
     func testAMissingUsualSourceShowsNoNotice() async {
@@ -1083,7 +1102,7 @@ final class PlayerFeatureTests: XCTestCase {
     }
 
     func testEngineRestartRestartsTheKeepAliveWithoutStoppingTheOldJob() async {
-        // M7: the old engine's job is gone; a new one starts on the new engine.
+        // The old engine's job is gone; a new one starts on the new engine.
         let vm = PlayerViewModel()
         var started: [String] = [], stopped: [String] = []
         vm.startVerifier = { source, data in started.append("\(source)|\(data)"); return "job-\(started.count)" }
@@ -1109,7 +1128,7 @@ final class PlayerFeatureTests: XCTestCase {
         plain.close()
     }
 
-    // MARK: ENG-02: the player keeps its provider's worker running
+    // MARK: The player keeps its provider's worker running
 
     func testThePlayerPinsItsProvidersWorkerUntilItCloses() async {
         let vm = PlayerViewModel()
@@ -1149,7 +1168,7 @@ final class PlayerFeatureTests: XCTestCase {
     }
 
     func testPeriodicProgressFailuresAreReportedOncePerSession() async throws {
-        // Q9: each failed periodic write is logged; the banner appears once per session.
+        // Each failed periodic write is logged; the banner appears once per session.
         struct Fault: Error, LocalizedError { var errorDescription: String? { "disk unavailable" } }
         let store = LibraryStore.shared
         store.persistenceFault = { boundary in if boundary == .mutationCommit { throw Fault() } }
@@ -1253,7 +1272,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(MpvCommandReply.Kind(rawValue: MpvCommandReply.tag(.still, sequence: 3) & 0xff), .still)
     }
 
-    /// G pressed just before the player closes (review 2026-12, M-2): once
+    /// G pressed just before the player closes: once
     /// mpv's core is gone, a written frame is filed and a missing one is
     /// dropped, and a late reply files nothing twice.
     func testAStillAskedForAsThePlayerClosesIsFiledOrDropped() async throws {
@@ -1491,7 +1510,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(vm.notice?.contains("720p") == true, vm.notice ?? "no notice")
     }
 
-    /// H1: a fast line learns mostly its slow hosts. A slow rate seen on one
+    /// A fast line learns mostly its slow hosts. A slow rate seen on one
     /// host neither caps HLS on another nor stops a switch to a faster host.
     func testASlowHostSeenEarlierLimitsNoOtherHost() async throws {
         let speed = ConnectionSpeed()
@@ -1513,7 +1532,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(switching.notice)
     }
 
-    /// M1: with no other source and nothing measured, a starving HLS stream
+    /// With no other source and nothing measured, a starving HLS stream
     /// still steps down a variant instead of stalling again and again.
     func testASingleLinkWithNothingMeasuredStepsDown() async throws {
         let vm = PlayerViewModel()
@@ -1533,7 +1552,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNotEqual(vm.loadRequest?.id, first, "loaded again, lower")
         XCTAssertEqual(vm.loadRequest?.hlsBitrate, 6_666_666, "what this source delivers")
 
-        // L1: a step belongs to its play; the next play starts at the top variant.
+        // A step belongs to its play; the next play starts at the top variant.
         vm.playResolved(details: series(), episode: episode(1), links: [hls], persistsProgress: false)
         XCTAssertNil(vm.loadRequest?.hlsBitrate)
     }
@@ -1902,7 +1921,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertNil(vm.upNext)
     }
 
-    // MARK: PLAY-08: no grace period before a usable first link
+    // MARK: No grace period before a usable first link
 
     func testAUsableFirstLinkStartsAtOnceAndABetterOneReplacesItBeforeTheFirstFrame() async {
         let vm = PlayerViewModel()
@@ -1995,7 +2014,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.session?.subtitles.count, 1, "its subtitles come along")
     }
 
-    // MARK: PLAY-05: playing the episode being prefetched waits for it
+    // MARK: Playing the episode being prefetched waits for it
 
     /// Episode 1 near its end, with the prefetch of episode 2 held open.
     private func startPrefetching(
@@ -2051,7 +2070,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.phase, .resolving)
     }
 
-    // MARK: PERF-08: a start takes over a prefetch that is still running
+    // MARK: A start takes over a prefetch that is still running
 
     func testPlayingTheEpisodeBeingPrefetchedStartsOnItsFirstLinkWithoutWaitingForTheRest() async {
         let vm = PlayerViewModel()
@@ -2080,7 +2099,7 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(resolutions, 0, "no second resolution")
     }
 
-    /// PERF-12: a play of the episode whose links the show's page began
+    /// A play of the episode whose links the show's page began
     /// finding starts from that search, without a second one.
     func testPlayingTheEpisodeThePageBeganFindingStartsFromThoseLinks() async {
         let vm = PlayerViewModel()
@@ -2166,6 +2185,511 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertTrue(registered.allSatisfy { $0.headers["Cookie"] == "session=1" })
         XCTAssertEqual(vm.loadRequest?.headers, [:], "the player itself is handed no credentials")
         XCTAssertTrue(vm.loadRequest?.url.contains("127.0.0.1") == true)
+    }
+}
+
+/// What the user wants (play or pause, which title, from where) survives
+/// failures, automatic switches and episode changes.
+@MainActor
+final class PlayerIntentTests: XCTestCase {
+    private var savedCountdown = 10
+    private var savedContinuous = true
+    private var savedLearning = true
+    private var savedMemory = true
+    private var savedResume = ResumeBehavior.ask
+
+    override func setUp() async throws {
+        let preferences = UserPreferences.shared
+        savedCountdown = preferences.nextEpisodeCountdown
+        savedContinuous = preferences.continuousPlayback
+        savedLearning = preferences.learnSourceRanking
+        savedMemory = preferences.rememberPlaybackPerTitle
+        savedResume = preferences.resumeBehavior
+        preferences.nextEpisodeCountdown = 10
+        preferences.continuousPlayback = true
+        preferences.learnSourceRanking = false
+        preferences.rememberPlaybackPerTitle = true
+        preferences.resumeBehavior = .ask
+    }
+
+    override func tearDown() async throws {
+        let preferences = UserPreferences.shared
+        preferences.nextEpisodeCountdown = savedCountdown
+        preferences.continuousPlayback = savedContinuous
+        preferences.learnSourceRanking = savedLearning
+        preferences.rememberPlaybackPerTitle = savedMemory
+        preferences.resumeBehavior = savedResume
+    }
+
+    private func episode(_ n: Int) -> EpisodeDto {
+        EpisodeDto(data: "intent-ep-\(n)", name: "Ep \(n)", season: 1, episode: n, posterUrl: nil, description: nil, score: nil, date: nil, runTimeMinutes: 24, audio: nil)
+    }
+
+    /// A title of its own per test: positions and per-title memory are saved
+    /// in the shared store.
+    private func series(_ name: String = "Intent") -> DetailsDto {
+        DetailsDto(provider: "intent-test", url: "u/\(name)-\(UUID().uuidString)", name: name, type: "TvSeries", posterUrl: nil,
+                   backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [],
+                   contentRating: nil, comingSoon: false, episodes: [episode(1), episode(2)], movieData: nil)
+    }
+
+    private func link(_ name: String) -> StreamLinkDto {
+        StreamLinkDto(url: "https://cdn/\(name).mp4", name: name, source: "src-\(name)", quality: 1080, type: "video")
+    }
+
+    private func settle(_ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(condition(), "player fixture did not reach the expected state")
+    }
+
+    private func start(_ details: DetailsDto, episode number: Int = 1, links: [String] = ["a"], persists: Bool = true) -> (PlayerViewModel, FakeTransport) {
+        let vm = PlayerViewModel()
+        let fake = FakeTransport()
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.pinWorker = { _ in nil }
+        vm.takeEarlyLinks = { _, _, _ in nil }
+        vm.linksStream = { _, _ in AsyncThrowingStream { _ in } }
+        vm.prefetchStream = { _, _ in AsyncThrowingStream { _ in } }
+        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        vm.playResolved(details: details, episode: episode(number), links: links.map { link($0) }, persistsProgress: persists)
+        vm.videoView = fake
+        return (vm, fake)
+    }
+
+    private func saved(_ details: DetailsDto, _ number: Int) -> EpisodeProgressSnapshot? {
+        (try? LibraryStore.shared.episodeProgress(details: details))?[episode(number).data]
+    }
+
+    // MARK: The error card
+
+    func testTheErrorCardStopsPlaybackAndLetsTheMacSleep() {
+        let (vm, fake) = start(series(), persists: false)
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        XCTAssertTrue(vm.holdsDisplayAwake)
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.phase, .failed)
+        XCTAssertFalse(vm.isPlaying)
+        XCTAssertEqual(fake.playing, false, "a source that opens late must not play behind the card")
+        XCTAssertFalse(vm.holdsDisplayAwake)
+        vm.togglePlayPause()
+        XCTAssertFalse(vm.isPlaying, "Space on the card starts nothing behind it")
+        XCTAssertEqual(fake.playing, false)
+        XCTAssertFalse(vm.holdsDisplayAwake)
+        vm.retryPlayback()
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertTrue(vm.isPlaying)
+        XCTAssertEqual(fake.playing, true)
+        XCTAssertTrue(vm.holdsDisplayAwake)
+    }
+
+    func testALateSourcePlaysAfterTheErrorCard() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.pinWorker = { _ in nil }
+        vm.takeEarlyLinks = { _, _, _ in nil }
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        let details = series()
+        let play = Task { await vm.play(details: details, episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { feed != nil }
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("first"), subtitle: nil, error: nil))
+        await settle { vm.session != nil }
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.phase, .failed)
+        XCTAssertFalse(vm.isPlaying)
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("late"), subtitle: nil, error: nil))
+        await settle { vm.activeLink?.name == "late" }
+        XCTAssertTrue(vm.isPlaying, "the failure paused it, not the user")
+    }
+
+    func testTryAgainRepeatsTheTitleThatFailedNotTheOneStillOpen() async {
+        let first = series("First"), second = series("Second")
+        let (vm, _) = start(first, links: ["a", "b"], persists: false)
+        defer { vm.close() }
+        var asked: [String] = []
+        vm.linksStream = { _, data in
+            asked.append(data)
+            return AsyncThrowingStream { $0.finish() }
+        }
+        let load = vm.loadRequest?.id
+        await vm.play(details: second, episode: episode(2), preferences: .shared)
+        XCTAssertEqual(vm.phase, .failed)
+        vm.retryPlayback()
+        await settle { asked.count == 2 && vm.phase == .failed }
+        XCTAssertEqual(asked, [episode(2).data, episode(2).data])
+        XCTAssertEqual(vm.session?.details.url, first.url)
+        XCTAssertEqual(vm.loadRequest?.id, load, "the first title is not loaded again")
+
+        // Another source of the first title picked over the card: from then
+        // on Try Again is about that title.
+        vm.selectMirror(1)
+        XCTAssertTrue(vm.isPlaying)
+        XCTAssertTrue(vm.displayTitle.hasPrefix("First"), vm.displayTitle)
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.phase, .failed)
+        vm.retryPlayback()
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    func testATrailerPausesTheFilmAndTryAgainAsksForTheTrailer() async {
+        let details = series()
+        let (vm, fake) = start(details)
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 300, duration: 1440)
+        vm.handleProgress(elapsed: 305, duration: 1440)
+        var asked: [String] = []
+        vm.extractTrailer = { url, _ in
+            asked.append(url)
+            throw URLError(.timedOut)
+        }
+        await vm.playTrailer(TrailerDto(url: "https://trailers.example/t", referer: nil, raw: false, headers: [:]), for: details)
+        XCTAssertEqual(fake.playing, false, "the film does not play on under the trailer")
+        XCTAssertEqual(saved(details, 1)?.positionSeconds, 305)
+        XCTAssertEqual(vm.phase, .failed)
+        vm.retryPlayback()
+        await settle { asked.count == 2 && vm.phase == .failed }
+        XCTAssertEqual(asked, ["https://trailers.example/t", "https://trailers.example/t"])
+    }
+
+    func testATrailerPlaysWithoutTheLinksThePolicyRefuses() async {
+        let film = series()
+        let (vm, _) = start(film, persists: false)
+        defer { vm.close() }
+        let refused = StreamLinkDto(url: "file:///etc/hosts", name: "refused", source: "t", quality: 1080, type: "video")
+        var links = [refused, link("trailer")]
+        var asked = 0
+        vm.extractTrailer = { _, _ in
+            asked += 1
+            return LinksResponseDto(provider: "t", links: links, subtitles: [
+                SubtitleDto(url: "file:///etc/hosts", language: "en", label: nil, mimeType: nil),
+                SubtitleDto(url: "https://trailers.example/en.vtt", language: "en", label: nil, mimeType: nil),
+            ])
+        }
+        let trailer = TrailerDto(url: "https://trailers.example/t", referer: nil, raw: false, headers: [:])
+        await vm.playTrailer(trailer, for: film)
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertEqual(vm.activeLink?.name, "trailer")
+        XCTAssertEqual(vm.session?.links.count, 1)
+
+        // Nothing usable: Try Again asks for the trailer, not for the film.
+        links = [refused]
+        await vm.playTrailer(trailer, for: film)
+        XCTAssertEqual(vm.phase, .failed)
+        vm.retryPlayback()
+        await settle { asked == 3 && vm.phase == .failed }
+    }
+
+    // MARK: A pause survives automatic switches
+
+    func testAFailedSourceIsReplacedWithoutEndingThePause() {
+        let (vm, fake) = start(series(), links: ["a", "b"], persists: false)
+        defer { vm.close() }
+        vm.setPlaying(false) // while the first source still loads
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.activeLink?.name, "b")
+        XCTAssertEqual(vm.phase, .loading)
+        XCTAssertFalse(vm.isPlaying)
+        XCTAssertEqual(fake.playing, false)
+        XCTAssertFalse(vm.holdsDisplayAwake)
+        vm.selectMirror(0)
+        XCTAssertTrue(vm.isPlaying, "a source the user picks plays")
+        XCTAssertEqual(fake.playing, true)
+    }
+
+    func testAPauseDuringALinkRefreshIsKept() async {
+        let (vm, _) = start(series())
+        defer { vm.close() }
+        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: [self.link("fresh")], subtitles: []) }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 300, duration: 1440)
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.phase, .resolving)
+        vm.setPlaying(false)
+        await settle { vm.activeLink?.name == "fresh" }
+        XCTAssertEqual(vm.loadRequest?.startAt, 300)
+        XCTAssertFalse(vm.isPlaying)
+    }
+
+    func testAnEngineRestartReloadsAPausedRelayedStreamPaused() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.registerRelay = { resources in
+            DaemonClient.MediaRelaySession(sessionID: UUID().uuidString, urls: resources.indices.map { "http://127.0.0.1:9/media/relay/r\($0)" })
+        }
+        vm.revokeRelay = { _ in }
+        let relayed = StreamLinkDto(url: "https://cdn/r.mp4", name: "r", source: "src-r", quality: 1080, type: "video", headers: ["Cookie": "s=1"])
+        vm.playResolved(details: series(), episode: episode(1), links: [relayed], persistsProgress: false)
+        await settle { vm.loadRequest != nil }
+        vm.setPlaying(false)
+        let before = vm.loadRequest?.id ?? 0
+        vm.engineReconnected()
+        await settle { (vm.loadRequest?.id ?? 0) > before }
+        XCTAssertFalse(vm.isPlaying)
+    }
+
+    func testAPauseWhileTheNextTitleIsFoundIsKeptForIt() async {
+        for presses in 1...2 {
+            let (vm, fake) = start(series(), persists: false)
+            defer { vm.close() }
+            vm.handlePlaybackRestart()
+            var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+            vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+            vm.playNextEpisode()
+            await settle { feed != nil }
+            XCTAssertEqual(vm.phase, .resolving)
+            // The player's window put its own view in while the test waited.
+            vm.videoView = fake
+            for _ in 1...presses {
+                vm.togglePlayPause()
+                XCTAssertNotEqual(fake.playing, true, "the episode being left stays silent")
+            }
+            feed?.yield(LinksStreamEventDto(type: "link", link: link("next"), subtitle: nil, error: nil))
+            await settle { vm.session?.episode == self.episode(2) }
+            XCTAssertEqual(vm.isPlaying, presses == 2)
+        }
+    }
+
+    func testTheSleepTimerAlsoPausesASessionStillBeingFound() async {
+        let (vm, _) = start(series(), persists: false)
+        defer { vm.close() }
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        vm.playNextEpisode()
+        await settle { feed != nil }
+        XCTAssertEqual(vm.phase, .resolving)
+        vm.sleepTimerRanOut()
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("next"), subtitle: nil, error: nil))
+        await settle { vm.session?.episode == self.episode(2) }
+        XCTAssertFalse(vm.isPlaying)
+        XCTAssertFalse(vm.holdsDisplayAwake)
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a")], persistsProgress: false)
+        XCTAssertTrue(vm.isPlaying, "only that session starts paused")
+    }
+
+    func testAPausePressedOverTheFirstSpinnerIsKeptForTheTitle() async {
+        for presses in 0...2 {
+            let vm = PlayerViewModel()
+            defer { vm.close() }
+            vm.isOnline = { true }
+            vm.networkSettled = { true }
+            vm.pinWorker = { _ in nil }
+            vm.takeEarlyLinks = { _, _, _ in nil }
+            var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+            vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+            XCTAssertNotNil(vm.beginPending(title: "Intent"))
+            for _ in 0..<presses { vm.togglePlayPause() }
+            XCTAssertFalse(vm.isPlaying, "nothing plays yet")
+            let details = series()
+            let play = Task { await vm.play(details: details, episode: self.episode(1), preferences: .shared) }
+            defer { play.cancel() }
+            await settle { feed != nil }
+            feed?.yield(LinksStreamEventDto(type: "link", link: link("first"), subtitle: nil, error: nil))
+            await settle { vm.session != nil }
+            XCTAssertEqual(vm.isPlaying, presses != 1, "\(presses) presses")
+        }
+    }
+
+    // MARK: Downloaded episodes
+
+    private func file(_ episode: EpisodeDto) -> URL { URL(fileURLWithPath: "/tmp/\(episode.data).mp4") }
+
+    func testDownloadedEpisodesFollowEachOtherFromDisk() async {
+        let details = series()
+        let (vm, _) = start(details)
+        defer { vm.close() }
+        var searched: [String] = []
+        vm.linksStream = { _, data in searched.append(data); return AsyncThrowingStream { _ in } }
+        vm.prefetchStream = { _, data in searched.append(data); return AsyncThrowingStream { _ in } }
+        vm.isOnline = { false }
+        vm.localCopy = { _, episode in self.file(episode) }
+        await vm.play(details: details, episode: episode(1), preferences: .shared, localMediaURL: file(episode(1)))
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 1400, duration: 1440)
+        vm.playNextEpisode()
+        await settle { vm.session?.episode == self.episode(2) }
+        XCTAssertEqual(vm.loadRequest?.resource.origin, .authorizedLocal)
+        XCTAssertEqual(vm.loadRequest?.resource.url, file(episode(2)).path)
+        XCTAssertTrue(searched.isEmpty, "no links are needed for a file on disk")
+    }
+
+    func testAfterADownloadedEpisodeAMissingOneIsStreamed() async {
+        let details = series()
+        let (vm, _) = start(details)
+        defer { vm.close() }
+        var searched: [String] = []
+        vm.linksStream = { _, data in searched.append(data); return AsyncThrowingStream { _ in } }
+        vm.localCopy = { _, _ in nil }
+        await vm.play(details: details, episode: episode(1), preferences: .shared, localMediaURL: file(episode(1)))
+        vm.handlePlaybackRestart()
+        vm.playNextEpisode()
+        await settle { !searched.isEmpty }
+        XCTAssertEqual(searched, [episode(2).data])
+    }
+
+    func testAStreamGoesOnFromDiskOnlyWithoutANetwork() async {
+        for online in [true, false] {
+            let (vm, _) = start(series())
+            defer { vm.close() }
+            var searched: [String] = []
+            vm.linksStream = { _, data in searched.append(data); return AsyncThrowingStream { _ in } }
+            vm.isOnline = { online }
+            vm.localCopy = { _, episode in self.file(episode) }
+            vm.handlePlaybackRestart()
+            vm.playNextEpisode()
+            await settle { online ? !searched.isEmpty : vm.session?.episode == self.episode(2) }
+            XCTAssertEqual(vm.loadRequest?.resource.origin == .authorizedLocal, !online)
+        }
+    }
+
+    // MARK: Positions
+
+    func testAShortLookAtASourceThatCannotResumeKeepsTheSavedPosition() throws {
+        func position(resumeAt: Double = 900, after play: (PlayerViewModel) -> Void) throws -> Double? {
+            let details = series()
+            try LibraryStore.shared.recordProgress(details: details, episode: episode(1), progressSeconds: resumeAt, totalDurationSeconds: 1440)
+            let (vm, _) = start(details)
+            vm.playResolved(details: details, episode: episode(1), links: [link("a")], resumeAt: resumeAt)
+            vm.handleSeekable(false)
+            XCTAssertEqual(vm.notice, "Starting from the beginning")
+            vm.handlePlaybackRestart()
+            vm.handleProgress(elapsed: 0.2, duration: 1440)
+            play(vm)
+            vm.close()
+            return saved(details, 1)?.positionSeconds
+        }
+        XCTAssertEqual(try position { $0.handleProgress(elapsed: 20, duration: 1440) }, 900)
+        XCTAssertEqual(try position { $0.handleProgress(elapsed: 301, duration: 1440) }, 301, "watched for long enough")
+        XCTAssertEqual(try position(resumeAt: 100) { $0.handleProgress(elapsed: 120, duration: 1440) }, 120, "past the old point")
+        XCTAssertEqual(try position {
+            $0.seek(to: 60)
+            $0.handleProgress(elapsed: 20, duration: 1440)
+        }, 900, "the source can't go there")
+        XCTAssertEqual(try position {
+            $0.handleSeekable(true)
+            $0.seek(to: 60)
+            $0.handleProgress(elapsed: 60, duration: 1440)
+        }, 60, "the user chose this place")
+    }
+
+    func testAnEpisodeOpenedInThePlayerStartsWhereItWasLeft() async throws {
+        for behavior in [ResumeBehavior.ask, .alwaysResume, .alwaysStartOver] {
+            UserPreferences.shared.resumeBehavior = behavior
+            let details = series()
+            try LibraryStore.shared.recordProgress(details: details, episode: episode(2), progressSeconds: 600, totalDurationSeconds: 1440)
+            let (vm, _) = start(details)
+            defer { vm.close() }
+            vm.prepareNextEpisode(data: episode(2).data, links: [link("next")])
+            vm.playNextEpisode()
+            await settle { vm.session?.episode == self.episode(2) }
+            XCTAssertEqual(vm.loadRequest?.startAt, behavior == .alwaysStartOver ? nil : 600, behavior.rawValue)
+            XCTAssertEqual(vm.notice, behavior == .ask ? "Resumed at 10:00" : nil, behavior.rawValue)
+        }
+    }
+
+    func testAStartThatNeverPlayedKeepsTheSavedPosition() async throws {
+        let details = series()
+        try LibraryStore.shared.recordProgress(details: details, episode: episode(2), progressSeconds: 600, totalDurationSeconds: 1440)
+        let (vm, _) = start(details, episode: 2) // "Start Over"
+        vm.handlePlaybackError(reason: "loading_failed")
+        await settle { vm.phase == .failed }
+        vm.close()
+        XCTAssertEqual(saved(details, 2)?.positionSeconds, 600)
+    }
+
+    func testLeavingAtTheCreditsFinishesTheEpisode() async {
+        let details = series()
+        let (vm, _) = start(details)
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 1240, duration: 1440)
+        vm.updateChapters([
+            MpvChapter(index: 0, title: "Part A", time: 0),
+            MpvChapter(index: 1, title: "Ending", time: 1250),
+            MpvChapter(index: 2, title: "Epilogue", time: 1340),
+        ])
+        vm.handleProgress(elapsed: 1251, duration: 1440)
+        XCTAssertEqual(vm.activeSkip?.kind, .credits)
+        vm.skipActiveSegment()
+        XCTAssertEqual(saved(details, 1)?.watched, true)
+        vm.close()
+        XCTAssertFalse(try LibraryStore.shared.continueWatching.contains { $0.providerURL == details.url },
+                       "neither starting the next episode nor closing brings the finished one back")
+
+        // Next in the middle of an episode finishes nothing.
+        let other = series()
+        let (early, _) = start(other)
+        defer { early.close() }
+        early.handlePlaybackRestart()
+        early.handleProgress(elapsed: 432, duration: 1440)
+        early.playNextEpisode()
+        early.close()
+        XCTAssertEqual(saved(other, 1)?.positionSeconds, 432)
+        XCTAssertEqual(saved(other, 1)?.watched, false)
+    }
+
+    // MARK: State of one file and one window
+
+    func testTheSavedIntroAppearsOnTheNextEpisodeWithoutChapters() {
+        let details = series()
+        let (vm, _) = start(details)
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 60, duration: 1440)
+        vm.markIntro(start: true)
+        vm.handleProgress(elapsed: 150, duration: 1440)
+        vm.markIntro(start: false)
+        vm.playResolved(details: details, episode: episode(2), links: [link("b")])
+        // mpv reports no chapter list: it was empty before and still is.
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 90, duration: 1440)
+        XCTAssertEqual(vm.activeSkip?.kind, .intro)
+    }
+
+    func testAFreshVideoViewKeepsThePauseAndTheAspectRatio() {
+        let (vm, _) = start(series(), persists: false)
+        defer { vm.close() }
+        vm.setAspectRatio("16:9")
+        vm.setPlaying(false)
+        let fresh = FakeTransport()
+        vm.videoView = fresh
+        vm.applySessionPreferences()
+        XCTAssertEqual(fresh.playing, false)
+        XCTAssertEqual(fresh.aspectRatios, ["16:9"])
+    }
+
+    func testClosingResetsTheWindowsState() {
+        let (vm, _) = start(series(), persists: false)
+        vm.setAspectRatio("16:9")
+        vm.isInteractingWithHUD = true
+        vm.isFullScreen = true
+        vm.close()
+        XCTAssertEqual(vm.aspectRatio, "-1")
+        XCTAssertFalse(vm.isInteractingWithHUD)
+        XCTAssertFalse(vm.isFullScreen)
+    }
+
+    /// Posters from hosts that need a Referer show in Control Center too.
+    func testNowPlayingArtworkIsAskedForWithThePostersHeaders() async {
+        var asked: [(url: String, headers: [String: String]?)] = []
+        let service = NowPlayingService(loadArtworkWithHeaders: { url, headers in
+            asked.append((url, headers))
+            return nil
+        })
+        defer { service.clearNowPlaying() }
+        service.updateNowPlaying(title: "T", subtitle: nil, duration: 10, elapsed: 1, rate: 1, isPlaying: true,
+                                 artworkURL: "art://poster", artworkHeaders: ["Referer": "https://site.example/"])
+        await settle { !asked.isEmpty }
+        XCTAssertEqual(asked.first?.url, "art://poster")
+        XCTAssertEqual(asked.first?.headers, ["Referer": "https://site.example/"])
     }
 }
 
@@ -2313,6 +2837,52 @@ final class LivePlaybackTests: XCTestCase {
         XCTAssertEqual(vm.phase, .recovering)
         await settle { vm.phase == .loading }
         XCTAssertEqual(refreshes, 2)
+    }
+
+    /// Try Again always means play, whatever a key or the sleep timer paused
+    /// while the error card was up.
+    func testTryAgainReconnectsAfterAPauseOnTheErrorCard() async {
+        let (vm, _) = start(links: [link("a")])
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        vm.recoveryBudget.maximumLoads = 0
+        vm.handlePlaybackError()
+        XCTAssertEqual(vm.phase, .failed)
+        XCTAssertFalse(vm.isPlaying)
+        XCTAssertFalse(vm.isFollowingLive)
+        vm.setPlaying(false)
+        vm.recoveryBudget.maximumLoads = 3
+        vm.retryPlayback()
+        XCTAssertEqual(vm.phase, .recovering)
+        XCTAssertTrue(vm.isPlaying)
+        await settle { vm.phase == .loading }
+    }
+
+    /// The engine restarts behind a paused channel read through its relay:
+    /// the channel is opened again by the next Play, not in an empty room.
+    func testAnEngineRestartLeavesAPausedRelayedChannelAlone() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.recoveryDelay = .milliseconds(1)
+        vm.isOnline = { true }
+        vm.freshLinks = { _, _, _ in throw CancellationError() }
+        vm.registerRelay = { resources in
+            DaemonClient.MediaRelaySession(sessionID: UUID().uuidString, urls: resources.indices.map { "http://127.0.0.1:9/media/relay/r\($0)" })
+        }
+        vm.revokeRelay = { _ in }
+        vm.playResolved(details: channel(), episode: nil, links: [
+            StreamLinkDto(url: "https://live.example/a.m3u8", name: "a", source: "src-a", quality: 1080, type: "M3U8", headers: ["Cookie": "s=1"]),
+        ])
+        await settle { vm.loadRequest != nil }
+        vm.handlePlaybackRestart()
+        vm.setPlaying(false)
+        let paused = vm.loadRequest?.id
+        vm.engineReconnected()
+        XCTAssertEqual(vm.loadRequest?.id, paused)
+        XCTAssertEqual(vm.phase, .ready)
+        XCTAssertFalse(vm.isPlaying)
+        vm.setPlaying(true)
+        XCTAssertEqual(vm.phase, .recovering)
     }
 
     func testAStalledLiveStreamReconnectsInsteadOfWalkingTheMirrors() async {

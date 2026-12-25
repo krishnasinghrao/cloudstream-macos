@@ -11,7 +11,7 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import kotlin.test.*
 
-/** Links carry the scraping session's cookies and User-Agent to the player (M1). */
+/** Links carry the scraping session's cookies and User-Agent to the player. */
 class LinkIntakeTest {
     private lateinit var original: OkHttpClient
 

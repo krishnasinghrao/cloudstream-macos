@@ -10,12 +10,15 @@ import Foundation
 /// validator via `If-Range`. Anything else restarts
 /// from zero rather than splicing two different files together.
 final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// What a "direct" link that is not a file turned out to be.
+    enum Manifest: Sendable, Equatable { case hls, dash }
+
     enum Outcome: Sendable, Equatable {
         case completed(bytes: Int64, mimeType: String?)
         case failed(DownloadPolicy.FailureReason)
-        /// The "direct" link actually served an HLS playlist; the caller
-        /// should hand the same link to ffmpeg.
-        case notDirect
+        /// The "direct" link actually served a playlist or manifest; the
+        /// caller should hand the same link to ffmpeg.
+        case notDirect(Manifest)
         case cancelled
     }
 
@@ -195,7 +198,7 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
         completionHandler: @escaping @Sendable (URLRequest?) -> Void,
     ) {
         // A redirect must not escape to file:// or other schemes, and
-        // credentials stay on the origin they were issued for (audit M3).
+        // credentials stay on the origin they were issued for.
         let original = task.originalRequest?.url ?? response.url
         guard let original, let redirected = Self.redirectedRequest(request, from: original) else {
             fail(.protocolUnsupported)
@@ -270,9 +273,9 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
             return
         }
 
-        // Manifests are not files: ffmpeg downloads what they name (Q6).
+        // Manifests are not files: ffmpeg downloads what they name.
         if let mimeType, mimeType.contains("mpegurl") || mimeType.contains("dash+xml") {
-            finishNotDirect()
+            finishNotDirect(mimeType.contains("mpegurl") ? .hls : .dash)
             completionHandler(.cancel)
             return
         }
@@ -345,8 +348,9 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
         if needsSniff {
             let prefix = String(decoding: data.prefix(16), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
-            if prefix.hasPrefix("#EXTM3U") || Self.looksLikeDASHManifest(data) {
-                finishNotDirect()
+            let isHLS = prefix.hasPrefix("#EXTM3U")
+            if isHLS || Self.looksLikeDASHManifest(data) {
+                finishNotDirect(isHLS ? .hls : .dash)
                 dataTask.cancel()
                 return
             }
@@ -507,9 +511,9 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
         if !hasTask { finish(.failed(reason)) }
     }
 
-    private func finishNotDirect() {
+    private func finishNotDirect(_ manifest: Manifest) {
         lock.lock()
-        if pendingOutcome == nil { pendingOutcome = .notDirect }
+        if pendingOutcome == nil { pendingOutcome = .notDirect(manifest) }
         lock.unlock()
         removePartial()
     }

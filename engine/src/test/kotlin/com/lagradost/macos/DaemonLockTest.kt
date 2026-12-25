@@ -41,6 +41,16 @@ class DaemonLockTest {
         assertFalse(DaemonLock.isLocked)
     }
 
+    private val linkSupportReads = listOf("/solve/pending", "/media/pending", "/webview/pending", "/webview/egress")
+    private val linkSupportWrites = mapOf(
+        "/solve-callback" to """{"taskId":"absent","cookies":"a=b"}""",
+        "/solve-failed" to """{"taskId":"absent"}""",
+        "/media/observe" to """{"taskId":"absent","requests":[]}""",
+        "/media/complete" to """{"taskId":"absent"}""",
+        "/webview/complete" to """{"commandId":"absent"}""",
+        "/webview/event" to """{"session":"absent","event":{"kind":"finished"}}""",
+    )
+
     @Test
     fun `daemon rejects operations when locked and permits health and lock routes`() = RouteHarness().use { http ->
         // Initially unlocked
@@ -66,6 +76,12 @@ class DaemonLockTest {
         // Relay reads stay open for downloads (an unknown id is simply not found)
         val relayResp = http.raw("/media/relay/test-id")
         assertEquals(404, relayResp.status)
+
+        // So does what finding a download's links may need from the app: a check to solve or a page to run
+        for (path in linkSupportReads) assertEquals(200, http.get(path).status, path)
+        for ((path, body) in linkSupportWrites) assertNotEquals(423, http.post(path, body).status, path)
+        for (path in listOf("/search/stream?q=x", "/providers")) assertEquals(423, http.get(path).status, path)
+        assertEquals(423, http.post("/links/stream", """{"plugin":"x","data":"y"}""").status)
 
         // /lock remains accessible when locked
         val statusWhileLocked = http.get("/lock")
@@ -98,6 +114,7 @@ class DaemonLockTest {
                 assertEquals(503, install.status, "persistent mutations stay blocked")
                 val revoke = http.post("/media/relay/revoke", """{"sessionId":"absent"}""")
                 assertNotEquals(503, revoke.status, "download routes are not behind the recovery gate")
+                for ((path, body) in linkSupportWrites) assertNotEquals(503, http.post(path, body).status, path)
             }
         } finally {
             ExtensionTestSupport.resetHome()

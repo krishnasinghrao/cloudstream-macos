@@ -71,16 +71,21 @@ enum DownloadPolicy {
         case incompatibleContainer
         case invalidMedia
         case truncated
+        /// The source is a live stream: it has no end to download.
+        case liveStream
         case stalled
         case network(String)
         case noLinks
+        /// Every source is encrypted: the player uses the key, a saved file
+        /// would be scrambled for good.
+        case encryptedOnly
         case providerUnavailable(provider: String, reason: String?)
         case linkResolution(String)
         /// The transfer finished, but the part file could not be renamed to
-        /// its final name. The part is kept and the rename retried (audit M2).
+        /// its final name. The part is kept and the rename retried.
         case finalizeFailed(String)
         /// A credentialed stream could not be routed through the engine relay;
-        /// its credentials are never handed to ffmpeg instead (audit A2).
+        /// its credentials are never handed to ffmpeg instead.
         case relayUnavailable
         case unknown(String)
 
@@ -95,10 +100,12 @@ enum DownloadPolicy {
             case .destinationUnavailable(let detail): return "Download folder unavailable — \(detail)"
             case .incompatibleContainer: return "Stream format could not be saved"
             case .invalidMedia: return "Host did not return a playable video"
-            case .truncated: return "Transfer ended early (incomplete file)"
+            case .truncated: return "The source left out part of the video"
+            case .liveStream: return "Live streams can’t be downloaded"
             case .stalled: return "Download stalled (no data received)"
             case .network(let detail): return "Network error — \(detail)"
             case .noLinks: return "No downloadable links found"
+            case .encryptedOnly: return "These sources are encrypted and can only be streamed."
             case .providerUnavailable(let name, let reason): return reason ?? "Provider “\(name)” is not installed or is disabled"
             case .linkResolution(let detail): return "Couldn't resolve links — \(detail)"
             case .finalizeFailed(let detail): return "Couldn’t move the finished file into place — \(detail)"
@@ -109,14 +116,15 @@ enum DownloadPolicy {
 
         var disposition: Disposition {
             switch self {
-            case .diskFull, .permissionDenied, .destinationUnavailable, .providerUnavailable, .noLinks, .finalizeFailed:
+            case .diskFull, .permissionDenied, .destinationUnavailable, .providerUnavailable, .noLinks,
+                 .encryptedOnly, .finalizeFailed:
                 return .terminal
             case .truncated, .stalled, .network, .incompatibleContainer, .relayUnavailable:
                 return .retrySameMirror
             case .httpStatus(let code) where code == 429 || code >= 500:
                 return .retrySameMirror
             case .forbidden, .notFound, .httpStatus, .protocolUnsupported, .invalidMedia,
-                 .linkResolution, .unknown:
+                 .liveStream, .linkResolution, .unknown:
                 return .nextMirror
             }
         }
@@ -195,14 +203,26 @@ enum DownloadPolicy {
     // MARK: - Link selection
 
     /// Link types a file download can handle. Torrents/magnets need a
-    /// different client entirely; playlists are the player's concern.
+    /// different client entirely; playlists are the player's concern. An
+    /// encrypted stream would be saved still encrypted, without its key.
     nonisolated static func isDownloadable(_ link: StreamLinkDto) -> Bool {
-        guard !link.isPlaylist, isAllowedRemoteURL(link.url) else { return false }
+        guard !link.isPlaylist, link.drm == nil, isAllowedRemoteURL(link.url) else { return false }
         do { try MediaResourcePolicy.validate(link) } catch { return false }
         switch link.type.uppercased() {
         case "TORRENT", "MAGNET": return false
         default: return true
         }
+    }
+
+    /// Nothing in `links` can be saved, and encryption is why.
+    nonisolated static func isEncryptedOnly(_ links: [StreamLinkDto]) -> Bool {
+        links.contains { $0.drm != nil } && !links.contains(where: isDownloadable)
+    }
+
+    /// Thrown to a caller that asked for the sources of a title which can
+    /// only be streamed.
+    struct EncryptedOnly: LocalizedError, Equatable {
+        var errorDescription: String? { FailureReason.encryptedOnly.label }
     }
 
     /// Direct files use the resumable HTTP downloader; everything else
@@ -302,7 +322,7 @@ enum DownloadPolicy {
     /// Protocols ffmpeg may open for the input and anything it references
     /// (HLS segments, keys). `data` carries inline bytes only (DASH
     /// initialization segments and keys written into the manifest, which the
-    /// DASH demuxer needs, Remediation 3.2); it reaches no file or host, so it
+    /// DASH demuxer needs); it reaches no file or host, so it
     /// widens nothing a playlist could not already serve over http. Excludes
     /// `file`, `concat`, `subfile`, `pipe`, `udp`, `rtmp`…
     nonisolated static let ffmpegProtocolWhitelist = "http,https,tls,tcp,crypto,httpproxy,data"
@@ -318,8 +338,10 @@ enum DownloadPolicy {
         ("extension_picky", "0"),
     ]
 
-    /// ``hlsDemuxerOptions`` as ffmpeg command-line input options.
-    nonisolated static let ffmpegHLSInputOptions = hlsDemuxerOptions.flatMap { ["-\($0.0)", $0.1] }
+    /// ``hlsDemuxerOptions`` as ffmpeg command-line input options, plus
+    /// retries for a segment that fails: ffmpeg otherwise skips it at the
+    /// first error, and the saved video has a hole there.
+    nonisolated static let ffmpegHLSInputOptions = (hlsDemuxerOptions + [("seg_max_retry", "5")]).flatMap { ["-\($0.0)", $0.1] }
 
     /// Whether ffmpeg will open this input with its HLS demuxer.
     nonisolated static func isHLS(url: String, type: String?) -> Bool {
@@ -339,6 +361,12 @@ enum DownloadPolicy {
     }
 
     // MARK: - File naming
+
+    /// The unfinished file of a download: `<dir>/<name>.part`, whatever the
+    /// final extension is.
+    nonisolated static func partURL(for destination: URL) -> URL {
+        destination.deletingPathExtension().appendingPathExtension("part")
+    }
 
     /// Longest base name in UTF-8 bytes. APFS allows 255 bytes per component;
     /// the rest is budget for " (99)", ".part", ".en.vtt" and friends.
@@ -398,21 +426,18 @@ enum DownloadPolicy {
     /// or label match), mirroring Android's language-filtered sidecar
     /// download. Only http(s) sources are accepted.
     nonisolated static func subtitlesToDownload(_ subtitles: [SubtitleDto], preferredLanguage: String, limit: Int = 3) -> [SubtitleDto] {
-        let wanted = preferredLanguage.lowercased().trimmingCharacters(in: .whitespaces)
-        guard !wanted.isEmpty else { return [] }
-        let englishName = Locale(identifier: "en").localizedString(forLanguageCode: wanted)?.lowercased()
+        guard let code = LanguageMatcher.code(preferredLanguage) else { return [] }
+        // Some sources put something else before the language ("SDH English").
+        let name = Locale(identifier: "en").localizedString(forLanguageCode: code)?.lowercased()
+        func names(_ text: String?) -> Bool {
+            guard let name, let text else { return false }
+            return text.lowercased().contains(name)
+        }
         var seen = Set<String>()
         return subtitles.filter { sub in
             guard isAllowedRemoteURL(sub.url), seen.insert(sub.url).inserted else { return false }
-            let language = sub.language.lowercased()
-            let label = (sub.label ?? "").lowercased()
-            if language == wanted || language.hasPrefix(wanted + "-") || language.hasPrefix(wanted + "_") {
-                return true
-            }
-            if let englishName, language.contains(englishName) || label.contains(englishName) {
-                return true
-            }
-            return false
+            return LanguageMatcher.matches(sub.language, preferredLanguage) || LanguageMatcher.matches(sub.label, preferredLanguage)
+                || names(sub.language) || names(sub.label)
         }
         .prefix(limit)
         .map { $0 }
@@ -449,5 +474,136 @@ enum DownloadPolicy {
     nonisolated static func isTruncated(written: Double, expected: Double?) -> Bool {
         guard let expected, expected > 60 else { return false }
         return written < expected * 0.97 && expected - written > 5
+    }
+
+    /// A film whose sources all lack the same few pieces is kept (the row and
+    /// the notification say so); with more missing, the download fails.
+    nonisolated static let acceptedMissingParts = 5
+
+    /// Said about a finished video that lacks some of its pieces.
+    nonisolated static func missingPartsNote(_ count: Int) -> String? {
+        switch count {
+        case ...0: return nil
+        case 1: return "1 short part is missing; the source no longer has it"
+        default: return "\(count) short parts are missing; the source no longer has them"
+        }
+    }
+
+    /// Counts the pieces ffmpeg says it left out of an HLS or DASH video. It
+    /// says so only in its log: it still exits with 0, and its position
+    /// reaches the end of the video.
+    struct SegmentGapCounter: Sendable {
+        private(set) var skipped = 0
+        private var cutShort = 0
+        /// Segments never fetched, and segments that ended before their length.
+        var missing: Int { skipped + cutShort }
+
+        mutating func consume(_ line: String) {
+            if line.contains("failed too many times, skipping") || line.contains("Failed to open fragment") {
+                skipped += 1
+            } else if line.contains("Stream ends prematurely"), !line.contains("should be 18446744073709551615") {
+                // Older ffmpeg versions print the excluded number (no declared
+                // length) for bodies that simply ended.
+                cutShort += 1
+            } else if line.contains("Chunked encoding ended"), line.contains("bytes early") {
+                cutShort += 1
+            } else if line.contains("Will reconnect at") {
+                // Playlists and plain files reconnect where they were cut;
+                // only segments don't, so this cut left no hole.
+                cutShort = max(0, cutShort - 1)
+            }
+        }
+    }
+
+    // MARK: - Holes in a finished video
+
+    /// How many pieces are missing in the middle of a finished MP4.
+    ///
+    /// ffmpeg says nothing about a segment whose connection was reset or timed
+    /// out: it goes on with the next one. The only certain trace is in the
+    /// file, where one frame then lasts as long as the missing piece. (Its
+    /// "corrupt input packet" is no proof: some cuts don't cause it, and every
+    /// intact join of separately encoded parts does.)
+    /// 0 for a file that isn't an MP4 or can't be read.
+    nonisolated static func missingPieces(inMP4 url: URL) -> Int {
+        guard let header = movieHeader(of: url) else { return 0 }
+        var picture = 0, sound = 0
+        for track in header.boxes("trak", in: 0..<header.bytes.count) {
+            guard let media = header.boxes("mdia", in: track).first,
+                  let handler = header.boxes("hdlr", in: media).first,
+                  let kind = header.number(at: handler.lowerBound + 8),
+                  let holes = header.holes(inMedia: media) else { continue }
+            if kind == 0x7669_6465 { picture = max(picture, holes) } // "vide"
+            if kind == 0x736F_756E { sound = max(sound, holes) } // "soun"
+        }
+        // A missing piece takes picture and sound away together; a still picture
+        // under a sound track, or a silent stretch, is part of the video. A
+        // source edited with gaps has them on every try, so holes only found
+        // here are noted but never fail a download.
+        return min(picture, sound, acceptedMissingParts)
+    }
+
+    /// The contents of a file's "moov" box: everything but the media itself.
+    private nonisolated static func movieHeader(of url: URL) -> MP4Boxes? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        var offset: UInt64 = 0
+        while (try? file.seek(toOffset: offset)) != nil, let start = try? file.read(upToCount: 16), start.count >= 8 {
+            let box = MP4Boxes(bytes: [UInt8](start))
+            var size = box.number(at: 0) ?? 0
+            if size == 1 { size = box.number(at: 8, count: 8) ?? 0 }
+            // 8 is an empty box: ffmpeg writes one ("free") before the media.
+            guard size >= 8 else { return nil }
+            if box.isNamed("moov", at: 0) {
+                // Hours of video need a few megabytes.
+                guard size <= 64 * 1_048_576, (try? file.seek(toOffset: offset + 8)) != nil,
+                      let body = try? file.read(upToCount: size - 8), body.count == size - 8 else { return nil }
+                return MP4Boxes(bytes: [UInt8](body))
+            }
+            offset += UInt64(size)
+        }
+        return nil
+    }
+
+    /// Reads the nested boxes of an MP4 header; every offset is checked.
+    private struct MP4Boxes {
+        let bytes: [UInt8]
+
+        func number(at offset: Int, count: Int = 4) -> Int? {
+            guard offset >= 0, offset <= bytes.count - count else { return nil }
+            return bytes[offset..<offset + count].reduce(0) { $0 << 8 | Int($1) }
+        }
+
+        func isNamed(_ name: String, at offset: Int) -> Bool {
+            offset <= bytes.count - 8 && bytes[(offset + 4)..<(offset + 8)].elementsEqual(name.utf8)
+        }
+
+        /// The contents of the boxes called `name` directly inside `range`.
+        func boxes(_ name: String, in range: Range<Int>) -> [Range<Int>] {
+            var found: [Range<Int>] = []
+            var start = range.lowerBound
+            while start <= range.upperBound - 8, let size = number(at: start), size >= 8, size <= range.upperBound - start {
+                if isNamed(name, at: start) { found.append((start + 8)..<(start + size)) }
+                start += size
+            }
+            return found
+        }
+
+        /// Samples of one track that last longer than a second.
+        func holes(inMedia media: Range<Int>) -> Int? {
+            guard let header = boxes("mdhd", in: media).first,
+                  let isLong = number(at: header.lowerBound, count: 1).map({ $0 == 1 }),
+                  let unitsPerSecond = number(at: header.lowerBound + (isLong ? 20 : 12)), unitsPerSecond > 0,
+                  let table = boxes("minf", in: media).first.flatMap({ boxes("stbl", in: $0).first }),
+                  let times = boxes("stts", in: table).first,
+                  let count = number(at: times.lowerBound + 4), count <= (times.count - 8) / 8 else { return nil }
+            var holes = 0
+            for entry in 0..<count {
+                let start = times.lowerBound + 8 + entry * 8
+                guard let samples = number(at: start), let duration = number(at: start + 4) else { return nil }
+                if duration > unitsPerSecond { holes += samples }
+            }
+            return holes
+        }
     }
 }

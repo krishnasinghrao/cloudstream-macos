@@ -1,7 +1,7 @@
 import Foundation
 import WebKit
 
-/// Extension-created WebViews (plan RT-14). An extension that builds an
+/// Extension-created WebViews. An extension that builds an
 /// `android.webkit.WebView` — typically hidden, as a JavaScript engine for
 /// decrypting sources — gets a handle in its worker; the engine forwards its
 /// operations here, and each session is an offscreen `WKWebView`:
@@ -74,7 +74,7 @@ final class WebViewSessionService {
         let id: String
         private let client: WebViewSessionClient
         private var webView: WKWebView?
-        /// Builds the view once its network is confined (H1); nil when it may not exist.
+        /// Builds the view once its network is confined; nil when it may not exist.
         private var preparation: Task<Bool, Never>?
         /// The last queued page operation: an `eval` runs after the `load` before it.
         private var tail: Task<Void, Never>?
@@ -175,6 +175,7 @@ final class WebViewSessionService {
         private func install(interfaces: [String], in view: WKWebView) {
             let controller = view.configuration.userContentController
             controller.removeAllUserScripts()
+            controller.addUserScript(WebContentNetworkPolicy.peerConnectionBlock)
             let names = interfaces.filter { $0.range(of: "^[A-Za-z_$][A-Za-z0-9_$]{0,63}$", options: .regularExpression) != nil }
             guard !names.isEmpty, let json = String(data: (try? JSONEncoder().encode(names)) ?? Data(), encoding: .utf8) else { return }
             let source = """
@@ -201,7 +202,7 @@ final class WebViewSessionService {
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = navigationAction.request.url else { return .cancel }
             let scheme = url.scheme?.lowercased() ?? ""
-            // Never this Mac or the local network, whatever the page navigates to (H1).
+            // Never this Mac or the local network, whatever the page navigates to.
             return ["http", "https", "about", "data", "blob"].contains(scheme) &&
                 WebContentNetworkPolicy.shared.allowsNavigation(to: url) ? .allow : .cancel
         }

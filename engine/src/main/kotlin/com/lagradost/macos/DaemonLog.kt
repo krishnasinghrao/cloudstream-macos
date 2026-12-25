@@ -16,7 +16,7 @@ import kotlin.concurrent.withLock
  * rotation (5 MB, 3 rotated files). Secrets are redacted before serialization:
  * values under sensitive keys entirely, and every other value through the
  * diagnostics redactor (URL secrets, auth headers, key=value tokens), so
- * nothing written here needs a second pass (L1). No website is named: host
+ * nothing written here needs a second pass. No website is named: host
  * fields are left out and URLs lose their host (1.2.0). Files are owner-only.
  * The native client tees raw process stdout into the same directory.
  */
@@ -88,7 +88,7 @@ object DaemonLog {
 
     private fun rotateIfNeeded(file: File) {
         if (file.length() < MAX_FILE_BYTES) return
-        // daemon.log.2 -> delete, .1 -> .2, .0 -> .1, log -> .0
+        // daemon.log.2 -> delete, .1 -> .2, log -> .1
         for (i in MAX_ROTATED_FILES - 1 downTo 0) {
             val source = if (i == 0) file else File(file.parentFile, "${file.name}.$i")
             val target = File(file.parentFile, "${file.name}.${i + 1}")

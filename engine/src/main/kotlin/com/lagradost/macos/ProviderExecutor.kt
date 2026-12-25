@@ -109,7 +109,7 @@ object ProviderExecutor {
     private val searchPermits = kotlinx.coroutines.sync.Semaphore(8)
 
     /**
-     * ENG-03, D5: of one fan-out's searches, at most this many run on a
+     * Of one fan-out's searches, at most this many run on a
      * worker that had to be started, so a search across many extensions
      * doesn't start a dozen worker JVMs (about 300 MB each) and push out the
      * ones in use.
@@ -120,7 +120,7 @@ object ProviderExecutor {
     fun fanOutStarts() = kotlinx.coroutines.sync.Semaphore(FAN_OUT_WORKER_STARTS)
 
     /**
-     * ENG-03: the order a fan-out asks providers in, as indices into
+     * The order a fan-out asks providers in, as indices into
      * [providers]: those whose worker is running first, then the most
      * recently used. Ties keep their listed order.
      */
@@ -137,16 +137,17 @@ object ProviderExecutor {
     /**
      * Parallel search across [providers]. Each provider runs on Dispatchers.IO
      * with an individual [SEARCH_TIMEOUT_MS] barrier. Failures are contained:
-     * one broken provider never affects the others.
+     * one broken provider never affects the others. [onResult] gets each
+     * provider's outcome as it finishes, on any thread.
      */
-    suspend fun searchAll(query: String, providers: List<MainAPI>): List<SearchResultDto> =
+    suspend fun searchAll(query: String, providers: List<MainAPI>, onResult: (ProviderSearchResult) -> Unit = {}): List<SearchResultDto> =
         coroutineScope {
             val listed = usable(providers)
             val starts = fanOutStarts()
-            // Asked in fan-out order (ENG-03); results keep the listed order.
+            // Asked in fan-out order; results keep the listed order.
             val searches = arrayOfNulls<Deferred<ProviderSearchResult>>(listed.size)
             for (index in fanOutOrder(listed)) {
-                searches[index] = async(Dispatchers.IO) { searchOne(listed[index], query, starts) }
+                searches[index] = async(Dispatchers.IO) { searchOne(listed[index], query, starts).also(onResult) }
             }
             searches.map { it!!.await() }.flatMap { it.results }
         }
@@ -179,7 +180,7 @@ object ProviderExecutor {
     private suspend fun runSearch(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore?,
         key: String): ProviderSearchResult {
         val generation = cacheGeneration.get()
-        // ENG-03: a search whose worker must start first takes one of its
+        // A search whose worker must start first takes one of its
         // fan-out's start slots, for the whole search, before a search permit.
         val start = starts?.takeIf { provider is RemoteProvider && !provider.handle.running }
         start?.acquire()
@@ -199,17 +200,19 @@ object ProviderExecutor {
      * results at once instead of asking every site again. Only results that
      * came back are kept, never a failure or an empty answer, and an entry
      * lasts [SEARCH_CACHE_TTL_MS]. Keyed by provider and the query with case
-     * and spacing evened out.
+     * and spacing evened out. [AnswerCache] bounds the memory they take.
      */
     const val SEARCH_CACHE_TTL_MS = 10 * 60_000L
     private const val SEARCH_CACHE_MAX_ENTRIES = 400
 
     private data class CachedSearch(val result: ProviderSearchResult, val storedAt: Long)
 
-    private val searchCache = object : LinkedHashMap<String, CachedSearch>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearch>?): Boolean =
-            size > SEARCH_CACHE_MAX_ENTRIES
+    private val searchCache = AnswerCache<CachedSearch>(SEARCH_CACHE_MAX_ENTRIES) { cached ->
+        cached.result.results.sumOf { it.textLength() }
     }
+
+    /** Test seam: characters of text the search memory holds. */
+    internal val rememberedSearchText: Long get() = synchronized(searchCache) { searchCache.text }
 
     internal fun normalizedQuery(query: String): String =
         query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").lowercase(java.util.Locale.ROOT)
@@ -385,17 +388,15 @@ object ProviderExecutor {
      * Details cache (Android `APIRepository.load` parity): re-opening a title,
      * resuming from Continue Watching and background episode checks within
      * [DETAILS_CACHE_TTL_MS] reuse the last load instead of re-scraping.
-     * Keyed by provider + URL; failures are never cached.
+     * Keyed by provider + URL; failures are never cached, nor pages too long
+     * for [AnswerCache].
      */
     private const val DETAILS_CACHE_TTL_MS = 10 * 60_000L
     private const val DETAILS_CACHE_MAX_ENTRIES = 50
 
     private data class CachedDetails(val details: DetailsDto, val storedAt: Long)
 
-    private val detailsCache = object : LinkedHashMap<String, CachedDetails>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDetails>?): Boolean =
-            size > DETAILS_CACHE_MAX_ENTRIES
-    }
+    private val detailsCache = AnswerCache<CachedDetails>(DETAILS_CACHE_MAX_ENTRIES) { it.details.textLength() }
 
     /** Test/diagnostic clock seam. */
     internal var now: () -> Long = System::currentTimeMillis
@@ -428,13 +429,14 @@ object ProviderExecutor {
     private val cacheGeneration = java.util.concurrent.atomic.AtomicLong()
 
     /**
-     * Takes running searches and details loads whose key [matches] out of the
-     * join tables: callers already waiting keep their answer, but a new request
+     * Takes running searches, details loads and link resolutions whose key
+     * [matches] out of the join tables: callers already waiting keep their answer, but a new request
      * starts its own load on the extension as it is now.
      */
     private fun forgetFlights(matches: (String) -> Boolean) {
         synchronized(searchFlights) { searchFlights.keys.removeAll(matches) }
         synchronized(detailsFlights) { detailsFlights.keys.removeAll(matches) }
+        synchronized(linksFlights) { linksFlights.keys.removeAll(matches) }
     }
 
     /**
@@ -456,8 +458,8 @@ object ProviderExecutor {
         val prefix = "$providerId\u0000"
         cacheGeneration.incrementAndGet()
         forgetFlights { it.startsWith(prefix) }
-        synchronized(detailsCache) { detailsCache.keys.removeAll { it.startsWith(prefix) } }
-        synchronized(searchCache) { searchCache.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
+        synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
             linksCache.keys.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }
@@ -469,8 +471,8 @@ object ProviderExecutor {
         val prefix = "$installationId:"
         cacheGeneration.incrementAndGet()
         forgetFlights { it.startsWith(prefix) }
-        synchronized(detailsCache) { detailsCache.keys.removeAll { it.startsWith(prefix) } }
-        synchronized(searchCache) { searchCache.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
+        synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
             linksCache.keys.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }
@@ -491,7 +493,7 @@ object ProviderExecutor {
      * One load shared by identical requests in flight: opening a title while
      * the episode check or the background metadata fill is loading it waits
      * for that load instead of running the extension a second time. As with
-     * links (ENG-07), the load runs outside any one caller and the last
+     * links, the load runs outside any one caller and the last
      * caller to leave stops it. A refresh never joins: it must be a new load.
      */
     private class DetailsFlight {
@@ -560,7 +562,7 @@ object ProviderExecutor {
      * Links are sorted by quality (failover order) and sanitized (SEC-04).
      */
     /**
-     * Resolved-link cache (Player-Remediation-Plan A3). Re-opening an episode,
+     * Resolved-link cache. Re-opening an episode,
      * mirror retries, and the client's next-episode prefetch hit this instead
      * of re-running every extractor. The TTL stays short because CDN URLs are
      * frequently signed with a near expiry.
@@ -628,7 +630,7 @@ object ProviderExecutor {
         val intake = LinkIntake()
         val failures = mutableListOf<OperationFailureDto>()
         // Extractors of other extensions run in their workers; the loadExtractor
-        // fallback routes to them (RT-12) and reports their failures here.
+        // fallback routes to them and reports their failures here.
         val outer = currentCoroutineContext()[ExtractorRoute]
         val route = outer?.reportingTo(failures) ?: ExtractorRoute.within(budgetMs, failures = failures)
         try { safeProvider(null, "extract") {
@@ -666,7 +668,7 @@ object ProviderExecutor {
         loadLinksStreaming(provider, data, refresh = refresh, budgetMs = budgetMs, onLink = {}, onSubtitle = {})
 
     /**
-     * Progressive resolution (Player-Remediation-Plan A2): every link and
+     * Progressive resolution: every link and
      * subtitle is reported the moment its extractor produces it, so the
      * client can start playback long before the slowest extractor finishes.
      * The complete, quality-sorted response is still returned (and cached).
@@ -694,7 +696,7 @@ object ProviderExecutor {
     }
 
     /**
-     * One resolution shared by identical requests in flight (ENG-07): the
+     * One resolution shared by identical requests in flight: the
      * same provider, data and budget, without `refresh`. A request that
      * arrives while one runs joins it: it receives every link and subtitle
      * found so far, in order, then follows live, and gets the same complete
@@ -810,7 +812,7 @@ object ProviderExecutor {
                             val dto = synchronized(intake) { intake.subtitle(sub) }
                             if (dto != null && synchronized(subtitles) { subtitles.putIfAbsent(dto.url, dto) == null }) onSubtitle(dto)
                         }, callback = { link ->
-                            // Never throws: a link the Mac app cannot use is skipped, not raised into the extension (L1).
+                            // Never throws: a link the Mac app cannot use is skipped, not raised into the extension.
                             synchronized(intake) { intake.link(link) }?.let { dto ->
                                 synchronized(links) { links.add(dto) }
                                 onLink(dto)

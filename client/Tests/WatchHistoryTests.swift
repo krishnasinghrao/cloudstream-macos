@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Per-episode watch history (Offline-Features-Plan Phase 1).
+/// Per-episode watch history.
 @MainActor
 final class WatchHistoryTests: XCTestCase {
     func testLiveVisitKeepsHistoryWithoutResumablePositionOrCompletionAndBacksUp() throws {
@@ -198,6 +198,109 @@ final class WatchHistoryTests: XCTestCase {
         XCTAssertEqual(try store.watchType(details: dto), .completed)
     }
 
+    func testAShowItsProviderSaysGoesOnIsNotCompleted() throws {
+        let eps = [episode(1), episode(2)]
+        var ongoing = series(eps)
+        ongoing.showStatus = "Ongoing"
+        var airing = series(eps)
+        airing.nextAiring = NextAiringDto(episode: 3, unixTime: 1_800_000_000, season: 1)
+        for dto in [ongoing, airing] {
+            let store = makeStore()
+            try store.upsertLibraryEntry(details: dto, watchType: .watching)
+            for ep in eps {
+                try store.recordProgress(details: dto, episode: ep, progressSeconds: 1430, totalDurationSeconds: 1440)
+            }
+            XCTAssertEqual(try store.watchType(details: dto), .watching, "caught up is not finished")
+            try store.setEpisodesWatched(details: dto, episodes: eps, watched: true)
+            XCTAssertEqual(try store.watchType(details: dto), .watching)
+        }
+    }
+
+    func testARewatchStaysInWatching() throws {
+        let store = makeStore()
+        let eps = [episode(1), episode(2)]
+        let dto = series(eps)
+        try store.upsertLibraryEntry(details: dto, watchType: .watching)
+        try store.setEpisodesWatched(details: dto, episodes: eps, watched: true)
+        XCTAssertEqual(try store.watchType(details: dto), .completed)
+
+        try store.setWatchType(details: dto, watchType: .watching)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 60, totalDurationSeconds: 1440)
+        try store.recordProgress(details: dto, episode: eps[1], progressSeconds: 1430, totalDurationSeconds: 1440)
+        try store.setEpisodesWatched(details: dto, episodes: eps, watched: true)
+        XCTAssertEqual(try store.watchType(details: dto), .watching, "no episode was watched for the first time")
+    }
+
+    func testSpecialsDontKeepAShowFromBeingCompletedNorCompleteIt() throws {
+        let store = makeStore()
+        let special = episode(1, season: 0)
+        let eps = [special, episode(1), episode(2)]
+        let dto = series(eps)
+        try store.upsertLibraryEntry(details: dto, watchType: .watching)
+        try store.setEpisodesWatched(details: dto, episodes: [eps[1], eps[2]], watched: true)
+        XCTAssertEqual(try store.watchType(details: dto), .completed, "an unwatched special doesn't matter")
+
+        try store.setWatchType(details: dto, watchType: .watching)
+        try store.recordProgress(details: dto, episode: special, progressSeconds: 1430, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.watchType(details: dto), .watching)
+    }
+
+    func testAPlayReportedFinishedIsWatchedWhereverItStopped() throws {
+        let store = makeStore()
+        let eps = [episode(1), episode(2)]
+        let dto = series(eps)
+        try store.upsertLibraryEntry(details: dto, watchType: .watching)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1000, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.episodeProgress(details: dto)[eps[0].data]?.watched, false)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1100, totalDurationSeconds: 1440, finished: true)
+        XCTAssertEqual(try store.episodeProgress(details: dto)[eps[0].data]?.watched, true)
+        try store.recordProgress(details: dto, episode: eps[1], progressSeconds: 1100, totalDurationSeconds: 1440, finished: true)
+        XCTAssertEqual(try store.watchType(details: dto), .completed)
+
+        let film = movie()
+        try store.upsertLibraryEntry(details: film, watchType: .watching)
+        try store.recordProgress(details: film, episode: nil, progressSeconds: 5000, totalDurationSeconds: 6000, finished: true)
+        XCTAssertEqual(try store.watchType(details: film), .completed)
+    }
+
+    func testAFinishedPlayLeavesContinueWatching() throws {
+        let store = makeStore()
+        // Stopped in the credits: watched by the same rule as everywhere else.
+        try store.recordProgress(details: movie(), episode: nil, progressSeconds: 5520, totalDurationSeconds: 6000)
+        XCTAssertTrue(try store.continueWatching.isEmpty)
+
+        // Credits skipped early: the title's position is at its end, the history's where it stopped.
+        let eps = [episode(1), episode(2)]
+        let dto = series(eps)
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1200, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.continueWatching.map(\.title), [dto.name])
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 1251, totalDurationSeconds: 1440, finished: true)
+        XCTAssertTrue(try store.continueWatching.isEmpty)
+        XCTAssertEqual(try store.resumeItem(for: dto)?.progressSeconds, 1440)
+        XCTAssertEqual(try store.episodeProgress(details: dto)[eps[0].data]?.positionSeconds, 1251)
+
+        // Watched once is not finished now.
+        try store.recordProgress(details: dto, episode: eps[0], progressSeconds: 576, totalDurationSeconds: 1440)
+        XCTAssertEqual(try store.continueWatching.map(\.title), [dto.name])
+
+        // Nothing known about the length: no position to offer either.
+        try store.recordProgress(details: dto, episode: eps[1], progressSeconds: 900, totalDurationSeconds: 0, finished: true)
+        XCTAssertTrue(try store.continueWatching.isEmpty)
+    }
+
+    func testAShortEpisodeListOnceDoesNotMakeOldEpisodesNew() throws {
+        let store = makeStore()
+        func listing(_ count: Int) -> DetailsDto { series((1...count).map { episode($0) }) }
+        try store.upsertLibraryEntry(details: listing(24), watchType: .watching)
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(24)), 0, "the first check is the baseline")
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(12)), 0)
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(24)), 0)
+        XCTAssertEqual(try store.recordEpisodeCheck(details: listing(25)), 1)
+        // Opening the title takes the provider's list as it is.
+        try store.acknowledgeEpisodes(details: listing(12))
+        XCTAssertEqual(try store.resumeItem(for: listing(12))?.knownEpisodeCount, 12)
+    }
+
     func testAnimeCompletionOnlyConsidersTheWatchedAudioTrack() throws {
         let store = makeStore()
         let eps = [episode(1, audio: "sub"), episode(1, audio: "dub")]
@@ -254,7 +357,7 @@ final class WatchHistoryTests: XCTestCase {
         XCTAssertEqual(try store.watchHistory().count, 2)
     }
 
-    // MARK: Movies, deletion and migration (audit A22/A23/A24/A26)
+    // MARK: Movies, deletion and migration
 
     func testMoviePlaybackHasHistoryAndStatsIndependentOfRotatingLink() throws {
         let store = makeStore()
@@ -490,7 +593,7 @@ final class WatchHistoryTests: XCTestCase {
     }
 }
 
-/// Phase 10 performance budget: bulk marking stays fast on long shows.
+/// Bulk marking stays fast on long shows.
 extension WatchHistoryTests {
     func testMarkingThousandEpisodesIsFastAndIdempotent() throws {
         let store = makeStore()

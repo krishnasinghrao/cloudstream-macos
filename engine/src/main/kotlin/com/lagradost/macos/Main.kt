@@ -49,7 +49,7 @@ private var stdinToken: String? = null
 private var stdinOptions: String? = null
 
 /**
- * ENG-10: some libraries log through SLF4J, which the engine doesn't use
+ * Some libraries log through SLF4J, which the engine doesn't use
  * (it writes DaemonLog). With no provider on the class path SLF4J warns on
  * stderr at every launch, in the engine and in each worker. Name its own
  * no-op provider, and keep its notices to warnings and errors. A value set
@@ -116,7 +116,7 @@ fun main(args: Array<String>) {
     if (DaemonRuntime.options.isolation == LaunchOptions.ISOLATION_WORKER) {
         val runtime = com.lagradost.macos.worker.WorkerExtensionRuntime()
         RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
-        com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, reason -> RepositoryService.installations.quarantine(id, reason) }
+        com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, generation, reason -> RepositoryService.installations.quarantine(id, generation, reason) }
         Runtime.getRuntime().addShutdownHook(Thread({
             // A small file, written before waiting on the workers.
             com.lagradost.macos.worker.WorkerWarmth.save()
@@ -124,7 +124,8 @@ fun main(args: Array<String>) {
         }, "worker-pool-shutdown"))
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
         com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
-        // Extractors of one extension serve every extension's providers (RT-12).
+        com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
+        // Extractors of one extension serve every extension's providers.
         ExtractorRouter.install()
         MediaResolveBridge.install()
         DaemonLog.info("extensions.isolation", mapOf("mode" to "worker", "sandboxed" to runtime.sandboxed))
@@ -146,7 +147,7 @@ fun main(args: Array<String>) {
     val boundPort = kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().single().port }
     DaemonLog.info("daemon.listening", mapOf("port" to boundPort))
     // The app starts the engine on port 0 and learns the port from this line
-    // on the engine's own stdout pipe (audit M1): nothing else can announce it.
+    // on the engine's own stdout pipe: nothing else can announce it.
     EngineHandshake.announce(boundPort)
     Thread({
         kotlinx.coroutines.runBlocking {
@@ -164,7 +165,7 @@ fun main(args: Array<String>) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 DaemonLog.error("extensions.restore_failed", mapOf("error" to failure.javaClass.simpleName))
             }
-            // Periodic catalog refresh: revocations and automatic updates (plan T3.9).
+            // Periodic catalog refresh: revocations and automatic updates.
             BackgroundRefresh.loop()
         }
     }, "extension-restore").apply { isDaemon = true }.start()
@@ -183,9 +184,9 @@ fun Application.module() {
     // SEC-02: bearer authentication on every endpoint except /health.
     intercept(ApplicationCallPipeline.Plugins) {
         // Nothing the engine answers may be kept in an HTTP cache: responses
-        // carry links, per-link headers, keys and viewing history (audit M3).
+        // carry links, per-link headers, keys and viewing history.
         call.response.headers.append(io.ktor.http.HttpHeaders.CacheControl, "no-store")
-        // DNS rebinding (security audit 2026-11, L1): a web page whose name
+        // DNS rebinding: a web page whose name
         // re-resolves to 127.0.0.1 reaches this listener as a same-origin
         // request, with its own name in Host. Only loopback names are answered,
         // before anything (including /health and relay reads) is served.
@@ -216,9 +217,8 @@ fun Application.module() {
         }
 
         // SEC-08: reject data and execution requests while application is locked.
-        // /lock remains accessible so the authorized client can query or update lock state.
         // Downloads keep running behind the lock, so the routes they use stay open.
-        if (DaemonLock.isLocked && path != "/lock" && path !in DaemonLock.downloadPaths) {
+        if (DaemonLock.isLocked && !DaemonLock.staysOpen(path)) {
             call.respond(
                 HttpStatusCode.Locked,
                 ErrorResponseDto(error = "locked", detail = "Application is locked"),
@@ -227,11 +227,9 @@ fun Application.module() {
             return@intercept
         }
 
-        // The recovery gate protects persistent state. /lock and the download
-        // routes (links, verifier jobs, relay registration) change only memory,
-        // mirroring the lock gate above, so they stay usable during recovery.
-        if (call.request.httpMethod != HttpMethod.Get && DaemonState.recoveryError != null &&
-            path != "/lock" && path !in DaemonLock.downloadPaths) {
+        // The recovery gate protects persistent state. The routes open behind
+        // the lock change only memory, so they stay usable during recovery.
+        if (call.request.httpMethod != HttpMethod.Get && DaemonState.recoveryError != null && !DaemonLock.staysOpen(path)) {
             call.respond(HttpStatusCode.ServiceUnavailable,
                 ErrorResponseDto(error = "state recovery required", detail = DaemonState.recoveryError))
             finish()
@@ -351,6 +349,14 @@ internal object EngineServerConfig {
      */
     const val RESPONSE_WRITE_TIMEOUT_SECONDS = 300
 
+    /**
+     * Netty's default is 4 KB, and it answers a longer request line with an
+     * empty 400. `/details` is a GET whose `url` is whatever the extension put
+     * in its result, often a whole JSON document. The listener is loopback
+     * only and authenticated, so a long line costs nobody anything.
+     */
+    const val MAX_REQUEST_LINE_BYTES = 64 * 1024
+
     fun apply(config: io.ktor.server.netty.NettyApplicationEngine.Configuration) {
         // The app is the only client and is leaving when the engine is told to
         // stop, so open requests get a short grace; the server's own shutdown
@@ -358,6 +364,7 @@ internal object EngineServerConfig {
         config.shutdownGracePeriod = 250
         config.shutdownTimeout = 1_500
         config.responseWriteTimeoutSeconds = RESPONSE_WRITE_TIMEOUT_SECONDS
+        config.maxInitialLineLength = MAX_REQUEST_LINE_BYTES
     }
 }
 
@@ -375,7 +382,7 @@ internal object LoopbackHost {
 }
 
 /**
- * How the app authenticates its engine (audit M1). The engine binds port 0 and
+ * How the app authenticates its engine. The engine binds port 0 and
  * prints [announcement] on its stdout pipe, which only the app reads; the app
  * then sends a fresh nonce to /health and accepts the listener only when it
  * answers with [proof], computed from the launch token. The token never goes

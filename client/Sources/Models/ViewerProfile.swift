@@ -1,6 +1,6 @@
 import Foundation
 
-/// Viewer profiles (Offline-Features-Plan Phase 7.2, Android
+/// Viewer profiles (Android
 /// `AccountSelectActivity` parity). Each profile has its own library, watch
 /// history and per-show playback memory in a separate SwiftData store;
 /// downloads, extensions and app settings are shared by the Mac.

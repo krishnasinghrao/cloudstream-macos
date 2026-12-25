@@ -10,7 +10,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import kotlin.test.*
 
-/** The worker's only route to the network (security audit H1, LAN follow-up). */
+/** The worker's only route to the network. */
 class WorkerEgressProxyTest {
     private val echo = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
     private val listener = Thread {
@@ -126,7 +126,7 @@ class WorkerEgressProxyTest {
     }
 
     @Test fun `a client that hangs up mid-handshake raises nothing and frees its slot`() {
-        // ENG-15: an EOF during the greeting escaped serve() as an uncaught
+        // An EOF during the greeting escaped serve() as an uncaught
         // exception on a "worker-egress" thread (daemon-stderr.log).
         val uncaught = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -175,6 +175,47 @@ class WorkerEgressProxyTest {
         }
     }
 
+    @Test fun `64 silent clients leave a signed-in one working`() {
+        val silent = origin { Thread.sleep(30_000) }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, maxConnections = 64, maxUnsigned = 64)
+        val open = mutableListOf<Socket>()
+        try {
+            val worker = proxy.issue("honest")
+            val before = tunnel(worker, silent.localPort).also { open += it }
+            repeat(64) { open += Socket(proxy.settings.host, proxy.settings.port) }
+            assertEquals(0 to "hello-from-origin", socks(worker, "origin.example", null, echo.localPort), "they hold none of the slots")
+            before.soTimeout = 200
+            assertFailsWith<java.net.SocketTimeoutException>("a tunnel that was open stays open") { before.getInputStream().read() }
+            // One more than may be signing in: the one that waited longest gave way.
+            open[1].soTimeout = 5_000
+            assertTrue(ended(open[1]))
+            open[64].soTimeout = 200
+            assertFalse(ended(open[64]), "the others have the rest of their time")
+        } finally {
+            open.forEach { it.close() }
+            proxy.close(); silent.close()
+        }
+    }
+
+    /** Whether the proxy closed [socket] within its read timeout. */
+    private fun ended(socket: Socket) =
+        try { socket.getInputStream().read() == -1 } catch (_: java.net.SocketTimeoutException) { false } catch (_: IOException) { true }
+
+    @Test fun `a client that sends a byte a second is closed within the deadline`() {
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, handshakeTimeoutMs = 500)
+        try {
+            Socket(proxy.settings.host, proxy.settings.port).use { socket ->
+                val output = socket.getOutputStream()
+                output.write(byteArrayOf(5, 255.toByte())); output.flush() // Announces 255 methods.
+                val started = System.nanoTime()
+                // Each byte arrives long before a limit on the single read would end it.
+                val closed = runCatching { repeat(100) { output.write(0); output.flush(); Thread.sleep(50) } }.isFailure
+                assertTrue(closed, "still open after ${(System.nanoTime() - started) / 1_000_000} ms")
+            }
+            assertEquals(0 to "hello-from-origin", socks(proxy.settings, null, byteArrayOf(127, 0, 0, 1), echo.localPort))
+        } finally { proxy.close() }
+    }
+
     @Test fun `an idle tunnel to a silent upstream is closed and frees its slot`() {
         // Accepts, then neither sends nor closes: a peer that vanished without a FIN.
         val silent = origin { Thread.sleep(30_000) }
@@ -204,7 +245,7 @@ class WorkerEgressProxyTest {
         }
     }
 
-    /** ENG-12: a worker that half-closes after its request still gets the whole reply. */
+    /** A worker that half-closes after its request still gets the whole reply. */
     @Test fun `a client that half-closes still receives the full response`() {
         val reply = "reply-after-the-request-ended".repeat(2_000)
         // Answers only once it has read the request to its end, as a peer that waits for EOF does.
@@ -225,7 +266,7 @@ class WorkerEgressProxyTest {
         }
     }
 
-    /** ENG-12: waiting for the reply after a half-close is still bounded by the idle timeout. */
+    /** Waiting for the reply after a half-close is still bounded by the idle timeout. */
     @Test fun `a half-closed tunnel to a silent upstream is closed when idle`() {
         val silent = origin { socket -> socket.getInputStream().readAllBytes(); Thread.sleep(30_000) }
         val proxy = WorkerEgressProxy(addressAllowed = { true }, maxConnections = 1, idleTimeoutMs = 300)
@@ -237,6 +278,49 @@ class WorkerEgressProxyTest {
             }
             tunnelWhenAdmitted(proxy.settings, silent.localPort).close()
         } finally {
+            proxy.close(); silent.close()
+        }
+    }
+
+    @Test fun `a worker that gave up on an origin that never answers gets its connection back`() {
+        val silent = origin { Thread.sleep(30_000) }
+        // Far from the limit of a tunnel in use: only the shorter one can free it in time.
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, idleTimeoutMs = 60_000, replyIdleTimeoutMs = 200, perWorkerLimit = 1)
+        try {
+            val worker = proxy.issue("patient")
+            val waiting = tunnel(worker, silent.localPort)
+            Thread.sleep(500)
+            assertFailsWith<IOException>("a tunnel still open keeps the longer limit") { tunnel(worker, silent.localPort).close() }
+            waiting.close()
+            tunnelWhenAdmitted(worker, silent.localPort).close()
+        } finally {
+            proxy.close(); silent.close()
+        }
+    }
+
+    @Test fun `one worker at its limit leaves the proxy to the others, and its connections end with it`() {
+        val silent = origin { Thread.sleep(30_000) }
+        val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) }, perWorkerLimit = 2)
+        val open = mutableListOf<Socket>()
+        try {
+            val greedy = proxy.issue("greedy")
+            val other = proxy.issue("other")
+            assertNotEquals(greedy.username, other.username)
+            repeat(2) { open += tunnel(greedy, silent.localPort) }
+            assertFailsWith<IOException>("its third connection is closed") { tunnel(greedy, silent.localPort).close() }
+            open += tunnel(other, silent.localPort)
+            assertEquals(-1, socks(other, "origin.example", null, echo.localPort, password = greedy.password).first, "a password belongs to its user")
+
+            proxy.revoke(greedy)
+            for (socket in open.take(2)) {
+                val ended = try { socket.getInputStream().read() == -1 } catch (_: java.net.SocketTimeoutException) { false } catch (_: IOException) { true }
+                assertTrue(ended, "its open tunnels are closed")
+            }
+            assertEquals(-1, socks(greedy, "origin.example", null, echo.localPort).first, "its credential is refused")
+            assertEquals(0 to "hello-from-origin", socks(other, "origin.example", null, echo.localPort), "the other worker carries on")
+            assertEquals(0 to "hello-from-origin", socks(proxy.settings, "origin.example", null, echo.localPort), "so does the built-in user")
+        } finally {
+            open.forEach { it.close() }
             proxy.close(); silent.close()
         }
     }

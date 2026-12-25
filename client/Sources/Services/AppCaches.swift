@@ -12,13 +12,13 @@ enum AppCaches {
         if !AppEnvironment.isIsolated() { URLCache.shared.removeAllCachedResponses() }
     }
 
-    // Settings ▸ Storage (PERF-05): each cache on its own.
+    // Settings ▸ Storage: each cache on its own.
 
     static func artworkBytes() async -> Int64 { await ImageCache.shared.diskUsageBytes() }
 
     static func clearArtwork() { ImageCache.shared.clearAll() }
 
-    /// Saved Home pages (PERF-02) and info pages (PERF-03).
+    /// Saved Home pages and info pages.
     static func savedPagesBytes() async -> Int64 {
         let home = await DiscoverStore.shared.savedBytes()
         let details = await AppState.shared.savedDetailsBytes()

@@ -119,22 +119,22 @@ final class DownloadProgressTests: XCTestCase {
 
     func testFailureClassification() {
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "HTTP error 403 Forbidden"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "HTTP error 403 Forbidden"),
             .forbidden,
         )
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "Server returned 404 Not Found"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "Server returned 404 Not Found"),
             .notFound,
         )
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "No space left on device"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "No space left on device"),
             .diskFull,
         )
         XCTAssertEqual(
-            DownloadService.classifyFailure(exitStatus: 1, stderrTail: "Protocol not found"),
+            DownloadPolicy.classifyFFmpegFailure(exitStatus: 1, stderrTail: "Protocol not found"),
             .protocolUnsupported,
         )
-        if case .unknown = DownloadService.classifyFailure(exitStatus: 23, stderrTail: "something else") {
+        if case .unknown = DownloadPolicy.classifyFFmpegFailure(exitStatus: 23, stderrTail: "something else") {
             // expected
         } else {
             XCTFail("unclassified failure must fall through to .unknown")
@@ -215,7 +215,7 @@ final class DownloadQueueAndCancellationTests: XCTestCase {
         XCTAssertEqual(args[args.firstIndex(of: "-c")! + 1], "copy")
         XCTAssertTrue(args.contains("-sn"))
         XCTAssertTrue(args.contains("-dn"))
-        XCTAssertTrue(args.contains("+faststart"))
+        XCTAssertFalse(args.contains("+faststart"), "the file is played from disk; no second pass over it")
 
         // Verify user agent and referer extraction
         XCTAssertTrue(args.contains("-user_agent"))
@@ -233,6 +233,19 @@ final class DownloadQueueAndCancellationTests: XCTestCase {
 
         // Verify destination
         XCTAssertEqual(args.last, "/tmp/movie.mp4")
+    }
+
+    func testEncryptedStreamsAreNeverDownloadCandidates() {
+        let key = ClearKeyDto(kid: nil, key: "166634c675823c235a4a9446fad52e4d")
+        let locked = StreamLinkDto(url: "https://cdn.example.com/locked.mpd", name: "a", source: "s", quality: 1080, type: "DASH", drm: key)
+        let plain = StreamLinkDto(url: "https://cdn.example.com/plain.mp4", name: "b", source: "s", quality: 480, type: "VIDEO")
+        let torrent = StreamLinkDto(url: "https://cdn.example.com/t", name: "c", source: "s", quality: 1080, type: "TORRENT")
+        XCTAssertEqual(DownloadPolicy.orderedCandidates([locked, plain], preferredQuality: 0).map(\.name), ["b"])
+        XCTAssertTrue(DownloadPolicy.isEncryptedOnly([locked, torrent]))
+        XCTAssertFalse(DownloadPolicy.isEncryptedOnly([locked, plain]))
+        XCTAssertFalse(DownloadPolicy.isEncryptedOnly([torrent]), "nothing here is encrypted")
+        XCTAssertFalse(DownloadPolicy.isEncryptedOnly([]))
+        XCTAssertEqual(DownloadPolicy.FailureReason.encryptedOnly.disposition, .terminal)
     }
 
     func testCancelSetsStateAndCleansQueueItem() {

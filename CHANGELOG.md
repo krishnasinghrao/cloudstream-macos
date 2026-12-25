@@ -7,6 +7,238 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.6.0
+
+### Added
+
+- **Suggestions from your own library**: Home now opens with a few titles
+  worth watching tonight in edge-to-edge artwork, each with its reason
+  ("Because you liked…", "You left off at S2 · E4", "Saved 8 months ago"), and
+  Play starts them right there. Your library row now sits right below Continue
+  Watching, and up to three rows after it bring back what got buried: Picked
+  for You, a page that is still waiting, shows you left behind, a genre you
+  like and more, chosen fresh each day. They come from your library, history,
+  ratings, pages, notes, downloads and the title pages you opened. They are
+  worked out on your Mac, without any recommendation service. Right-click a
+  title and choose **Not Interested** to stop seeing it. **Settings → Library
+  → Home** turns suggestions off or resets them.
+- **More title logos**: Home's hero and title pages also show a title's logo
+  from TMDB when its provider lists none or its logo doesn't load. Until one
+  is there, or when there is none, the name shows as text.
+- **Your titles in More Like This**: title pages mix titles from your own
+  library into the provider's list, and show yours when the provider has none.
+- **Show posters only** (**Settings → Library → Title Cards**, off by
+  default): title cards on Home, in the Library, on pages, in Search and on
+  title pages show just the artwork, without the title, episode, year or
+  other text under it. Point at a poster to see its title; VoiceOver still
+  reads it. Backups carry the setting.
+- **Poster size** (**Settings → Library → Title Cards**): a slider makes title
+  and episode cards smaller or bigger, from 60% to 160%, on Home, in the
+  Library (every layout), on pages, in Search and in More Like This. Bigger
+  posters are loaded sharper, not just stretched. Backups carry the setting.
+- **More Info on Continue Watching**: right-click a card in Home's Continue
+  Watching row and choose **More Info** to open the title's page instead of
+  resuming it. A file played from Downloads has no title page, so its card
+  doesn't offer it.
+- **Save the backdrop or the title logo**: on a title's page, right-click the
+  backdrop and choose **Save Backdrop to Gallery**, or right-click the title's
+  logo and choose **Save Title Logo to Gallery**. Before, the menu only had the
+  poster, whatever you clicked. Each is saved at its largest size, a logo keeps
+  its transparent background, and the Gallery's Kind filter lists both.
+
+### Changed
+
+- **Home is calmer**: Continue Watching disappears when nothing is in
+  progress, a new library starts with one hint instead of empty boxes, and
+  next to suggestions the provider's homepage starts with two shelves and a
+  **Show All** button.
+- **Specials come last.** Play starts a show at its first regular episode, a
+  finished show no longer runs on into its specials, and the season menu lists
+  Specials, so they can be picked, marked and downloaded.
+- **Completed means finished.** A show moves to Completed when you watch its
+  last regular episode, not while it is still airing and not while you rewatch
+  it.
+- **Episodes continue where you left them** when you change episodes inside
+  the player or open a downloaded video, following the saved-position setting.
+- **Library pages show their custom order** when they were arranged; Custom
+  Order is in the sort menu.
+- **Delete CloudStream names the Gallery**, says that backups don't hold it and
+  offers to export it first.
+- **The idle lock works in the background**, without waiting for you to come
+  back; a playing video holds it off. Deleting a locked profile asks for its
+  owner first.
+- **AI assistants (MCP)**: CloudStream asks you before an assistant opens an
+  address that CloudStream didn't give it, even with auto-approve on.
+- **An extension that hangs while loading** is set aside after repeated tries,
+  like one that keeps crashing.
+- **Remove in Favorites** takes titles out of Favorites and leaves them in
+  Watching, Plan to Watch and your other lists. Before, it did the reverse.
+- **Safe Mode runs no extension code at all**: installs and updates are checked
+  and stored, and first run when Safe Mode is off.
+- **Encrypted streams are not downloaded.** They were saved scrambled and
+  reported as completed; now another source is used, or the download says that
+  they can only be streamed. Delete a scrambled file from an earlier version.
+- **Faster with a real library**: CloudStream starts sooner, and opening,
+  sorting and changing a list, Favorites or History no longer makes the window
+  wait. It used to read every saved title again for each of these; now it reads
+  them once and keeps them up to date. Jumping far down a very long list no
+  longer stalls it either.
+- **Posters fill in sooner**: twice as many load at once, the first ones come
+  as soon as the extensions are ready, and Home's big picture no longer keeps
+  its place empty for two seconds on a slow connection.
+- **Lighter on your Mac**: scrolling through many posters takes about half the
+  memory on Macs with 8 GB, the engine wakes the processor a third less often
+  while nothing plays, and Spotlight is told only about the titles that
+  changed.
+
+### Fixed
+
+- **CloudStream opens without flickering**: while the app started, the sidebar
+  could jump between a narrow and its normal width several times, with its
+  names cut off, and Home's hero showed as an empty box and then as white text
+  on nothing before its picture came. The sidebar now keeps its width, and the
+  hero fades in once, with its picture. Artwork no longer starts behind the
+  tab bar of a window that opens with one, and Home no longer says "No
+  homepages yet" for a moment while your extensions are still being asked.
+- Light appearance: the text and buttons on a title's page are readable again
+  (they were white on a white fade), and on macOS 26 episode rows, download
+  cards, loading shelves and artwork placeholders stand out from the page.
+- Window tabs: a title's page now names its tab, which was blank, and its
+  artwork starts below the tab bar instead of running behind it.
+- **Extensions without internet on macOS 15 and 26**: the extension sandbox
+  refused an extension's connection to CloudStream itself, so searches and
+  links from every extension failed (seen on macOS 15.8.3 and 26.7.3).
+- **TMDB on networks that block it**: some internet providers block TMDB,
+  and every TMDB feature (Change Poster's TMDb tab, release dates, runtimes
+  and posters filled in the background, search suggestions and gallery
+  credits) then waited until it timed out. TMDB requests now also go through
+  the engine's own DNS lookup (your DNS-over-HTTPS setting), next to macOS's
+  own networking, and use whichever answers. When neither does, the TMDb tab
+  says so with a **Try Again** button instead of loading for a long time,
+  background lookups pause for 15 minutes instead of waiting out a timeout
+  per title, and the diagnostics log records why.
+- **Library and backups**: opening a title from an older backup could stop
+  every later change from saving until a relaunch. One odd value from a provider or
+  an old setting no longer blocks every backup, and a backup too large to
+  restore leaves out the largest chosen posters and says so. Separate from This
+  Title lasts, chosen posters survive clearing the history or playing another
+  source, and a profile that was never opened causes no backup warning.
+- **Downloads**: a video whose source left out parts was saved as Completed.
+  Missing parts are now asked for again, then other sources are tried; if none has
+  the last few, the download says so. A dropped connection continues on the
+  same source, retries use fresh links, big files no longer fail at the very end
+  on slow disks, and downloads wait instead of failing when the engine or the
+  network is down. Deleting a video no longer deletes another video's
+  subtitles, queueing a very long season no longer freezes the app, and live
+  channels no longer offer a download that can't finish.
+- **Player**: after a playback error nothing keeps playing behind the message
+  and the Mac can sleep. A paused video stays paused when CloudStream switches
+  source or restarts its engine. Try Again repeats what failed, the saved intro
+  of a show appears on its next episodes, autoplay no longer takes the keyboard
+  from the main window, and a trailer pauses the video that was playing.
+- **Extensions**: one repository that timed out stopped automatic updates and
+  revocations for all of them. Extensions start faster after an update, get
+  changed sign-ins, addresses and DNS at once, keep working when their
+  publisher starts publishing checksums or when they change their list of
+  sources, and install without holding up playback. Repositories found through
+  a web page are still refreshed after the page is removed, and skipped ones
+  are listed with the reason.
+- **Streams and titles that couldn't open**: addresses with a plus sign, very
+  long addresses, playlists with spaces or other odd characters, and player
+  scripts that hide their text in codes.
+- **Gallery**: exports carry the notes on stills, more than 2,000 stills are
+  imported whole, and a damaged export can't crash the Gallery.
+- **AI assistants (MCP)**: a request can't be approved after the assistant gave
+  up, the app locked or the profile changed, and an open question no longer
+  freezes the rest of the app. Changes to a title with several sources reach
+  the title itself, notes are added instead of replaced, and searches say which
+  providers failed.
+- **More sources on some titles**: Supervideo, Maxstream, Userload and Vidnest
+  links and players with very long addresses work, a title with many mirrors no
+  longer loses some of them, and one host that fails no longer costs a title
+  its other sources.
+- **Continue Watching** no longer offers a film or episode that you stopped in
+  its credits, and keeps a title you are watching when you add a second source
+  of it. When a source can't resume and plays from the start, your saved
+  position is kept until you have watched five minutes.
+- **Downloads continue** after a relaunch when only the lost connection had
+  stopped them, pause at once, and finish behind the lock when a site needs a
+  hidden page. After a downloaded episode the next one plays from disk too,
+  also without a connection.
+- **One title, once**: a provider that answers from changing mirror addresses
+  (MovieBox) no longer makes a saved title look new, with **Add to Library**
+  and its history on a second entry. Entries already doubled that way are
+  joined when your library opens, after a recovery copy, with their status,
+  favorite, rating, notes, pages and history.
+- **Watched episodes stay marked** when a provider changes how it writes its
+  episodes, and a title with several sources shows what you watched at any of
+  them. History lists each episode once. **Clear Watch History** clears every
+  source of the title.
+- **Extension updates that can't run on your Mac** say why on the Extensions
+  screen, and automatic updates stop trying the same file over and over.
+  Extensions that ask for the Android version, such as Eclipsia's update, no
+  longer stop there.
+- **Pages follow merged titles**: an entry moves to the title that is shown,
+  and a title is on a page once, whichever source you added it from.
+- **AI assistants (MCP)**: duplicates are found by address, TMDB or IMDb ID
+  and title, also among titles you only played; merging names the title that
+  stays in front; one of two equal page entries can be removed with `entryId`;
+  and analytics counts titles kept only on pages apart from missing ones.
+- **Private notes are saved while you type**, and before you quit, lock or
+  switch profiles. A note changed elsewhere meanwhile is kept beside yours.
+- **Your own order**: rearranging a collection while another sort was showing
+  replaced it for good. Now a notice offers **Undo**.
+- **Backups**: a library that holds only pages is backed up too, Replace keeps
+  the watch history of downloaded files, and Merge keeps merged titles merged
+  and doesn't bring back a poster you had reset. A title saved twice no longer
+  keeps a profile from opening, and cleared watch history stays cleared.
+- **Open CloudStream**, **Search…** and **Show Downloads** in the menu bar, and
+  the Go menu, open a window when all are closed.
+- **Missing results**: one title with an unusual line break in its name no
+  longer hides a provider's results or makes Home fail with "The engine
+  stopped", and titles with a very long episode list open.
+- **Networks that only offer IPv6** (NAT64): extensions reach sites that have
+  no IPv6 address of their own.
+- **Subtitles**: titles with many subtitles always offer your own file and the
+  languages you prefer. Open In leaves out players that would play a stream
+  without sound or scrambled.
+- Extensions: a source missing from one start with a bad connection stays, an
+  update isn't switched off for the old version's crashes, a slow start no
+  longer hides all extensions, and saved settings no longer return to older
+  values.
+- Library: a selection no longer carries over to another profile, and dragging
+  a card in a large collection is smooth. Leaving a title page while it reloads
+  no longer shows "Couldn't reload: cancelled".
+- An update is checked once more right before it is installed.
+- An update no longer fails when macOS can't open its disk image at the first
+  try.
+- A search cut off by an engine restart offers Retry, Discover keeps the
+  provider you chose in Safe Mode, and Show posters only keeps the title under
+  cards without artwork.
+
+### Security
+
+- An extension could make CloudStream delete files outside the extension's own
+  folder, or be given access to them, by leaving links there.
+- Extensions, and the pages they open, can no longer reach your own network
+  through public IPv6 addresses or WebRTC, stall or crash the engine with a
+  crafted pattern or an oversized answer, use up every network connection, or
+  receive other extensions' video links.
+- **The app lock covers everything**: while CloudStream is locked, the toolbar
+  is hidden, open sheets, questions and notices close, and window names and
+  download notifications name no title. Page names, Share, Favorites and open
+  sheets used to stay usable above the lock screen.
+- One extension, stream or broken page text can no longer end or freeze the
+  engine or the app for everything else, or take every shared connection.
+- **Restore Previous Version** follows an organization's repository rules and
+  is refused for an extension that its publisher withdrew.
+- Deleting a profile also deletes the recovery copies of its library.
+- **AI assistants (MCP)**: the question before adding a repository always names
+  the address that is added, and an unreadable token is reported in Settings
+  instead of being replaced silently.
+- Stream addresses are no longer written to the macOS system log, and TMDB
+  searches are no longer kept in a cache on disk.
+
 ## 1.5.0
 
 ### Added

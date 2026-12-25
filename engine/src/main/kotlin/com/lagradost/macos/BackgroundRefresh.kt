@@ -1,14 +1,15 @@
 package com.lagradost.macos
 
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 /**
- * Periodic catalog refresh (plan T3.9). Repository sync is otherwise only
+ * Periodic catalog refresh. Repository sync is otherwise only
  * user-initiated, so without this job publisher revocations would not be seen
  * and automatic updates would never run. Each top-level repository is synced
  * without user attribution (policy still applies; discovered child repositories
- * refresh through their parent), then, when automatic updates are on, its
+ * refresh through their parent while it is saved), then, when automatic updates are on, its
  * installations are updated one at a time. Never runs in safe mode or recovery.
  */
 internal object BackgroundRefresh {
@@ -33,18 +34,19 @@ internal object BackgroundRefresh {
     @Volatile var last: Result? = null
         private set
 
+    /** Ends only when its own job is cancelled: a time-out inside a run is a CancellationException too. */
     suspend fun loop() {
         delay(INITIAL_DELAY_MS)
         while (true) {
             var deferred = runCatching { runOnce()?.deferred.orEmpty() }.onFailure { failure ->
-                if (failure is CancellationException) throw failure
+                currentCoroutineContext().ensureActive()
                 DaemonLog.warn("background_refresh.failed", mapOf("error" to failure.javaClass.simpleName))
             }.getOrDefault(emptyList())
             var waited = 0L
             while (deferred.isNotEmpty() && waited + DEFERRED_RETRY_MS < INTERVAL_MS) {
                 delay(DEFERRED_RETRY_MS)
                 waited += DEFERRED_RETRY_MS
-                deferred = runCatching { updateHeld() }.onFailure { if (it is CancellationException) throw it }.getOrDefault(deferred)
+                deferred = runCatching { updateHeld() }.onFailure { currentCoroutineContext().ensureActive() }.getOrDefault(deferred)
             }
             delay(INTERVAL_MS - waited)
         }
@@ -61,11 +63,14 @@ internal object BackgroundRefresh {
 
     suspend fun runOnce(sync: suspend (String) -> Unit = { RepositoryService.sync(it, userInitiated = false) }): Result? {
         if (DaemonRuntime.safeMode || DaemonState.recoveryError != null) return null
-        val urls = DaemonState.snapshot().repos.filter { it.discoveredVia == null }.map { it.url }
+        val repos = DaemonState.snapshot().repos
+        val known = repos.map { it.url }.toSet()
+        // A child whose page is no longer saved has no parent to refresh it.
+        val urls = repos.filter { it.discoveredVia == null || it.discoveredVia !in known }.map { it.url }
         var syncFailures = 0
         for (url in urls) {
-            try { sync(url) } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
+            try { sync(url) } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
                 syncFailures++ // recorded on the repository by sync itself
             }
         }

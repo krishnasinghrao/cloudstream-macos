@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.builtins.serializer
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,13 +37,16 @@ class WorkerAdmissionTest {
 
     private fun handle(index: Int, mode: String = "normal", timeout: Long = WorkerHandle.INIT_TIMEOUT_MS,
                        prepare: (() -> File)? = null,
-                       command: ((File, File) -> List<String>)? = null): WorkerHandle {
+                       command: ((File, File) -> List<String>)? = null,
+                       initTimeout: Long = WorkerHandle.INIT_TIMEOUT_MS,
+                       providers: List<String> = emptyList()): WorkerHandle {
         val directory = home(index)
         val record = DaemonState.InstalledExtension(index.toString().padStart(64, '0'), "https://fixture.invalid/repo",
             "fixture-$index", "a".repeat(64), "generation-$index", "b".repeat(64), 1,
-            RepositoryService.SitePlugin(name = "fixture-$index"))
+            RepositoryService.SitePlugin(name = "fixture-$index"),
+            providerDescriptors = providers.map { ProviderDescriptor(it, "https://example.com") })
         return WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, timeout,
-            prepare ?: { directory }, command ?: { _, _ -> listOf("/usr/bin/python3", script.path, directory.path, mode) })
+            prepare ?: { directory }, command ?: { _, _ -> listOf("/usr/bin/python3", script.path, directory.path, mode) }, initTimeout)
             .also { owned += it }
     }
 
@@ -137,7 +141,7 @@ class WorkerAdmissionTest {
         busy.awaitAll()
     }
 
-    @Test fun `an idle worker grown past its memory budget is recycled, a busy one never (Remediation 5_2)`() = runBlocking<Unit> {
+    @Test fun `an idle worker grown past its memory budget is recycled, a busy one never`() = runBlocking<Unit> {
         allow(1); allow(2)
         val idle = handle(1)
         val busy = handle(2)
@@ -146,7 +150,7 @@ class WorkerAdmissionTest {
         until { File(home(2), "call-active").isFile }
         WorkerPool.maxIdleResidentBytes = 1024
         WorkerPool.residentBytes = { pids -> pids.associateWith { 10L * 1024 * 1024 * 1024 } } // Every worker "uses" 10 GB.
-        WorkerPool.reapIdle(inThreeMinutes()) // past the grace after its last call (ENG-02)
+        WorkerPool.reapIdle(inThreeMinutes()) // past the grace after its last call
         until { !alive(1) }
         assertTrue(alive(2), "a worker with a call in progress is never recycled")
         File(home(2), "allow-call").writeText("ready")
@@ -160,7 +164,7 @@ class WorkerAdmissionTest {
     private fun mb(n: Long) = n * 1024 * 1024
     private fun inThreeMinutes() = System.currentTimeMillis() + 3 * 60_000
 
-    @Test fun `an idle worker under 512 MB is kept, and none is recycled within two minutes of its last call (ENG-02)`() = runBlocking<Unit> {
+    @Test fun `an idle worker under 512 MB is kept, and none is recycled within two minutes of its last call`() = runBlocking<Unit> {
         allow(1)
         val worker = handle(1)
         worker.ensure()
@@ -172,7 +176,7 @@ class WorkerAdmissionTest {
         until { !alive(1) }
     }
 
-    @Test fun `a pinned worker is never idle-stopped, recycled or evicted, and unpinning restores reaping (ENG-02)`() = runBlocking<Unit> {
+    @Test fun `a pinned worker is never idle-stopped, recycled or evicted, and unpinning restores reaping`() = runBlocking<Unit> {
         WorkerPool.maxRunning = 1
         allow(1); allow(2)
         val playback = handle(1)
@@ -219,7 +223,7 @@ class WorkerAdmissionTest {
         assertFalse(WorkerPool.isInUse("not-installed", recentMs = 15 * 60_000L))
     }
 
-    @Test fun `warming starts a worker in the background once, and never a retired one (PERF-02)`() = runBlocking<Unit> {
+    @Test fun `warming starts a worker in the background once, and never a retired one`() = runBlocking<Unit> {
         val home = handle(1)
         assertTrue(WorkerPool.warm(home), "a stopped worker is started")
         until { alive(1) }
@@ -234,7 +238,7 @@ class WorkerAdmissionTest {
         assertNull(pid(2))
     }
 
-    @Test fun `pins are bounded in number and lifetime, and locking the app drops them (ENG-02)`() = runBlocking<Unit> {
+    @Test fun `pins are bounded in number and lifetime, and locking the app drops them`() = runBlocking<Unit> {
         allow(1)
         val playback = handle(1)
         playback.ensure()
@@ -272,7 +276,7 @@ class WorkerAdmissionTest {
         }
     }
 
-    /** ENG-09: one probe per reap for every idle worker, not a process per worker. */
+    /** One probe per reap for every idle worker, not a process per worker. */
     @Test fun `the idle reaper measures every idle worker with one probe`() = runBlocking<Unit> {
         allow(1); allow(2)
         val workers = listOf(handle(1), handle(2)).onEach { it.ensure() }
@@ -351,7 +355,7 @@ class WorkerAdmissionTest {
         assertEquals(0, provider.awaitingOrActiveCalls)
     }
 
-    /** ENG-03, D5: a search across 13 extensions starts at most four workers at once and stays within maxRunning. */
+    /** A search across 13 extensions starts at most four workers at once and stays within maxRunning. */
     @Test fun `a search fan-out starts at most four workers at once and never reserves more than maxRunning`() = runBlocking<Unit> {
         WorkerPool.maxRunning = 8
         // A worker busy outside the search, as the player's provider is.
@@ -391,10 +395,153 @@ class WorkerAdmissionTest {
 
     @Test fun `startup deadline is independent and releases only after child exit`() = runBlocking<Unit> {
         val blocked = handle(1, mode = "ignore-shutdown", timeout = 400)
-        assertFailsWith<TimeoutCancellationException> { blocked.ensure() }
+        assertEquals(WorkerFailure.Kind.TIMEOUT, assertFailsWith<WorkerFailure> { blocked.ensure() }.kind)
         assertEquals(1, WorkerPool.reservedCount(), "A deadline does not instantly reap the child")
         until { WorkerPool.reservedCount() == 0 }
         assertFalse(alive(1))
+    }
+
+    @Test fun `a caller is told when the start it waited on was stopped, and is not cancelled itself`() = runBlocking<Unit> {
+        val handle = handle(1)
+        val waiting = async { runCatching { handle.ensure() } to isActive }
+        until { alive(1) }
+        handle.stop()
+        val (result, active) = withTimeout(5_000) { waiting.await() }
+        assertEquals(WorkerFailure.Kind.CRASHED, assertIs<WorkerFailure>(result.exceptionOrNull()).kind)
+        assertTrue(active, "a search across other extensions goes on")
+    }
+
+    @Test fun `an extension that hangs on every load uses up its crash budget`() = runBlocking<Unit> {
+        val quarantined = CopyOnWriteArrayList<String>()
+        val previous = WorkerPool.onQuarantine
+        WorkerPool.onQuarantine = { id, _, _ -> quarantined += id }
+        try {
+            val hanging = handle(1, initTimeout = 300) // init is never allowed to finish
+            repeat(WorkerPool.CRASH_BUDGET) {
+                assertEquals(WorkerFailure.Kind.TIMEOUT, assertFailsWith<WorkerFailure> { hanging.ensure() }.kind)
+            }
+            until { quarantined.isNotEmpty() }
+            assertEquals(listOf(hanging.installationId), quarantined.toList())
+        } finally { WorkerPool.onQuarantine = previous }
+    }
+
+    @Test fun `crashes of the replaced version do not count against the new one`() {
+        val quarantined = CopyOnWriteArrayList<Pair<String, String>>()
+        val previous = WorkerPool.onQuarantine
+        WorkerPool.onQuarantine = { id, generation, _ -> quarantined += id to generation }
+        try {
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("extension", "old", "fixture") }
+            WorkerPool.recordCrash("other", "old", "fixture")
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("extension", "new", "fixture") }
+            assertEquals(emptyList(), quarantined.toList())
+            WorkerPool.recordCrash("extension", "new", "fixture")
+            assertEquals(listOf("extension" to "new"), quarantined.toList())
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("other", "old", "fixture") }
+            assertEquals(listOf("extension" to "new", "other" to "old"), quarantined.toList(), "another extension's crashes are its own")
+            // An update that crashes while it is tried out leaves the record of the version in use.
+            repeat(WorkerPool.CRASH_BUDGET - 1) { WorkerPool.recordCrash("tried", "old", "fixture") }
+            WorkerPool.recordCrash("tried", "new", "fixture")
+            WorkerPool.recordCrash("tried", "old", "fixture")
+            assertEquals("tried" to "old", quarantined.last())
+        } finally { WorkerPool.onQuarantine = previous }
+    }
+
+    @Test fun `safe mode starts no worker`() = runBlocking<Unit> {
+        DaemonRuntime.resetForTest(LaunchOptions(ExtensionPolicy(requireSandbox = false), safeMode = true))
+        val launches = AtomicInteger()
+        val handle = handle(1, command = { _, _ -> launches.incrementAndGet(); listOf("/usr/bin/true") })
+        assertFailsWith<IllegalStateException> { handle.ensure() }
+        assertEquals(0, launches.get())
+        assertEquals(0, WorkerPool.reservedCount())
+    }
+
+    @Test fun `an extension starting for a call is in use, one starting ahead is not`() = runBlocking<Unit> {
+        val called = handle(1)
+        val call = async { called.call("gated-call", JsonNull, Boolean.serializer(), 10_000) }
+        val ahead = handle(2)
+        val start = async { ahead.ensure() }
+        until { alive(1) && alive(2) }
+        assertTrue(WorkerPool.isInUse(called.installationId, recentMs = 0))
+        assertFalse(WorkerPool.isInUse(ahead.installationId, recentMs = 0))
+        allow(1); allow(2)
+        File(home(1), "allow-call").writeText("ready")
+        assertTrue(call.await())
+        start.await()
+        assertFalse(WorkerPool.isInUse(called.installationId, recentMs = 0))
+    }
+
+    private fun register(index: Int, vararg names: String) = File(home(index), "providers").writeText(names.joinToString(" "))
+
+    @Test fun `a start with other providers than known serves them and asks for them to be learned again`() = runBlocking<Unit> {
+        val changed = CopyOnWriteArrayList<Triple<String, String, Set<String>>>()
+        val previous = WorkerPool.onProvidersChanged
+        WorkerPool.onProvidersChanged = { id, generation, registered -> changed += Triple(id, generation, registered) }
+        try {
+            allow(1)
+            register(1, "First", "Second")
+            val handle = handle(1, providers = listOf("Second", "First"))
+            handle.ensure()
+            assertEquals(emptyList(), changed.toList(), "the order alone is no change")
+
+            handle.stop()
+            register(1, "First", "Third")
+            assertTrue(handle.ensure().alive, "it serves the providers it has")
+            assertEquals(listOf("First", "Third"), handle.initResult?.providers?.map { it.name })
+            assertEquals(listOf(Triple(handle.installationId, "generation-1", setOf("First", "Third"))), changed.toList())
+
+            handle.ensure()
+            assertEquals(1, changed.size, "reported once for a start")
+            handle.stop()
+            handle.ensure()
+            assertEquals(2, changed.size, "the app still calls the old ones: the first report came to nothing")
+            handle.stop()
+            register(1, "First", "Second")
+            handle.ensure()
+            assertEquals(setOf("First", "Second"), changed[2].third, "the missing one is back")
+            handle.stop()
+            handle.ensure()
+            assertEquals(3, changed.size, "these are the ones it was given: said once")
+
+            // Learning them again: nothing is expected of the generation made for it.
+            allow(2)
+            register(2, "First")
+            val relearned = handle(2)
+            relearned.ensure()
+            assertEquals(3, changed.size)
+
+            // The app was given one more than it registered: a later start says that it is still missing.
+            relearned.expectProviders(setOf("First", "Second"))
+            relearned.stop()
+            relearned.ensure()
+            assertEquals(Triple(relearned.installationId, "generation-2", setOf("First")), changed.last())
+        } finally { WorkerPool.onProvidersChanged = previous }
+    }
+
+    @Test fun `providers that return after a start with none are noticed`() = runBlocking<Unit> {
+        val changed = AtomicInteger()
+        val previous = WorkerPool.onProvidersChanged
+        WorkerPool.onProvidersChanged = { _, _, _ -> changed.incrementAndGet() }
+        try {
+            allow(1)
+            register(1)
+            val handle = handle(1, providers = listOf("First"))
+            handle.ensure()
+            assertEquals(emptyList(), handle.initResult?.providers)
+            val before = changed.get()
+            handle.stop()
+            register(1, "First", "Second")
+            handle.ensure()
+            assertEquals(before + 1, changed.get())
+        } finally { WorkerPool.onProvidersChanged = previous }
+    }
+
+    @Test fun `each homepage section is reported once however often a worker sends it`() = runBlocking<Unit> {
+        allow(1)
+        File(home(1), "allow-call").writeText("ready")
+        val shelves = CopyOnWriteArrayList<Int>()
+        val home = RemoteProvider(handle(1), ProviderDescriptor("Fixture", "https://example.com")).remoteHome(1, 10_000) { shelves += it.index }
+        assertEquals(1, home.page)
+        assertEquals(listOf(0, 1), shelves.toList())
     }
 
     @Test fun `retirement during preparation never launches a process`() = runBlocking<Unit> {
@@ -428,6 +575,10 @@ class WorkerAdmissionTest {
                 if len(magic) != 4 or len(prefix) != 4: break
                 frame = json.loads(sys.stdin.buffer.read(struct.unpack('>I', prefix)[0]))
                 op = frame['type']
+                def send(kind, payload):
+                    data = json.dumps({'id': frame['id'], 'type': kind, 'payload': payload, 'protocolVersion': 2}).encode()
+                    sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
+                    sys.stdout.buffer.flush()
                 if op == 'shutdown':
                     if mode == 'ignore-shutdown': time.sleep(60)
                     break
@@ -435,13 +586,17 @@ class WorkerAdmissionTest {
                     wait('allow-init')
                     payload = {'providers': [], 'extractorCount': 0, 'jarHashes': []}
                     if mode == 'invalid-init': payload['providers'] = [{'name': '', 'mainUrl': ''}]
+                    names = os.path.join(home, 'providers')
+                    if os.path.exists(names):
+                        with open(names) as file: payload['providers'] = [{'name': name, 'mainUrl': 'https://example.com'} for name in file.read().split()]
                 else:
                     with open(os.path.join(home, 'call-active'), 'w') as file: file.write('ready')
                     wait('allow-call')
                     payload = {'results': []} if op == 'search' else True
-                data = json.dumps({'id': frame['id'], 'type': 'result', 'payload': payload, 'protocolVersion': 2}).encode()
-                sys.stdout.buffer.write(b'\xfe\xc53F' + struct.pack('>I', len(data)) + data)
-                sys.stdout.buffer.flush()
+                    if op == 'home':
+                        for index in (0, 1, 0, 0, 1): send('event', {'index': index})
+                        payload = {'provider': 'Fixture', 'page': 1}
+                send('result', payload)
         """.trimIndent()
     }
 }

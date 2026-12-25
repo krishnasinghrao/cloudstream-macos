@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 import kotlin.test.*
 
 /**
- * Audit A35: a split stream whose video and audio need different request
+ * A split stream whose video and audio need different request
  * headers is read through session-scoped relay resources. Real listener, real
  * origin fixture; the "player" is an unauthenticated HTTP client.
  */
@@ -239,7 +239,7 @@ class MediaRelayTest {
         return json["sessionId"]!!.jsonPrimitive.content to json["paths"]!!.jsonArray.map { it.jsonPrimitive.content }
     }
 
-    /** ENG-08: a burst of link requests doesn't refuse the player its relay. */
+    /** A burst of link requests doesn't refuse the player its relay. */
     @Test fun `exhausting the links bucket does not refuse relay registration`() {
         RouteHarness().use { harness ->
             try {
@@ -391,7 +391,7 @@ class MediaRelayTest {
     }
 
     @Test fun `a playlist on an IPv6 literal host is relayed and its bracketed segment names still map`() = RouteHarness().use { harness ->
-        // ENG-14: escaping brackets for segment names must leave an IPv6
+        // Escaping brackets for segment names must leave an IPv6
         // host alone. The container has no IPv6 loopback, so the client
         // sends the documentation address to the origin fixture instead.
         assertEquals("https://[2001:db8::1]:8443/a%5B1%5D/b.ts?x%5B%5D=1", ManifestRewriter.escapeBrackets("https://[2001:db8::1]:8443/a[1]/b.ts?x[]=1"))
@@ -421,6 +421,37 @@ class MediaRelayTest {
         assertEquals(listOf("segment-one", "segment-two"), segments.map { String(harness.raw(it).bytes) })
     }
 
+    @Test fun `playlist entries with characters a URL may not hold are relayed`() = RouteHarness().use { harness ->
+        for ((raw, expected) in mapOf(
+            "Episode 01-0001.ts" to "Episode%2001-0001.ts", "seg|1.ts" to "seg%7C1.ts", "100%.ts" to "100%25.ts",
+            "a.ts?t={x}" to "a.ts?t=%7Bx%7D", "seg[1]%20b.ts" to "seg%5B1%5D%20b.ts", "sub\\a.ts" to "sub/a.ts",
+            "//[2001:db8::1]/a b?q=[]" to "//[2001:db8::1]/a%20b?q=%5B%5D", "${'$'}Number${'$'} x.m4s" to "${'$'}Number${'$'}%20x.m4s",
+        )) assertEquals(expected, MediaResourcePolicy.normalizedReference(" $raw "), raw)
+
+        val names = listOf("Episode 01-0001.ts", "seg|1.ts", "100%.ts", "a.ts?t={x}")
+        serve(origin, "/odd/index.m3u8", "application/vnd.apple.mpegurl",
+            names.joinToString("\n", "#EXTM3U\n", "\n#EXT-X-ENDLIST\n") { "#EXTINF:4,\n$it" })
+        names.forEach { serve(origin, "/odd/" + it.substringBefore('?'), "video/mp2t", it) }
+        val (_, paths) = register(harness, url("/odd/index.m3u8") to emptyMap())
+        val playlist = harness.raw(paths[0])
+        assertEquals(200, playlist.status)
+        val segments = String(playlist.bytes).lines().filter { it.startsWith("/media/relay/") }
+        assertEquals(names, segments.map { String(harness.raw(it).bytes) })
+    }
+
+    @Test fun `a DASH template below a directory with a space is relayed`() = RouteHarness().use { harness ->
+        val template = "seg-${'$'}Number${'$'}.m4s"
+        val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
+            """<Representation id="v"><SegmentTemplate media="${url("/My Show/$template")}"/></Representation></AdaptationSet></Period></MPD>"""
+        serve(origin, "/dash/space.mpd", "application/dash+xml", mpd)
+        serve(origin, "/My Show/seg-1.m4s", "video/mp4", "one")
+        val (_, paths) = register(harness, url("/dash/space.mpd") to emptyMap())
+        val rewritten = String(harness.raw(paths[0]).bytes)
+        val media = Regex("""media="([^"]+)"""").find(rewritten)!!.groupValues[1]
+        assertTrue(media.startsWith("/media/relay/") && media.endsWith("/$template"), rewritten)
+        assertEquals("one", String(harness.raw(media.replace("${'$'}Number${'$'}", "1")).bytes))
+    }
+
     @Test fun `a DASH manifest gets a relay base URL`() = RouteHarness().use { harness ->
         val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
             """<Representation id="v"><SegmentTemplate media="seg-${'$'}Number${'$'}.m4s" initialization="init.mp4"/></Representation>""" +
@@ -434,7 +465,7 @@ class MediaRelayTest {
         assertEquals("init", String(harness.raw(base + "init.mp4").bytes))
     }
 
-    @Test fun `absolute DASH segment URLs and templates are relayed instead of refused (Remediation 3_1)`() = RouteHarness().use { harness ->
+    @Test fun `absolute DASH segment URLs and templates are relayed instead of refused`() = RouteHarness().use { harness ->
         val cdn = "http://127.0.0.1:${other.address.port}"
         val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
             """<Representation id="v1"><SegmentTemplate media="$cdn/cdn/${'$'}RepresentationID${'$'}/chunk_${'$'}Number%05d${'$'}.m4s?tok=1" """ +
@@ -647,5 +678,46 @@ class MediaRelayTest {
         } finally {
             MediaRelay.addressAllowed = allowed
         }
+    }
+
+    /** A relay path is some 80 characters, so a small playlist can grow forty times. */
+    @Test fun `a manifest that names an absurd number of addresses is refused and a long one still plays`() = RouteHarness().use { harness ->
+        fun playlist(lines: Int, segment: (Int) -> String) = buildString {
+            append("#EXTM3U\n")
+            repeat(lines) { append(segment(it)).append('\n') }
+            append("#EXT-X-ENDLIST\n")
+        }
+        serve(origin, "/size/absurd.m3u8", "application/vnd.apple.mpegurl", playlist(200_000) { "a" })
+        serve(origin, "/size/day.m3u8", "application/vnd.apple.mpegurl", playlist(50_000) { "#EXTINF:2,\nsegment-$it.ts?token=0123456789" })
+        serve(origin, "/size/absurd.mpd", "application/dash+xml", """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period>""" +
+            "<S/>".repeat(200_000) + "</Period></MPD>")
+        val (_, paths) = register(harness, url("/size/absurd.m3u8") to emptyMap(), url("/size/day.m3u8") to emptyMap(),
+            url("/size/absurd.mpd") to emptyMap())
+        assertEquals(415, harness.raw(paths[0]).status)
+        assertEquals(415, harness.raw(paths[2]).status)
+        val day = harness.raw(paths[1])
+        assertEquals(200, day.status)
+        assertEquals(50_000, String(day.bytes).lineSequence().count { it.startsWith("/media/relay/") })
+        // A live one under a long signed path: only what is sent counts.
+        val folder = "/size/" + "s".repeat(600)
+        serve(origin, "$folder/live.m3u8", "application/vnd.apple.mpegurl",
+            "#EXTM3U\n" + (0 until 21_600).joinToString("") { "#EXTINF:2,\nsegment-$it.ts\n" })
+        val (_, live) = register(harness, url("$folder/live.m3u8") to emptyMap())
+        assertEquals(200, harness.raw(live[0]).status)
+    }
+
+    /** Fewer addresses than the limit can still pass the size a rewritten manifest may have. */
+    @Test fun `a rewritten manifest has a size limit`() {
+        val path = "/media/relay/" + "0".repeat(64) + "/" + "s".repeat(150)
+        assertFailsWith<ManifestRewriter.Unsupported> {
+            ManifestRewriter.rewrite(ManifestRewriter.Kind.HLS, "#EXTM3U\n" + "a\n".repeat(90_000), "https://cdn.example/a.m3u8") { path }
+        }
+        val dash = "<MPD><Period>" + "<R media=\"https://cdn.example/a\"/>".repeat(90_000) + "</Period></MPD>"
+        assertFailsWith<ManifestRewriter.Unsupported> {
+            ManifestRewriter.rewrite(ManifestRewriter.Kind.DASH, dash, "https://cdn.example/a.mpd") { path }
+        }
+        // An endless timeline isn't read just to learn how far back it goes.
+        assertNull(ManifestRewriter.dynamicWindowMs(
+            "<MPD type=\"dynamic\" timeShiftBufferDepth=\"PT60S\">" + "<S/>".repeat(200_000) + "</MPD>"))
     }
 }

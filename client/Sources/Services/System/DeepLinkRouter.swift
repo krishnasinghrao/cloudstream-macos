@@ -1,6 +1,6 @@
 import Foundation
 
-/// URL-scheme routing (Offline-Features-Plan Phase 9). Pure: parses a URL
+/// URL-scheme routing. Pure: parses a URL
 /// into a route; `AppState.handleDeepLink` performs it.
 ///
 /// * `cloudstreamrepo://`, `cloudstream://`, `cs.repo://`, `cs3://` → add a repository
@@ -27,6 +27,8 @@ enum DeepLinkRouter {
         let scheme = url.scheme?.lowercased() ?? ""
         if repositorySchemes.contains(scheme) {
             let target = DaemonClient.normalizeRepoUrl(url.absoluteString)
+            // An address that still holds another one isn't what would be added.
+            guard DaemonClient.normalizeRepoUrl(target) == target else { return .ignored }
             return target.hasPrefix("https://") || target.hasPrefix("http://") ? .addRepository(target) : .ignored
         }
         guard appSchemes.contains(scheme) else { return .ignored }
@@ -53,17 +55,5 @@ enum DeepLinkRouter {
             let legacy = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).removingPercentEncoding ?? ""
             return legacy.isEmpty ? .navigate(.search) : .search(String(legacy.prefix(200)))
         }
-    }
-
-    /// Shareable link for a title (used by Handoff and "Copy Link").
-    static func titleURL(provider: String, providerID: String? = nil, url: String) -> URL? {
-        var components = URLComponents()
-        components.scheme = "cloudstreamapp"
-        components.host = "open"
-        components.queryItems = [URLQueryItem(name: "provider", value: provider), URLQueryItem(name: "url", value: url)]
-        if let providerID, !providerID.isEmpty {
-            components.queryItems?.append(URLQueryItem(name: "providerId", value: providerID))
-        }
-        return components.url
     }
 }

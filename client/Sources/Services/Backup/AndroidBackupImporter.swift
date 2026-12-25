@@ -2,7 +2,7 @@ import Foundation
 
 /// Imports the CloudStream **Android** backup (Settings ▸ Backup on the phone)
 /// into the Mac library — bookmarks with their watch status, favorites, and
-/// Continue Watching positions (Offline-Features-Plan Phase 7).
+/// Continue Watching positions.
 ///
 /// Android layout (`BackupUtils.BackupFile`): `datastore._String` maps
 /// `"<account>/<folder>/<id>"` to JSON strings:
@@ -95,6 +95,11 @@ enum AndroidBackupImporter {
         }
     }
 
+    /// Android numbers its accounts from 0; anything else is not one.
+    private static func accountNumber(_ text: some StringProtocol) -> Int? {
+        Int(text).flatMap { (0...9999).contains($0) ? $0 : nil }
+    }
+
     /// Account numbers in an Android backup (for the import account choice).
     static func accounts(in data: Data) -> [Int] {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -102,7 +107,7 @@ enum AndroidBackupImporter {
               let strings = datastore["_String"] as? [String: String] else { return [] }
         return Set(strings.keys.compactMap { key -> Int? in
             let parts = key.split(separator: "/", maxSplits: 2)
-            return parts.count == 3 ? Int(parts[0]) : nil
+            return parts.count == 3 ? accountNumber(parts[0]) : nil
         }).sorted()
     }
 
@@ -127,7 +132,7 @@ enum AndroidBackupImporter {
         var byAccount: [Int: [String: [String: String]]] = [:]
         for (key, value) in strings {
             let parts = key.split(separator: "/", maxSplits: 2).map(String.init)
-            guard parts.count == 3, let owner = Int(parts[0]) else { continue }
+            guard parts.count == 3, let owner = accountNumber(parts[0]) else { continue }
             byAccount[owner, default: [:]][parts[1], default: [:]][parts[2]] = value
         }
         var report = Report(accounts: byAccount.keys.sorted())

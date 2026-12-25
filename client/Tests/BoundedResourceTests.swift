@@ -27,7 +27,7 @@ private final class Locked<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-/// Audit A32: artwork and subtitle bodies are bounded while they arrive, and
+/// Artwork and subtitle bodies are bounded while they arrive, and
 /// image dimensions cannot dictate decode memory.
 final class BoundedResourceTests: XCTestCase {
     private var server: RangeHTTPServer!
@@ -125,6 +125,23 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertFalse(crossed.contains("X-Token"))
     }
 
+    @MainActor
+    func testALoadStartedAfterItsProxyWasReplacedFailsInsteadOfCrashing() async throws {
+        LocalDestination.testingAllowsLoopback.store(false, ordering: .relaxed)
+        defer { LocalDestination.testingAllowsLoopback.store(true, ordering: .relaxed) }
+        let egress = ArtworkEgress()
+        egress.waitLimit = .seconds(1)
+        egress.egressSource = { WebContentEgressDto(host: "127.0.0.1", port: 1, username: "u", password: "p") }
+        let session = try await egress.session()
+        egress.reset() // the engine restarted while the load waited for its turn
+        do {
+            _ = try await BoundedHTTPResource.load(URLRequest(url: URL(string: "https://poster.example/a.jpg")!), maxBytes: 4096, session: session)
+            XCTFail("the old proxy is gone")
+        } catch {
+            guard case .transport = error as? BoundedHTTPResource.Failure else { return XCTFail("\(error)") }
+        }
+    }
+
     func testNonHTTPRequestsAndCancellationAreRejected() async throws {
         do {
             _ = try await BoundedHTTPResource.load(URLRequest(url: URL(fileURLWithPath: "/etc/hosts")), maxBytes: 10)
@@ -212,7 +229,7 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
-    /// PERF-01: a card is served from its own small file after a relaunch,
+    /// A card is served from its own small file after a relaunch,
     /// without the original or the network; the original serves full size.
     @MainActor
     func testACachedThumbnailServesWithoutTheOriginal() async throws {
@@ -255,7 +272,7 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
-    /// PERF-01, D2: originals and thumbnails share one limit, least recently used first.
+    /// Originals and thumbnails share one limit, least recently used first.
     func testDiskCacheKeepsItsLimitLeastRecentlyUsedFirst() throws {
         XCTAssertEqual(ImageCache.defaultMaxDiskBytes, 1_000_000_000)
         let now = Date()
@@ -273,6 +290,27 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(try names(), ["artwork-layout.json", "b.thumb", "c.img"])
         ImageCache.pruneDisk(at: directory, limit: 400)
         XCTAssertEqual(try names(), ["artwork-layout.json", "c.img"])
+    }
+
+    /// Bigger poster cards decode a larger copy of the same file, and show
+    /// the copy already in memory until it is ready.
+    @MainActor
+    func testBiggerCardsDecodeALargerCopyAndKeepThePictureMeanwhile() async throws {
+        server.set("/tall.png", .init(body: try png(width: 1000, height: 1500), contentType: "image/png"))
+        let cache = ImageCache(directory: directory)
+        let url = server.url("/tall.png")
+        let small = try XCTUnwrap(ArtworkRequest(url: url, rendition: .card(scale: 1)))
+        let large = try XCTUnwrap(ArtworkRequest(url: url, rendition: .card(scale: 1.6)))
+        XCTAssertNotEqual(small, large)
+        XCTAssertNil(cache.standIn(for: large))
+
+        _ = await cache.image(for: url, rendition: small.rendition)
+        XCTAssertEqual(cache.standIn(for: large)?.geometry.height, 640, "the standard card's picture stands in")
+        XCTAssertNil(cache.standIn(for: small), "nothing else is in memory yet")
+        let decoded = await cache.image(for: url, rendition: large.rendition)
+        XCTAssertEqual(try XCTUnwrap(decoded).size.height, 1024)
+        XCTAssertEqual(cache.standIn(for: small)?.geometry.height, 1024)
+        XCTAssertEqual(server.requests.filter { $0.hasPrefix("GET /tall.png") }.count, 1, "the larger copy comes from the disk cache")
     }
 
     /// A shelf's next cards are loaded ahead into memory, the way the cards ask for them.
@@ -315,7 +353,7 @@ final class BoundedResourceTests: XCTestCase {
         for card in cards { _ = await card.value }
     }
 
-    /// PERF-05, D2: Settings ▸ Storage changes the artwork limit at once and remembers it.
+    /// Settings ▸ Storage changes the artwork limit at once and remembers it.
     @MainActor
     func testANewArtworkLimitPrunesAtOnceAndIsRemembered() async throws {
         let cache = ImageCache(directory: directory, maxDiskBytes: 10_000)
@@ -340,11 +378,11 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(UserPreferences(defaults: suite).artworkCacheLimitBytes, ImageCache.defaultMaxDiskBytes, "only an offered limit is used")
     }
 
-    /// PERF-05: the Storage pane lists downloads and every profile's library, read-only.
+    /// The Storage pane lists downloads and every profile's library, read-only.
     func testStorageSizesCountDownloadsAndLibraryStoresOnly() throws {
         let video = directory.appendingPathComponent("Episode 1.mp4")
         try Data(repeating: 1, count: 1_000).write(to: video)
-        try Data(repeating: 1, count: 100).write(to: video.appendingPathExtension("part"))
+        try Data(repeating: 1, count: 100).write(to: DownloadPolicy.partURL(for: video))
         try Data(repeating: 1, count: 5_000).write(to: directory.appendingPathComponent("Unrelated.mov"))
         XCTAssertEqual(AppCaches.downloadFilesBytes(for: [video, directory.appendingPathComponent("Missing.mp4")]), 1_100)
 
@@ -365,7 +403,7 @@ final class BoundedResourceTests: XCTestCase {
         image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.height
     }
 
-    /// PERF-06: a decoded poster costs its own pixels, not the screen's
+    /// A decoded poster costs its own pixels, not the screen's
     /// backing scale (on Retina the representation reports twice each side).
     func testDecodedCostCountsTheImagesOwnPixels() throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 100, height: 150, bitsPerComponent: 8, bytesPerRow: 0,
@@ -377,11 +415,13 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertEqual(ImageMemoryBox.decodedCost(of: NSImage(size: NSSize(width: 20, height: 10))), 20 * 10 * 4)
     }
 
-    /// PERF-01, D3: the background keeps 128 MB of artwork; memory pressure
-    /// trims to 48 MB, oldest first.
+    /// The background keeps 128 MB of artwork (64 MB on a Mac
+    /// with 8 GB, which keeps half); memory pressure trims to 48 MB, oldest
+    /// first.
     @MainActor
-    func testDeactivationKeeps128MBAndMemoryPressureTrimsTo48MB() {
-        let cache = ImageCache(directory: directory)
+    func testDeactivationKeepsHalfAndMemoryPressureTrimsTo48MB() {
+        XCTAssertEqual(ImageCache.memoryBudget(physicalMemory: 8 << 30), 128 << 20)
+        let cache = ImageCache(directory: directory, memoryBudget: ImageCache.memoryBudget(physicalMemory: 16 << 30))
         let megabyte = 1_048_576
         // 16 MB of decoded pixels each, counted without allocating them.
         for index in 0..<16 {
@@ -490,6 +530,10 @@ final class BoundedResourceTests: XCTestCase {
         cache.clearAll()
         XCTAssertEqual(loader.phase(for: new, cache: cache).asset?.geometry.aspectRatio ?? 0, 2 / 3, accuracy: 0.001)
         XCTAssertNil(loader.phase(for: old, cache: cache).asset)
+
+        // Out of sight, only the cache decides how long the picture is kept.
+        loader.release()
+        if case .loading = loader.phase(for: new, cache: cache) {} else { XCTFail("a card out of sight still holds its picture") }
     }
 
     @MainActor
@@ -671,6 +715,7 @@ final class BoundedResourceTests: XCTestCase {
 
     func testSubtitleSidecarsRespectTheirBudgetWhileReceiving() async throws {
         let video = directory.appendingPathComponent("Video.mp4")
+        try Data("video".utf8).write(to: video)
         server.set("/small.vtt", .init(body: Data("WEBVTT\n".utf8), contentType: "text/vtt"))
         server.set("/big.vtt", .init(body: Data(repeating: 0x20, count: 2 * 1_048_576), chunkDelay: 0.01, omitContentLength: true))
         func subtitle(_ path: String, _ language: String) -> SubtitleDto {
@@ -678,7 +723,8 @@ final class BoundedResourceTests: XCTestCase {
         }
         await DownloadService.downloadSubtitles([subtitle("/big.vtt", "Big"), subtitle("/small.vtt", "English")],
                                                 for: video, maxBytes: 64 * 1024)
-        let saved = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        let saved = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0 != "Video.mp4" }.sorted()
         XCTAssertEqual(saved.count, 1, "the oversized sidecar is skipped; the valid one is still saved: \(saved)")
         XCTAssertTrue(saved[0].hasPrefix("Video.English."))
     }

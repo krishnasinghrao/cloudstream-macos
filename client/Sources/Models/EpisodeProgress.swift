@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-/// Per-episode watch history (Offline-Features-Plan Phase 1).
+/// Per-episode watch history.
 ///
 /// `StoredMediaItem` keeps a single denormalised resume pointer per title so
 /// Continue Watching stays a single fetch; this model records every episode's
@@ -98,6 +98,69 @@ struct EpisodeProgressSnapshot: Sendable, Hashable {
     }
 }
 
+/// Finds an episode's history again after its provider changed how it writes
+/// the episode's data (another mirror, a new field), and among the sources of
+/// one title, which each write their own.
+enum EpisodeHistory {
+    private struct Place: Hashable {
+        let season: Int
+        let episode: Int
+    }
+
+    /// The episodes a title page lists, to look history rows up in.
+    struct Index {
+        private var listed = Set<String>()
+        private var places: [Place: [EpisodeDto]] = [:]
+
+        init(_ episodes: [EpisodeDto]) {
+            for episode in episodes where !episode.data.isEmpty && listed.insert(episode.data).inserted {
+                guard let season = episode.season, let number = episode.episode else { continue }
+                places[Place(season: season, episode: number), default: []].append(episode)
+            }
+        }
+
+        /// `data` of the listed episode a saved one stands for: the same data,
+        /// or else the only listed episode with its season, number and
+        /// edition. With two of those nothing is guessed.
+        func data(of saved: String?, season: Int?, episode: Int?, audio: String?) -> String? {
+            if let saved, listed.contains(saved) { return saved }
+            guard let season, let episode else { return nil }
+            let candidates = (places[Place(season: season, episode: episode)] ?? []).filter { EpisodeHistory.isSameEdition($0.audio, audio) }
+            return candidates.count == 1 ? candidates[0].data : nil
+        }
+
+        func data(of row: EpisodeProgress) -> String? {
+            row.isMovie ? nil : data(of: row.episodeData, season: row.season, episode: row.episode, audio: row.audio)
+        }
+    }
+
+    /// An unknown edition may be either.
+    static func isSameEdition(_ one: String?, _ other: String?) -> Bool { one == nil || other == nil || one == other }
+
+    /// Several rows of one episode read as one: watched when any of them is,
+    /// at the position played last.
+    static func combined(_ rows: [EpisodeProgress], as data: String) -> EpisodeProgressSnapshot? {
+        guard let latest = rows.max(by: { $0.updatedAt < $1.updatedAt }) else { return nil }
+        let played = rows.filter { $0.positionSeconds > 0 }.max { $0.updatedAt < $1.updatedAt } ?? latest
+        return EpisodeProgressSnapshot(episodeData: data, positionSeconds: played.positionSeconds, durationSeconds: played.durationSeconds,
+                                       watched: rows.contains(where: \.watched), updatedAt: latest.updatedAt)
+    }
+
+    /// Each episode of a title once, the first of `rows` that has it. Rows
+    /// without a season and number can't be told apart and all stay.
+    static func withoutTwins(_ rows: [EpisodeProgress]) -> [EpisodeProgress] {
+        var editions: [String: [String?]] = [:]
+        return rows.filter { row in
+            guard !row.isMovie, let season = row.season, let episode = row.episode else { return true }
+            let key = "\(row.itemID)|\(season)|\(episode)"
+            let seen = editions[key] ?? []
+            if seen.contains(where: { isSameEdition($0, row.audio) }) { return false }
+            editions[key] = seen + [row.audio]
+            return true
+        }
+    }
+}
+
 /// Thresholds shared by the store, the player and the tests.
 enum WatchProgressPolicy {
     /// Below this, a play was a mis-click — nothing worth resuming.
@@ -160,26 +223,29 @@ enum NextEpisodeResolver {
             return Pick(episode: last, resumeAt: snapshot.positionSeconds)
         }
 
+        // From here on the show itself: specials are never started unasked.
+        let regular = PlaybackSequence.regularEpisodes(episodes)
+
         // 2. The episode after the furthest watched one.
-        if let furthestWatched = episodes.lastIndex(where: { progress[$0.data]?.watched == true }) {
-            let next = episodes.index(after: furthestWatched)
-            if episodes.indices.contains(next) {
-                let episode = episodes[next]
+        if let furthestWatched = regular.lastIndex(where: { progress[$0.data]?.watched == true }) {
+            let next = regular.index(after: furthestWatched)
+            if regular.indices.contains(next) {
+                let episode = regular[next]
                 let resume = progress[episode.data].flatMap { $0.isResumable ? $0.positionSeconds : nil }
                 return Pick(episode: episode, resumeAt: resume)
             }
             // Everything watched: offer a rewatch from the start.
-            return Pick(episode: episodes[0], resumeAt: nil)
+            return Pick(episode: regular[0], resumeAt: nil)
         }
 
         // 3. Any partially watched episode (most recent first).
-        if let partial = episodes
+        if let partial = regular
             .compactMap({ episode in progress[episode.data].map { (episode, $0) } })
             .filter({ $0.1.isResumable })
             .max(by: { $0.1.updatedAt < $1.1.updatedAt }) {
             return Pick(episode: partial.0, resumeAt: partial.1.positionSeconds)
         }
 
-        return Pick(episode: episodes[0], resumeAt: nil)
+        return Pick(episode: regular[0], resumeAt: nil)
     }
 }

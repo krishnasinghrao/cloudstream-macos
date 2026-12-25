@@ -9,6 +9,9 @@ struct TMDbFacts: Equatable, Sendable {
     /// TMDB's main poster, as a file path; fills a title the provider gave
     /// no poster (ADR-0025).
     var posterPath: String? = nil
+    /// The title's best liked logo in a language that was asked for, as a
+    /// file path; only when logos were asked for (`TitleLogos`).
+    var logoPath: String? = nil
 }
 
 /// One saved title as the TMDB lookup sees it.
@@ -41,7 +44,9 @@ enum TMDbLookupError: Error, Equatable {
     case unauthorized
     /// Too many requests; try again later.
     case rateLimited
-    /// Network failure, server error or an unreadable answer.
+    /// No answer at all: no connection, or a network that blocks TMDB.
+    case unreachable
+    /// A server error or an unreadable answer.
     case unavailable
 }
 
@@ -72,34 +77,45 @@ struct TMDbMetadataClient: Sendable {
     /// An unexpanded `$(TMDB_API_KEY)` counts as no key.
     var isEnabled: Bool { !apiKey.isEmpty && !apiKey.contains("$(") }
 
+    /// Through the engine's resolver or macOS's own networking, whichever
+    /// answers (`TMDbTransport`).
     static let urlSessionFetch: Fetch = { url in
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = 12
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        return try await TMDbTransport.shared.fetch(request)
     }
 
     /// nil when TMDB has no certain match.
-    func lookup(_ query: TMDbTitleQuery) async throws -> TMDbFacts? {
+    /// - Parameter logoLanguages: also asks for the title's logos, in the
+    ///   same request; the earlier language is preferred.
+    func lookup(_ query: TMDbTitleQuery, logoLanguages: [String] = []) async throws -> TMDbFacts? {
         guard isEnabled else { return nil }
-        if let id = query.tmdbID, let facts = try await details(kind: query.kind, id: id, expectedYear: query.year) {
+        if let id = query.tmdbID, let facts = try await details(kind: query.kind, id: id, expectedYear: query.year, logoLanguages: logoLanguages) {
             return facts
         }
         if let imdb = query.imdbID, let id = try await find(imdb: imdb, kind: query.kind),
-           let facts = try await details(kind: query.kind, id: id, expectedYear: query.year) {
+           let facts = try await details(kind: query.kind, id: id, expectedYear: query.year, logoLanguages: logoLanguages) {
             return facts
         }
         guard let id = try await search(query) else { return nil }
-        return try await details(kind: query.kind, id: id, expectedYear: query.year)
+        return try await details(kind: query.kind, id: id, expectedYear: query.year, logoLanguages: logoLanguages)
+    }
+
+    /// The title's logo; nil without a certain match or a logo in `languages`.
+    func logoPath(_ query: TMDbTitleQuery, languages: [String]) async throws -> String? {
+        try await lookup(query, logoLanguages: languages)?.logoPath
     }
 
     // MARK: Requests
 
-    private func details(kind: TMDbTitleQuery.Kind, id: Int, expectedYear: Int?) async throws -> TMDbFacts? {
+    private func details(kind: TMDbTitleQuery.Kind, id: Int, expectedYear: Int?, logoLanguages: [String]) async throws -> TMDbFacts? {
         let path = kind == .movie ? "movie/\(id)" : "tv/\(id)"
-        var extra: [URLQueryItem] = []
-        if kind == .tv { extra.append(URLQueryItem(name: "append_to_response", value: "external_ids")) }
+        let appended = (kind == .tv ? ["external_ids"] : []) + (logoLanguages.isEmpty ? [] : ["images"])
+        var extra = appended.isEmpty ? [] : [URLQueryItem(name: "append_to_response", value: appended.joined(separator: ","))]
+        if !logoLanguages.isEmpty {
+            extra.append(URLQueryItem(name: "include_image_language", value: (logoLanguages + ["null"]).joined(separator: ",")))
+        }
         guard let json = try await get(path, extra) else { return nil }
         let date: Date?
         let runtime: Int?
@@ -118,7 +134,15 @@ struct TMDbMetadataClient: Sendable {
         // keep its IDs out and its date off the library.
         if let expectedYear, let date, abs(TitleMetadata.year(of: date) - expectedYear) > 1 { return nil }
         let poster = (json["poster_path"] as? String).flatMap { TMDbPosterOption.isPlainPath($0) ? $0 : nil }
-        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb, posterPath: poster)
+        return TMDbFacts(tmdbID: id, releaseDate: date, runtimeMinutes: runtime, imdbID: imdb, posterPath: poster,
+                         logoPath: (json["images"] as? [String: Any]).flatMap { Self.logoPath(fromImages: $0, languages: logoLanguages) })
+    }
+
+    /// By language in the order given, one with no language last; the most
+    /// liked of the first that has any.
+    static func logoPath(fromImages json: [String: Any], languages: [String]) -> String? {
+        let logos = TMDbPosterOption.options(fromImages: json, key: "logos")
+        return (languages.map(Optional.some) + [nil]).lazy.compactMap { language in logos.first { $0.language == language } }.first?.path
     }
 
     private func find(imdb: String, kind: TMDbTitleQuery.Kind) async throws -> Int? {
@@ -162,16 +186,15 @@ struct TMDbMetadataClient: Sendable {
     /// The decoded object, or nil for 404.
     private func get(_ path: String, _ items: [URLQueryItem]) async throws -> [String: Any]? {
         guard var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)") else { return nil }
-        components.queryItems = [URLQueryItem(name: "api_key", value: apiKey)] + items
-        // URLComponents leaves "+" literal, which servers decode as a space.
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacing("+", with: "%2B")
+        components.setQueryItems([URLQueryItem(name: "api_key", value: apiKey)] + items)
         guard let url = components.url else { return nil }
         let data: Data
         let status: Int
         do { (data, status) = try await fetch(url) } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw TMDbLookupError.unavailable
+            try Task.checkCancellation()
+            throw TMDbLookupError.unreachable
         }
         switch status {
         case 200: break

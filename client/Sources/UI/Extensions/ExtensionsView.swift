@@ -8,6 +8,9 @@ struct ExtensionsView: View {
     @State private var selectedTab: ExtensionTab = .installed
     @State private var query = ""
     @State private var showAddRepoSheet = false
+    /// Until the sheet is gone, not only told to go: one that is asked for
+    /// again while it closes doesn't come back.
+    @State private var addRepoSheetIsUp = false
     @State private var repoURLInput = ""
     @State private var repoPendingRemoval: RepositoryDto?
     @State private var pluginPendingRemoval: PluginDto?
@@ -53,12 +56,21 @@ struct ExtensionsView: View {
             // window past the screen and shifts the whole UI (sidebar included) up.
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
-        .sheet(isPresented: $showAddRepoSheet) {
-            AddRepositorySheet(store: store, initialURL: repoURLInput, engineReady: appState.isEngineReady)
+        .sheet(isPresented: $showAddRepoSheet, onDismiss: {
+            addRepoSheetIsUp = false
+            consumePendingRepository()
+        }) {
+            AddRepositorySheet(store: store, initialURL: repoURLInput, engineReady: appState.isEngineReady,
+                               onFailure: consumePendingRepository)
+                // A second link while the sheet is open replaces the first one's address.
+                .id(repoURLInput)
+                .closesOnLock()
+                .onAppear { addRepoSheetIsUp = true }
         }
         .sheet(item: $selectedRepoForBrowse) { repo in
             RepositoryCatalogSheet(repo: repo, store: store, engineReady: appState.isEngineReady,
                                    requestConsent: { repoPendingConsent = $0 })
+                .closesOnLock()
         }
         .confirmationDialog("Uninstall “\(pluginPendingRemoval?.name ?? "")”?", isPresented: Binding(
             get: { pluginPendingRemoval != nil }, set: { if !$0 { pluginPendingRemoval = nil } }
@@ -110,15 +122,25 @@ struct ExtensionsView: View {
         }
         .sheet(item: $repoPendingReTrust) { repo in
             ReTrustSheet(repo: repo, store: store)
+                .closesOnLock()
         }
         .sheet(item: $pluginForPreferences) { plugin in
             ExtensionPreferencesSheet(plugin: plugin)
+                .closesOnLock()
         }
         .sheet(item: $pluginForSettings) { plugin in
             ProviderSettingsSheet(plugin: plugin)
+                .closesOnLock()
+        }
+        .onLock {
+            pluginPendingRemoval = nil
+            repoPendingRemoval = nil
+            repoPendingConsent = nil
         }
         .onAppear(perform: consumePendingRepository)
         .onChange(of: windowSession.pendingRepoAdd) { _, _ in consumePendingRepository() }
+        .onChange(of: store.isAddingRepository) { _, _ in if !addRepoSheetIsUp { consumePendingRepository() } }
+        .onChange(of: AppLock.shared.isLocked) { _, _ in if !addRepoSheetIsUp { consumePendingRepository() } }
         .onChange(of: selectedTab) { _, _ in query = "" }
     }
 
@@ -321,7 +343,10 @@ struct ExtensionsView: View {
     }
 
     private func consumePendingRepository() {
-        guard let pending = windowSession.pendingRepoAdd else { return }
+        // While a repository is being added its sheet stays as it is, and the
+        // link waits until that failed or the sheet has closed.
+        // Behind the lock it waits too: a sheet would open above the lock screen.
+        guard let pending = windowSession.pendingRepoAdd, !store.isAddingRepository, !AppLock.shared.isLocked else { return }
         repoURLInput = pending
         windowSession.pendingRepoAdd = nil
         showAddRepoSheet = true
@@ -422,6 +447,10 @@ private struct InstalledExtensionRow: View {
                     .font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 if plugin.updateAvailable == true, let available = plugin.availableVersion {
                     Text("Version \(available) is available").font(.caption).foregroundStyle(.blue)
+                }
+                if plugin.updateAvailable == true, let error = plugin.updateError, !error.isEmpty {
+                    Label("The update couldn’t be used, so the installed version stays. \(error)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange).lineLimit(3).help(error)
                 }
                 if plugin.repositoryPresent == false {
                     Text("Its repository was removed; this extension no longer receives updates.").font(.caption).foregroundStyle(.secondary)
@@ -647,11 +676,13 @@ private struct AddRepositorySheet: View {
     @Environment(\.dismiss) private var dismiss
     let store: ExtensionsStore
     let engineReady: Bool
+    let onFailure: () -> Void
     @State private var url: String
 
-    init(store: ExtensionsStore, initialURL: String, engineReady: Bool) {
+    init(store: ExtensionsStore, initialURL: String, engineReady: Bool, onFailure: @escaping () -> Void) {
         self.store = store
         self.engineReady = engineReady
+        self.onFailure = onFailure
         _url = State(initialValue: initialURL)
     }
 
@@ -683,7 +714,7 @@ private struct AddRepositorySheet: View {
     private func add() {
         let target = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, engineReady, !store.isAddingRepository else { return }
-        Task { if await store.addRepository(target) { dismiss() } }
+        Task { if await store.addRepository(target) { dismiss() } else { onFailure() } }
     }
 }
 
@@ -782,7 +813,7 @@ private struct RepositoryCatalogSheet: View {
             }
         }
         .padding(22).frame(width: 720, height: 580)
-        .sheet(item: $detailPlugin) { plugin in CatalogDetailSheet(plugin: plugin) }
+        .sheet(item: $detailPlugin) { plugin in CatalogDetailSheet(plugin: plugin).closesOnLock() }
         .task(id: "\(repo.url)|\(store.catalogRevision)|\(retry)|\(engineReady)") {
             if engineReady { await catalog.load(repoURL: repo.url) }
         }

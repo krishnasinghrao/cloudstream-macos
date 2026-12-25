@@ -107,15 +107,17 @@ importing that folder (Part 3).
   several boards is copied into each. Beside them, "CloudStream
   Gallery.json" (format `cloudstream-gallery`, version 1) lists the boards
   and, for each still, its first file, film, episode, moment, tags,
-  palette, credits and boards. The folder is useful in Finder as it is.
+  palette, credits, note (when it has one) and boards. The folder is useful in Finder as it is.
 - **Import.** Images, folders of images (looked through, at most 2,000
-  files) or an export folder. A plain image is copied in as a PNG, upright,
+  files; the result says when there were more) or an export folder, which
+  only the 16 MB limit on its gallery file bounds. A plain image is copied in as a PNG, upright,
   loses its bars like a saved frame, and goes to Unsorted or the board it
   was imported to; the name of an old CloudStream screenshot ("Dark S1, E4
   12.34") gives its title, episode and moment, and any other name is the
   title. Such stills have nothing to play. An export folder brings back its
   boards, joining a board of the same name in the same place, and its
-  stills with their tags, palettes and credits; a still already in the
+  stills with their tags, palettes, credits and notes; a moment past two
+  days, which only a damaged file has, becomes 0; a still already in the
   gallery (by ID) is not copied again but is put on the export's boards.
   The gallery file's paths are read only inside the export folder.
 - **Moving between Macs.** Export the whole gallery and import it on the
@@ -157,7 +159,8 @@ replaced by:
   slider. `GalleryArrangement` does the filtering, sorting and grouping
   without SwiftUI. The Gallery page and each board remember their own
   view (`UserPreferences.galleryViewOptions`, keyed "all" or
-  "board:<id>"), and an unknown value falls back to its default.
+  "board:<id>", for every profile's boards), and an unknown value falls back
+  to its default. Deleting a board forgets its view and no other.
 - **Colour sort** orders by the hue of a still's first clearly coloured
   swatch, red to violet, then grey stills light to dark, then stills with
   no palette.
@@ -190,13 +193,20 @@ replaced by:
   are dropped.
 - **Save Poster to Gallery.** Right-clicking a title (Home, Library, pages,
   search and discover results, or the title page's artwork) saves its
-  poster as a gallery item of kind Poster (`GalleryPolicy.posterMediaType`).
+  poster as a gallery item of kind Poster (`TitleArtwork.poster`).
   The poster is fetched at the largest size its host is known to serve
   (TMDB's "original", IMDb-style images without their size suffix), then
   the address as given, through the same bounded loader as artwork, never
   from this Mac or the local network. Posters keep their borders, have no
   moment and nothing to play, sit with their film when grouped by film, and
   go on boards like stills.
+- **Save Backdrop and Save Title Logo.** A title page's top had one menu,
+  so it offered the poster wherever it was clicked. The backdrop's menu now
+  starts with Save Backdrop to Gallery and the logo has its own, Save Title
+  Logo to Gallery; each saves the picture the page shows, TMDB's stand-in
+  logo included, by the poster's rules. The kinds are `TitleArtwork`, and a
+  still of any of them remembers the title's poster. Cards show a logo
+  whole on a dark ground, and its palette skips see-through pixels.
 - **Exporting chosen stills.** ⌘-click picks a still and ⇧-click a run of
   them; while any are picked a click adds or removes one. A bar shows the
   count with Select All, Add to Board, Export and Done. Export Still… on a

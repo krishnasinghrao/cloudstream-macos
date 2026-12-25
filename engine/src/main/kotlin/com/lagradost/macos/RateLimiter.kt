@@ -3,7 +3,7 @@ package com.lagradost.macos
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Token-bucket rate limiting for IPC endpoints (plan WS-4.3).
+ * Token-bucket rate limiting for IPC endpoints.
  *
  * Bounds runaway clients: a UI bug or a retry storm cannot turn the daemon
  * into a scraping hammer. Buckets are per endpoint-group; capacity is
@@ -40,7 +40,7 @@ class RateLimiter(
             "details" to RateLimiter(capacity = 60, refillPerSecond = 30.0),
             "links" to RateLimiter(capacity = 60, refillPerSecond = 30.0),
             // Relay registration, stream inspection and link checks: playback
-            // must not be refused because link loading used up "links" (ENG-08).
+            // must not be refused because link loading used up "links".
             "media" to RateLimiter(capacity = 60, refillPerSecond = 30.0),
             "sync" to RateLimiter(capacity = 4, refillPerSecond = 0.5),
             "solve" to RateLimiter(capacity = 10, refillPerSecond = 5.0),

@@ -95,7 +95,10 @@ struct SettingsView: View {
         // CloudStream ▸ Check for Updates… shows its result here.
         .onChange(of: SoftwareUpdater.shared.settingsFocusRequest) { selectedTab = .general }
         // Settings can export the library and manage profiles, so it sits
-        // behind the same lock as the main window (ADR-0014).
+        // behind the same lock as the main window (ADR-0014). The overlay
+        // alone would leave its controls to the keyboard and VoiceOver.
+        .disabled(AppLock.shared.isLocked)
+        .accessibilityHidden(AppLock.shared.isLocked)
         .overlay {
             if AppLock.shared.isLocked { LockView() }
         }
@@ -111,6 +114,7 @@ struct SettingsView: View {
                 appState.preferences.downloadDirectory = folder
             }
         }
+        .onLock { showFolderPicker = false }
     }
 
     // MARK: - General
@@ -207,7 +211,7 @@ struct SettingsView: View {
             } header: {
                 Text("Backup")
             } footer: {
-                Text("Backups contain your library, watch history, per-show settings, preferences and extension list — never passwords or downloaded files. Import also accepts backups from CloudStream for Android. The last \(BackupService.retainedAutoBackups) automatic backups of each profile are kept.")
+                Text("Backups contain your library, watch history, per-show settings, preferences and extension list — never passwords, downloaded files or Gallery stills. Import also accepts backups from CloudStream for Android. The last \(BackupService.retainedAutoBackups) automatic backups of each profile are kept.")
                     .foregroundStyle(.secondary)
             }
 
@@ -233,7 +237,7 @@ struct SettingsView: View {
             }
 
             Section("Maintenance") {
-                // Clear Cache moved to Storage, with each cache's size and limit (PERF-05).
+                // Clear Cache moved to Storage, with each cache's size and limit.
                 LabeledContent("Caches") {
                     Button("Manage Storage…") { selectedTab = .storage }
                 }
@@ -247,7 +251,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("Delete CloudStream Settings Button")
                 }
             } footer: {
-                Text("Removes your library, history, profiles, extensions, settings, caches and logs from this Mac, then moves CloudStream to the Trash. You’re asked to back up first. Downloaded videos are kept unless you choose otherwise.")
+                Text("Removes your library, history, Gallery, profiles, extensions, settings, caches and logs from this Mac, then moves CloudStream to the Trash. You’re asked to back up first. Downloaded videos are kept unless you choose otherwise.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -257,6 +261,7 @@ struct SettingsView: View {
     // MARK: - Library
 
     @State private var confirmClearHistory = false
+    @State private var confirmResetSuggestions = false
 
     private var libraryTab: some View {
         @Bindable var preferences = appState.preferences
@@ -287,8 +292,44 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Home") {
+            Section {
+                LabeledContent("Poster size") {
+                    HStack {
+                        Slider(value: Binding(
+                            get: { Double(appState.preferences.posterSize) },
+                            set: { appState.preferences.posterSize = Int($0.rounded()) },
+                        ), in: Double(UserPreferences.posterSizeRange.lowerBound)...Double(UserPreferences.posterSizeRange.upperBound), step: 10)
+                        .frame(width: 200)
+                        .accessibilityLabel("Poster size")
+                        .accessibilityValue("\(preferences.posterSize)%")
+                        Text("\(preferences.posterSize)%")
+                            .font(.body.monospacedDigit())
+                            .frame(width: 48, alignment: .trailing)
+                        Button("Reset") { appState.preferences.posterSize = UserPreferences.standardPosterSize }
+                            .disabled(preferences.posterSize == UserPreferences.standardPosterSize)
+                            .help("Back to the standard size")
+                    }
+                }
+                Toggle("Show posters only", isOn: $preferences.showPostersOnly)
+            } header: {
+                Text("Title Cards")
+            } footer: {
+                Text("Poster size changes the title and episode cards on Home, in the Library, on pages, in Search and in More Like This. Show posters only hides the title, episode, year and other text under them; point at a poster to see its title.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                Toggle("Suggest titles from my library", isOn: $preferences.showSuggestions)
+                LabeledContent("Suggestions") {
+                    Button("Reset…") { confirmResetSuggestions = true }
+                }
+                .help("Forgets which titles you marked Not Interested, what was suggested and which title pages you opened.")
                 Toggle("Show provider homepage (Discover)", isOn: $preferences.showDiscoverOnHome)
+            } header: {
+                Text("Home")
+            } footer: {
+                Text("Suggestions bring back titles you saved, started or looked at, on Home and under More Like This. They are worked out on this Mac from your library, history, ratings, pages and downloads. Nothing is sent anywhere.")
+                    .foregroundStyle(.secondary)
             }
 
             Section("Watch History") {
@@ -309,10 +350,19 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog("Reset suggestions?", isPresented: $confirmResetSuggestions) {
+            Button("Reset Suggestions", role: .destructive) { LibraryStore.shared.perform { try RecommendationService.shared.reset() } }
+        } message: {
+            Text("Titles marked Not Interested can be suggested again, and CloudStream forgets which title pages you opened. Your library and history stay.")
+        }
         .confirmationDialog("Clear all watch history?", isPresented: $confirmClearHistory) {
             Button("Clear History", role: .destructive) { LibraryStore.shared.perform { try LibraryStore.shared.clearAllWatchHistory() } }
         } message: {
             Text("Resume positions and watched marks for every title are removed. This can't be undone.")
+        }
+        .onLock {
+            confirmResetSuggestions = false
+            confirmClearHistory = false
         }
     }
 
@@ -352,6 +402,9 @@ struct SettingsView: View {
                     in: UserPreferences.downloadConcurrencyRange,
                 )
                 .help("Limits parallel downloads from one provider so its hosts don't rate-limit you")
+                // A raised limit starts waiting downloads now, not when one ends.
+                .onChange(of: preferences.maxConcurrentDownloads) { DownloadService.shared.drainQueue() }
+                .onChange(of: preferences.maxDownloadsPerProvider) { DownloadService.shared.drainQueue() }
                 Picker("Download quality", selection: $preferences.preferredQuality) {
                     Text("Best available").tag(0)
                     Text("2160p").tag(2160)
@@ -427,7 +480,7 @@ struct SettingsView: View {
     }
 }
 
-/// Settings ▸ Storage (PERF-05): each cache's size, limit and Clear, and the
+/// Settings ▸ Storage: each cache's size, limit and Clear, and the
 /// sizes of what is kept (downloads, the library). Caches are rebuilt as
 /// you browse; clearing one never touches downloads, the library or
 /// extensions.

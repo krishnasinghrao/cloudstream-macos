@@ -2,11 +2,17 @@ package com.lagradost.macos
 
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.macos.models.DetailsDto
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import kotlin.test.*
 
-/** Regressions for defects found while fact-checking the remediation (2026-09-30). */
+/** Regressions for defects found while checking earlier fixes. */
 class FactCheckRegressionTest {
     private val repo = SignedCatalogFixture("https://factcheck.invalid/repo.json")
     private val artifact = "fact check extension".toByteArray()
@@ -98,6 +104,23 @@ class FactCheckRegressionTest {
 
         DaemonRuntime.resetForTest(LaunchOptions(safeMode = true))
         assertNull(BackgroundRefresh.runOnce { error("must not sync in safe mode") })
+        BackgroundRefresh.resetForTest()
+    }
+
+    @Test fun `a repository that times out is one failure and only cancellation ends the refresh`() = runBlocking<Unit> {
+        val urls = listOf("https://slow.invalid/repo.json", "https://next.invalid/repo.json")
+        DaemonState.update { state -> state.copy(repos = urls.map { DaemonState.PersistedRepository(url = it) }) }
+        val visited = mutableListOf<String>()
+        val result = assertNotNull(BackgroundRefresh.runOnce { visited += it; withTimeout(1) { delay(1_000) } })
+        assertEquals(urls, visited)
+        assertEquals(2, result.syncFailures)
+
+        visited.clear()
+        val entered = CompletableDeferred<Unit>()
+        val refreshing = launch { BackgroundRefresh.runOnce { visited += it; entered.complete(Unit); awaitCancellation() } }
+        withTimeout(5_000) { entered.await() }
+        refreshing.cancelAndJoin()
+        assertEquals(urls.take(1), visited, "a cancelled refresh does not go on to the next repository")
         BackgroundRefresh.resetForTest()
     }
 

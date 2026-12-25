@@ -258,12 +258,10 @@ final class UpdatePreparationTests: XCTestCase {
 
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
 
-    /// A minimal app bundle, ad-hoc signed unless `sign` is false, packed in
-    /// a disk image the way package_app.sh does. Returns the image.
-    private func makeDiskImage(version: String, identifier: String? = nil, minimumSystem: String = "15.0",
-                               sign: Bool = true) throws -> URL {
-        let source = root.appendingPathComponent("dmg-root-\(UUID().uuidString)")
-        let app = source.appendingPathComponent("CloudStream.app/Contents")
+    /// A folder with a minimal CloudStream.app, ad-hoc signed unless `sign` is false.
+    private func makeAppFolder(version: String, identifier: String? = nil, minimumSystem: String = "15.0", sign: Bool = true) throws -> URL {
+        let folder = root.appendingPathComponent("dmg-root-\(UUID().uuidString)")
+        let app = folder.appendingPathComponent("CloudStream.app/Contents")
         try FileManager.default.createDirectory(at: app.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
         let info: [String: Any] = ["CFBundleIdentifier": identifier ?? self.identifier, "CFBundleShortVersionString": version,
                                    "CFBundleExecutable": "CloudStream", "CFBundlePackageType": "APPL",
@@ -273,13 +271,25 @@ final class UpdatePreparationTests: XCTestCase {
         try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: app.appendingPathComponent("MacOS/CloudStream").path)
         if sign {
             XCTAssertEqual(try run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier ?? self.identifier,
-                                                         source.appendingPathComponent("CloudStream.app").path]), 0)
+                                                         folder.appendingPathComponent("CloudStream.app").path]), 0)
         } else {
             _ = try run("/usr/bin/codesign", ["--remove-signature", app.appendingPathComponent("MacOS/CloudStream").path])
         }
+        return folder
+    }
+
+    /// The app folder packed in a disk image the way package_app.sh does.
+    /// macOS's disk image service can be busy, so making one is tried again.
+    private func makeDiskImage(version: String, identifier: String? = nil) throws -> URL {
+        let source = try makeAppFolder(version: version, identifier: identifier)
         let image = root.appendingPathComponent("CloudStream-\(UUID().uuidString).dmg")
-        XCTAssertEqual(try run("/usr/bin/hdiutil", ["create", "-volname", "CloudStream", "-srcfolder", source.path,
-                                                    "-ov", "-format", "ULMO", "-quiet", image.path]), 0)
+        var status: Int32 = -1
+        for attempt in 1...3 where status != 0 {
+            if attempt > 1 { Thread.sleep(forTimeInterval: 1) }
+            status = try run("/usr/bin/hdiutil", ["create", "-volname", "CloudStream", "-srcfolder", source.path,
+                                                  "-ov", "-format", "ULMO", "-quiet", image.path])
+        }
+        XCTAssertEqual(status, 0)
         return image
     }
 
@@ -329,19 +339,43 @@ final class UpdatePreparationTests: XCTestCase {
         XCTAssertNoThrow(try UpdateInstaller.verifySignature(of: staged, requirement: "identifier \"\(identifier)\""))
         XCTAssertFalse(FileManager.default.fileExists(atPath: request.diskImage.path))
         XCTAssertFalse(mountedVolumes().contains { $0.hasPrefix(request.stagingDirectory.resolvingSymlinksInPath().path) })
+
+        // The check right before the swap: whole now, and not after a file is gone.
+        func verify() throws {
+            try UpdateInstaller.verifyStaged(staged, bundleIdentifier: identifier, release: request.release.version,
+                                             current: request.currentVersion, teamIdentifier: nil)
+        }
+        XCTAssertNoThrow(try verify())
+        try FileManager.default.removeItem(at: staged.appendingPathComponent("Contents/MacOS/CloudStream"))
+        XCTAssertThrowsError(try verify())
     }
 
-    func testTamperedWrongOrUnsignedImagesAreRefused() async throws {
-        await assertFails(try request(try makeDiskImage(version: "1.2.0"), digest: String(repeating: "0", count: 64)), with: .checksumMismatch)
+    func testTamperedOrWrongImagesAreRefused() async throws {
+        let tampered = root.appendingPathComponent("tampered.dmg")
+        try Data("not what the release announced".utf8).write(to: tampered)
+        await assertFails(try request(tampered, digest: String(repeating: "0", count: 64)), with: .checksumMismatch)
+        let broken = root.appendingPathComponent("broken.dmg")
+        try Data("not a disk image".utf8).write(to: broken)
+        await assertFails(try request(broken), with: .mountFailed)
         await assertFails(try request(try makeDiskImage(version: "1.2.0", identifier: "com.other.app")), with: .wrongApp("com.other.app"))
-        await assertFails(try request(try makeDiskImage(version: "1.3.0")), with: .wrongVersion(expected: "1.2.0", found: "1.3.0"))
-        await assertFails(try request(try makeDiskImage(version: "1.0.0"), release: "1.0.0"), with: .notNewer("1.0.0"))
-        await assertFails(try request(try makeDiskImage(version: "1.2.0", minimumSystem: "99.0")), with: .requiresNewerMacOS("99.0"))
-        do {
-            _ = try await UpdateInstaller.prepare(try request(try makeDiskImage(version: "1.2.0", sign: false)))
-            XCTFail("an unsigned app must be refused")
-        } catch {
-            guard case .signature = error as? UpdateInstaller.InstallError else { return XCTFail("\(error)") }
+    }
+
+    /// The same checks the app in an image goes through, on the app itself.
+    func testAnAppThatIsNotTheAnnouncedUpdateIsRefused() throws {
+        func refusal(_ folder: URL, release: String = "1.2.0") throws -> UpdateInstaller.InstallError? {
+            do {
+                try UpdateInstaller.verifyStaged(folder.appendingPathComponent("CloudStream.app"), bundleIdentifier: identifier,
+                                                 release: try XCTUnwrap(SemanticVersion(release)),
+                                                 current: SemanticVersion(major: 1, minor: 0, patch: 0), teamIdentifier: nil)
+                return nil
+            } catch let error as UpdateInstaller.InstallError { return error }
+        }
+        XCTAssertNil(try refusal(makeAppFolder(version: "1.2.0")))
+        XCTAssertEqual(try refusal(makeAppFolder(version: "1.3.0")), .wrongVersion(expected: "1.2.0", found: "1.3.0"))
+        XCTAssertEqual(try refusal(makeAppFolder(version: "1.0.0"), release: "1.0.0"), .notNewer("1.0.0"))
+        XCTAssertEqual(try refusal(makeAppFolder(version: "1.2.0", minimumSystem: "99.0")), .requiresNewerMacOS("99.0"))
+        guard case .signature = try refusal(makeAppFolder(version: "1.2.0", sign: false)) else {
+            return XCTFail("an unsigned app must be refused")
         }
     }
 
@@ -373,6 +407,9 @@ final class SoftwareUpdaterTests: XCTestCase {
         var downloadGates: [CheckedContinuation<Void, Never>] = []
         var holdDownload = false
         var swapError: Error?
+        var stagedError: Error?
+        var fetchGates: [CheckedContinuation<Void, Never>] = []
+        var holdFetch = false
         var location: UpdateInstaller.Location = .supported
         var swaps: [(URL, URL)] = []
         var relaunches = 0
@@ -418,6 +455,7 @@ final class SoftwareUpdaterTests: XCTestCase {
             location: { fake.location },
             fetchLatest: {
                 fake.fetches += 1
+                if fake.holdFetch { await withCheckedContinuation { fake.fetchGates.append($0) } }
                 if let error = fake.fetchError { throw error }
                 return fake.latest
             },
@@ -441,6 +479,7 @@ final class SoftwareUpdaterTests: XCTestCase {
                 return request.stagingDirectory.appendingPathComponent("CloudStream.app")
             },
             teamIdentifier: { nil },
+            verifyStaged: { _, _ in if let error = fake.stagedError { throw error } },
             swap: {
                 if let error = fake.swapError { throw error }
                 fake.swaps.append(($0, $1))
@@ -602,6 +641,88 @@ final class SoftwareUpdaterTests: XCTestCase {
         next.automaticallyChecks = false
         next.start()
         XCTAssertTrue(next.lastBackgroundError?.contains("couldn’t be installed") == true, next.lastBackgroundError ?? "nil")
+    }
+
+    func testAStagedUpdateDamagedSinceItsDownloadIsNotInstalled() async {
+        let fake = Fake()
+        fake.latest = release("1.1.0")
+        let updater = makeUpdater(fake)
+        updater.checkNow()
+        await waitFor { updater.phase == .available(release("1.1.0")) }
+        updater.download()
+        await waitFor { updater.phase == .ready(release("1.1.0")) }
+        fake.stagedError = UpdateInstaller.InstallError.appMissing
+        updater.restartToUpdate()
+        updater.installAtTermination()
+        XCTAssertTrue(fake.swaps.isEmpty, "the installed app stays")
+        XCTAssertEqual(fake.relaunches, 1, "Restart was chosen: the app comes back")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staging.path))
+        XCTAssertNil(defaults.string(forKey: "CSUpdateStagingDirectory"))
+
+        let relaunched = makeUpdater(fake)
+        relaunched.automaticallyChecks = false
+        relaunched.start()
+        XCTAssertTrue(relaunched.lastBackgroundError?.contains("1.1.0") == true)
+    }
+
+    func testACheckThatEndsDuringADownloadDoesNotReplaceIt() async {
+        let fake = Fake()
+        fake.latest = release("1.1.0")
+        let updater = makeUpdater(fake)
+        updater.checkNow()
+        await waitFor { updater.phase == .available(release("1.1.0")) }
+        for failure in [nil, URLError(.timedOut)] {
+            // A background check is under way when Download is chosen.
+            fake.holdFetch = true
+            fake.holdDownload = true
+            fake.fetchError = failure
+            let check = Task { await updater.runCheck(userInitiated: false) }
+            await waitFor { fake.fetchGates.count == 1 }
+            updater.download()
+            await waitFor { fake.downloadGates.count == 1 }
+            fake.fetchGates.removeFirst().resume()
+            await check.value
+            guard case .downloading = updater.phase else { return XCTFail("\(updater.phase)") }
+            updater.cancelDownload()
+            fake.downloadGates.removeFirst().resume()
+        }
+    }
+
+    func testAFailedAutomaticCheckLeavesTheManualOneBesideItAlone() async {
+        // The automatic check starts second and fails last.
+        let fake = Fake()
+        fake.latest = release("1.1.0")
+        fake.holdFetch = true
+        let updater = makeUpdater(fake)
+        let manual = Task { await updater.runCheck(userInitiated: true) }
+        await waitFor { fake.fetchGates.count == 1 }
+        let automatic = Task { await updater.runCheck(userInitiated: false) }
+        await waitFor { fake.fetchGates.count == 2 }
+        fake.fetchGates[0].resume()
+        await manual.value
+        fake.fetchError = URLError(.timedOut)
+        fake.fetchGates[1].resume()
+        await automatic.value
+        XCTAssertEqual(updater.phase, .available(release("1.1.0")), "not back to Checking, which would keep the button off")
+        XCTAssertNotNil(updater.lastBackgroundError)
+
+        // It starts first and fails while the manual one is still running.
+        let other = Fake()
+        other.latest = release("1.1.0")
+        other.holdFetch = true
+        let second = makeUpdater(other)
+        let earlier = Task { await second.runCheck(userInitiated: false) }
+        await waitFor { other.fetchGates.count == 1 }
+        let asked = Task { await second.runCheck(userInitiated: true) }
+        await waitFor { other.fetchGates.count == 2 }
+        other.fetchError = URLError(.timedOut)
+        other.fetchGates[0].resume()
+        await earlier.value
+        XCTAssertEqual(second.phase, .checking)
+        other.fetchError = nil
+        other.fetchGates[1].resume()
+        await asked.value
+        XCTAssertEqual(second.phase, .available(release("1.1.0")))
     }
 
     func testFailedPreparationOffersRetryAndNothingInstalls() async {

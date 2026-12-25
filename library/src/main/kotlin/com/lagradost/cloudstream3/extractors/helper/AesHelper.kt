@@ -28,7 +28,7 @@ object AesHelper {
         padding: Boolean = true,
     ): String? {
         if (encrypt) {
-            // Upstream meaning (LIB-04): `data` is CryptoJS JSON; encrypt its
+            // Upstream meaning: `data` is CryptoJS JSON; encrypt its
             // `ct` with the key and IV derived from `pass` and `s`, and
             // return the ciphertext as base64.
             val parse = AppUtils.tryParseJson<AesData>(data) ?: return null

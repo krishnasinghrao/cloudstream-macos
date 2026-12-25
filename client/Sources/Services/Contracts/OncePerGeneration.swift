@@ -1,6 +1,6 @@
 import Foundation
 
-/// A message shown at most once per engine generation (audit Q8): bootstrap
+/// A message shown at most once per engine generation: bootstrap
 /// retries the legacy repository import on every pass, but a failure is
 /// reported once for each engine, not on every retry.
 struct OncePerGeneration: Equatable, Sendable {

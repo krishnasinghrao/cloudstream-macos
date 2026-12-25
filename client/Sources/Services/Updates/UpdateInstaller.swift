@@ -195,21 +195,36 @@ enum UpdateInstaller {
         let copy = try await run("/usr/bin/ditto", [source.path, staged.path])
         guard copy.status == 0 else { throw InstallError.copyFailed }
         // What gets installed is the copy: check it again.
-        try verifyBundle(staged, bundleIdentifier: request.bundleIdentifier, release: request.release.version,
-                         current: request.currentVersion)
-        try verifySignature(of: staged, requirement: requirement)
+        try verifyStaged(staged, bundleIdentifier: request.bundleIdentifier, release: request.release.version,
+                         current: request.currentVersion, teamIdentifier: request.teamIdentifier)
         return staged
     }
 
+    /// Whether the staged app is whole and the one the release announced.
+    /// Checked after the copy, and again right before it replaces the
+    /// installed app: days can lie between, and macOS cleans up temporary
+    /// folders.
+    static func verifyStaged(_ app: URL, bundleIdentifier: String, release: SemanticVersion, current: SemanticVersion,
+                             teamIdentifier: String?) throws {
+        try verifyBundle(app, bundleIdentifier: bundleIdentifier, release: release, current: current)
+        try verifySignature(of: app, requirement: requirement(bundleIdentifier: bundleIdentifier, teamIdentifier: teamIdentifier))
+    }
+
+    /// macOS now and then refuses a good image for a moment while its disk
+    /// image service is busy, so a refusal is tried again before it counts.
     private static func attach(_ image: URL, under directory: URL) async throws -> URL {
-        let result = try await run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen",
-                                                        "-mountrandom", directory.path, "-plist", image.path])
-        guard result.status == 0,
-              let plist = try? PropertyListSerialization.propertyList(from: result.output, format: nil) as? [String: Any],
-              let entities = plist["system-entities"] as? [[String: Any]],
-              let path = entities.compactMap({ $0["mount-point"] as? String }).first
-        else { throw InstallError.mountFailed }
-        return URL(fileURLWithPath: path, isDirectory: true)
+        for attempt in 1...3 {
+            if attempt > 1 { try await Task.sleep(for: .seconds(1)) }
+            let result = try await run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen",
+                                                            "-mountrandom", directory.path, "-plist", image.path])
+            if result.status == 0,
+               let plist = try? PropertyListSerialization.propertyList(from: result.output, format: nil) as? [String: Any],
+               let entities = plist["system-entities"] as? [[String: Any]],
+               let path = entities.compactMap({ $0["mount-point"] as? String }).first {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        throw InstallError.mountFailed
     }
 
     private static func detach(_ mountPoint: URL) {
@@ -265,8 +280,7 @@ enum UpdateInstaller {
     /// unpacked app (about three times the image), with headroom.
     static func ensureSpace(for imageBytes: Int64, at directory: URL) throws {
         let needed = imageBytes * 4
-        let available = (try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage) ?? Int64.max
+        let available = DownloadPolicy.volumeCapacity(for: directory)?.free ?? .max
         guard available >= needed else { throw InstallError.notEnoughSpace(needed: needed) }
     }
 

@@ -97,7 +97,7 @@ internal class RepositoryTransport(
     override suspend fun fetch(url: String, maxBytes: Int): RepositoryDocument {
         require(maxBytes in 1..MAX_RESPONSE_BYTES)
         val client = clientForPolicy()
-        // The optional jsDelivr mirror (N2) changes only where bytes come from:
+        // The optional jsDelivr mirror changes only where bytes come from:
         // the document keeps its original address as its identity.
         val mirror = if (com.lagradost.macos.network.GitHubMirror.enabled) com.lagradost.macos.network.GitHubMirror.mirrorOf(url) else null
         return withTimeout(60_000) {
@@ -142,7 +142,7 @@ internal class RepositoryTransport(
             // identical. Unexpected content encodings are rejected, not inflated.
              .header("Accept-Encoding", "identity").apply {
                 // Only clearance the user's own challenge solve produced for this origin;
-                // no host gets a hard-coded header or cookie (RT-09).
+                // no host gets a hard-coded header or cookie.
                 // The clearance holds only for the browser that earned it.
                 if (cookie != null) header("Cookie", cookie).header("User-Agent", SolveBridge.SOLVER_USER_AGENT)
             }.build()
@@ -193,7 +193,7 @@ internal class RepositoryTransport(
 
     private fun checkedUrl(raw: String): HttpUrl {
         val url = requireHttpsUrl(raw)
-        // Every hop, including redirect targets, is held to the blocklist (M5).
+        // Every hop, including redirect targets, is held to the blocklist.
         DaemonRuntime.policy.requireAddressNotBlocked(url.toString())
         // OkHttp skips Dns.lookup for literals; enforce the same policy here.
         if (url.host.contains(':') || url.host.all { it in '0'..'9' || it == '.' }) {
@@ -243,11 +243,25 @@ internal class RepositoryTransport(
                     b[0] == 203 && b[1] == 0 && b[2] == 113)
                 // Only ordinary global unicast; exclude transition/tunnel and
                 // documentation ranges that can embed restricted IPv4 targets.
-                16 -> b[0] in 0x20..0x3f && !(b[0] == 0x3f && b[1] == 0xff && b[2] < 16) &&
+                // A NAT64 address is as public as the IPv4 address it stands for.
+                16 -> translatedIPv4(address)?.let(::isPublicAddress) ?: (b[0] in 0x20..0x3f && !(b[0] == 0x3f && b[1] == 0xff && b[2] < 16) &&
                     !(b[0] == 0x20 && b[1] == 0x02) &&
-                    !(b[0] == 0x20 && b[1] == 0x01 && (b[2] < 2 || b[2] == 0x0d && b[3] == 0xb8))
+                    !(b[0] == 0x20 && b[1] == 0x01 && (b[2] < 2 || b[2] == 0x0d && b[3] == 0xb8)))
                 else -> false
             }
         }
+
+        /**
+         * The IPv4 address an address in 64:ff9b::/96 stands for (NAT64, RFC
+         * 6052), or null for any other address. On an IPv6-only network DNS
+         * answers with these for every site that only has IPv4.
+         */
+        internal fun translatedIPv4(address: InetAddress): InetAddress? {
+            val bytes = address.address
+            if (bytes.size != 16 || (0 until 12).any { bytes[it] != NAT64_PREFIX.getOrElse(it) { 0 } }) return null
+            return InetAddress.getByAddress(bytes.copyOfRange(12, 16))
+        }
+
+        private val NAT64_PREFIX = byteArrayOf(0, 0x64, 0xff.toByte(), 0x9b.toByte())
     }
 }

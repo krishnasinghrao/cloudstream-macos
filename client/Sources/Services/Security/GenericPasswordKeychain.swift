@@ -6,7 +6,7 @@ import Security
 ///
 /// Items live in the data protection keychain (`kSecUseDataProtectionKeychain`),
 /// scoped to this app's own access group, so no other app can pre-create an
-/// item and own its access control (audit L5). A build without a keychain
+/// item and own its access control. A build without a keychain
 /// access group (ad-hoc development and test builds) gets
 /// `errSecMissingEntitlement` there; it falls back to the file keychain, but
 /// never updates an existing item in place: it deletes and re-adds, so every
@@ -118,9 +118,15 @@ enum GenericPasswordKeychain {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecMissingEntitlement { return .unavailable }
-        if status == errSecInteractionNotAllowed || status == errSecAuthFailed { return .locked }
+        if isRefusal(status) { return .locked }
         guard status == errSecSuccess, let data = result as? Data else { return .missing }
         return .found(data)
+    }
+
+    /// An item is there, but this read wasn't allowed: the Mac is locked, or
+    /// the person answered Deny (`errSecUserCanceled`) to macOS's question.
+    static func isRefusal(_ status: OSStatus) -> Bool {
+        [errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled].contains(status)
     }
 
     private static func removeFileItem(service: String, account: String) {

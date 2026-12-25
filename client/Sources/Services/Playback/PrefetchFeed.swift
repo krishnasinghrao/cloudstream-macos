@@ -2,7 +2,7 @@ import Foundation
 
 /// The next episode's link events as they arrive from the prefetch, kept so
 /// that playing that episode starts from what is already in instead of
-/// waiting for the whole search to finish (PERF-08).
+/// waiting for the whole search to finish.
 ///
 /// One fetch feeds it; any number of readers get every event from the
 /// beginning (`replay`), then the rest as they come.

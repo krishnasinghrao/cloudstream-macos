@@ -67,7 +67,10 @@ struct StillViewer: View {
         }
         .onChange(of: openID != nil && still == nil) { _, gone in if gone { close() } }
         .onChange(of: ProfileStore.shared.activeID) { close() }
-        .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { close() } }
+        .onLock {
+            confirmDelete = nil
+            close()
+        }
         .confirmationDialog(confirmDelete.map { "Delete this still from \($0.title)?" } ?? "",
                             isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete Still", role: .destructive) {
@@ -346,6 +349,7 @@ struct StillViewer: View {
         let next = neighbour(of: still.id, by: 1) ?? neighbour(of: still.id, by: -1)
         guard store.perform({ try store.deleteGalleryStill(id: still.id) }) else { return }
         windowSession.stillSequence.removeAll { $0 == still.id }
+        windowSession.selectedStills.remove(still.id)
         if let next, let summary = store.readForDisplay(or: nil, { try store.galleryStill(id: next) }) {
             windowSession.openStill = summary
         } else {
@@ -403,7 +407,7 @@ struct StillInfoPanel: View {
                         }
                     }
                 }
-                if !still.isPoster {
+                if still.artwork == nil {
                     section("Moment") {
                         HStack {
                             Text(still.timestamp).font(.body.monospacedDigit())

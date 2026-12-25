@@ -3,7 +3,7 @@ import Security
 import XCTest
 @testable import CloudStream
 
-/// Security audit L5 against the real keychain: an item another process
+/// Ownership checks against the real keychain: an item another process
 /// pre-created (and whose access control it therefore owns) is never written
 /// into. The app's save replaces it with an item this process creates.
 final class KeychainOwnershipTests: XCTestCase {
@@ -22,6 +22,16 @@ final class KeychainOwnershipTests: XCTestCase {
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
         return result as? [String: Any]
+    }
+
+    /// A refused read must not pass for "nothing saved", or the caller writes over the item.
+    func testARefusedReadIsNotAMissingItem() {
+        for status in [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed] {
+            XCTAssertTrue(GenericPasswordKeychain.isRefusal(status), "\(status)")
+        }
+        XCTAssertFalse(GenericPasswordKeychain.isRefusal(errSecItemNotFound))
+        XCTAssertFalse(GenericPasswordKeychain.isRefusal(errSecSuccess))
+        XCTAssertEqual(GenericPasswordKeychain.readResult(service: service, account: account), .missing)
     }
 
     func testAPreCreatedItemIsReplacedNotWrittenInto() throws {

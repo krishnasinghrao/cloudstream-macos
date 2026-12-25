@@ -24,7 +24,6 @@ import com.lagradost.macos.models.WorkerLibraryRequestDto
 import com.lagradost.macos.models.WorkerPinRequestDto
 import com.lagradost.macos.models.WorkerPinResponseDto
 import com.lagradost.macos.models.WorkerUnpinRequestDto
-import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.SearchStreamEventDto
 import com.lagradost.macos.models.SolveCallbackRequestDto
 import com.lagradost.macos.models.SolveFailedRequestDto
@@ -45,13 +44,29 @@ import io.ktor.server.routing.post
 import com.lagradost.macos.worker.Op
 import com.lagradost.macos.worker.WorkerWarmth
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.json.Json
 import io.ktor.server.routing.Route
+
+/** Ends of a line in Unicode, which JSON leaves as they are inside text: NEL, line separator, paragraph separator. */
+private val unicodeLineEnds = charArrayOf('\u0085', '\u2028', '\u2029')
+
+/**
+ * [value] as one line of an NDJSON answer. A title copied from a document may
+ * hold a Unicode line end; readers that split text into lines would cut the
+ * event there, so these are written as escapes, which decode to the same text.
+ */
+internal fun <T> ndjsonLine(json: Json, serializer: SerializationStrategy<T>, value: T): String {
+    val text = json.encodeToString(serializer, value)
+    if (text.indexOfAny(unicodeLineEnds) < 0) return text + "\n"
+    return buildString(text.length + 64) {
+        for (c in text) if (c in unicodeLineEnds) append("\\u%04x".format(c.code)) else append(c)
+        append('\n')
+    }
+}
 
 /**
  * Provider, media, solver, network and diagnostics routes. Handlers validate
@@ -77,29 +92,6 @@ internal fun Route.mediaRoutes() {
                 )
             }.sortedBy { it.name.lowercase() },
         )
-    }
-
-    get("/search") {
-        Metrics.recordRequest("search")
-        if (!RateLimiter.check("search")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
-        val query = call.request.queryParameters["q"].orEmpty().trim()
-        if (query.isEmpty()) {
-            call.respond(
-                HttpStatusCode.BadRequest,
-                ErrorResponseDto(error = "missing query", detail = "usage: /search?q=<query>"),
-            )
-            return@get
-        }
-        val filter = call.request.queryParameters["plugins"]
-            ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
-
-        val searched = ProviderExecutor.providers(filter)
-        searched.forEach { WorkerWarmth.recordUse(it, Op.SEARCH) }
-        val results: List<SearchResultDto> = ProviderExecutor.searchAll(query, searched)
-        call.respond(results)
     }
 
     get("/search/stream") {
@@ -128,28 +120,20 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             call.withConnectionCancellation {
-                // ENG-03: running workers and recently used providers first, and
-                // at most FAN_OUT_WORKER_STARTS searches on workers that had to start.
-                val starts = ProviderExecutor.fanOutStarts()
-                val jobs = ProviderExecutor.fanOutOrder(providers).map { providers[it] }.map { provider ->
-                    async(Dispatchers.IO) {
-                        val result = ProviderExecutor.searchOne(provider, query, starts)
-                        val event = if (result.error == null) {
-                            SearchStreamEventDto(type = "provider_result", provider = result.provider, providerId = result.providerId, results = result.results)
-                        } else {
-                            SearchStreamEventDto(type = "provider_error", provider = result.provider, providerId = result.providerId, error = result.error, failure = result.failure)
-                        }
-                        val text = json.encodeToString(SearchStreamEventDto.serializer(), event) + "\n"
-                        synchronized(writer) {
-                            writer.write(text)
-                            writer.flush()
-                        }
+                ProviderExecutor.searchAll(query, providers) { result ->
+                    val text = ndjsonLine(json, SearchStreamEventDto.serializer(), SearchStreamEventDto(
+                        type = if (result.error == null) "provider_result" else "provider_error",
+                        provider = result.provider, providerId = result.providerId,
+                        results = result.results, error = result.error, failure = result.failure,
+                    ))
+                    synchronized(writer) {
+                        writer.write(text)
+                        writer.flush()
                     }
                 }
-                jobs.awaitAll()
                 Unit
             }
-            val doneText = json.encodeToString(SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done")) + "\n"
+            val doneText = ndjsonLine(json, SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done"))
             synchronized(writer) {
                 writer.write(doneText)
                 writer.flush()
@@ -166,7 +150,7 @@ internal fun Route.mediaRoutes() {
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
         val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null) {
+        if (provider == null || page < 1) {
             call.respond(
                 HttpStatusCode.BadRequest,
                 ErrorResponseDto(
@@ -178,7 +162,12 @@ internal fun Route.mediaRoutes() {
         }
 
         WorkerWarmth.recordUse(provider, Op.HOME)
-        val home: HomePageDto = ProviderExecutor.loadHome(provider, page)
+        val home: HomePageDto = try { ProviderExecutor.loadHome(provider, page) }
+        catch (failure: OperationException) {
+            call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
+                ErrorResponseDto(failure.failure.publicMessage, failure = failure.failure))
+            return@get
+        }
         val failure = home.failures.firstOrNull()
         if (home.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
             ErrorResponseDto(failure.publicMessage, failure = failure))
@@ -207,7 +196,7 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun send(event: HomeStreamEventDto) {
-                val text = json.encodeToString(HomeStreamEventDto.serializer(), event) + "\n"
+                val text = ndjsonLine(json, HomeStreamEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()
@@ -342,9 +331,8 @@ internal fun Route.mediaRoutes() {
         call.respond(ProviderExecutor.extract(target, request.referer))
     }
 
-    // POST /links/stream — progressive NDJSON resolution (Player-Remediation-Plan
-    // A2). Each extractor result is written the moment it is produced so the
-    // client can start playback without waiting for the slowest extractor.
+    // POST /links/stream — progressive NDJSON resolution. Each extractor result
+    // is written the moment it is produced, so the client can start playback without waiting for the slowest extractor.
     post("/links/stream") {
         Metrics.recordRequest("links/stream")
         if (!RateLimiter.check("links")) {
@@ -376,7 +364,7 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: LinksStreamEventDto) {
-                val text = json.encodeToString(LinksStreamEventDto.serializer(), event) + "\n"
+                val text = ndjsonLine(json, LinksStreamEventDto.serializer(), event)
                 // Extractor callbacks fire from arbitrary threads.
                 synchronized(writer) {
                     try {
@@ -421,7 +409,7 @@ internal fun Route.mediaRoutes() {
     }
 
     // POST /workers/pin|unpin — the player keeps its provider's worker
-    // running while it is open (ENG-02).
+    // running while it is open.
     post("/workers/pin") {
         Metrics.recordRequest("workers/pin")
         val request = call.receive<WorkerPinRequestDto>()
@@ -430,7 +418,7 @@ internal fun Route.mediaRoutes() {
     }
 
     // POST /workers/warm — starts the Home provider's worker while the app
-    // is still starting, so the first Home request finds it running (PERF-02).
+    // is still starting, so the first Home request finds it running.
     post("/workers/warm") {
         Metrics.recordRequest("workers/warm")
         val request = call.receive<WorkerPinRequestDto>()
@@ -456,7 +444,7 @@ internal fun Route.mediaRoutes() {
         call.respond(mapOf("status" to "ok"))
     }
 
-    // ---- Split-stream transport (audit A35): per-resource headers for one playback session.
+    // ---- Split-stream transport: per-resource headers for one playback session.
 
     post("/media/inspect") {
         if (!RateLimiter.check("media")) {
@@ -502,24 +490,6 @@ internal fun Route.mediaRoutes() {
     get("/media/relay/{id}/{rest...}") { MediaRelay.serve(call, call.parameters["id"].orEmpty(), head = false, rest = relayRest(call)) }
     head("/media/relay/{id}/{rest...}") { MediaRelay.serve(call, call.parameters["id"].orEmpty(), head = true, rest = relayRest(call)) }
 
-    // Legacy GET /links retained for one release; logged as deprecated.
-    get("/links") {
-        Metrics.recordRequest("links(deprecated)")
-        DaemonLog.warn("links.deprecated_get_used")
-        val pluginId = call.request.queryParameters["plugin"].orEmpty()
-        val data = call.request.queryParameters["data"].orEmpty()
-        val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null || data.isEmpty()) {
-            call.respond(
-                HttpStatusCode.BadRequest,
-                ErrorResponseDto(error = "invalid request", detail = "use POST /links with a JSON body"),
-            )
-            return@get
-        }
-        val links: LinksResponseDto = ProviderExecutor.loadLinks(provider, data)
-        call.respond(links)
-    }
-
     get("/solve/pending") {
         Metrics.recordRequest("solve/pending")
         val waitMs = call.request.queryParameters["waitMs"]?.toLongOrNull() ?: 0
@@ -557,7 +527,7 @@ internal fun Route.mediaRoutes() {
         }
     }
 
-    // ---- Native JavaScript media resolution (plan RT-11): the app runs pages in WebKit for WebViewResolver.
+    // ---- Native JavaScript media resolution: the app runs pages in WebKit for WebViewResolver.
 
     get("/media/pending") {
         Metrics.recordRequest("media/pending")
@@ -576,11 +546,11 @@ internal fun Route.mediaRoutes() {
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown task"))
     }
 
-    // ---- Extension-created WebViews (RT-14): the app runs them in WebKit.
+    // ---- Extension-created WebViews: the app runs them in WebKit.
 
     /**
      * Where the app sends the network traffic of WebKit content an extension
-     * asked for (security audit 2026-11, H1): a SOCKS5 proxy that connects only
+     * asked for: a SOCKS5 proxy that connects only
      * to public addresses. Bearer-authenticated like every route; the app
      * refuses to load such content without it.
      */
@@ -607,7 +577,7 @@ internal fun Route.mediaRoutes() {
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown session"))
     }
 
-    // ---- Network settings (Offline-Features-Plan Phase 3)
+    // ---- Network settings
 
     get("/settings/network") {
         Metrics.recordRequest("settings/network")
@@ -647,7 +617,7 @@ internal fun Route.mediaRoutes() {
     post("/settings/network/clearCache") {
         Metrics.recordRequest("settings/network/clearCache")
         NetworkSetup.clearCache()
-        // Every worker keeps its own cache (PERF-04).
+        // Every worker keeps its own cache.
         com.lagradost.macos.worker.WorkerPool.clearHttpCaches()
         ProviderExecutor.invalidateCaches()
         call.respond(networkSettingsDto())
@@ -680,7 +650,7 @@ internal fun Route.mediaRoutes() {
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: ProviderTestEventDto) {
-                val text = json.encodeToString(ProviderTestEventDto.serializer(), event) + "\n"
+                val text = ndjsonLine(json, ProviderTestEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()
@@ -691,7 +661,7 @@ internal fun Route.mediaRoutes() {
         }
     }
 
-    /** Redacted support bundle (plan T8.5); the client saves it where the user chooses. */
+    /** Redacted support bundle; the client saves it where the user chooses. */
     get("/diagnostics/export") {
         Metrics.recordRequest("diagnostics/export")
         val health = com.lagradost.macos.models.HealthDto(

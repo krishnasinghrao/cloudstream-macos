@@ -20,7 +20,10 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.lagradost.macos.models.MediaManifestDto
+import com.lagradost.macos.network.LocalNetwork
 import okhttp3.Call
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -34,7 +37,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Session-scoped transport for split streams whose video and audio need
- * different request headers (audit A35). The native player sends one header
+ * different request headers. The native player sends one header
  * set to every resource of a merged stream; here each registered resource is
  * fetched with its own headers and the player reads it from this listener.
  *
@@ -53,14 +56,14 @@ import java.util.concurrent.TimeUnit
  *    chunk is flushed so the player gets its first bytes at once.
  */
 internal object MediaRelay {
-    /** One player session plus parallel credentialed downloads (each relayed, audit A2). */
+    /** One player session plus parallel credentialed downloads (each relayed). */
     const val MAX_SESSIONS = 12
     /** One video plus the player's limit of 32 audio tracks. */
     const val MAX_RESOURCES = 33
     /** Since the last open stream ended; a session with an open stream never expires or is evicted. */
     const val IDLE_LIFETIME_MS = 15 * 60 * 1000L
     private const val MIN_EVICTION_IDLE_MS = 60 * 1000L
-    /** A session registered but never read (its client went away first, audit M6) may be evicted sooner. */
+    /** A session registered but never read (its client went away first) may be evicted sooner. */
     internal const val NEVER_READ_EVICTION_MS = 10 * 1000L
     private const val MAX_REDIRECTS = 5
     private const val BUFFER_BYTES = 64 * 1024
@@ -68,6 +71,9 @@ internal object MediaRelay {
     /** Directory resources one session's manifests may create. */
     const val MAX_DIRECTORIES = 64
     private const val MAX_MANIFEST_BYTES = 8L * 1024 * 1024
+    /** Manifests longer than this are rewritten one at a time: each may take several times its size in memory. */
+    private const val LARGE_MANIFEST = 1024 * 1024
+    private val largeRewrite = Semaphore(1)
 
     /** [directory]: a URL prefix ending in `/`, read as `<path>/<rest under it>`. */
     class Resource(val url: String, val headers: Map<String, String>, val directory: Boolean = false)
@@ -327,8 +333,8 @@ internal object MediaRelay {
     internal var addressAllowed: (java.net.InetAddress) -> Boolean =
         // End-to-end tests run their origin on loopback; only whoever starts
         // the engine can set this, and they already control what it does.
-        if (System.getProperty("cs.test.relayAllowsLoopback") == "true") { address -> address.isLoopbackAddress || RepositoryTransport.isPublicAddress(address) }
-        else RepositoryTransport::isPublicAddress
+        if (System.getProperty("cs.test.relayAllowsLoopback") == "true") { address -> address.isLoopbackAddress || LocalNetwork.allows(address) }
+        else LocalNetwork::allows
 
     /**
      * The address check as one resolver object. OkHttp reuses a pooled
@@ -337,7 +343,7 @@ internal object MediaRelay {
      * seek opened a new TCP and TLS connection to the CDN.
      */
     private val relayDns = okhttp3.Dns { hostname ->
-        // SEC-02: DNS validation against private, loopback and link-local addresses (SSRF defense)
+        // SEC-02: DNS validation against private, loopback, link-local and this network's own addresses (SSRF defense)
         val addresses = app.baseClient.dns.lookup(hostname)
         if (addresses.isEmpty() || addresses.any { !addressAllowed(it) }) {
             throw RejectedMediaResourceException("restricted destination address")
@@ -362,9 +368,9 @@ internal object MediaRelay {
         networkInterceptors().clear()
         cache(null)
         cookieJar(CookieJar.NO_COOKIES)
-        // The engine runs with useSystemProxies (N1). Through an HTTP proxy or
+        // The engine runs with useSystemProxies. Through an HTTP proxy or
         // PAC file OkHttp never resolves the target, which would skip the
-        // address check below (L2): media fetches always connect directly.
+        // address check below: media fetches always connect directly.
         proxy(java.net.Proxy.NO_PROXY)
         followRedirects(false)
         followSslRedirects(false)
@@ -585,41 +591,11 @@ internal object MediaRelay {
                 if (source.request(MAX_MANIFEST_BYTES + 1)) null else source.readUtf8()
             }
         }
-        val rewritten = text?.let {
-            try {
-                val rolling = kind == ManifestRewriter.Kind.HLS && !it.contains("#EXT-X-ENDLIST")
-                val window = Regex("#EXTINF:([0-9.]+)").findAll(it).sumOf { match -> match.groupValues[1].toDoubleOrNull() ?: 0.0 }
-                // Fallback expiry for mappings that could not retire while
-                // read. Current/previous generations and active reads stay
-                // protected; master/unknown playlists never opt into expiry.
-                val retention = when {
-                    rolling && window > 0 -> maxOf(60_000L, (window * 3_000).toLong())
-                    kind == ManifestRewriter.Kind.DASH -> ManifestRewriter.dynamicWindowMs(it)?.let { milliseconds -> maxOf(60_000L, milliseconds * 3) }
-                    else -> null
-                }
-                if (retention != null) {
-                    val keys = HashSet<String>()
-                    // Discover the whole next generation before retiring any
-                    // path: a later reference in this manifest may still need it.
-                    ManifestRewriter.rewrite(kind, it, manifestUrl) { url ->
-                        keys += directoryKey(url, resource.headers, resource.url)
-                        if (keys.size > MAX_DIRECTORIES) throw RejectedMediaResourceException("directories")
-                        url
-                    }
-                    // A stable requested playlist may redirect to a new directory
-                    // on every refresh. Its owner is the requested resource;
-                    // relative references still resolve against the final URL.
-                    advanceManifestWindow(sessionId, resourceId + "\n" + URI(resource.url).rawPath, keys)
-                }
-                ManifestRewriter.rewrite(kind, it, manifestUrl) { url -> pathFor(sessionId, url, resource.headers, resource.url, retention) }
-            } catch (failure: Exception) {
-                if (failure !is ManifestRewriter.Unsupported && failure !is RejectedMediaResourceException && failure !is IllegalArgumentException) throw failure
-                DaemonLog.warn("relay.manifest_refused", mapOf("kind" to kind.name, "reason" to (failure.message ?: failure.javaClass.simpleName)))
-                null
-            }
+        val bytes = text?.let {
+            if (it.length > LARGE_MANIFEST) largeRewrite.withPermit { rewriteManifest(it, kind, manifestUrl, sessionId, resourceId, resource) }
+            else rewriteManifest(it, kind, manifestUrl, sessionId, resourceId, resource)
         }
-        if (rewritten == null) { call.respond(HttpStatusCode.UnsupportedMediaType, ""); return }
-        val bytes = rewritten.toByteArray()
+        if (bytes == null) { call.respond(HttpStatusCode.UnsupportedMediaType, ""); return }
         call.respond(object : OutgoingContent.ByteArrayContent() {
             override val status = HttpStatusCode.OK
             // Always the manifest type: the relay path has no extension, and
@@ -628,5 +604,43 @@ internal object MediaRelay {
             override val contentLength = bytes.size.toLong()
             override fun bytes(): ByteArray = if (head) ByteArray(0) else bytes
         })
+    }
+
+    /** The manifest as the player reads it, or null when it can't be relayed. */
+    private fun rewriteManifest(text: String, kind: ManifestRewriter.Kind, manifestUrl: String, sessionId: String, resourceId: String,
+                                resource: Resource): ByteArray? {
+        return try {
+            val rolling = kind == ManifestRewriter.Kind.HLS && !text.contains("#EXT-X-ENDLIST")
+            val window = Regex("#EXTINF:([0-9.]+)").findAll(text).sumOf { match -> match.groupValues[1].toDoubleOrNull() ?: 0.0 }
+            // Fallback expiry for mappings that could not retire while
+            // read. Current/previous generations and active reads stay
+            // protected; master/unknown playlists never opt into expiry.
+            val retention = when {
+                rolling && window > 0 -> maxOf(60_000L, (window * 3_000).toLong())
+                kind == ManifestRewriter.Kind.DASH -> ManifestRewriter.dynamicWindowMs(text)?.let { milliseconds -> maxOf(60_000L, milliseconds * 3) }
+                else -> null
+            }
+            if (retention != null) {
+                val keys = HashSet<String>()
+                // Discover the whole next generation before retiring any
+                // path: a later reference in this manifest may still need it.
+                ManifestRewriter.rewrite(kind, text, manifestUrl) { url ->
+                    keys += directoryKey(url, resource.headers, resource.url)
+                    if (keys.size > MAX_DIRECTORIES) throw RejectedMediaResourceException("directories")
+                    // Nobody is sent this text: full addresses would only
+                    // count against the size a rewritten manifest may have.
+                    url.substringAfterLast('/')
+                }
+                // A stable requested playlist may redirect to a new directory
+                // on every refresh. Its owner is the requested resource;
+                // relative references still resolve against the final URL.
+                advanceManifestWindow(sessionId, resourceId + "\n" + URI(resource.url).rawPath, keys)
+            }
+            ManifestRewriter.rewrite(kind, text, manifestUrl) { url -> pathFor(sessionId, url, resource.headers, resource.url, retention) }.toByteArray()
+        } catch (failure: Exception) {
+            if (failure !is ManifestRewriter.Unsupported && failure !is RejectedMediaResourceException && failure !is IllegalArgumentException) throw failure
+            DaemonLog.warn("relay.manifest_refused", mapOf("kind" to kind.name, "reason" to (failure.message ?: failure.javaClass.simpleName)))
+            null
+        }
     }
 }

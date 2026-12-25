@@ -16,7 +16,7 @@ data class HealthDto(
     val policyManaged: Boolean = false,
     val isolation: IsolationHealthDto = IsolationHealthDto(),
     /**
-     * Proof that this listener holds the launch token (audit M1): hex
+     * Proof that this listener holds the launch token: hex
      * HMAC-SHA256(token, "cloudstream-health-v1:" + nonce) for the client's
      * `X-CloudStream-Nonce`. The token itself is never sent to /health.
      */

@@ -64,7 +64,7 @@ class PluginBridgeTest {
         assertTrue(DaemonState.snapshot().installations.isEmpty())
     }
 
-    /** RT-13: an aapt2-built requiresResources=true extension reads its compiled resources and assets in load(). */
+    /** An aapt2-built requiresResources=true extension reads its compiled resources and assets in load(). */
     @Test fun `extensions with compiled Android resources load and use them`() = runBlocking<Unit> {
         // The plugin checks every value itself (locale default, format, references, arrays, scalars, missing IDs, assets).
         val (_, record) = install("AndroidResources", ExtensionTestSupport.extension("android-resources"))

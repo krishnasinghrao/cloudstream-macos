@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// IPC v3 metadata passthrough (Offline-Features-Plan Phase 2).
+/// IPC v3 metadata passthrough.
 final class MetadataDtoTests: XCTestCase {
     private let v2Payload = """
     {"provider":"p","url":"u","name":"N","type":"Movie","tags":[],"actors":[],"comingSoon":false,"episodes":[],"movieData":"d"}
@@ -46,6 +46,17 @@ final class MetadataDtoTests: XCTestCase {
         XCTAssertEqual(details.seasonTitle(1), "Season 1 · Arc One")
         XCTAssertEqual(details.seasonTitle(2), "Movie Arc", "name only when no display number")
         XCTAssertEqual(details.seasonTitle(3), "Season 3")
+        XCTAssertEqual(details.seasonTitle(0), "Specials")
+    }
+
+    func testAnUnnamedSeasonZeroIsSpecials() throws {
+        func details(name: String) throws -> DetailsDto {
+            let payload = #"{"provider":"p","url":"u","name":"N","type":"TvSeries","tags":[],"actors":[],"comingSoon":false,"#
+                + #""episodes":[],"seasonNames":[{"season":0,"name":"\#(name)","displaySeason":0}]}"#
+            return try JSONDecoder().decode(DetailsDto.self, from: Data(payload.utf8))
+        }
+        XCTAssertEqual(try details(name: " ").seasonTitle(0), "Specials")
+        XCTAssertEqual(try details(name: "Extras").seasonTitle(0), "Season 0 · Extras")
     }
 
     func testTrailerExplicitRefererHeaderWins() {

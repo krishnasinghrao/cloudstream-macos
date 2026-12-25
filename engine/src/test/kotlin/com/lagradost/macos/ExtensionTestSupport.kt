@@ -66,19 +66,22 @@ internal class FakeRuntime : ExtensionRuntime {
     var removes = 0
     @Volatile var onPrepare: (DaemonState.InstalledExtension) -> Unit = {}
     @Volatile var failPublish = false
+    /** The providers the next prepared generation registers. */
+    @Volatile var providers = listOf("FakeProvider")
 
-    private class Prepared(val generation: String) : PreparedExtension {
-        override val providerNames = listOf("FakeProvider")
+    private class Prepared(val generation: String, override val providerNames: List<String>) : PreparedExtension {
         override val extractorCount = 0
         override val jarHashes = listOf("0".repeat(64))
         override val unsupportedFeatures = emptyList<String>()
-        override val providerDescriptors = listOf(com.lagradost.macos.worker.ProviderDescriptor("FakeProvider", "https://fake.invalid"))
+        override val providerDescriptors = providerNames.map { com.lagradost.macos.worker.ProviderDescriptor(it, "https://fake.invalid") }
+        override fun withProviders(extra: List<com.lagradost.macos.worker.ProviderDescriptor>): PreparedExtension =
+            Prepared(generation, providerNames + extra.map { it.name })
     }
 
     @Synchronized override fun prepare(record: DaemonState.InstalledExtension, artifact: java.io.File, reuseTranslation: Boolean): PreparedExtension {
         prepares++
         onPrepare(record)
-        return Prepared(record.generation)
+        return Prepared(record.generation, providers)
     }
     @Synchronized override fun publish(record: DaemonState.InstalledExtension, prepared: PreparedExtension): AutoCloseable? {
         if (failPublish) error("publish failure")

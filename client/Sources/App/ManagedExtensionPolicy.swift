@@ -29,7 +29,7 @@ struct ManagedExtensionPolicy: Encodable, Equatable, Sendable {
     var allowDeveloperExtensions = true
     /// Never run extension code outside the macOS sandbox (enforced by the engine).
     /// On unless a profile turns it off: a Mac without `sandbox-exec` refuses
-    /// extensions rather than running them unconfined (audit L6).
+    /// extensions rather than running them unconfined.
     var requireSandbox = true
     var managed = false
 

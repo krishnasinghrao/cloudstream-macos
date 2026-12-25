@@ -90,7 +90,7 @@ class M3u8HelperTest {
         assertTrue("/keys/k.bin" in requestedPaths, "requested: $requestedPaths")
     }
 
-    // LIB-05: the IV is the hex after IV= (left-padded to 16 bytes) whatever
+    // The IV is the hex after IV= (left-padded to 16 bytes) whatever
     // follows it; without one, segment i of a playlist whose
     // EXT-X-MEDIA-SEQUENCE is S uses S + i (RFC 8216 §5.2).
 

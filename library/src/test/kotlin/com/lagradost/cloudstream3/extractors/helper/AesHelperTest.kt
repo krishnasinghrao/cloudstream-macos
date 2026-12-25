@@ -6,7 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * `AesHelper.cryptoAESHandler` keeps upstream CloudStream's meaning (LIB-04):
+ * `AesHelper.cryptoAESHandler` keeps upstream CloudStream's meaning:
  * the data is CryptoJS JSON `{ct, iv, s}`; the key and IV come from the
  * password and `s` (OpenSSL's MD5 key derivation). Encrypt encrypts `ct` and
  * returns base64; decrypt decrypts base64 `ct` and returns the text.

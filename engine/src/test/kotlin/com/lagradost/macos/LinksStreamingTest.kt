@@ -27,7 +27,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Progressive link resolution (Player-Remediation-Plan A2/A3/A4): links are
+ * Progressive link resolution: links are
  * reported as extractors produce them, the complete response is sorted and
  * cached, and stream URLs keep their signed query strings.
  */
@@ -96,7 +96,7 @@ class LinksStreamingTest {
     }
 
     @Test
-    fun `identical requests in flight share one resolution and each receives every link (ENG-07)`() = runBlocking {
+    fun `identical requests in flight share one resolution and each receives every link`() = runBlocking {
         val api = GatedApi("Shared-${System.nanoTime()}")
         val firstLinks = Collections.synchronizedList(mutableListOf<String>())
         val secondLinks = Collections.synchronizedList(mutableListOf<String>())
@@ -123,7 +123,7 @@ class LinksStreamingTest {
     }
 
     @Test
-    fun `cancelling one request leaves the shared resolution running, cancelling the last stops it (ENG-07)`() = runBlocking {
+    fun `cancelling one request leaves the shared resolution running, cancelling the last stops it`() = runBlocking {
         val api = GatedApi("Cancel-${System.nanoTime()}")
         val kept = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-cancel", onLink = {}, onSubtitle = {}) }
         api.firstSent.await()
@@ -144,6 +144,21 @@ class LinksStreamingTest {
         alone.firstSent.await()
         only.cancelAndJoin()
         withTimeout(5_000) { while (!alone.cancelled.get()) delay(10) }
+    }
+
+    @Test
+    fun `a request after the extension changed starts its own resolution, and both callers are answered`() = runBlocking {
+        val api = GatedApi("Changed-${System.nanoTime()}")
+        val before = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-changed", onLink = {}, onSubtitle = {}) }
+        api.firstSent.await()
+        ProviderExecutor.invalidateProvider(PluginBridge.providerId(api))
+        val after = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-changed", onLink = {}, onSubtitle = {}) }
+        withTimeout(5_000) { while (api.calls.get() < 2) delay(10) }
+        api.release.complete(Unit)
+        assertEquals(listOf("second", "first"), before.await().links.map { it.source }, "a caller already waiting keeps its answer")
+        assertEquals(listOf("second", "first"), after.await().links.map { it.source })
+        assertEquals(2, api.calls.get(), "the new request did not join the old version's resolution")
+        assertFalse(api.cancelled.get())
     }
 
     @Test

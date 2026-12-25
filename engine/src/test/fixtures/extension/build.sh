@@ -39,7 +39,7 @@ package extractor-host fixture.ExtractorHostPlugin "$work/single"
 package consumer fixture.ConsumerPlugin "$work/single"
 package configurable fixture.ConfigurablePlugin "$work/single"
 package credential fixture.CredentialPlugin "$work/single"
-# Real compiled Android resources (RT-13): aapt2 compile + link against android.jar.
+# Real compiled Android resources: aapt2 compile + link against android.jar.
 AAPT2="${AAPT2:-$(ls "${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}"/build-tools/*/aapt2 | tail -1)}"
 ANDROID_JAR="${ANDROID_JAR:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}/platforms/android-35/android.jar}"
 "$AAPT2" compile --dir "$here/resources/res" -o "$work/compiled.zip"

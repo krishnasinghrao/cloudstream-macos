@@ -1,5 +1,9 @@
 package com.lagradost.cloudstream3.utils
 
+import com.lagradost.cloudstream3.extractors.Supervideo
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import java.net.InetSocketAddress
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -8,7 +12,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * `getPacked` / `getAndUnpack` on real P.A.C.K.E.R. output (LIB-01).
+ * `getPacked` / `getAndUnpack` on real P.A.C.K.E.R. output.
  *
  * The decoder body packers emit contains `e(parseInt(c/a)))`, so a pattern that
  * stops at the first `))` cuts the script before its `}('…'.split('|'))` tail,
@@ -56,5 +60,35 @@ class PackedScriptTest {
 
         assertNull(getPacked(page))
         assertEquals(page, getAndUnpack(page))
+    }
+
+    /** Extractors look for the script's end themselves; the whole script lies in between. */
+    @Test
+    fun aLongPackedScriptIsFoundOnASmallStack() {
+        // A plain file, so that no playlist is fetched.
+        val script = packed.replace("|m3u8|", "|mp4|") + "\n" + "player.on('ready', start);\n".repeat(400)
+        assertTrue(script.length > 10_000)
+        val page = "<html><script type=\"text/javascript\">$script</script></html>".encodeToByteArray()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.sendResponseHeaders(200, page.size.toLong())
+            exchange.responseBody.use { it.write(page) }
+        }
+        server.start()
+        try {
+            val links = mutableListOf<ExtractorLink>()
+            var failure: Throwable? = null
+            Thread(null, {
+                failure = runCatching {
+                    runBlocking {
+                        Supervideo().getUrl("http://127.0.0.1:${server.address.port}/e/1", null, {}, { links += it })
+                    }
+                }.exceptionOrNull()
+            }, "small", 512L * 1024).apply { start() }.join()
+            failure?.let { throw it }
+            assertEquals(listOf("https://example.com/hls/master.mp4"), links.map { it.url })
+        } finally {
+            server.stop(0)
+        }
     }
 }

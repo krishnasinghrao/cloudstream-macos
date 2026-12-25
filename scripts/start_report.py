@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sums up how fast plays start, from the app's own logs (PLAY-13).
+"""Sums up how fast plays start, from the app's own logs.
 
 Reads player.start (a start that reached its first frame),
 player.start_ended (one that failed, was closed or was replaced first)
@@ -13,7 +13,7 @@ Usage:
     scripts/start_report.py --client path/to/client.log --daemon path/to/daemon.log
     scripts/start_report.py --json          # the same numbers as JSON
 
-Rotated files (client.log.1, daemon.log.0 ...) are read with the live one.
+Rotated files (client.log.1, daemon.log.1 ...) are read with the live one.
 Nothing leaves the machine; the report holds no titles or sites.
 """
 from __future__ import annotations

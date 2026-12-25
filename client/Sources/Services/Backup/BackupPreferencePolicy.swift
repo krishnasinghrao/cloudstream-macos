@@ -4,6 +4,8 @@ import Foundation
 /// keys (including paths/secrets) never travel into application preferences.
 enum BackupPreferencePolicy {
     static let downloadConcurrencyRange = 1...8
+    /// Poster card size in percent of the standard size.
+    static let posterSizeRange = 60...160
 
     private enum Kind: Sendable {
         case bool, string, strings
@@ -16,7 +18,7 @@ enum BackupPreferencePolicy {
         var result: [String: Kind] = [:]
         for key in ["continuousPlayback", "videoFillsScreen", "autoAddDownloadsToLibrary",
                     "autoUpdateLibraryStatus", "rememberPlaybackPerTitle", "learnSourceRanking", "showScrubPreviews", "autoSelectSubtitles",
-                    "subtitleBold", "showDiscoverOnHome", "checkForNewEpisodes", "notifyNewEpisodes",
+                    "subtitleBold", "showDiscoverOnHome", "showSuggestions", "showPostersOnly", "checkForNewEpisodes", "notifyNewEpisodes",
                     "autoBackupEnabled", "indexInSpotlight", "showMenuBarExtra", "showDockBadge"] {
             result[key] = .bool
         }
@@ -29,6 +31,7 @@ enum BackupPreferencePolicy {
         }
         result["maxConcurrentDownloads"] = .integer(downloadConcurrencyRange)
         result["maxDownloadsPerProvider"] = .integer(downloadConcurrencyRange)
+        result["posterSize"] = .integer(posterSizeRange)
         result["preferredQuality"] = .integer(0...Int.max)
         result["playbackMaxQuality"] = .integer(0...Int.max)
         result["nextEpisodeCountdown"] = .integer(0...120)
@@ -75,5 +78,29 @@ enum BackupPreferencePolicy {
             patch[key] = normalized
         }
         return patch
+    }
+
+    /// The values the app can use, converted as `validated` does, and the
+    /// known settings whose value it can't: a retired choice, or a number out
+    /// of range. One of those must not cost the others.
+    static func usable(_ values: [String: BackupValue]) -> (values: [String: BackupValue], dropped: [String]) {
+        var usable: [String: BackupValue] = [:]
+        var dropped: [String] = []
+        for (key, value) in values {
+            guard let patch = try? validated([key: value]) else {
+                dropped.append(key)
+                continue
+            }
+            usable.merge(patch) { _, new in new }
+        }
+        return (usable, dropped.sorted())
+    }
+
+    /// A setting's key in plain words: "subtitleFontSize" is "subtitle font size".
+    static func displayName(for key: String) -> String {
+        key.reduce(into: "") { name, letter in
+            if letter.isUppercase, !name.isEmpty { name.append(" ") }
+            name.append(letter.lowercased())
+        }
     }
 }

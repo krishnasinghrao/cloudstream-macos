@@ -1,4 +1,4 @@
-"""Catalog-wide compatibility run (Compatibility-Fix-Plan C0/C1).
+"""Catalog-wide compatibility run.
 
 Installs every extension of the given repositories into a throwaway engine
 home and records, per extension and provider, whether it installs, starts,

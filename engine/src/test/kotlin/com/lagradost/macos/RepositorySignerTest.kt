@@ -6,7 +6,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.test.*
 
-/** Publisher tooling produces catalogs the production verifier accepts (T8.3). */
+/** Publisher tooling produces catalogs the production verifier accepts. */
 class RepositorySignerTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
 
@@ -31,7 +31,7 @@ class RepositorySignerTest {
             }
             val outcome = RepositoryService.sync(url, fetcher)
             assertTrue(outcome.verified)
-            // Signed by a key nobody vouched for: shown as signed, and installs need consent (M4).
+            // Signed by a key nobody vouched for: shown as signed, and installs need consent.
             assertEquals("signed", RepositoryService.getRepoPlugins(url).single().tier)
             assertTrue(RepositoryService.getRepoPlugins(url).single().requiresConsent)
             RepositoryService.setConsent(url, true)

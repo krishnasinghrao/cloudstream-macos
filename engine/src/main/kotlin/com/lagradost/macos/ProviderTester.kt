@@ -12,7 +12,7 @@ import kotlinx.coroutines.sync.withPermit
 
 /**
  * End-to-end provider health check (Android `settings/testing/TestFragment`
- * parity, Offline-Features-Plan Phase 8): homepage → search → details →
+ * parity): homepage → search → details →
  * links, each with its timing. Steps reuse [ProviderExecutor] so they get the
  * same timeouts and error barriers real use gets, but each asks the site
  * itself: a remembered search, page or set of links would pass a broken

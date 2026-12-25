@@ -20,13 +20,24 @@ enum MCPTokenStore {
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func readToken() -> String? {
-        guard let data = GenericPasswordKeychain.read(service: keychainService, account: keychainAccount),
-              let token = String(data: data, encoding: .utf8),
-              token.count >= 32 else {
-            return nil
+    enum ReadResult: Equatable {
+        case found(String)
+        /// Nothing usable is saved.
+        case missing
+        /// A token may be there, but macOS doesn't let the app read it.
+        case locked
+        case unavailable
+    }
+
+    static func readTokenResult() -> ReadResult {
+        switch GenericPasswordKeychain.readResult(service: keychainService, account: keychainAccount) {
+        case .found(let data):
+            guard let token = String(data: data, encoding: .utf8), token.count >= 32 else { return .missing }
+            return .found(token)
+        case .missing: return .missing
+        case .locked: return .locked
+        case .unavailable: return .unavailable
         }
-        return token
     }
 
     @discardableResult
@@ -36,12 +47,6 @@ enum MCPTokenStore {
 
     static func deleteToken() {
         GenericPasswordKeychain.delete(service: keychainService, account: keychainAccount)
-    }
-
-    /// A new token, or nil when the Keychain refused it (the old one then stays).
-    static func rotateToken() -> String? {
-        let token = generateToken()
-        return saveToken(token) ? token : nil
     }
 
     /// Constant-time comparison over UTF-8 bytes so timing never leaks token prefixes.
@@ -277,8 +282,8 @@ struct MCPConfirmationRequest: Sendable, Equatable {
 /// Native confirmation for MCP actions. Prompts run one at a time, bring
 /// CloudStream to the front, default to Cancel, and count as Cancel when
 /// nobody answers within `MCPLimits.confirmationTimeoutSeconds`. A prompt
-/// whose authority ends (the app locks, the token changes or MCP is turned
-/// off) is never shown, or closes as Cancel while it is open.
+/// whose authority ends (the app locks, the token changes, MCP is turned off
+/// or the caller leaves) is never shown, or closes as Cancel while it is open.
 @MainActor
 enum MCPNativeConfirmation {
     private static var queueTail: Task<Void, Never>?
@@ -288,13 +293,24 @@ enum MCPNativeConfirmation {
         let turn = Task { @MainActor () -> Bool in
             await previous?.value
             guard isStillValid() else { return false }
-            return present(request, isStillValid: isStillValid)
+            // The alert runs from the run loop itself, not from this task: a
+            // task is a job of the main queue, which serves nothing else until
+            // it ends, so downloads, the player and the lock would stand still.
+            return await withCheckedContinuation { continuation in
+                RunLoop.main.perform(inModes: [.default]) {
+                    MainActor.assumeIsolated {
+                        continuation.resume(returning: present(request, isStillValid: isStillValid))
+                    }
+                }
+            }
         }
         queueTail = Task { @MainActor in _ = await turn.value }
         return await turn.value
     }
 
     private static func present(_ request: MCPConfirmationRequest, isStillValid: @escaping @MainActor @Sendable () -> Bool) -> Bool {
+        // It may have waited for the run loop since the last check.
+        guard isStillValid() else { return false }
         NSApp.activate()
         let alert = NSAlert()
         alert.alertStyle = request.tier == .highTrust ? .critical : .informational

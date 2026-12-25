@@ -1,7 +1,7 @@
 import Foundation
 import WebKit
 
-/// Native JavaScript media resolution (plan RT-11). An extension's
+/// Native JavaScript media resolution. An extension's
 /// `WebViewResolver` asks the engine for a page load; the engine parks it and
 /// this service runs it in an offscreen `WKWebView`:
 ///
@@ -68,6 +68,10 @@ final class MediaResolverService {
         private var flushTask: Task<Void, Never>?
         private var deadlineTask: Task<Void, Never>?
         private var finished = false
+        private var lastReport = ContinuousClock.now
+        /// How often a page with nothing new asks whether the engine still
+        /// wants it: one dropped there must not keep its slot here.
+        static let idleReportInterval: Duration = .seconds(2)
 
         init(task: MediaPendingDto, url: URL, client: MediaResolveClient, onFinish: @escaping (String) -> Void) {
             self.task = task
@@ -95,7 +99,7 @@ final class MediaResolverService {
             Task { [weak self] in await self?.load() }
         }
 
-        /// The page loads only once its network is confined (H1); otherwise
+        /// The page loads only once its network is confined; otherwise
         /// the engine hears at once that nothing was found.
         private func load() async {
             let configuration = WKWebViewConfiguration()
@@ -139,9 +143,10 @@ final class MediaResolverService {
         }
 
         private func flush() async {
-            guard !buffer.isEmpty, !finished else { return }
+            guard !finished, !buffer.isEmpty || ContinuousClock.now - lastReport >= Self.idleReportInterval else { return }
             let batch = buffer
             buffer.removeAll()
+            lastReport = .now
             guard let response = try? await client.observeMedia(taskId: task.taskId, requests: batch) else { return }
             if !response.known { cancel() } else if response.stop { await complete() }
         }
@@ -149,7 +154,7 @@ final class MediaResolverService {
         /// Reports remaining requests, the script result and cookies, then tears down.
         private func complete() async {
             guard !finished else { return }
-            await flush()
+            if !buffer.isEmpty { await flush() }
             guard !finished else { return }
             finished = true
             let cookies = await cookieHeaders()
@@ -203,7 +208,7 @@ final class MediaResolverService {
                 let scheme = url?.scheme?.lowercased() ?? ""
                 if let url { self.observe(url.absoluteString, method: method) }
                 // Pages may not hand off to other apps or local files, nor
-                // navigate to this Mac or the local network (H1).
+                // navigate to this Mac or the local network.
                 decisionHandler(["http", "https", "about", "blob", "data"].contains(scheme) &&
                     WebContentNetworkPolicy.shared.allowsNavigation(to: url) ? .allow : .cancel)
             }

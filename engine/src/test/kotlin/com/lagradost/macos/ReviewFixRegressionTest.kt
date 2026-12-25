@@ -64,29 +64,6 @@ class ReviewFixRegressionTest {
 
     // ------------------------------------------------------------------ P1-8
 
-    @Test
-    fun `update detection - same loaded hash means no update`() {
-        val pinned = "a".repeat(64)
-        val loadedHash = pinned
-        val isUpdateAvailable = pinned != loadedHash
-        assertFalse(isUpdateAvailable)
-    }
-
-    @Test
-    fun `update detection - different loaded hash means update available`() {
-        val pinned = "a".repeat(64)
-        val loadedHash = "b".repeat(64)
-        val isUpdateAvailable = !loadedHash.equals(pinned, ignoreCase = true)
-        assertTrue(isUpdateAvailable)
-    }
-
-    @Test
-    fun `update detection - hash comparison is case-insensitive`() {
-        val pinned = "A".repeat(64)
-        val loadedHash = "a".repeat(64)
-        assertFalse(loadedHash.equals(pinned, ignoreCase = true).not())
-    }
-
     /** Update detection now compares the committed receipt with the catalog (UpdatePolicy). */
     @Test
     fun `update policy follows versions, always-update and republished digests`() {
@@ -94,6 +71,8 @@ class ReviewFixRegressionTest {
             "g", "d".repeat(64), 0, RepositoryService.SitePlugin(internalName = "P", version = 3, fileHash = "c".repeat(64)))
         fun entry(version: Int, hash: String, status: Int = 1) = RepositoryService.SitePlugin(internalName = "P", version = version, fileHash = hash, status = status)
         assertEquals(UpdatePolicy.State.NONE, UpdatePolicy.evaluate(installed, entry(4, "c".repeat(64))))
+        assertEquals(UpdatePolicy.State.NONE, UpdatePolicy.evaluate(installed, entry(3, "C".repeat(64))), "the same digest in capitals")
+        assertEquals(UpdatePolicy.State.UPDATE, UpdatePolicy.evaluate(installed, entry(4, "E".repeat(64))), "another digest in capitals")
         assertEquals(UpdatePolicy.State.UPDATE, UpdatePolicy.evaluate(installed, entry(4, "e".repeat(64))))
         assertEquals(UpdatePolicy.State.UPDATE, UpdatePolicy.evaluate(installed, entry(-1, "e".repeat(64))))
         assertEquals(UpdatePolicy.State.UPDATE, UpdatePolicy.evaluate(installed, entry(3, "e".repeat(64))))

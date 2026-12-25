@@ -39,7 +39,7 @@ final class ReviewFixesTests: XCTestCase {
         let configuration = try XCTUnwrap(ArtworkEgress.configuration(settings))
         XCTAssertEqual(configuration.proxyConfigurations.count, 1, "every connection goes through the proxy")
         XCTAssertNil(configuration.urlCache)
-        XCTAssertEqual(configuration.httpMaximumConnectionsPerHost, 4)
+        XCTAssertEqual(configuration.httpMaximumConnectionsPerHost, BoundedHTTPResource.baseConfiguration().httpMaximumConnectionsPerHost)
         XCTAssertNil(ArtworkEgress.configuration(WebContentEgressDto(host: "10.0.0.1", port: 50_123, username: "u", password: "p")),
                      "a proxy that isn't on this Mac's loopback is refused")
         XCTAssertNil(ArtworkEgress.configuration(WebContentEgressDto(host: "127.0.0.1", port: 0, username: "u", password: "p")))

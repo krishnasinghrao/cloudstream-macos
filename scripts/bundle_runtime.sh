@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# CloudStream macOS — minimal JRE assembly (Roadmap Phase 5, Task 1).
+# CloudStream macOS — minimal JRE assembly.
 #
 # Assembles a stripped OpenJDK runtime via jlink into the client resources and
 # the base Class-Data Sharing archive (the daemon's own archive is recorded in
@@ -106,7 +106,7 @@ else
     echo "==> daemon.jar not found at $DAEMON_JAR (build it with :engine:jar)"
 fi
 
-# Software bill of materials (plan T8.4): the daemon's dependency SBOM plus the
+# Software bill of materials: the daemon's dependency SBOM plus the
 # bundled runtime, shipped inside the app as tools/sbom.cdx.json.
 DAEMON_SBOM="$(dirname "$DAEMON_JAR")/../sbom/daemon.cdx.json"
 if [[ -f "$DAEMON_SBOM" && -f "$OUTPUT_DIR/release" ]]; then

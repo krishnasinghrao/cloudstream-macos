@@ -4,7 +4,7 @@ import java.nio.file.Files
 import org.junit.Assume.assumeTrue
 import kotlin.test.*
 
-/** Commits reach the medium, not only the drive's cache (Audit-Fix deferred item #22). */
+/** Commits reach the medium, not only the drive's cache. */
 class FullFsyncTest {
     @Test fun `F_FULLFSYNC is issued for a committed file`() {
         // F_FULLFSYNC exists only on macOS; there, being unavailable is a real failure.

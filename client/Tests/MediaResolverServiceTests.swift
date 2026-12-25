@@ -2,7 +2,7 @@ import Network
 import XCTest
 @testable import CloudStream
 
-/// Plan RT-11: the capture script and navigation delegate report the requests real
+/// The capture script and navigation delegate report the requests real
 /// WebKit pages make, served deterministically from a loopback HTTP server.
 @MainActor
 final class MediaResolverServiceTests: XCTestCase {
@@ -20,6 +20,17 @@ final class MediaResolverServiceTests: XCTestCase {
         }
 
         func completeMedia(_ request: MediaCompleteRequestDto) async throws { completion = request }
+    }
+
+    /// An engine that dropped the task after its first report.
+    private actor ForgetfulEngine: MediaResolveClient {
+        private(set) var completed = false
+
+        func observeMedia(taskId: String, requests: [MediaObservedRequestDto]) async throws -> MediaObserveResponseDto {
+            MediaObserveResponseDto(known: !requests.isEmpty, stop: false)
+        }
+
+        func completeMedia(_ request: MediaCompleteRequestDto) async throws { completed = true }
     }
 
     /// Minimal HTTP/1.1 server on 127.0.0.1 serving fixed bodies by path.
@@ -142,6 +153,24 @@ final class MediaResolverServiceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(took, .milliseconds(5_900), "it waited for the page, took \(took)")
         XCTAssertLessThan(took, .milliseconds(7_500), "reported with time to spare, took \(took)")
         XCTAssertEqual(completion?.scriptResult, #""Still loading""#)
+    }
+
+    func testAQuietPageTheEngineNoLongerWantsGivesItsSlotBack() async throws {
+        let server = try FixtureServer(pages: ["/quiet": ("text/html", "<html><head><title>Quiet</title></head></html>")])
+        try await server.start()
+        defer { server.stop() }
+        let engine = ForgetfulEngine()
+        let page = task("http://127.0.0.1:\(server.port)/quiet", timeoutMs: 60_000)
+        MediaResolverService.shared.start(page, client: engine)
+        XCTAssertTrue(MediaResolverService.shared.activeTaskIds.contains(page.taskId))
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline, MediaResolverService.shared.activeTaskIds.contains(page.taskId) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertFalse(MediaResolverService.shared.activeTaskIds.contains(page.taskId), "long before its own time runs out")
+        let completed = await engine.completed
+        XCTAssertFalse(completed, "a dropped task gets no report")
+        MediaResolverService.shared.reset()
     }
 
     func testScriptResultIsJsonEncodedLikeAndroid() {

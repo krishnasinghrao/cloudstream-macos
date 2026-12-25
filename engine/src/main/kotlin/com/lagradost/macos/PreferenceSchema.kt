@@ -21,7 +21,7 @@ data class PreferenceField(
 )
 
 /**
- * The settings an extension keeps in Android SharedPreferences (plan RT-15),
+ * The settings an extension keeps in Android SharedPreferences,
  * derived from its translated bytecode without running it: every call to a
  * typed `SharedPreferences`/`Editor` method with a constant key. Keys and
  * types are the extension's own — nothing is guessed — so the Mac app can
@@ -96,7 +96,6 @@ internal object PreferenceSchemaScanner {
                     record(constants[constants.size - 2], getters.getValue(name), constants.last())
                 owner == EDITOR && name in putters && constants.size >= 2 && constants[constants.size - 2] is String ->
                     record(constants[constants.size - 2], putters.getValue(name), null) // the value written is not a default
-                owner == EDITOR && name in putters && constants.isNotEmpty() -> record(constants.last(), putters.getValue(name), null)
                 name == "getSharedPreferences" && descriptor == "(Ljava/lang/String;I)Landroid/content/SharedPreferences;" && constants.size >= 2 ->
                     (constants[constants.size - 2] as? String)?.takeIf { it.matches(FILE) }?.let(files::add)
             }
@@ -161,7 +160,7 @@ data class ExtensionPreferenceUpdateDto(
 )
 
 /**
- * Reads and edits an extension's own preferences (plan RT-15) inside the
+ * Reads and edits an extension's own preferences inside the
  * process that hosts it. Only keys in the extension's [schema] can be
  * touched, each with the type the extension uses for it. A key is stored in
  * the file the extension was seen reading it from; before that, in the files
@@ -258,6 +257,7 @@ internal object ExtensionPreferences {
         }
         ProviderExecutor.invalidateCaches(installationId)
         handle?.stop()
+        RepositoryService.installations.settingsEdited(installationId)
         AuditLog.record("extension.preferences", mapOf("installation" to installationId, "keys" to updates.map { it.key.take(64) }.sorted()), actor)
         return result
     }

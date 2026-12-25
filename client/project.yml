@@ -16,11 +16,11 @@ settings:
     ARCHS: [arm64]
     GENERATE_INFOPLIST_FILE: true
     PRODUCT_NAME: CloudStream
-    MARKETING_VERSION: "1.5.0"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "1.6.0"
+    CURRENT_PROJECT_VERSION: "9"
     SWIFT_EMIT_LOC_STRINGS: true
     # TMDB suggestion key: injected into Info.plist (TMDbApiKey), read via
-    # Bundle — never hardcoded in version control (P1-7). Provide a real key
+    # Bundle — never hardcoded in version control. Provide a real key
     # in the untracked client/LocalSecrets.xcconfig (TMDB_API_KEY = …);
     # the placeholder keeps the build green and the suggestions feature
     # simply inactive (SearchSuggestionService checks for an empty key).
@@ -33,7 +33,7 @@ targets:
       - path: Sources
       # Tracked config that pulls in the untracked LocalSecrets.xcconfig;
       # registered so xcodegen emits a proper file reference for the
-      # target's baseConfiguration (P1-7).
+      # target's baseConfiguration.
       - path: Config/Secrets.xcconfig
         type: file
         buildPhase: none
@@ -57,7 +57,7 @@ targets:
         optional: true
         buildPhase: resources
     # Secrets come from the tracked Secrets.xcconfig, which includes the
-    # untracked LocalSecrets.xcconfig (P1-7). XcodeGen turns configFiles
+    # untracked LocalSecrets.xcconfig. XcodeGen turns configFiles
     # entries into real baseConfigurationReferences.
     configFiles:
       Debug: Config/Secrets.xcconfig

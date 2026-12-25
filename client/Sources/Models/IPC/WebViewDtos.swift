@@ -74,7 +74,7 @@ struct MediaCompleteRequestDto: Codable, Sendable {
 }
 
 /// `GET /webview/egress`: the engine's SOCKS5 proxy for WebKit content an
-/// extension asked for (security audit 2026-11, H1). It connects only to
+/// extension asked for. It connects only to
 /// public addresses; its password exists for the life of one engine.
 struct WebContentEgressDto: Codable, Sendable, Hashable {
     let host: String

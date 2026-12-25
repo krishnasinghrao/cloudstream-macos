@@ -6,7 +6,7 @@ import android.util.Base64
 import java.io.File
 import kotlin.test.*
 
-/** Android API contracts the stubs must honor (plan T6.4/T6.5, fact-check N06/N07). */
+/** Android API contracts the stubs must honor. */
 class AndroidStubConformanceTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
 
@@ -30,7 +30,28 @@ class AndroidStubConformanceTest {
         assertEquals(listOf("q"), built.getQueryParameterNames().toList())
     }
 
-    /** ENG-11: a scraped URL that ends in a line break keeps its scheme and host, as on Android. */
+    @Test fun `adding a parameter keeps the rest of the address as written`() {
+        fun added(address: String) = Uri.parse(address).buildUpon().appendQueryParameter("dl", "1").build().toString()
+        assertEquals("https://cdn.example/My%20Show/ep%5B1%5D.mp4?token=a%2Bb&dl=1",
+            added("https://cdn.example/My%20Show/ep%5B1%5D.mp4?token=a%2Bb"))
+        assertEquals("https://cdn.example/v/abc:def,1/x=1/?dl=1", added("https://cdn.example/v/abc:def,1/x=1/"))
+        assertEquals("https://cdn.example/a?flag&e=1==&dl=1#part%202", added("https://cdn.example/a?flag&e=1==#part%202"))
+        // Text given to the builder is still encoded.
+        assertEquals("https://h.invalid/a%20b#c%20d", Uri.parse("https://h.invalid").buildUpon().path("/a b").fragment("c d").build().toString())
+    }
+
+    @Test fun `uri path and fragment are decoded, and available as written`() {
+        val uri = Uri.parse("https://h.invalid/a%2Fb/c%20d?q=a%2Fb#x%20y")
+        assertEquals("/a/b/c d", uri.getPath())
+        assertEquals(listOf("a/b", "c d"), uri.getPathSegments())
+        assertEquals("c d", uri.getLastPathSegment())
+        assertEquals("x y", uri.getFragment())
+        assertEquals("/a%2Fb/c%20d", uri.getEncodedPath())
+        assertEquals("q=a%2Fb", uri.getEncodedQuery())
+        assertEquals("x%20y", uri.getEncodedFragment())
+    }
+
+    /** A scraped URL that ends in a line break keeps its scheme and host, as on Android. */
     @Test fun `uri keeps scheme and host when the string has a line break`() {
         for (end in listOf("\n", "\r\n")) {
             val uri = Uri.parse("https://example.com/watch?id=1$end")
@@ -122,6 +143,15 @@ class AndroidStubConformanceTest {
         assertFailsWith<PolicyException> { policy.requireRepository("https://b.invalid/repo.json", userInitiated = true) }
     }
 
+    @Test fun `the Android version is there and names the API the host types follow`() {
+        // Extensions read these as static fields of the nested classes.
+        assertEquals(35, android.os.Build.VERSION::class.java.getField("SDK_INT").getInt(null))
+        assertEquals("15", android.os.Build.VERSION::class.java.getField("RELEASE").get(null))
+        assertEquals("android.os.Build\$VERSION", android.os.Build.VERSION::class.java.name)
+        assertEquals(26, android.os.Build.VERSION_CODES::class.java.getField("O").getInt(null))
+        assertTrue(CompatibilityAssessment.hostProvides("android/os/Build\$VERSION"))
+    }
+
     /** #69: UI and package types that popular extensions reach while loading or searching. */
     @Test fun `typefaces keep family and style like Android`() {
         assertEquals(android.graphics.Typeface.NORMAL, android.graphics.Typeface.DEFAULT.getStyle())
@@ -203,5 +233,52 @@ class AndroidStubConformanceTest {
         assertEquals(listOf(context.getPackageName()), packages.getInstalledPackages(0).map { it.packageName })
         assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, packages.checkPermission("android.permission.INTERNET", "org.videolan.vlc"))
         assertEquals(context.getPackageName(), android.content.ContextWrapper(context).getPackageManager().getPackageInfo(context.getPackageName(), 0).packageName)
+    }
+
+    @Test fun `uri tells a host from a path the way Android does`() {
+        val relative = Uri.parse("//cdn.example/x.mp4")
+        assertEquals("cdn.example", relative.getHost())
+        assertEquals("/x.mp4", relative.getPath())
+        assertNull(relative.getScheme())
+        assertEquals("//cdn.example/x.mp4?q=1", relative.buildUpon().appendQueryParameter("q", "1").build().toString())
+
+        val path = Uri.parse("watch/12")
+        assertNull(path.getHost())
+        assertNull(path.getAuthority())
+        assertEquals("watch/12", path.getPath())
+        assertEquals("fallback", path.getHost() ?: "fallback")
+        assertSame(path, path.normalizeScheme())
+
+        assertEquals("", Uri.parse("?q=1").getPath())
+        assertEquals("1", Uri.parse("?q=1").getQueryParameter("q"))
+        assertEquals("", Uri.parse("#part").getPath())
+
+        val opaque = Uri.parse("mailto:a@b.example")
+        assertNull(opaque.getHost())
+        assertEquals("mailto:a@b.example", opaque.buildUpon().build().toString())
+        assertEquals("https://x.example/a", Uri.parse("HTTPS://x.example/a").normalizeScheme().toString())
+        assertEquals("/tmp/a", Uri.parse("file:///tmp/a").buildUpon().build().getPath())
+    }
+
+    @Test fun `a path given to the uri builder never joins the host name`() {
+        fun built(path: String) = Uri.Builder().scheme("https").authority("x.com").path(path).build()
+        assertEquals("https://x.com/a/b", built("a/b").toString())
+        assertEquals("https://x.com/a/b", built("/a/b").toString())
+        assertEquals("https://x.com", built("").toString())
+        assertEquals("x.com", built("a/b").getHost())
+    }
+
+    @Test fun `a kept preferences editor starts empty after each commit`() {
+        val prefs = Context(File(CloudDirs.extensionDataDir, "kept-editor")).getSharedPreferences("s", 0)
+        val kept = prefs.edit()
+        kept.putString("token", "old").apply()
+        prefs.edit().putString("token", "new").apply()
+        kept.putString("other", "x").apply()
+        assertEquals("new", prefs.getString("token", null))
+        kept.clear().apply()
+        prefs.edit().putString("token", "newer").apply()
+        kept.putString("other", "y").apply()
+        assertEquals("newer", prefs.getString("token", null))
+        assertEquals("y", prefs.getString("other", null))
     }
 }

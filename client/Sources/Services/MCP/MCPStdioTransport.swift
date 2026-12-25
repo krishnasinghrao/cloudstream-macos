@@ -93,6 +93,8 @@ final class MCPBridgeHTTPClient: MCPBackendClient, @unchecked Sendable {
     /// How long one call may take: calls that can wait on a confirmation include the prompt.
     static func timeout(forTool name: String) -> TimeInterval {
         if name == "extension_preflight" { return MCPLimits.preflightTimeoutSeconds }
+        // It asks the user before it opens an address CloudStream didn't give out.
+        if name == "title_details" { return MCPLimits.confirmableCallTimeoutSeconds }
         guard let tier = MCPToolCatalog.definition(named: name)?.tier, tier != .readOnly else {
             return MCPLimits.defaultTimeoutSeconds
         }

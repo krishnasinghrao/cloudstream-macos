@@ -24,14 +24,12 @@ final class SearchSuggestionService {
     /// Query items keep the search text one exact value, whatever it contains.
     nonisolated static func requestURL(query: String, apiKey: String) -> URL? {
         guard !apiKey.isEmpty, var components = URLComponents(string: "https://api.themoviedb.org/3/search/multi") else { return nil }
-        components.queryItems = [
+        components.setQueryItems([
             URLQueryItem(name: "api_key", value: apiKey),
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "include_adult", value: "false"),
             URLQueryItem(name: "page", value: "1"),
-        ]
-        // URLComponents leaves "+" literal, which servers decode as a space.
-        components.percentEncodedQuery = components.percentEncodedQuery?.replacing("+", with: "%2B")
+        ])
         return components.url
     }
 
@@ -49,8 +47,9 @@ final class SearchSuggestionService {
 
             var request = URLRequest(url: url)
             request.timeoutInterval = 5
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let http = response as? HTTPURLResponse, http.statusCode == 200
+            // The same routes as every TMDB request, so a network that blocks
+            // TMDB's name doesn't leave suggestions empty (TMDbTransport).
+            guard let (data, status) = try? await TMDbTransport.shared.fetch(request), status == 200
             else { return [] }
 
             guard !Task.isCancelled else { return [] }

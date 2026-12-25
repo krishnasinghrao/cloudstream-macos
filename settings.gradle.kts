@@ -13,8 +13,15 @@ dependencyResolutionManagement {
         google {
             content { includeGroup("androidx.annotation") }
         }
-        // NiceHttp and NewPipeExtractor.
-        maven("https://jitpack.io")
+        // NiceHttp, NewPipeExtractor and its nanojson, and nothing else:
+        // JitPack builds whatever repository a name points to.
+        maven("https://jitpack.io") {
+            content {
+                includeModule("com.github.Blatzar", "NiceHttp")
+                includeModule("com.github.teamnewpipe", "NewPipeExtractor")
+                includeModule("com.github.TeamNewPipe", "nanojson")
+            }
+        }
     }
 }
 

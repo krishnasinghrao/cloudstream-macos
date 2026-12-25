@@ -13,7 +13,7 @@ import java.net.UnknownHostException
  * user-supplied endpoint). Bootstrap IPs let the resolver itself be reached
  * without the system resolver — the point of DoH on ISP-filtered networks.
  * [filtering] marks resolvers that block some names (ads, trackers, sites on
- * threat lists), which can include streaming sites (ENG-04).
+ * threat lists), which can include streaming sites.
  */
 enum class DohProvider(
     val id: String,
@@ -140,8 +140,8 @@ fun unresolvedKind(failure: Throwable?): String {
 }
 
 /**
- * Primary resolver with a system fallback when the primary cannot be asked
- * (ENG-04). DNS-over-HTTPS is there to keep lookups away from the network's
+ * Primary resolver with a system fallback when the primary cannot be asked.
+ * DNS-over-HTTPS is there to keep lookups away from the network's
  * resolver, so its answers stand: a name it says doesn't exist (NXDOMAIN), a
  * lookup it failed (SERVFAIL), an answer without addresses and a blocked
  * answer (only 0.0.0.0 or ::) all fail as unresolved. Only a transport failure

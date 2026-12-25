@@ -24,9 +24,23 @@ A single UTF-8 JSON document (`BackupDocument`):
 * Dates are ISO 8601 with milliseconds, written through one formatter, so
   export → import → export is byte-stable.
 * Hard limits before decoding: 64 MB file, 200 000 records.
+* The same size limit holds when a file is written, on the encoded bytes: past
+  it, copies of chosen posters are left out, largest first, and the user is
+  told how many. A library that is still too large is refused rather than
+  written to a file that no restore would read.
+* An export is repaired, not refused (`BackupDocument.repairForExport`): a
+  value the checks below would reject is cleared, clamped or, when a record
+  still breaks its own rules, left out with that record, and `backup.repaired`
+  logs the fields and counts, never titles. One odd number from a provider
+  must not cost the user every backup. A restore stays strict: a library
+  record that fails a check refuses the file.
+* Preferences are checked one by one on both sides. A setting this version
+  can't use is skipped and named in the restore result; it never blocks the
+  library.
 * **Merge** (default) keeps whichever side has the newer `lastUpdated` /
   `updatedAt`; **Replace** wipes the active profile first. Both write a
-  safety backup of a non-empty library before touching data; if that
+  safety backup of a non-empty library (titles on pages count) before
+  touching data; if that
   write fails, Replace is refused (nothing changes) while Merge — which
   never deletes — continues and logs it. Writes are atomic (temp + replace).
 * Automatic daily backup to Application Support, keeping the newest 7.
@@ -64,9 +78,11 @@ Provider restoration supplies a catalog for unknown legacy owners. Only one
 distinct installed provider ID matching the saved name permits automatic
 resolution; ambiguous and unavailable owners remain unchanged and inspectable.
 Existing stable IDs do not require network/provider availability to migrate.
-Conflicting titles or dependents fail recoverably instead of merging. Merge
-adapts incoming stable identities and history/prefs to the local key; backup
-import itself never performs an uncontrolled rekey.
+A legacy title whose identity another title already holds is left as it is and
+listed as needing a source, while the others are resolved. Conflicting
+dependents fail recoverably instead of merging, and the profile still opens.
+Merge adapts incoming stable identities and history/prefs to the local key;
+backup import itself never performs an uncontrolled rekey.
 
 Explicit legacy-provider reassignment is available for unknown remote owners
 from Library and History. It changes only the selected row through the same
@@ -152,6 +168,7 @@ History and playback settings of local downloads are no longer exported, and
 input carrying a `local-download-v2:` owner in `episodes` or `playback` is
 rejected like a local item. Entries whose title is in neither the backup nor
 the library are kept and counted in the restore result rather than pruned.
+Because no backup holds them, Replace leaves them in place as well.
 
 Restore is reported phase by phase and is not all-or-nothing across stores:
 the library is one transaction; preferences follow; then the extension setup
@@ -166,6 +183,8 @@ Automatic backups are scheduled for the life of the app (launch, hourly, wake,
 profile activation) and do not depend on the engine. Each profile has its own
 last-success time and its own `Daily` folder with seven files; an inactive
 profile is read through its own store without switching the visible profile.
+A profile that was never opened has no store and is passed over; repeated
+failures are reported once per profile, and again after its backups recovered.
 Safety copies keep their separate folder and are never pruned by the rolling
 retention.
 

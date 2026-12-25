@@ -1,4 +1,4 @@
-"""End-to-end check of the split-stream relay (audit A35).
+"""End-to-end check of the split-stream relay.
 
 The real engine jar relays a video-only and an audio-only file that sit behind
 different cookies; the real mpv plays the same merged manifest the app builds,

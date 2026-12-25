@@ -109,6 +109,20 @@ struct EngineConnection: Sendable {
             deadline = now.advanced(by: Self.stallLimit)
         }
 
+        /// What one look at a reachable engine leads to.
+        enum Step: Equatable { case wait, hold, bootstrap }
+
+        /// Behind the lock screen nothing goes on, a finished restore
+        /// included: provider credentials are not sent back until the unlock.
+        static func step(isLocked: Bool, providersRestored: Bool) -> Step {
+            if isLocked { return .hold }
+            return providersRestored ? .bootstrap : .wait
+        }
+
+        /// Time that doesn't count: behind the lock screen the restore can't
+        /// complete, because provider credentials wait for the unlock.
+        mutating func hold(at now: ContinuousClock.Instant) { deadline = now.advanced(by: Self.stallLimit) }
+
         func expired(at now: ContinuousClock.Instant) -> Bool { now >= deadline }
     }
 }

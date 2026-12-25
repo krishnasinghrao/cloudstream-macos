@@ -32,7 +32,7 @@ open class Context(
         private val connectivityManager by lazy { android.net.ConnectivityManager() }
         private val reportedServices = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-        /** Android returns null for a service the device lacks; extensions handle that. Name it once in diagnostics (RT-14). */
+        /** Android returns null for a service the device lacks; extensions handle that. Name it once in diagnostics. */
         private fun unavailableService(name: String) {
             if (reportedServices.size < 64 && reportedServices.add(name.take(64))) {
                 com.lagradost.macos.DaemonLog.info("android.service_unavailable", mapOf("service" to name.take(64)))

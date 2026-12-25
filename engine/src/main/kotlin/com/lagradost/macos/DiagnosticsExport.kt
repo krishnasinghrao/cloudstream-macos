@@ -12,7 +12,7 @@ import kotlinx.serialization.json.put
 import java.io.File
 
 /**
- * Support bundle (plan T8.5): extension and repository state, recent audit
+ * Support bundle: extension and repository state, recent audit
  * entries and recent engine log lines, with credentials, cookies, tokens and
  * URL secrets removed. Everything is local; the user decides where it goes.
  */
@@ -25,9 +25,10 @@ internal object DiagnosticsExport {
     /**
      * key=value / key: value / "key": "value" secrets. Prefixed and camel-cased
      * names count (`access_token`, `hashedToken`, `X-Auth-Token`), so there is
-     * no leading word boundary; JSON keys may be quoted.
+     * no leading word boundary; JSON keys may be quoted. The name is read from
+     * its start only: from every letter of a long hex line it takes half a second.
      */
-    private val keyValue = Regex("""(?i)(["']?)([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)""")
+    private val keyValue = Regex("""(?i)(["']?)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)""")
     /** A path segment that looks like a credential: long, and mixing letters with digits. */
     private val opaqueSegment = Regex("""^[A-Za-z0-9_~.=-]{24,}$""")
 
@@ -146,7 +147,7 @@ internal object DiagnosticsExport {
     }
 
     private fun recentLogLines(): List<String> {
-        val files = listOf("daemon.log.0", "daemon.log").map { File(CloudDirs.logDir, it) }.filter { it.isFile }
+        val files = listOf("daemon.log.1", "daemon.log").map { File(CloudDirs.logDir, it) }.filter { it.isFile }
         return files.flatMap { file -> runCatching { file.readLines() }.getOrDefault(emptyList()) }.takeLast(MAX_LOG_LINES)
     }
 }

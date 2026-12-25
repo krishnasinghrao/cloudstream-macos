@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// Recovers from an orphaned engine that still holds the data-root lock after
-/// the app that started it went away (Remediation 1.4). The lock is an OS file
+/// the app that started it went away. The lock is an OS file
 /// lock, so it is only ever held by a live process; the engine writes its pid
 /// into `daemon.lock`. That process is stopped only when everything about it
 /// says it is an engine for this exact data root that nothing owns any more:
@@ -62,7 +62,7 @@ enum StaleEngineReaper {
         return kill(pid, 0) == 0 ? .heldByAnotherOwner : outcome
     }
 
-    private static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
+    static func bsdInfo(_ pid: Int32) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info : nil
@@ -88,5 +88,48 @@ enum StaleEngineReaper {
             index += 1
         }
         return arguments.count == Int(argc) ? arguments : nil
+    }
+}
+
+/// Stops ffmpeg processes that outlived the app that started them (a crash or
+/// Force Quit). ffmpeg doesn't notice the loss of its parent: it would go on
+/// downloading beside the queue's new attempt, or stay frozen if it was
+/// paused.
+enum OrphanedTransfers {
+    /// Whether a process is this app's ffmpeg, writing one of the queue's
+    /// unfinished files, with nothing left that owns it.
+    static func isOrphan(arguments: [String], parentPID: UInt32, ffmpegPath: String, parts: Set<String>) -> Bool {
+        guard parentPID == 1, arguments.first == ffmpegPath, let output = arguments.last else { return false }
+        return parts.contains(output)
+    }
+
+    static func reap(ffmpegPath: String, parts: Set<String>) async {
+        let orphans = processIDs().filter { isOrphan($0, ffmpegPath: ffmpegPath, parts: parts) }
+        guard !orphans.isEmpty else { return }
+        DaemonLog.client("download.orphan_processes_stopped", fields: ["count": "\(orphans.count)"])
+        for pid in orphans {
+            kill(pid, SIGCONT) // a paused one can't act on SIGTERM
+            kill(pid, SIGTERM)
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        while orphans.contains(where: { kill($0, 0) == 0 }), clock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        // Identity is checked again: a pid may have changed hands.
+        for pid in orphans where isOrphan(pid, ffmpegPath: ffmpegPath, parts: parts) { kill(pid, SIGKILL) }
+    }
+
+    private static func isOrphan(_ pid: Int32, ffmpegPath: String, parts: Set<String>) -> Bool {
+        guard let info = StaleEngineReaper.bsdInfo(pid), info.pbi_uid == getuid(), info.pbi_ppid == 1,
+              let arguments = StaleEngineReaper.arguments(of: pid) else { return false }
+        return isOrphan(arguments: arguments, parentPID: info.pbi_ppid, ffmpegPath: ffmpegPath, parts: parts)
+    }
+
+    private static func processIDs() -> [Int32] {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [] }
+        // Room for processes started between the two calls.
+        var pids = [Int32](repeating: 0, count: Int(count) + 64)
+        let found = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
+        return found > 0 ? pids.prefix(Int(found)).filter { $0 > 1 } : []
     }
 }

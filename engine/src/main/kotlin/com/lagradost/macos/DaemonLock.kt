@@ -5,10 +5,24 @@ package com.lagradost.macos
  * When locked:
  * - In-memory clearance cookies in [SolveBridge] are purged.
  * - Incoming data and provider requests are rejected with 423 Locked, except
- *   [downloadPaths] and relay reads: downloads continue behind the lock.
+ *   the routes that [staysOpen] names and relay reads: downloads continue behind the lock.
  */
 object DaemonLock {
-    val downloadPaths = setOf("/links", "/links/verify/start", "/links/verify/stop", "/media/relay", "/media/relay/revoke")
+    private val downloadPaths = setOf("/links", "/links/verify/start", "/links/verify/stop", "/media/relay", "/media/relay/revoke")
+
+    /**
+     * What finding a download's links may need from the app: an anti-bot check
+     * or a page in an offscreen web view. They carry task ids and addresses an
+     * extension asked for, never the library.
+     */
+    private val linkSupportPaths = setOf(
+        "/solve/pending", "/solve-callback", "/solve-failed",
+        "/media/pending", "/media/observe", "/media/complete",
+        "/webview/pending", "/webview/complete", "/webview/event", "/webview/egress",
+    )
+
+    /** Routes that answer while the app is locked or its state awaits recovery; `/lock` itself is how it unlocks. */
+    fun staysOpen(path: String): Boolean = path == "/lock" || path in downloadPaths || path in linkSupportPaths
 
     @Volatile
     var isLocked: Boolean = false
@@ -17,7 +31,7 @@ object DaemonLock {
     fun setLocked(locked: Boolean) {
         isLocked = locked
         if (locked) {
-            // The app closes the player behind the lock: nothing stays pinned (ENG-02).
+            // The app closes the player behind the lock: nothing stays pinned.
             com.lagradost.macos.worker.WorkerPool.unpinAll()
             SolveBridge.clearCachedCookies()
             DaemonLog.info("app.locked", mapOf("action" to "purge_caches"))

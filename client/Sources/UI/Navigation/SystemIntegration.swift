@@ -2,7 +2,7 @@ import AppIntents
 import AppKit
 import SwiftUI
 
-// Offline-Features-Plan Phase 9: menu bar extra, Dock, Handoff activity
+// Menu bar extra, Dock, Handoff activity
 // types, App Intents and the keyboard shortcut reference.
 
 enum UserActivityType {
@@ -13,6 +13,7 @@ enum UserActivityType {
 /// Menu bar: Continue Watching, download status, quick actions.
 struct CloudStreamMenuBarContent: View {
     let appState: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let _ = LibraryStore.shared.version
@@ -36,20 +37,26 @@ struct CloudStreamMenuBarContent: View {
         if downloads.totalActiveOrQueuedCount > 0, !AppLock.shared.isLocked {
             Text("Downloads: \(downloads.activeCount) active, \(downloads.totalActiveOrQueuedCount) total")
             Button("Show Downloads") {
-                NSApp.activate()
                 appState.navigateTo(.downloaded)
+                showMainWindow()
             }
             Divider()
         }
         Button("Search…") {
-            NSApp.activate()
             appState.navigateTo(.search)
+            showMainWindow()
         }
         .disabled(AppLock.shared.isLocked)
-        Button("Open CloudStream") { NSApp.activate() }
+        Button("Open CloudStream", action: showMainWindow)
         Divider()
         Button("Quit CloudStream") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+    }
+
+    /// Activating the app alone opens no window when the last one was closed.
+    private func showMainWindow() {
+        NSApp.activate()
+        MainWindow.show(openWindow)
     }
 
     static func label(for item: StoredMediaItem) -> String {

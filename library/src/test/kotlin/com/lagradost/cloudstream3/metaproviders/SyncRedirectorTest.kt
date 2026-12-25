@@ -6,7 +6,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** LIB-06: extensions get what upstream passes to `getLoadUrl`, the whole match. */
+/** Extensions get what upstream passes to `getLoadUrl`, the whole match. */
 class SyncRedirectorTest {
     private class Provider(names: Set<SyncIdName>) : MainAPI() {
         override var name = "Fixture"

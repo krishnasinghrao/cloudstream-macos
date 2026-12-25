@@ -3,7 +3,7 @@ import SwiftData
 import AppKit
 
 /// Application delegate: guarantees the daemon never outlives the app
-/// (plan WS-2.3) — `onDisappear` is unreliable on quit.
+/// — `onDisappear` is unreliable on quit.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sigtermSource: (any DispatchSourceSignal)?
     private var sigintSource: (any DispatchSourceSignal)?
@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // then arm the lock (locks immediately if enabled).
             ProfileStore.shared.activateStoredProfile()
             AppLock.shared.start()
-            // Engine responses older builds left in the shared HTTP cache (audit M3).
+            // Engine responses older builds left in the shared HTTP cache.
             if !AppEnvironment.isIsolated(), EngineTransport.purgeLegacyResponseCache() { DaemonLog.client("ipc.legacy_cache_purged") }
             AppState.shared.observeEngine()
             DaemonSupervisor.shared.start()
@@ -84,7 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 SoftwareUpdater.shared.terminationCancelled()
                 return .terminateCancel
             }
-            // Persist the playing episode's position before anything stops.
+            // Persist what is being typed and the playing episode's position
+            // before anything stops.
+            WindowSessionRegistry.shared.commitEdits()
             AppState.shared.player.close()
             do { try LibraryStore.shared.flushPendingProgress() }
             catch {
@@ -130,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Dock menu: Continue Watching shortcuts (Phase 9).
+    /// Dock menu: Continue Watching shortcuts.
     @MainActor
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         guard !AppLock.shared.isLocked else { return nil }
@@ -189,8 +191,9 @@ struct CloudStreamMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: MainWindow.id) {
             RootView()
+                .equatable()
                 .environment(appState)
                 .frame(minWidth: 980, minHeight: 600)
                 // In full screen the toolbar stays put on a solid background,
@@ -208,8 +211,7 @@ struct CloudStreamMacApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .help) {
-                Button("Keyboard Shortcuts") { navigationSession.showShortcuts = true }
-                    .keyboardShortcut("/", modifiers: .command)
+                MainWindowCommand("Keyboard Shortcuts", key: "/") { navigationSession.showShortcuts = true }
             }
 
             // App menu ▸ Check for Updates…, after About (the Mac convention).
@@ -228,11 +230,9 @@ struct CloudStreamMacApp: App {
 
             CommandGroup(after: .newItem) {
                 // ⌘N is New Window and ⇧⌘N is Next Episode.
-                Button("New Library Page…") {
+                MainWindowCommand("New Library Page…", key: "n", modifiers: [.command, .option]) {
                     navigationSession.pageEditor = PageEditorRequest(mode: .create(adding: nil))
                 }
-                .keyboardShortcut("n", modifiers: [.command, .option])
-                .disabled(AppLock.shared.isLocked)
             }
 
             CommandGroup(after: .importExport) {
@@ -256,63 +256,28 @@ struct CloudStreamMacApp: App {
             }
 
             CommandMenu("Go") {
-                Button("Home") {
-                    navigationSession.navigateTo(.home)
-                }
-                .keyboardShortcut("1", modifiers: .command)
-
-                Button("Search") {
+                MainWindowCommand("Home", key: "1") { navigationSession.navigateTo(.home) }
+                MainWindowCommand("Search", key: "f") {
                     navigationSession.navigateTo(.search)
                     navigationSession.searchFocusRequest += 1
                 }
-                .keyboardShortcut("f", modifiers: .command)
 
                 Divider()
 
-                Button("Watching") {
-                    navigationSession.navigateTo(.watching)
-                }
-                .keyboardShortcut("2", modifiers: .command)
-
-                Button("Plan to Watch") {
-                    navigationSession.navigateTo(.planToWatch)
-                }
-                .keyboardShortcut("3", modifiers: .command)
-
-                Button("Favorites") {
-                    navigationSession.navigateTo(.favorites)
-                }
-                .keyboardShortcut("4", modifiers: .command)
-
-                Button("Completed") {
-                    navigationSession.navigateTo(.completed)
-                }
-                .keyboardShortcut("5", modifiers: .command)
-
-                Button("On Hold") {
-                    navigationSession.navigateTo(.onHold)
-                }
-
-                Button("Dropped") {
-                    navigationSession.navigateTo(.dropped)
-                }
-
-                Button("Downloads") {
-                    navigationSession.navigateTo(.downloaded)
-                }
-                .keyboardShortcut("6", modifiers: .command)
-
-                Button("History") {
-                    navigationSession.navigateTo(.history)
-                }
-                .keyboardShortcut("y", modifiers: .command)
+                MainWindowCommand("Watching", key: "2") { navigationSession.navigateTo(.watching) }
+                MainWindowCommand("Plan to Watch", key: "3") { navigationSession.navigateTo(.planToWatch) }
+                MainWindowCommand("Favorites", key: "4") { navigationSession.navigateTo(.favorites) }
+                MainWindowCommand("Completed", key: "5") { navigationSession.navigateTo(.completed) }
+                MainWindowCommand("On Hold") { navigationSession.navigateTo(.onHold) }
+                MainWindowCommand("Dropped") { navigationSession.navigateTo(.dropped) }
+                MainWindowCommand("Downloads", key: "6") { navigationSession.navigateTo(.downloaded) }
+                MainWindowCommand("History", key: "y") { navigationSession.navigateTo(.history) }
 
                 Divider()
 
-                Button("Extensions") {
+                MainWindowCommand("Extensions", key: "e", modifiers: [.command, .shift]) {
                     navigationSession.navigateTo(.extensions)
                 }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
             }
 
             // Title-page commands; disabled, never hidden, elsewhere.
@@ -356,7 +321,47 @@ struct CloudStreamMacApp: App {
     }
 }
 
-/// Playback menu (Player-Remediation-Plan D4): every HUD action also lives in
+/// The main window, for commands that also work while none is open.
+enum MainWindow {
+    static let id = "main"
+
+    /// After the command changed the session: a window in the Dock comes
+    /// back, and a new one takes over what was asked of the closed ones.
+    @MainActor
+    static func show(_ openWindow: OpenWindowAction) {
+        if WindowSessionRegistry.shared.hasWindow {
+            WindowSessionRegistry.shared.revealWindow()
+        } else {
+            openWindow(id: id)
+        }
+    }
+}
+
+/// A menu bar command that acts in a main window. A view of its own, because
+/// `openWindow` can't be read in the App.
+private struct MainWindowCommand: View {
+    @Environment(\.openWindow) private var openWindow
+    let title: String
+    let shortcut: KeyboardShortcut?
+    let action: () -> Void
+
+    init(_ title: String, key: KeyEquivalent? = nil, modifiers: EventModifiers = .command, action: @escaping () -> Void) {
+        self.title = title
+        shortcut = key.map { KeyboardShortcut($0, modifiers: modifiers) }
+        self.action = action
+    }
+
+    var body: some View {
+        Button(title) {
+            action()
+            MainWindow.show(openWindow)
+        }
+        .keyboardShortcut(shortcut)
+        .disabled(AppLock.shared.isLocked)
+    }
+}
+
+/// Playback menu: every HUD action also lives in
 /// the menu bar, disabled — never hidden — without a session. Selections use
 /// `Picker` so the current value carries a native checkmark.
 private struct PlaybackCommands: View {
@@ -506,7 +511,7 @@ private enum IdentityMigrationProcessProbe {
 
 /// A separate debug app process runs one real download through the
 /// production queue, store and file operations and stops at a finalization
-/// boundary to be killed (audit A30). A second process, started with
+/// boundary to be killed. A second process, started with
 /// `reconcile`, reopens the same store and reports what launch
 /// reconciliation decided. Release builds contain no probe.
 @MainActor
@@ -540,7 +545,7 @@ private enum DownloadFinalizationProcessProbe {
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) } catch { exit(67) }
         service.isEngineReady = { true }
         service.engineWait = nil
-        service.linkResolver = { provider, _ in
+        service.linkResolver = { provider, _, _ in
             LinksResponseDto(provider: provider, links: [StreamLinkDto(url: address, name: "fixture", source: "fixture", quality: 720, type: "VIDEO")], subtitles: [])
         }
         service.finalizationFault = { boundary in

@@ -99,7 +99,7 @@ enum DetailCoordinate: Hashable {
         }
     }
 
-    /// The title's library identity: the key of its info page on disk (PERF-03).
+    /// The title's library identity: the key of its info page on disk.
     var savedKey: String {
         switch self {
         case .result(let result): return result.id
@@ -120,7 +120,7 @@ final class AppState {
     @ObservationIgnored private var detailsCache = DetailsCache()
     /// Title pages being loaded for a resting pointer (`prefetchDetails`).
     @ObservationIgnored private var hoverPrefetches: Set<DetailCoordinate> = []
-    /// Info pages saved on disk (PERF-03).
+    /// Info pages saved on disk.
     @ObservationIgnored private let detailsPages = DetailsPageStore(directory: DetailsPageStore.defaultDirectory())
     @ObservationIgnored private var detailsSaveTask: Task<Void, Never>?
     /// Advanced by Clear Cache, so a save already under way cannot bring a page back.
@@ -150,13 +150,13 @@ final class AppState {
 
     /// When the page held for `coordinate` was loaded, while it is not
     /// current: saved on disk, from an earlier configuration or too old.
-    /// Nil for a current page (PERF-03).
+    /// Nil for a current page.
     func detailsSavedAt(for coordinate: DetailCoordinate) -> Date? {
         detailsCache.savedAt(coordinate, generation: detailsGeneration)
     }
 
     /// A copy of `coordinate`'s info page to show at once while it loads
-    /// (PERF-03): the one held in memory, else the one saved on disk. Nil
+    ///: the one held in memory, else the one saved on disk. Nil
     /// when the held copy is current, which `loadDetails` returns at once.
     func savedDetails(for coordinate: DetailCoordinate) async -> DetailsDto? {
         if detailsCache.current(coordinate, generation: detailsGeneration) != nil { return nil }
@@ -354,7 +354,7 @@ final class AppState {
         credentialRestoreErrors = [:]
         extensions.engineChanged()
         WebViewSolverService.shared.reset()
-        // Its pin went with the old engine (PERF-11).
+        // Its pin went with the old engine.
         TitleWarmup.shared.reset()
         MediaResolverService.shared.reset()
         WebViewSessionService.shared.reset()
@@ -392,6 +392,8 @@ final class AppState {
             var watch = EngineConnection.RestoreWatch(now: ContinuousClock.now)
             while !watch.expired(at: ContinuousClock.now) {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
+                let isLocked = AppLock.shared.isLocked
+                var step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: false)
                 do {
                     let health = try await DaemonClient.shared.connectAndVerify()
                     guard generation == engineGeneration, !Task.isCancelled else { return }
@@ -400,7 +402,8 @@ final class AppState {
                         return
                     }
                     watch.note(health.extensions, at: ContinuousClock.now)
-                    if connection.providersRestored {
+                    step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: connection.providersRestored)
+                    if step == .bootstrap {
                         await bootstrap()
                         guard generation == engineGeneration, !Task.isCancelled else { return }
                         if isEngineBootstrapped { return }
@@ -410,7 +413,8 @@ final class AppState {
                     // A transient /health failure does not abandon restoration.
                     DaemonLog.client("engine.restore_health_retry", fields: ["error": error.localizedDescription])
                 }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do { try await Task.sleep(for: .seconds(step == .hold ? 2 : 1)) } catch { return }
+                if step == .hold { watch.hold(at: ContinuousClock.now) }
             }
             guard generation == engineGeneration, !Task.isCancelled else { return }
             connection.fail("Provider restoration did not complete. Restart the engine to retry.", generation: generation)
@@ -440,7 +444,7 @@ final class AppState {
     ///
     /// A pass with the same provider catalog and library as the last one can
     /// change nothing, so it is skipped, and the unresolved count is logged
-    /// only when it changes (Remediation 4.3).
+    /// only when it changes.
     func reconcileLibraryIdentities() {
         let catalog = LibraryIdentityMigration.catalog(plugins: providers)
         let fingerprint = IdentityReconcileFingerprint(catalog: catalog, store: LibraryStore.shared)
@@ -483,7 +487,7 @@ final class AppState {
     }
 
     /// Provider IDs and names of the installed extensions, or nil while the
-    /// list is incomplete (DATA-05).
+    /// list is incomplete.
     var installedProviderKeys: Set<String>? {
         guard isEngineBootstrapped, extensions.refreshError == nil else { return nil }
         return Set(providers.flatMap { ($0.providerIds ?? []) + $0.providers })
@@ -493,7 +497,7 @@ final class AppState {
     /// The provider whose worker to start at launch: the Home Discover
     /// provider, only while Home shows Discover and the app is unlocked. A
     /// hidden Discover section never asks for it, so warming would start an
-    /// extension process for nothing (PERF-07).
+    /// extension process for nothing.
     static func homeWorkerToWarm(preferences: UserPreferences, locked: Bool) -> String? {
         guard !locked, preferences.showDiscoverOnHome, !preferences.discoverProvider.isEmpty else { return nil }
         return preferences.discoverProvider
@@ -504,7 +508,7 @@ final class AppState {
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
         // The Home provider's worker starts during the steps below, not after
-        // them, so Home's first request finds it running (PERF-02).
+        // them, so Home's first request finds it running.
         if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
             Task { await DaemonClient.shared.warmWorker(provider: provider) }
         }
@@ -518,7 +522,7 @@ final class AppState {
                 preferences.repositoryMigrationComplete = true
             } catch {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
-                // Retried on later bootstrap passes, but shown once per engine (audit Q8).
+                // Retried on later bootstrap passes, but shown once per engine.
                 DaemonLog.client("repositories.legacy_import_failed", fields: ["error": error.localizedDescription])
                 if legacyImportNotice.shouldShow(generation: generation) {
                     presentError("Couldn't import saved repositories: \(error.localizedDescription)")
@@ -545,6 +549,8 @@ final class AppState {
         // Still the same healthy engine (no restart raced the sync)?
         if isEngineReady && refreshed {
             guard connection.markUsable(generation: generation) else { return }
+            // Downloads that waited for this engine.
+            DownloadService.shared.drainQueue()
             extensionsPollTask?.cancel()
             extensionsPollTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -575,23 +581,31 @@ final class AppState {
 
     /// Short confirmation (backup written, restore done). Auto-dismisses.
     var transientNotice: String?
+    /// Takes back what the shown confirmation is about, when that is possible.
+    private(set) var noticeUndo: (() -> Void)?
     private var noticeDismissTask: Task<Void, Never>?
 
-    func presentNotice(_ message: String) {
+    func presentNotice(_ message: String, undo: (() -> Void)? = nil) {
         transientNotice = message
+        noticeUndo = undo
         noticeDismissTask?.cancel()
         noticeDismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(undo == nil ? 4 : 8))
             guard !Task.isCancelled else { return }
-            self?.transientNotice = nil
+            self?.dismissNotice()
         }
     }
 
-    // MARK: - Anti-bot solve polling (plan WS-1.3)
+    func dismissNotice() {
+        transientNotice = nil
+        noticeUndo = nil
+    }
+
+    // MARK: - Anti-bot solve polling
 
     /// While the engine is ready, long-polls `/solve/pending` and drives the
     /// offscreen WebKit solver for parked challenges, and `/media/pending`
-    /// for extensions waiting on a WebViewResolver page (RT-11). Each request
+    /// for extensions waiting on a WebViewResolver page. Each request
     /// is held by the engine until something is parked (up to 25 s), so an
     /// idle app and engine do not wake each other every few seconds.
     private func startSolvePolling() {
@@ -606,7 +620,7 @@ final class AppState {
                 let pending: [SolvePendingDto]
                 // While attempts run, the list is asked for without holding
                 // the request, so a withdrawn task is noticed within about 2 s
-                // even when it was the last one (ENG-19).
+                // even when it was the last one.
                 let solving = WebViewSolverService.shared.isSolving
                 let askedAt = Date()
                 do { pending = try await DaemonClient.shared.pendingSolves(waitMs: solving ? 0 : Self.longPollMilliseconds) }
@@ -614,7 +628,7 @@ final class AppState {
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
                 WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: askedAt)
                 var started = false
-                // Up to the solver's limit at once, never one task twice (PERF-10).
+                // Up to the solver's limit at once, never one task twice.
                 for task in pending where WebViewSolverService.shared.canStartAnother
                     && !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
                     if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
@@ -649,7 +663,7 @@ final class AppState {
         }
     }
 
-    /// Extension-created WebViews (RT-14): each command runs in the app's WebKit.
+    /// Extension-created WebViews: each command runs in the app's WebKit.
     private func startWebViewPolling() {
         webViewPollTask?.cancel()
         webViewPollTask = Task { [weak self] in
@@ -722,7 +736,7 @@ final class AppState {
         hoverPrefetches.insert(coordinate)
         defer { hoverPrefetches.remove(coordinate) }
         guard case .success(let details) = await loadDetails(for: coordinate, background: true),
-              let logo = ArtworkRequest(url: details.logoUrl, headers: details.posterHeaders) else { return }
+              let logo = TitleLogos.request(details.logoUrl, headers: details.posterHeaders) else { return }
         await ImageCache.shared.prefetch([logo])
     }
 }
@@ -738,7 +752,7 @@ struct DetailsCache {
     }
     private struct Entry {
         let details: DetailsDto
-        /// Nil for a page read from disk (PERF-03): shown, never authoritative.
+        /// Nil for a page read from disk: shown, never authoritative.
         let generation: Generation?
         let loadedAt: Date
         var lastUsed: UInt64
@@ -769,7 +783,7 @@ struct DetailsCache {
         return entry.generation != generation || now.timeIntervalSince(entry.loadedAt) >= Self.freshness
     }
 
-    /// When a held page that is not current was loaded (PERF-03).
+    /// When a held page that is not current was loaded.
     func savedAt(_ key: DetailCoordinate, generation: Generation, now: Date = Date()) -> Date? {
         isStale(key, generation: generation, now: now) ? entries[key]?.loadedAt : nil
     }
@@ -798,7 +812,7 @@ struct DetailsCache {
     }
 }
 
-/// Info pages on disk (PERF-03, D7): each page loaded from a provider, one
+/// Info pages on disk: each page loaded from a provider, one
 /// file per title, at most 500 titles and 200 MB, least recently used first,
 /// none older than 7 days. Regenerable: Clear Cache removes them. Isolated
 /// runs (tests, UI tests) keep nothing.

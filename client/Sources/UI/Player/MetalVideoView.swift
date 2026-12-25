@@ -23,7 +23,7 @@ private func onMpvRenderUpdateCallback(_ rawContext: UnsafeMutableRawPointer?) {
 /// (Architecture.md §4.1). No `wid` pointers — mpv renders through the render
 /// API into our own Metal layer, keeping HUD/window chrome fully native SwiftUI.
 ///
-/// Pipeline (Player-Remediation-Plan A1, R1–R5, T1):
+/// Pipeline:
 /// * GPU path (default): mpv's OpenGL render API on a private CGL context
 ///   draws into pooled IOSurface-backed `CVPixelBuffer`s that Metal samples
 ///   directly. Decoding is zero-copy `hwdec=videotoolbox`; scaling, colour
@@ -68,7 +68,7 @@ final class MetalVideoView: NSView {
     nonisolated(unsafe) private var metalLayerRef: CAMetalLayer?
 
     nonisolated private let renderQueue = DispatchQueue(label: "com.cloudstream.macos.render", qos: .userInteractive)
-    /// Bounds frames in flight on the GPU (R2).
+    /// Bounds frames in flight on the GPU.
     nonisolated private let inFlightFrames = DispatchSemaphore(value: MetalVideoView.maxFramesInFlight)
     /// The GPU frame rendered by GL but not yet known finished. Render queue only.
     nonisolated private let pendingGPU = PendingGPUFrame()
@@ -84,19 +84,19 @@ final class MetalVideoView: NSView {
     nonisolated(unsafe) private var forceRedraw = true
     nonisolated(unsafe) private var isOccluded = false
     /// An update callback was processed off the display link and mpv reported
-    /// a new frame: the next tick renders it (Remediation 2.1).
+    /// a new frame: the next tick renders it.
     nonisolated(unsafe) private var updatedFrame = false
     nonisolated(unsafe) private var isUpdatePending = false
     /// The display link exists and runs: it alone drives rendering then.
     nonisolated(unsafe) private var displayLinkRunning = false
-    /// A GPU frame waits for its fence before it can be presented (Remediation 2.2).
+    /// A GPU frame waits for its fence before it can be presented.
     nonisolated(unsafe) private var hasPendingPresentation = false
     nonisolated(unsafe) private var lastDrawableSize = CGSize(width: 1280, height: 720)
     nonisolated(unsafe) private var videoSize = CGSize.zero
     nonisolated(unsafe) private var presentedFrames = 0
 
     /// Frames presented to the drawable since setup — diagnostics and the
-    /// live pipeline tests (R1/R2).
+    /// live pipeline tests.
     nonisolated var presentedFrameCount: Int {
         renderLock.lock()
         defer { renderLock.unlock() }
@@ -154,10 +154,6 @@ final class MetalVideoView: NSView {
     /// was rendered at 1080p and stretched. Larger drawables are scaled from
     /// this by Metal, which loses nothing for sources up to 4K.
     nonisolated static let maxGPURenderDimension: CGFloat = 4096
-
-    /// External subtitles attached per file (mpv handles more, but each is a
-    /// network fetch at load time).
-    static let maxExternalSubtitles = 16
 
     /// True when this time-pos should reach SwiftUI: on the ~4 Hz cadence, or
     /// immediately for a discontinuity (seek) — a negative delta or a jump.
@@ -230,7 +226,7 @@ final class MetalVideoView: NSView {
     var onFileLoaded: (() -> Void)?
     /// Fired when mpv begins a file (MPV_EVENT_START_FILE), before it connects or probes.
     var onStartFile: (() -> Void)?
-    /// Trackpad/mouse wheel gestures (D11): relative seek seconds / volume delta.
+    /// Trackpad/mouse wheel gestures: relative seek seconds / volume delta.
     var onScrollSeek: ((Double) -> Void)?
     var onScrollVolume: ((Double) -> Void)?
 
@@ -318,7 +314,7 @@ final class MetalVideoView: NSView {
         lastForwardedTimePos = -1
 
         // Log dispatch: every message crosses into NSLog, so keep the volume
-        // low even in DEBUG (P2-17, U6).
+        // low even in DEBUG.
         #if DEBUG
         _ = mpv_request_log_messages(mpv, "info")
         #else
@@ -328,13 +324,13 @@ final class MetalVideoView: NSView {
         // Render pipeline: libmpv + our CAMetalLayer, no embedded window.
         setOption(mpv, "vo", "libmpv")
         // Renders never block for a frame's display time (the display link
-        // paces them, Remediation 2.2); with no timing offset mpv hands each
+        // paces them); with no timing offset mpv hands each
         // frame over at its display time instead of ahead of it, so A/V sync
         // holds without a wait inside mpv_render_context_render.
         setOption(mpv, "video-timing-offset", "0")
         // The sw render API cannot consume VideoToolbox surfaces directly;
         // `-copy` keeps decoding on the media engine and hands back system
-        // memory frames (A1). Plain `videotoolbox` fell back to CPU decode.
+        // memory frames. Plain `videotoolbox` fell back to CPU decode.
         setOption(mpv, "hwdec", "videotoolbox-copy")
         setOption(mpv, "hwdec-codecs", "all")
         // `always`: never advance into a queued next episode by itself
@@ -371,7 +367,7 @@ final class MetalVideoView: NSView {
         // The forward buffer starts at `StreamFit.BufferPlan.standard` and is
         // sized per stream once its bitrate and download rate are known
         // (`setBufferPlan`). After an underrun, resume with 4 s
-        // buffered (PLAY-01, decision D1): with 1 s, a connection slower than
+        // buffered: with 1 s, a connection slower than
         // the stream produced many short stalls instead of one refill.
         let standard = StreamFit.BufferPlan.standard
         setOption(mpv, "demuxer-max-bytes", String(standard.maxBytes))
@@ -472,7 +468,7 @@ final class MetalVideoView: NSView {
         mpv_set_wakeup_callback(mpv, onMpvWakeupCallback, coreRaw)
 
         // Captured once: headers without a User-Agent restore mpv's default
-        // instead of inheriting the previous mirror's (T7).
+        // instead of inheriting the previous mirror's.
         if let raw = mpv_get_property_string(mpv, "user-agent") {
             defaultUserAgent = String(cString: raw)
             mpv_free(raw)
@@ -486,7 +482,7 @@ final class MetalVideoView: NSView {
 
     /// Loads a stream into the running engine. Every per-file input — headers,
     /// referer, user agent, start position — is set on every load, so nothing
-    /// leaks from the previous mirror or episode (T7, T8, T9).
+    /// leaks from the previous mirror or episode.
     func loadStream(
         url: String,
         headers: [String: String],
@@ -551,11 +547,11 @@ final class MetalVideoView: NSView {
         var fileOptions: [String] = []
         if let startAt, startAt > 1 {
             // Per-file `start=` opens directly at the resume point instead of
-            // loading from 0:00 and seeking afterwards (T9). mpv ≥ 0.38 syntax:
+            // loading from 0:00 and seeking afterwards. mpv ≥ 0.38 syntax:
             // loadfile <url> <flags> <index> <options>.
             fileOptions.append(String(format: "start=%.3f", startAt))
         }
-        // Remediation 3.3: the request headers as FFmpeg's `headers` demuxer
+        // The request headers as FFmpeg's `headers` demuxer
         // option, so the nested HTTP contexts the HLS and DASH demuxers open for
         // segments, keys and initialization data carry them too. Per file, so
         // they apply to this stream only; a decryption key rides along the same
@@ -569,8 +565,8 @@ final class MetalVideoView: NSView {
         if !fileOptions.isEmpty { args += ["-1", fileOptions.joined(separator: ",")] }
         let loadArgs = args
         // Credential headers never get here: such streams play through the
-        // engine relay (security audit M2). The rest go both to mpv's own HTTP
-        // stream and, per file above, to FFmpeg's demuxer (Remediation 3.3).
+        // engine relay. The rest go both to mpv's own HTTP
+        // stream and, per file above, to FFmpeg's demuxer.
         // Submitted together on the event queue, behind the outgoing file's
         // remaining events (MpvCore.enqueueLoad).
         core.enqueueLoad { mpv in
@@ -686,10 +682,10 @@ final class MetalVideoView: NSView {
         }
     }
 
+    /// Opens what it is given: how many that is was decided by `SubtitleSelection`.
     private func attachSubtitles(_ subtitles: [PlaybackSubtitle]) {
         guard let mpv = mpvHandle else { return }
         for sub in subtitles {
-            guard addedSubtitleURLs.count < Self.maxExternalSubtitles else { break }
             guard addedSubtitleURLs.insert(sub.resource.url).inserted else { continue }
             let title = sub.dto.label ?? sub.dto.language
             Self.commandAsync(mpv, ["sub-add", sub.resource.url, "auto", title, sub.dto.language])
@@ -719,8 +715,8 @@ final class MetalVideoView: NSView {
         onPropertyChange?(name, value)
     }
 
-    /// `keep-open=yes` suppresses END_FILE(eof) — `eof-reached` is the signal
-    /// (T4). Deduplicated per file so both paths can never double-advance.
+    /// `keep-open=yes` suppresses END_FILE(eof) — `eof-reached` is the signal.
+    /// Deduplicated per file so both paths can never double-advance.
     private func reportEndOfFile() {
         guard !eofReported else { return }
         eofReported = true
@@ -895,7 +891,7 @@ final class MetalVideoView: NSView {
             ("track-list", MPV_FORMAT_NODE),
             ("chapter-list", MPV_FORMAT_NODE),
             // Download rate (bytes/s) against the stream's bitrate (bits/s):
-            // the stall policy's test for starvation (PLAY-01). mpv converts
+            // the stall policy's test for starvation. mpv converts
             // integer properties to double.
             ("cache-speed", MPV_FORMAT_DOUBLE),
             // Whether the reader rests (buffer full): a rate read then is
@@ -912,7 +908,7 @@ final class MetalVideoView: NSView {
         for name in StreamInfo.observedIntegerProperties { mpv_observe_property(mpv, 0, name, MPV_FORMAT_INT64) }
     }
 
-    // MARK: - Display link & occlusion (R1, R4)
+    // MARK: - Display link & occlusion
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -994,7 +990,7 @@ final class MetalVideoView: NSView {
     }
 
     /// Display-link tick (main run loop): the single source of render ticks
-    /// while it runs (Remediation 2.1). A tick with nothing new — no frame from
+    /// while it runs. A tick with nothing new — no frame from
     /// mpv, no repaint, no frame waiting for its fence — does no work at all.
     fileprivate func displayLinkFired() {
         renderLock.lock()
@@ -1099,7 +1095,7 @@ final class MetalVideoView: NSView {
 
     /// Size of the CPU-rendered frame: the drawable's aspect ratio (mpv
     /// letterboxes inside it), scaled so the video area never exceeds the
-    /// video's native resolution, capped at `maxRenderDimension` (A1).
+    /// video's native resolution, capped at `maxRenderDimension`.
     nonisolated static func renderSize(drawable: CGSize, video: CGSize) -> CGSize {
         let drawableWidth = max(2, drawable.width)
         let drawableHeight = max(2, drawable.height)
@@ -1137,12 +1133,12 @@ final class MetalVideoView: NSView {
         // mpv's GL renderer may touch the context even when skipping a frame.
         if let gl { cs_gl_make_current(gl) }
 
-        // R3: only render when mpv has a new frame (or the surface changed).
+        // Only render when mpv has a new frame (or the surface changed).
         let flags = mpv_render_context_update(ctx)
         let hasFrame = flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0 || updated
         let target = Presentation(ctx: ctx, queue: queue, pipeline: pipeline, layer: layer, buffers: buffers)
 
-        // Remediation 2.2: a GPU frame whose GL work may still be running is
+        // A GPU frame whose GL work may still be running is
         // presented only once its fence has passed; the queue never waits.
         var presentedThisTick = false
         if let gl, let pending = pendingGPU.frame {
@@ -1165,13 +1161,13 @@ final class MetalVideoView: NSView {
         }
         guard hasFrame || force else { return }
 
-        // R4: hidden window — consume the frame without rasterizing it.
+        // Hidden window — consume the frame without rasterizing it.
         if occluded {
             Self.skipRender(ctx)
             return
         }
 
-        // R2: bound frames in flight without ever waiting for the GPU here.
+        // Bound frames in flight without ever waiting for the GPU here.
         guard inFlightFrames.wait(timeout: .now()) == .success else {
             Self.skipRender(ctx)
             return
@@ -1253,11 +1249,11 @@ final class MetalVideoView: NSView {
         encoder.endEncoding()
 
         // The pixel buffer returns to the pool only once the GPU finished
-        // sampling it — the texture keeps it alive until then (R2). The frame
+        // sampling it — the texture keeps it alive until then. The frame
         // also keeps the texture cache alive, and lets go of it on the render
         // queue, the only place the cache is used: the view's teardown may
         // drop its own reference while frames are still on the GPU, and the
-        // texture returned its buffer to a cache already freed (PLAY-16).
+        // texture returned its buffer to a cache already freed.
         let retained = FrameResources(texture: cvTexture, buffer: buffer, cache: textureCache)
         let semaphore = inFlightFrames
         let renderQueue = renderQueue
@@ -1314,7 +1310,7 @@ final class MetalVideoView: NSView {
         var target = mpv_opengl_fbo(fbo: Int32(framebuffer), w: Int32(width), h: Int32(height), internal_format: 0)
         // An IOSurface bound to GL keeps Metal's row order: no flip needed.
         var flip: Int32 = 0
-        // Never wait inside mpv for the frame's target time (Remediation 2.2):
+        // Never wait inside mpv for the frame's target time:
         // with `video-timing-offset=0` frames arrive when they are due, and
         // the display link (or, without one, the update callback) presents them.
         var block: Int32 = 0
@@ -1344,7 +1340,7 @@ final class MetalVideoView: NSView {
             var stride = CVPixelBufferGetBytesPerRow(buffer)
             var dims: [Int32] = [Int32(width), Int32(height)]
             // As on the GPU path: frames arrive when due (`video-timing-offset=0`),
-            // so the render never blocks for the display time (R1, Remediation 2.2).
+            // so the render never blocks for the display time.
             var block: Int32 = 0
             let result = dims.withUnsafeMutableBufferPointer { dimsBuf in
                 withUnsafeMutablePointer(to: &stride) { stridePtr in
@@ -1401,7 +1397,7 @@ final class MetalVideoView: NSView {
         return descriptor
     }
 
-    // MARK: - Trackpad / wheel (D11)
+    // MARK: - Trackpad / wheel
 
     private var horizontalScrollAccumulator: CGFloat = 0
     /// Points of horizontal travel per 5 s seek step.
@@ -1497,7 +1493,7 @@ final class MetalVideoView: NSView {
         }
     }
 
-    /// Applies persisted subtitle styling (plan WS-3.3). mpv color strings use
+    /// Applies persisted subtitle styling. mpv color strings use
     /// "#RRGGBB" (or "#RRGGBBAA"); passing nil leaves a property untouched.
     func setSubtitleStyle(fontSize: Double?, outlineWidth: Double?, textColor: String?, backgroundColor: String?) {
         guard let mpv = mpvHandle else { return }
@@ -1515,7 +1511,7 @@ final class MetalVideoView: NSView {
         }
     }
 
-    /// Extended subtitle styling (Offline-Features-Plan Phase 5). nil leaves
+    /// Extended subtitle styling. nil leaves
     /// the property untouched.
     func setSubtitleLayout(font: String?, bold: Bool?, shadowOffset: Double?, position: Int?) {
         guard let mpv = mpvHandle else { return }
@@ -1661,7 +1657,7 @@ final class MetalVideoView: NSView {
 
     /// Tears down like `shutdown()`, then runs `whenDestroyed` once mpv's
     /// core is gone, so any frame it was still writing is complete or will
-    /// never come (review 2026-12, M-2). Off the main thread.
+    /// never come. Off the main thread.
     func shutdown(whenDestroyed: @escaping @Sendable () -> Void) {
         stopDisplayLink()
         if let observedWindow {
@@ -1678,7 +1674,7 @@ final class MetalVideoView: NSView {
     /// Idempotent teardown. Callbacks are detached synchronously (cheap); the
     /// expensive part — draining the event and render queues, freeing the
     /// render context, and `mpv_terminate_destroy` (which joins mpv's network
-    /// threads) — runs as an ordered chain off the main thread (T1).
+    /// threads) — runs as an ordered chain off the main thread.
     nonisolated func performShutdown(whenDestroyed: (@Sendable () -> Void)? = nil) {
         renderLock.lock()
         guard !isTornDownState else {
@@ -1711,7 +1707,7 @@ final class MetalVideoView: NSView {
         // 1. No new events or render requests from mpv's threads. Pause and
         //    mute are queued, not waited for: a synchronous set waits for
         //    mpv's core, which can be busy opening a stream, and this runs on
-        //    the main thread when the player closes (PLAY-11).
+        //    the main thread when the player closes.
         if let mpv {
             Self.setFlagAsync(mpv, "pause", true)
             Self.setFlagAsync(mpv, "mute", true)
@@ -1835,7 +1831,7 @@ final class MetalVideoView: NSView {
     }
 
     /// Sets a string-list property as an `MPV_FORMAT_NODE_ARRAY`: no comma
-    /// parsing, so header values containing commas survive intact (T8).
+    /// parsing, so header values containing commas survive intact.
     nonisolated private static func setStringListAsync(_ mpv: OpaquePointer, _ name: String, _ values: [String]) {
         let cStrings = values.map { strdup($0) }
         defer { cStrings.forEach { free($0) } }
@@ -1887,7 +1883,7 @@ private final class RenderBufferState: @unchecked Sendable {
         cache = nil
     }
 
-    /// Pooled IOSurface-backed buffers (R2, R5): a buffer still referenced by
+    /// Pooled IOSurface-backed buffers: a buffer still referenced by
     /// an in-flight frame is never handed out again.
     func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
         dispatchPrecondition(condition: .onQueue(queue))
@@ -1989,7 +1985,7 @@ private final class FrameResources: @unchecked Sendable {
     }
 
     /// The texture goes first, then its buffer, and the cache it came from
-    /// last (PLAY-16).
+    /// last.
     func release() {
         texture = nil
         buffer = nil

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where the time of one start goes, from the play request to the first
-/// frame (PLAY-13). Every stage is recorded once, as an offset from the
+/// frame. Every stage is recorded once, as an offset from the
 /// request; the whole timeline is logged as one `player.start` event at the
 /// first frame. Counts and milliseconds only: no URL, title, host or source
 /// name ever goes into it.
@@ -16,7 +16,7 @@ struct StartTimeline: Equatable {
         case prepared
         /// A downloaded file.
         case local
-        /// The show's page began finding these links before Play (PERF-12).
+        /// The show's page began finding these links before Play.
         case early
     }
 

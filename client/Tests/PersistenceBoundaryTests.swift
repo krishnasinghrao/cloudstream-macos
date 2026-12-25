@@ -236,6 +236,77 @@ final class PersistenceBoundaryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
     }
 
+    func testClearedHistoryDoesNotComeBackWithAPositionThatWaitedToBeSaved() throws {
+        func waitingStore(_ journal: URL, _ played: [DetailsDto]) throws -> LibraryStore {
+            let store = LibraryStore(inMemory: true, progressJournalURL: journal)
+            // Filed under an old key: the position's own key is another one.
+            try store.importSnapshot(snapshot(), mode: .replace)
+            store.installedProviders = [.init(id: "only", name: "P")]
+            try store.recordProgress(details: details(), episode: nil, progressSeconds: 20, totalDurationSeconds: 100)
+            store.persistenceFault = { if $0 == .mutationCommit { throw Fault.injected } }
+            for details in played {
+                XCTAssertThrowsError(try store.recordProgress(details: details, episode: nil, progressSeconds: 40, totalDurationSeconds: 100))
+            }
+            return store
+        }
+        var film = details()
+        film.providerId = "only"
+        let itemID = "P|https://example.test/title"
+        let other = DetailsDto(provider: "P", url: "https://example.test/other", name: "Other", type: "Movie", posterUrl: nil,
+            backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [],
+            contentRating: nil, comingSoon: false, episodes: [], movieData: "other")
+        let clears: [(name: String, clear: @MainActor (LibraryStore) throws -> Void, left: [Double])] = [
+            ("all", { try $0.clearAllWatchHistory() }, []),
+            ("title", { try $0.clearWatchHistory(itemID: itemID) }, [40]),
+            ("entry", { try $0.deleteHistoryEntry(id: EpisodeProgress.key(itemID: itemID, episodeData: EpisodeProgress.moviePlaybackData)) }, [40]),
+        ]
+        for (name, clear, left) in clears {
+            let journal = FileManager.default.temporaryDirectory.appendingPathComponent("journal-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: journal) }
+            let store = try waitingStore(journal, [film, other])
+            XCTAssertThrowsError(try clear(store), "\(name): not saved, so nothing is forgotten")
+            store.persistenceFault = nil
+            try clear(store)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: journal.path), !left.isEmpty, "\(name): it leaves the disk at once")
+            try store.flushPendingProgress()
+            XCTAssertEqual(try store.watchHistory().map(\.positionSeconds), left, "\(name): only the other title's position was saved")
+            XCTAssertNil(store.pendingProgressFailure)
+        }
+    }
+
+    func testAFinishedPlayStaysFinishedWhileItWaitsToBeSaved() throws {
+        let store = LibraryStore(inMemory: true)
+        store.persistenceFault = { if $0 == .mutationCommit { throw Fault.injected } }
+        XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 40, totalDurationSeconds: 100, finished: true))
+        XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 41, totalDurationSeconds: 100))
+        store.persistenceFault = nil
+        try store.flushPendingProgress()
+        XCTAssertEqual(try store.watchHistory().map(\.watched), [true])
+        XCTAssertEqual(try store.watchHistory().map(\.positionSeconds), [41])
+    }
+
+    func testTheProgressJournalKeepsFinishedAndReadsFilesWithoutIt() throws {
+        for removesField in [false, true] {
+            let journal = FileManager.default.temporaryDirectory.appendingPathComponent("journal-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: journal) }
+            do {
+                let store = LibraryStore(inMemory: true, progressJournalURL: journal)
+                store.suspendProfileAfterStartupFailure(Fault.injected)
+                XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 40,
+                                                              totalDurationSeconds: 100, finished: true))
+            }
+            if removesField {
+                // As a version without the field wrote it.
+                var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [[String: Any]])
+                XCTAssertEqual(entries[0].removeValue(forKey: "finished") as? Bool, true)
+                try JSONSerialization.data(withJSONObject: entries).write(to: journal)
+            }
+            let store = LibraryStore(inMemory: true, progressJournalURL: journal)
+            try store.activateProfileStore(named: nil)
+            XCTAssertEqual(try store.watchHistory().map(\.watched), [!removesField])
+        }
+    }
+
     func testAdoptedProgressThatStillCannotBeSavedStaysRetainedAndRetryable() throws {
         let store = LibraryStore(inMemory: true)
         store.suspendProfileAfterStartupFailure(Fault.injected)
@@ -397,6 +468,69 @@ final class PersistenceBoundaryTests: XCTestCase {
         XCTAssertEqual(store.version, version + 1)
     }
 
+    func testChangesAMutationLeavesUnsavedAreDroppedAndDontBlockLaterWrites() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.importSnapshot(snapshot(), mode: .replace)
+        try store.acknowledgeEpisodes(details: details())
+        let item = try XCTUnwrap(store.item(id: "P|https://example.test/title"))
+        // Opening the title again finds nothing to save, and returns early.
+        store.persistenceFault = { if $0 == .mutationRead { item.title = "Unsaved" } }
+        try store.acknowledgeEpisodes(details: details())
+        store.persistenceFault = nil
+        XCTAssertEqual(try store.exportSnapshot().items.first?.title, "Incoming")
+        try store.setUserNote(details: details(), note: "saved")
+        XCTAssertEqual(try store.exportSnapshot().items.first?.userNote, "saved")
+    }
+
+    func testSettingAFavoriteWritesOnlyAChange() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.setFavorite(details: details(), isFavorite: false)
+        XCTAssertTrue(try store.exportSnapshot().items.isEmpty, "no row just to say it is no favorite")
+        try store.setFavorite(details: details(), isFavorite: true)
+        XCTAssertTrue(try store.isFavorite(details: details()))
+        let version = store.version
+        try store.setFavorite(details: details(), isFavorite: true)
+        XCTAssertEqual(store.version, version)
+        XCTAssertTrue(try store.isFavorite(details: details()))
+        try store.setFavorite(details: details(), isFavorite: false)
+        XCTAssertFalse(try store.isFavorite(details: details()))
+    }
+
+    func testAnAppendedNoteKeepsTheUsersOwn() throws {
+        let store = LibraryStore(inMemory: true)
+        try store.importSnapshot(snapshot(), mode: .replace)
+        try store.appendUserNote(details: details(), note: "  ")
+        XCTAssertEqual(try store.exportSnapshot().items.first?.userNote, "preserved")
+        try store.appendUserNote(details: details(), note: " Added \n")
+        try store.appendUserNote(details: details(), note: "Added")
+        XCTAssertEqual(try store.exportSnapshot().items.first?.userNote, "preserved\n\nAdded")
+
+        let empty = LibraryStore(inMemory: true)
+        try empty.appendUserNote(details: details(), note: "First")
+        XCTAssertEqual(try empty.exportSnapshot().items.first?.userNote, "First")
+    }
+
+    func testSeveralDownloadsAreFiledInOneSave() throws {
+        let store = LibraryStore(inMemory: true)
+        let profile = UUID()
+        let records = (1...3).map { number in
+            NewDownloadRecord(id: UUID(), title: "Show", episodeLabel: "S1 E\(number)", provider: "P", providerID: "p-id",
+                              episodeData: "e\(number)", destinationPath: "/fixture/\(number).mp4", durationSeconds: 1440,
+                              createdAt: Date(timeIntervalSince1970: Double(number)), preferredSource: nil, originProfileID: profile)
+        }
+        store.persistenceFault = { if $0 == .mutationCommit { throw Fault.injected } }
+        XCTAssertThrowsError(try store.insertDownloadRecords(records))
+        store.persistenceFault = nil
+        XCTAssertTrue(try store.downloadRecords().isEmpty, "all or none")
+
+        let version = store.version
+        try store.insertDownloadRecords(records)
+        XCTAssertEqual(store.version, version + 1)
+        let stored = try store.downloadRecords()
+        XCTAssertEqual(stored.map(\.id), records.reversed().map(\.id))
+        XCTAssertTrue(stored.allSatisfy { $0.statusRaw == 0 && $0.providerID == "p-id" && $0.originProfileID == profile })
+    }
+
     func testReadFailureInMutationDoesNotInsertAFakeMissingItem() throws {
         let store = LibraryStore(inMemory: true)
         store.persistenceFault = { if $0 == .mutationRead { throw Fault.injected } }
@@ -516,7 +650,7 @@ final class PersistenceBoundaryTests: XCTestCase {
     }
 }
 
-/// Measured large-library behavior (plan E01). Gated: set
+/// Measured large-library behavior. Gated: set
 /// CS_LARGE_LIBRARY_TESTS=1 to run; an ordinary unit run reports it as skipped.
 /// The bounds are generous regressions guards, not performance targets; the
 /// printed timings are the evidence.

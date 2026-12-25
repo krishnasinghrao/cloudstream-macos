@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Watch history (Offline-Features-Plan Phase 6): every episode and movie
+/// Watch history: every episode and movie
 /// played, most recent first, grouped by day, with lifetime stats.
 struct HistoryView: View {
     @Environment(WindowSession.self) private var windowSession
@@ -95,6 +95,7 @@ struct HistoryView: View {
         } message: {
             Text("Resume positions and watched marks for every title are removed. Library lists and favorites are kept.")
         }
+        .onLock { confirmClear = false }
     }
 
     private func historyRow(_ row: Row) -> some View {
@@ -156,14 +157,14 @@ struct HistoryView: View {
     // MARK: Data
 
     @MainActor
-    static func rows(limit: Int = 500) throws -> [Row] {
-        let store = LibraryStore.shared
-        var items: [String: StoredMediaItem?] = [:]
-        return try store.watchHistory(limit: limit).compactMap { entry in
-            if !items.keys.contains(entry.itemID) {
-                items[entry.itemID] = try store.item(id: entry.itemID)
-            }
-            guard let item = items[entry.itemID] as? StoredMediaItem else { return nil }
+    static func rows(limit: Int = 500, in store: LibraryStore = .shared) throws -> [Row] {
+        let entries = try store.watchHistory(limit: limit)
+        let played = Set(entries.map(\.itemID))
+        var titles = Dictionary(try store.titles().filter { played.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // An older entry can name its title by an ID the title had before.
+        for id in played where titles[id] == nil { titles[id] = try store.item(id: id).map(SavedTitle.init) }
+        return entries.compactMap { entry in
+            guard let item = titles[entry.itemID] else { return nil }
             let label: String?
             switch (entry.season, entry.episode) {
             case _ where entry.isMovie: label = item.mediaType == "Download" ? "Download" : MediaTypeDisplay.name(for: item.mediaType)
@@ -175,7 +176,7 @@ struct HistoryView: View {
                 id: entry.id,
                 itemID: item.id,
                 title: item.title,
-                posterURL: item.displayPosterURL ?? item.bannerURL,
+                posterURL: store.displayPosterURL(for: item) ?? item.bannerURL,
                 provider: item.providerName, providerID: item.providerID,
                 providerURL: item.providerURL,
                 label: label,

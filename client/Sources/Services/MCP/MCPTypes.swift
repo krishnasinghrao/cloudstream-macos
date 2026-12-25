@@ -246,6 +246,8 @@ struct MCPToolCallResponse: Codable, Sendable, Equatable {
         if let error, !ok {
             let errObj: MCPJSONValue = .object([
                 "error": .string(error),
+                // Failure texts can quote providers, repositories and extensions.
+                "untrusted": .bool(true),
                 "outcome": .string(outcome),
                 "tier": .int(tier.rawValue),
                 "details": payload,
@@ -364,7 +366,6 @@ enum MCPJSONRPCErrorCode {
     static let methodNotFound = -32601
     static let invalidParams = -32602
     static let internalError = -32603
-    static let requestCancelled = -32800
     /// MCP 2026-07-28: HTTP headers that disagree with the body, or are missing.
     static let headerMismatch = -32020
     /// MCP 2026-07-28: the request names a protocol version this server does not speak.

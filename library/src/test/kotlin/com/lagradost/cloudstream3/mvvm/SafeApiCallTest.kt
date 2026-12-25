@@ -20,7 +20,7 @@ import kotlin.test.fail
 
 /**
  * `safeApiCall` keeps upstream's contract: a timeout inside the call is a
- * `Resource.Failure`, not a cancellation of the caller (LIB-03). Cancelling the
+ * `Resource.Failure`, not a cancellation of the caller. Cancelling the
  * caller still cancels it.
  */
 class SafeApiCallTest {

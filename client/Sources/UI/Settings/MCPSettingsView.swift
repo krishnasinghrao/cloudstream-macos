@@ -30,9 +30,16 @@ struct MCPSettingsSection: View {
                             .font(.callout)
                             .foregroundStyle(.red)
                     } else {
-                        Text("Starting…")
+                        Text(bridge.tokenError == nil ? "Starting…" : "Not running")
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                if bridge.rememberedPortWasTaken {
+                    Text("Another program was using CloudStream's MCP address. If you set up an app with the URL, rotate the token and copy the setup again.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Toggle("Auto-approve reversible changes (Tier 2)", isOn: Binding(
@@ -114,6 +121,7 @@ struct MCPSettingsSection: View {
         } message: {
             Text("Connected AI clients will immediately receive 401 Unauthorized until you rotate a new token and update their config.")
         }
+        .onLock { confirmRevoke = false }
         .sheet(isPresented: $showAuditLog) {
             MCPAuditLogSheet(auditLog: bridge.auditLog)
         }
@@ -166,5 +174,6 @@ private struct MCPAuditLogSheet: View {
         }
         .padding()
         .frame(width: 560, height: 420)
+        .closesOnLock()
     }
 }

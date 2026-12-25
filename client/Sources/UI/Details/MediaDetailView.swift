@@ -9,6 +9,7 @@ import SwiftUI
 struct MediaDetailView: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
 
     let details: DetailsDto
     /// Re-fetches details bypassing the daemon cache (toolbar ⌘R).
@@ -22,28 +23,33 @@ struct MediaDetailView: View {
     @State private var isPlotExpanded = false
     @State private var preferDub = false
 
-    /// Library state cached per store version (P2-20): the hero screen
+    /// Library state cached per store version: the hero screen
     /// re-renders often (hover, selection), and re-running four synchronous
     /// SwiftData fetches per render stalls the main thread. `.task(id:)` on
     /// the store version refreshes the cache off the render path and doubles
     /// as the observation hook for mutations.
     @State private var cachedIsFavorite = false
     @State private var cachedWatchType: WatchType?
-    @State private var cachedResume: StoredMediaItem?
+    @State private var cachedResume: SourceState?
+    @State private var cachedLastEpisodeData: String?
     /// Every source of this title, its primary first (ADR-0020); one entry when not merged.
-    @State private var cachedSources: [StoredMediaItem] = []
+    @State private var cachedSources: [SourceState] = []
     /// The library entry this page shows, so the Sources row can mark it.
     @State private var cachedItemID: String?
-    /// Per-episode history keyed by `EpisodeDto.data` (Phase 1).
+    /// Per-episode history keyed by `EpisodeDto.data`.
     @State private var cachedProgress: [String: EpisodeProgressSnapshot] = [:]
     /// Episode waiting on the "Resume / Start Over" choice.
     @State private var resumePrompt: ResumePrompt?
     @State private var didAutoSelectSeason = false
     @State private var noteDraft = ""
+    /// The saved note the draft started from: what differs from it was typed here.
+    @State private var noteLoadedText = ""
     @State private var noteLoaded = false
     /// The profile store the draft was loaded from; a save never lands in another profile.
     @State private var noteOwner: LibraryStore.ProfileOperationContext?
     @FocusState private var noteFocused: Bool
+    /// This page, for the window's hook that saves its note.
+    @State private var pageID = UUID()
     /// Reads the lone poster's shape for HeroArtwork.
     @State private var posterShapeLoader = ArtworkLoader()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -58,24 +64,67 @@ struct MediaDetailView: View {
         var id: String { episode.data }
     }
 
+    /// What this page shows of a library entry, copied: the body runs again
+    /// after a save that deleted the entry (Clear Watch History), and a
+    /// deleted model must not be read.
+    struct SourceState: Equatable, Identifiable {
+        let id: String
+        let providerName: String
+        let providerID: String?
+        let providerURL: String
+        /// Merged into another entry, so it can be separated again.
+        let isMergedSecondary: Bool
+        let userRating: Int
+        let userNote: String?
+        let lastEpisodeData: String?
+        let lastSeason: Int?
+        let lastEpisode: Int?
+        let lastAudio: String?
+        let progressSeconds: Double
+        let totalDurationSeconds: Double
+
+        init(_ item: StoredMediaItem) {
+            id = item.id
+            providerName = item.providerName
+            providerID = item.providerID
+            providerURL = item.providerURL
+            isMergedSecondary = item.mergedIntoID != nil
+            userRating = item.userRating
+            userNote = item.userNote
+            lastEpisodeData = item.lastEpisodeData
+            lastSeason = item.lastSeason
+            lastEpisode = item.lastEpisode
+            lastAudio = item.lastAudio
+            progressSeconds = item.progressSeconds
+            totalDurationSeconds = item.totalDurationSeconds
+        }
+    }
+
     private func refreshLibraryState() {
         cachedIsFavorite = LibraryStore.shared.readForDisplay(or: false, { try LibraryStore.shared.isFavorite(details: details) })
         cachedWatchType = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.watchType(details: details) })
-        cachedResume = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.resumeItem(for: details) })
-        cachedSources = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.titleSources(details: details) })
+        cachedResume = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.resumeItem(for: details).map(SourceState.init) })
+        // The episode left last, as the provider writes it now.
+        cachedLastEpisodeData = cachedResume.flatMap { resume in
+            EpisodeHistory.Index(details.episodes).data(of: resume.lastEpisodeData, season: resume.lastSeason,
+                                                        episode: resume.lastEpisode, audio: resume.lastAudio)
+        }
+        cachedSources = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.titleSources(details: details).map(SourceState.init) })
         cachedItemID = cachedSources.count > 1
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.persistedItemID(for: details) }) : nil
         cachedProgress = details.isSeries ? LibraryStore.shared.readForDisplay(or: [:], { try LibraryStore.shared.episodeProgress(details: details) }) : [:]
         if !noteLoaded || !noteFocused {
-            noteDraft = titleEntry?.userNote ?? ""
+            noteLoadedText = titleEntry?.userNote ?? ""
+            noteDraft = noteLoadedText
             noteOwner = try? LibraryStore.shared.captureProfileOperation()
             noteLoaded = true
         }
         if !didAutoSelectSeason {
             didAutoSelectSeason = true
             // Open on the season the user is actually in, not always Season 1.
-            if let season = nextPick?.episode.season, availableSeasons.contains(season) {
-                selectedSeason = season
+            // An extra without a season is listed under Specials (0).
+            if let pick = nextPick, availableSeasons.contains(pick.episode.season ?? 0) {
+                selectedSeason = pick.episode.season ?? 0
             }
         }
     }
@@ -97,27 +146,30 @@ struct MediaDetailView: View {
                         .padding(.top, 24)
                 }
 
-                if let recommendations = details.recommendations, !recommendations.isEmpty {
-                    recommendationsSection(recommendations)
-                }
+                MoreLikeThisSection(details: details)
             }
             .padding(.bottom, 60)
         }
         // The safe-area edge, title and toolbar background belong to the one
         // container that hosts this view (DetailsDestinationView): applied at
-        // both levels they fought in full screen and clipped the toolbar
-        // (Remediation 1.2).
+        // both levels they fought in full screen and clipped the toolbar.
         .task(id: LibraryStore.shared.version) {
             refreshLibraryState()
-            // Starts finding the links the Play button would need (PERF-12);
+            // Starts finding the links the Play button would need;
             // not while the player is busy: it finds its own.
             if !appState.player.isActive {
                 TitleWarmup.shared.findLinksEarly(details, data: details.isSeries ? nextPick?.episode.data : details.movieData)
             }
         }
-        // Keeps the show's extension running while its page is open (PERF-11).
-        .onAppear { TitleWarmup.shared.pageOpened(details) }
-        .onDisappear { TitleWarmup.shared.pageClosed(details) }
+        // Keeps the show's extension running while its page is open.
+        .onAppear {
+            TitleWarmup.shared.pageOpened(details)
+            windowSession.holdEdits(of: pageID, commit: saveNote)
+        }
+        .onDisappear {
+            TitleWarmup.shared.pageClosed(details)
+            windowSession.releaseEdits(of: pageID)
+        }
         .userActivity(UserActivityType.viewTitle) { activity in
             activity.title = details.name
             activity.isEligibleForHandoff = true
@@ -143,6 +195,7 @@ struct MediaDetailView: View {
         } message: { _ in
             Text("You can change this in Settings ▸ Playback.")
         }
+        .onLock { resumePrompt = nil }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) { actionButtons }
         }
@@ -252,13 +305,15 @@ struct MediaDetailView: View {
         NextEpisodeResolver.pick(
             episodes: playbackOrder,
             progress: cachedProgress,
-            lastEpisodeData: cachedResume?.lastEpisodeData,
+            lastEpisodeData: cachedLastEpisodeData,
         )
     }
 
     /// Every episode in viewing order, following the sub/dub preference.
-    private var playbackOrder: [EpisodeDto] {
-        PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? (preferDub ? "dub" : "sub") : nil).episodes
+    private var playbackOrder: [EpisodeDto] { playbackSequence.episodes }
+
+    private var playbackSequence: PlaybackSequence {
+        PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? (preferDub ? "dub" : "sub") : nil)
     }
 
     private func downloadSeason(season: Int, source: DownloadPolicy.SourceChoice? = nil) {
@@ -280,7 +335,7 @@ struct MediaDetailView: View {
     private func seasonSourcePickerContent(season: Int) -> some View {
         if let sample = sourceSampleEpisode(forSeason: season) {
             DownloadSourcePicker(
-                title: "Download Season \(season) from",
+                title: "Download \(details.seasonTitle(season)) from",
                 footnote: "Sources of \(PlayerViewModel.episodeLabel(for: sample, fallbackIndex: details.episodes.firstIndex(of: sample))). Episodes without this source use the best available one.",
                 provider: details.provider,
                 providerID: details.providerId,
@@ -333,7 +388,7 @@ struct MediaDetailView: View {
 
     // MARK: - Hero Section
 
-    /// What the hero can show (Remediation 1.3): a widescreen backdrop fills
+    /// What the hero can show: a widescreen backdrop fills
     /// the full-height banner; a lone portrait poster is centred over a
     /// blurred copy of itself instead of being stretched; with no artwork the
     /// banner collapses to a compact gradient instead of a vacant 580 pt box.
@@ -369,6 +424,13 @@ struct MediaDetailView: View {
             details.backgroundPosterUrl?.nonEmpty == nil ? (chosen ?? details.posterUrl?.nonEmpty) : nil
         }
 
+        /// What Save Backdrop to Gallery saves: nil when the hero shows the
+        /// poster, or nothing.
+        func backdropRequest(headers: [String: String]?) -> ArtworkRequest? {
+            guard case .backdrop(let url) = self else { return nil }
+            return ArtworkRequest(url: url, headers: headers, rendition: .full)
+        }
+
         var height: CGFloat {
             switch self {
             case .backdrop, .thumbnail: 580
@@ -382,27 +444,28 @@ struct MediaDetailView: View {
     private func heroArtwork(_ artwork: HeroArtwork, height: CGFloat) -> some View {
         switch artwork {
         case .backdrop(let url):
-            PosterImage(url: url, alignment: .top, headers: details.posterHeaders, rendition: .full, urgent: true)
+            PosterImage(url: url, alignment: .top, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .thumbnail(let url):
             // Centred rather than top-aligned: many video thumbnails carry
             // letterbox bars at the top and bottom.
-            PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+            PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .clipped()
         case .poster(let url):
             ZStack {
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+                PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
                     .blur(radius: 40, opaque: true)
                     .opacity(0.55)
+                    .background(colorScheme == .dark ? .clear : .black)
                     .clipped()
                     .accessibilityHidden(true)
-                PosterImage(url: url, alignment: .center, headers: details.posterHeaders, rendition: .full, urgent: true)
+                PosterImage(url: url, alignment: .center, placeholderIcon: nil, surface: ArtworkHero.surface, headers: details.posterHeaders, rendition: .full, urgent: true)
                     .aspectRatio(2 / 3, contentMode: .fit)
                     .frame(height: height - 120)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -413,7 +476,10 @@ struct MediaDetailView: View {
             }
             .frame(height: height)
         case .none:
-            LinearGradient(colors: [Color.accentColor.opacity(0.28), Color.canvas], startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(colors: colorScheme == .dark ? [Color.accentColor.opacity(0.28), Color.canvas]
+                               : [Color.accentColor.opacity(0.75), Color.accentColor.opacity(0.4)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .background(colorScheme == .dark ? .clear : .black)
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .accessibilityHidden(true)
@@ -432,6 +498,11 @@ struct MediaDetailView: View {
         let reloadToken: Int
     }
 
+    private var logoTitle: TitleLogos.Title {
+        TitleLogos.Title(id: (try? LibraryStore.shared.persistedItemID(for: details)) ?? details.id, name: details.name,
+                         mediaType: details.type, year: details.year, externalIDs: TitleMetadata.externalIDs(from: details.syncIds))
+    }
+
     private var heroSection: some View {
         let shapeRequest = posterShapeRequest
         let posterShape = shapeRequest.flatMap {
@@ -445,24 +516,12 @@ struct MediaDetailView: View {
                 // ⌘R retries artwork that failed to load (memory hits stay instant).
                 .id(artworkReloadToken)
 
-            // Smooth bottom gradient transition into canvas behind the title, metadata, and buttons.
-            // Upper 55% remains completely clear so artwork typography and faces are unobscured.
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .clear, location: 0.55),
-                    .init(color: Color.canvas.opacity(0.4), location: 0.72),
-                    .init(color: Color.canvas.opacity(0.85), location: 0.88),
-                    .init(color: Color.canvas, location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            heroShade
 
             // Content inside the hero pinned to the bottom: Title, Metadata, Action Buttons
             VStack(alignment: .leading, spacing: 10) {
-                // 1. Title: the provider's logo artwork when it has one, else text
-                HeroTitle(name: details.name, logoURL: details.logoUrl, headers: details.posterHeaders)
+                // 1. Title: logo artwork when there is any, else text
+                HeroTitle(title: logoTitle, logoURL: details.logoUrl, headers: details.posterHeaders, savesLogoOf: details)
 
                 // 2. Metadata Badges Row (Left badges, Right provider pill)
                 metadataBadges
@@ -475,16 +534,46 @@ struct MediaDetailView: View {
                 actionBar
             }
             .padding(.horizontal, 36)
-            .padding(.bottom, 16)
+            .padding(.bottom, colorScheme == .dark ? 16 : 24)
         }
         .frame(height: heroHeight)
-        // Right-click the artwork; the buttons keep their own menus.
+        // Right-click the artwork; the logo and the buttons keep their own
+        // menus. The picture under the pointer comes first. The poster stays
+        // on offer over a backdrop, as the page shows it nowhere else then.
         .contextMenu {
+            if let backdrop = artwork.backdropRequest(headers: details.posterHeaders) {
+                SaveArtworkToGalleryButton(artwork: .backdrop, request: backdrop, details: details)
+                Divider()
+            }
             SavePosterToGalleryButton(details: details)
             ChangePosterMenuItems(details: details)
         }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
             await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0, urgent: true)
+        }
+    }
+
+    /// Behind the title, badges and buttons; the upper half stays clear, so
+    /// the artwork's own lettering and faces are unobscured (`ArtworkHero`).
+    @ViewBuilder
+    private var heroShade: some View {
+        if colorScheme == .dark {
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .clear, location: 0.55),
+                    .init(color: Color.canvas.opacity(0.4), location: 0.72),
+                    .init(color: Color.canvas.opacity(0.85), location: 0.88),
+                    .init(color: Color.canvas, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black.opacity(0.4), location: 0.75),
+                                   .init(color: .black.opacity(0.6), location: 0.9)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: .black.opacity(0.4), location: 0), .init(color: .clear, location: 0.55)],
+                           startPoint: .leading, endPoint: .trailing)
         }
     }
 
@@ -644,7 +733,7 @@ struct MediaDetailView: View {
                             DownloadService.shared.activeItem(forProvider: details.provider, episodeData: ep.data) != nil
                         }
                         if seasonActive {
-                            Button("Cancel Season \(season) Downloads") {
+                            Button("Cancel \(details.seasonTitle(season)) Downloads") {
                                 // Active items only: finished downloads in
                                 // the season keep their files.
                                 for ep in episodesInSeason {
@@ -654,10 +743,10 @@ struct MediaDetailView: View {
                                 }
                             }
                         } else {
-                            Button("Download Season \(season)") {
+                            Button("Download \(details.seasonTitle(season))") {
                                 downloadSeason(season: season)
                             }
-                            Button("Download Season \(season) from…") {
+                            Button("Download \(details.seasonTitle(season)) from…") {
                                 seasonSourcePicker = season
                             }
                         }
@@ -684,7 +773,7 @@ struct MediaDetailView: View {
                 .fixedSize()
                 .help("Download or cancel a full season — right-click to choose a source")
                 .contextMenu {
-                    Button("Download Season \(selectedSeason) from…") {
+                    Button("Download \(details.seasonTitle(selectedSeason)) from…") {
                         seasonSourcePicker = selectedSeason
                     }
                 }
@@ -700,7 +789,10 @@ struct MediaDetailView: View {
                     }
                 }
                 .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75), value: activeCountInSeason)
-            } else if let movieData = details.movieData {
+            } else if let movieData = details.movieData,
+                      // A broadcast has no end to download to; an old recording stays reachable.
+                      PlaybackKind.catalogue(details.type) != .live
+                          || DownloadService.shared.completedRecord(provider: details.provider, episodeData: movieData) != nil {
                 movieDownloadCapsule(movieData: movieData)
             }
 
@@ -733,14 +825,28 @@ struct MediaDetailView: View {
             }
             return "\(verb) E\(number)"
         }
-        if let resume = cachedResume, resume.progressSeconds > WatchProgressPolicy.minimumResumeSeconds,
-           !WatchProgressPolicy.isWatched(position: resume.progressSeconds, duration: resume.totalDurationSeconds) {
+        if let resume = resumableMovie {
             if resume.totalDurationSeconds > 0 {
                 return "Resume · " + WatchProgressPolicy.remainingLabel(resume.totalDurationSeconds - resume.progressSeconds)
             }
             return "Resume"
         }
         return "Play"
+    }
+
+    /// The film's saved state while it is worth resuming.
+    private var resumableMovie: SourceState? {
+        guard let resume = cachedResume, resume.progressSeconds > WatchProgressPolicy.minimumResumeSeconds,
+              !WatchProgressPolicy.isWatched(position: resume.progressSeconds, duration: resume.totalDurationSeconds) else { return nil }
+        return resume
+    }
+
+    /// Where a downloaded copy starts: the saved position, unless the user
+    /// always starts over. `episode` is nil for a film.
+    private func localResumePosition(for episode: EpisodeDto?) -> Double? {
+        guard UserPreferences.shared.resumeBehavior != .alwaysStartOver else { return nil }
+        guard let episode else { return resumableMovie?.progressSeconds }
+        return cachedProgress[episode.data].flatMap { $0.isResumable ? $0.positionSeconds : nil }
     }
 
     // MARK: - Synopsis Section (Canvas)
@@ -786,10 +892,10 @@ struct MediaDetailView: View {
         }
     }
 
-    // MARK: - Personal rating & note (Phase 6)
+    // MARK: - Personal rating & note
 
     /// Where the title's rating and note live: its primary source when merged.
-    private var titleEntry: StoredMediaItem? { cachedSources.first ?? cachedResume }
+    private var titleEntry: SourceState? { cachedSources.first ?? cachedResume }
 
     private var personalSection: some View {
         let rating = titleEntry?.userRating ?? 0
@@ -818,6 +924,12 @@ struct MediaDetailView: View {
                     .focused($noteFocused)
                     .onSubmit(saveNote)
                     .onChange(of: noteFocused) { _, focused in if !focused { saveNote() } }
+                    // A quit or a crash can't take more than the last second of typing.
+                    .task(id: noteDraft) {
+                        guard noteFocused else { return }
+                        try? await Task.sleep(for: .seconds(1))
+                        if !Task.isCancelled, noteFocused { saveNote() }
+                    }
                     .frame(maxWidth: 520)
 
                 Spacer()
@@ -846,7 +958,7 @@ struct MediaDetailView: View {
     private var sourcesRow: some View {
         HStack(spacing: 8) {
             Text("Sources").font(.callout).foregroundStyle(.secondary)
-            ForEach(cachedSources, id: \.id) { source in
+            ForEach(cachedSources) { source in
                 sourceControl(source, isCurrent: source.id == cachedItemID)
             }
         }
@@ -855,9 +967,9 @@ struct MediaDetailView: View {
     }
 
     @ViewBuilder
-    private func sourceControl(_ source: StoredMediaItem, isCurrent: Bool) -> some View {
+    private func sourceControl(_ source: SourceState, isCurrent: Bool) -> some View {
         let label = Text(source.providerName).font(.callout.weight(isCurrent ? .semibold : .regular))
-        if isCurrent, source.mergedIntoID == nil {
+        if isCurrent, !source.isMergedSecondary {
             // The title's primary, viewed now: nothing to open or separate.
             label.help("You are viewing this source")
         } else {
@@ -868,7 +980,7 @@ struct MediaDetailView: View {
                                                       providerID: source.providerID, url: source.providerURL)
                     }
                 }
-                if source.mergedIntoID != nil {
+                if source.isMergedSecondary {
                     Button("Separate from This Title") {
                         LibraryStore.shared.perform { try LibraryStore.shared.separateSource(itemID: source.id) }
                     }
@@ -883,10 +995,40 @@ struct MediaDetailView: View {
     }
 
     private func saveNote() {
-        let current = titleEntry?.userNote ?? ""
-        let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != current, let noteOwner, LibraryStore.shared.owns(noteOwner) else { return }
-        LibraryStore.shared.perform { try LibraryStore.shared.setUserNote(details: details, note: trimmed) }
+        let store = LibraryStore.shared
+        guard let noteOwner, store.owns(noteOwner) else { return }
+        store.perform {
+            // Read now: the note may have changed in another window or through MCP.
+            var entry = try store.titleSources(details: details).first
+            if entry == nil { entry = try store.resumeItem(for: details) }
+            let stored = entry?.userNote ?? ""
+            let typed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let note = Self.noteToSave(draft: noteDraft, loaded: noteLoadedText, stored: stored)
+            if let note { try store.setUserNote(details: details, note: note) }
+            noteLoadedText = note ?? stored
+            // Left alone while it says the same, or a pause in typing would
+            // take away the space just typed.
+            if noteLoadedText != typed { noteDraft = noteLoadedText }
+        }
+    }
+
+    /// The note to keep, or nil when nothing was typed here. `loaded` is the
+    /// note the draft started from; `stored`, the saved one, can have changed
+    /// since. Then both are kept.
+    nonisolated static func noteToSave(draft: String, loaded: String, stored: String) -> String? {
+        let typed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard typed != loaded.trimmingCharacters(in: .whitespacesAndNewlines),
+              typed != stored.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        let note: String
+        if stored == loaded || stored.isEmpty {
+            note = typed
+        } else if !loaded.isEmpty, stored.hasPrefix(loaded) {
+            note = typed + stored.dropFirst(loaded.count)
+        } else {
+            note = stored + "\n\n" + typed
+        }
+        let kept = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return kept == stored ? nil : kept
     }
 
     // MARK: - Cast & Crew Section (Canvas)
@@ -900,41 +1042,6 @@ struct MediaDetailView: View {
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(details.actors, id: \.self) { actor in
                         CastCard(actor: actor)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-            .scrollIndicators(.hidden)
-        }
-        .padding(.horizontal, 36)
-        .padding(.top, 24)
-    }
-
-    // MARK: - More Like This
-
-    private func recommendationsSection(_ items: [SearchResultDto]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Divider()
-                .padding(.top, 8)
-            Text("More Like This")
-                .font(.title3.weight(.semibold))
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 16) {
-                    ForEach(items) { item in
-                        Button {
-                            windowSession.openDetails(item)
-                        } label: {
-                            PosterCard(
-                                title: item.name,
-                                subtitle: [item.year.map(String.init), MediaTypeDisplay.name(for: item.type)].compactMap { $0 }.first,
-                                posterURL: LibraryStore.shared.displayPosterURL(for: item),
-                                posterHeaders: item.posterHeaders,
-                                layout: .shelf(posterWidth: 150),
-                                onRest: { await appState.prefetchDetails(for: .result(item)) },
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .help(item.name)
                     }
                 }
                 .padding(.vertical, 4)
@@ -1002,13 +1109,14 @@ struct MediaDetailView: View {
                             LibraryStore.shared.perform { try LibraryStore.shared.setEpisodesWatched(details: details, episodes: [episode], watched: watched) }
                         },
                         onMarkPreviousWatched: {
-                            LibraryStore.shared.perform { try LibraryStore.shared.markPreviousWatched(details: details, orderedEpisodes: playbackOrder, upTo: episode) }
+                            LibraryStore.shared.perform { try LibraryStore.shared.markPreviousWatched(details: details, orderedEpisodes: playbackSequence.peers(of: episode), upTo: episode) }
                         },
                         onPlayLocal: { localURL in
                             Task {
                                 await appState.player.play(
                                     details: details,
                                     episode: episode,
+                                    resumeAt: localResumePosition(for: episode),
                                     preferences: UserPreferences.shared,
                                     localMediaURL: localURL,
                                 )
@@ -1073,6 +1181,7 @@ struct MediaDetailView: View {
                         await appState.player.play(
                             details: details,
                             episode: nil,
+                            resumeAt: localResumePosition(for: nil),
                             preferences: UserPreferences.shared,
                             localMediaURL: completed.destinationURL,
                         )
@@ -1160,9 +1269,12 @@ struct MediaDetailView: View {
         .help("Watched episodes in this season")
     }
 
+    /// The numbered seasons, then 0 for the specials and extras beside them.
     private var availableSeasons: [Int] {
         let seasons = Set(details.episodes.compactMap(\.season)).filter { $0 > 0 }
-        return seasons.isEmpty ? [1] : seasons.sorted()
+        guard !seasons.isEmpty else { return [1] }
+        let hasSpecials = details.episodes.contains { ($0.season ?? 0) <= 0 }
+        return seasons.sorted() + (hasSpecials ? [0] : [])
     }
 
     private func episodesForSelectedSeason() -> [EpisodeDto] {
@@ -1173,7 +1285,7 @@ struct MediaDetailView: View {
     /// queues: season-less shows fall back to every episode, and anime
     /// follows the Sub/Dub preference instead of downloading both.
     private func episodes(forSeason season: Int) -> [EpisodeDto] {
-        var forSeason = details.episodes.filter { $0.season == season }
+        var forSeason = details.episodes.filter { season == 0 ? ($0.season ?? 0) <= 0 : $0.season == season }
         if forSeason.isEmpty {
             forSeason = details.episodes
         }
@@ -1186,7 +1298,11 @@ struct MediaDetailView: View {
             }
         }
 
-        return forSeason.sorted { ($0.episode ?? 0) < ($1.episode ?? 0) }
+        // Unnumbered specials follow the numbered ones, as in playback.
+        let unnumbered = season == 0 ? Int.max : 0
+        return forSeason.enumerated().sorted { lhs, rhs in
+            (lhs.element.episode ?? unnumbered, lhs.offset) < (rhs.element.episode ?? unnumbered, rhs.offset)
+        }.map(\.element)
     }
 }
 
@@ -1215,19 +1331,33 @@ enum HeroTitlePresentation: Equatable {
     }
 }
 
-private struct HeroTitle: View {
-    let name: String
+struct HeroTitle: View {
+    let title: TitleLogos.Title
+    /// The provider's logo; TMDB's stands in when there is none or it fails
+    /// (`TitleLogos`).
     let logoURL: String?
     var headers: [String: String]? = nil
+    /// Keeps a logo's full height for a text title too, so a page doesn't
+    /// move when the logo arrives.
+    var keepsHeight = true
+    /// The most room a logo takes; a text title is as high at most.
+    var logoSize = CGSize(width: 380, height: 100)
+    /// Right-clicking the logo offers to save it to the Gallery, for this
+    /// title. nil leaves the logo without a menu of its own.
+    var savesLogoOf: DetailsDto? = nil
     @State private var loader = ArtworkLoader()
     /// The logo failed or is taking too long; the text is shown instead.
     @State private var fellBack = false
+    /// TMDB's logo, once the provider's has failed or it was looked up.
+    @State private var standIn: (source: Source, request: ArtworkRequest)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let patience: Duration = .seconds(2.5)
 
     var body: some View {
-        let request = ArtworkRequest(url: logoURL, headers: headers)
+        let own = TitleLogos.request(logoURL, headers: headers)
+        let source = Source(id: title.id, own: own)
+        let request = (standIn?.source == source ? standIn?.request : nil) ?? own ?? TitleLogos.shared.found(for: title)
         let phase = loader.phase(for: request)
         let failed: Bool = if case .failure = phase { true } else { false }
         let presentation = HeroTitlePresentation.of(hasLogoRequest: request != nil, logoLoaded: phase.asset != nil,
@@ -1236,13 +1366,11 @@ private struct HeroTitle: View {
         let waitingForLogo = presentation == .waiting
         ZStack(alignment: .bottomLeading) {
             if let asset {
-                Image(nsImage: asset.image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 380, maxHeight: 100, alignment: .bottomLeading)
+                logo(asset, request: request)
+                    .frame(maxWidth: logoSize.width, maxHeight: logoSize.height, alignment: .bottomLeading)
                     .transition(.opacity)
             } else {
-                Text(name)
+                Text(title.name)
                     .font(.largeTitle.bold())
                     .foregroundStyle(.white)
                     .lineLimit(3)
@@ -1250,23 +1378,49 @@ private struct HeroTitle: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100, alignment: .bottomLeading)
+        .frame(maxWidth: .infinity, minHeight: keepsHeight ? logoSize.height : nil, maxHeight: logoSize.height, alignment: .bottomLeading)
+        .fixedSize(horizontal: false, vertical: !keepsHeight)
         .shadow(color: .black.opacity(0.6), radius: 8, y: 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(name)
+        .accessibilityLabel(title.name)
         .accessibilityAddTraits(.isHeader)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: asset != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: waitingForLogo)
-        .task(id: request) {
-            fellBack = false
-            await loader.load(request, urgent: true)
-        }
-        .task(id: request) {
-            guard request != nil else { return }
+        .task(id: source) { await load(source) }
+        .task(id: source) {
             try? await Task.sleep(for: Self.patience)
-            guard !Task.isCancelled, loader.phase(for: request).asset == nil else { return }
-            fellBack = true
+            if !Task.isCancelled { fellBack = true }
         }
+    }
+
+    @ViewBuilder
+    private func logo(_ asset: ArtworkAsset, request: ArtworkRequest?) -> some View {
+        let image = Image(nsImage: asset.image).resizable().scaledToFit()
+        if let savesLogoOf, let request {
+            image
+                .contentShape(Rectangle())
+                .contextMenu { SaveArtworkToGalleryButton(artwork: .logo, request: request, details: savesLogoOf) }
+        } else {
+            image
+        }
+    }
+
+    /// What this title's logo is loaded for.
+    private struct Source: Equatable {
+        let id: String
+        let own: ArtworkRequest?
+    }
+
+    private func load(_ source: Source) async {
+        fellBack = false
+        let first = source.own ?? TitleLogos.shared.found(for: title)
+        await loader.load(first, urgent: true)
+        guard !Task.isCancelled, loader.phase(for: first).asset == nil else { return }
+        // The name stays as text until the other logo is there.
+        fellBack = true
+        guard let found = await TitleLogos.shared.find(for: title), found != first, !Task.isCancelled else { return }
+        standIn = (source, found)
+        await loader.load(found, urgent: true)
     }
 }
 
@@ -1275,7 +1429,7 @@ private struct HeroTitle: View {
 /// The hero's action capsules: one prominent white Play pill, the rest
 /// translucent. Hover and press feedback match the rest of the app, and
 /// the press never animates scale under Reduce Motion.
-private struct HeroPillButtonStyle: ButtonStyle {
+struct HeroPillButtonStyle: ButtonStyle {
     var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -1291,6 +1445,8 @@ private struct HeroPillButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
+                // The pill sits on dark artwork: a progress ring in it too.
+                .environment(\.colorScheme, prominent ? .light : .dark)
                 .font(.body.weight(prominent ? .bold : .medium))
                 .foregroundStyle(prominent ? Color.black : Color.white)
                 .padding(.horizontal, prominent ? 22 : 14)

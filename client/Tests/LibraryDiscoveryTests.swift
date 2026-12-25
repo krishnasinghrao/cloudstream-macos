@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 6: discover, new-episode tracking, library
+/// Discover, new-episode tracking, library
 /// filters and history.
 @MainActor
 final class LibraryDiscoveryTests: XCTestCase {
@@ -21,7 +21,7 @@ final class LibraryDiscoveryTests: XCTestCase {
 
     // MARK: Discover
 
-    /// PERF-07: the Home provider's worker is started at launch only when Home
+    /// The Home provider's worker is started at launch only when Home
     /// shows Discover, a provider is chosen and the app is unlocked.
     func testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover() throws {
         let suiteName = "warm-" + UUID().uuidString
@@ -166,7 +166,60 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(store.rows.flatMap(\.items).map(\.name), ["B"])
     }
 
-    // MARK: Saved Home pages (PERF-02)
+    @MainActor
+    private final class ProviderList {
+        var value: [ProviderInfoDto] = []
+    }
+
+    func testAMissingProviderNeverReplacesTheChosenOne() async throws {
+        let suiteName = "discover-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let preferences = UserPreferences(defaults: suite)
+        func provider(_ name: String) -> ProviderInfoDto {
+            ProviderInfoDto(name: name, providerId: "id-" + name, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
+                            hasMainPage: true, hasQuickSearch: false, vpnStatus: "None")
+        }
+        let list = ProviderList()
+        let store = DiscoverStore(savedPages: HomePageStore(file: nil), loadProviders: { await list.value })
+        preferences.discoverProvider = "id-B"
+        XCTAssertEqual(store.effectiveProvider(preferences), "id-B", "the choice stands until the engine has answered")
+        XCTAssertFalse(store.askedForProviders, "Home doesn't say there are no homepages before it knows")
+
+        // Safe Mode: no provider is loaded.
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertTrue(store.askedForProviders)
+        XCTAssertEqual(preferences.discoverProvider, "id-B")
+        XCTAssertEqual(store.effectiveProvider(preferences), "")
+
+        list.value = [provider("A")]
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(preferences.discoverProvider, "id-B")
+        XCTAssertEqual(store.effectiveProvider(preferences), "id-A", "another homepage stands in")
+
+        list.value = [provider("A"), provider("B")]
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(store.effectiveProvider(preferences), "id-B")
+
+        preferences.discoverProvider = "B"
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(preferences.discoverProvider, "id-B", "a name saved by an old version becomes its ID")
+        preferences.discoverProvider = ""
+        await store.refreshProviders(preferences: preferences)
+        XCTAssertEqual(preferences.discoverProvider, "id-A", "a first run starts with the first homepage")
+    }
+
+    func testAFirstHomeThatBreaksOffSaysSo() throws {
+        let broken = try XCTUnwrap(DiscoverStore.statusText(state: .failed("x"), updatedAt: nil, hasRows: true))
+        XCTAssertEqual(broken.text, "Some sections didn't load.")
+        XCTAssertTrue(broken.retry)
+        XCTAssertNil(DiscoverStore.statusText(state: .failed("x"), updatedAt: nil, hasRows: false), "the empty state explains it")
+        XCTAssertNil(DiscoverStore.statusText(state: .loading, updatedAt: nil, hasRows: true))
+        XCTAssertEqual(DiscoverStore.statusText(state: .failed("x"), updatedAt: Date(), hasRows: true)?.retry, true)
+        XCTAssertEqual(DiscoverStore.statusText(state: .loaded, updatedAt: Date(), hasRows: true)?.retry, false)
+    }
+
+    // MARK: Saved Home pages
 
     private func savedPagesFile() -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("home-pages-\(UUID().uuidString)", isDirectory: true)
@@ -288,7 +341,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(store.sizeBytes(), 0)
     }
 
-    // MARK: Details cache (audit A38)
+    // MARK: Details cache
 
     func testDetailsCacheIsAuthoritativeOnlyForItsGenerationAndFreshness() {
         var cache = DetailsCache()
@@ -329,7 +382,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertNil(cache.snapshot(keys[2]), "the least recently used closed page was evicted")
     }
 
-    // MARK: Saved info pages (PERF-03)
+    // MARK: Saved info pages
 
     func testASavedInfoPageShowsAtOnceAndIsReplacedByTheLoadedOne() {
         var cache = DetailsCache()
@@ -1075,7 +1128,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(try store.titlesNeedingMetadata(includeTMDb: true).count, 2, "nothing is marked as checked")
     }
 
-    // MARK: ENG-05: background back-off after DNS failures
+    // MARK: Background back-off after DNS failures
 
     private func dnsFailure() -> DaemonClient.DaemonError {
         .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details", requestId: "r-1",
@@ -1203,6 +1256,39 @@ final class LibraryDiscoveryTests: XCTestCase {
         try store.upsertLibraryEntry(details: a, watchType: .watching)
         XCTAssertNil(try store.items(withWatchType: .watching).first?.sortPosition)
         XCTAssertEqual(ids(.favorites, try store.favorites), ["u/b", "u/a"])
+    }
+
+    func testAReplacedCustomOrderCanBePutBack() throws {
+        let store = LibraryStore(inMemory: true)
+        let a = series([], url: "u/a"), b = series([], url: "u/b"), c = series([], url: "u/c")
+        for details in [a, b, c] { try store.upsertLibraryEntry(details: details, watchType: .planToWatch) }
+        let (idA, idB, idC) = (LibraryStore.itemID(for: a), LibraryStore.itemID(for: b), LibraryStore.itemID(for: c))
+        XCTAssertTrue(try store.customPositions(favorites: false).isEmpty)
+        try store.setCustomOrder(itemIDs: [idC, idA], favorites: false)
+        let before = try store.customPositions(favorites: false)
+        XCTAssertEqual(before, [idC: 0, idA: 1], "a title without a place is left out")
+        XCTAssertTrue(try store.customPositions(favorites: true).isEmpty)
+
+        try store.setCustomOrder(itemIDs: [idA, idB, idC], favorites: false)
+        try store.restoreCustomPositions(before, for: [idA, idB, idC], favorites: false)
+        XCTAssertEqual(try store.customPositions(favorites: false), before)
+        XCTAssertNil(try store.item(id: idB)?.sortPosition, "it had no place before either")
+    }
+
+    func testTakingTitlesOutOfFavoritesKeepsTheirStatus() throws {
+        let store = LibraryStore(inMemory: true)
+        let watching = series([], url: "u/watching"), only = series([], url: "u/only"), other = series([], url: "u/other")
+        try store.upsertLibraryEntry(details: watching, watchType: .watching)
+        for details in [watching, only, other] { try store.toggleFavorite(details: details) }
+        let version = store.version
+        try store.setFavorite(itemIDs: [LibraryStore.itemID(for: watching), LibraryStore.itemID(for: only), "unknown"], isFavorite: false)
+        XCTAssertEqual(store.version, version + 1, "one save for all of them")
+        XCTAssertEqual(try store.favorites.map(\.providerURL), ["u/other"])
+        XCTAssertEqual(try store.watchType(details: watching), .watching)
+        try store.setFavorite(itemIDs: [LibraryStore.itemID(for: other)], isFavorite: true)
+        XCTAssertEqual(store.version, version + 1, "already one: nothing to save")
+        try store.setFavorite(itemIDs: [LibraryStore.itemID(for: only)], isFavorite: true)
+        XCTAssertEqual(Set(try store.favorites.map(\.providerURL)), ["u/other", "u/only"])
     }
 
     func testLibraryViewOptionsAndHomeShelfPersist() throws {

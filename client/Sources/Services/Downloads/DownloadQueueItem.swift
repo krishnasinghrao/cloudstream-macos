@@ -101,6 +101,16 @@ extension DownloadService {
         var forceResolve = false
         var lastFailure: FailureReason?
         var stallDetected = false
+        /// Resumes of the current mirror after it had delivered more bytes.
+        var progressResumes = 0
+        /// A mirror that delivered all but a few pieces of the video. It is
+        /// used after all when no other one delivers it whole.
+        var nearCompleteMirrorKey: String?
+        /// Pieces missing from the video this item kept.
+        var missingParts = 0
+        /// The transfer is finished, but its disk was not there to move the
+        /// file into place: Resume completes that instead of downloading again.
+        var awaitsFinalization = false
 
         /// ffmpeg's own processing rate (`speed=`, e.g. 12.4× realtime).
         var mediaSpeedMultiplier: Double = 0
@@ -142,7 +152,7 @@ extension DownloadService {
         /// `<dir>/<name>` without extension: the reserved identity of this
         /// download on disk.
         var baseURL: URL { destinationURL.deletingPathExtension() }
-        var partURL: URL { baseURL.appendingPathExtension("part") }
+        var partURL: URL { DownloadPolicy.partURL(for: destinationURL) }
 
         var effectiveDuration: Double? {
             if let inputDurationSeconds, inputDurationSeconds > 0 { return inputDurationSeconds }
@@ -154,7 +164,7 @@ extension DownloadService {
             switch state {
             case .queued: return statusDetail ?? "Queued"
             case .resolving: return statusDetail ?? "Resolving…"
-            case .completed: return "Completed"
+            case .completed: return statusDetail ?? "Completed"
             case .cancelled: return "Cancelled"
             case .failed: return "Failed — \(failureReason?.label ?? "unknown")"
             case .finalizing: return statusDetail ?? "Finishing…"
@@ -282,6 +292,7 @@ extension DownloadService {
             lastSampleBytes = 0
             lastProgressAt = nil
             stallDetected = false
+            missingParts = 0
         }
 
         /// Full reset for a user retry: fresh links, fresh mirror list.
@@ -301,6 +312,8 @@ extension DownloadService {
             useMatroska = false
             forceResolve = false
             lastFailure = nil
+            progressResumes = 0
+            nearCompleteMirrorKey = nil
         }
     }
 }

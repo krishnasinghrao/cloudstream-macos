@@ -3,7 +3,7 @@ package android.content
 import android.net.Uri
 
 /**
- * Android `android.content.Intent` as a plain value (A2). Extensions build
+ * Android `android.content.Intent` as a plain value. Extensions build
  * intents to open a browser or another app, usually from a settings button;
  * macOS never starts Android activities, so [Context.startActivity] only
  * records that it was asked to. Descriptors follow API 35.

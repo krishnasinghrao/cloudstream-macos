@@ -19,6 +19,21 @@ enum GalleryFixture {
         return data as Data
     }
 
+    /// A white bar across the middle half of a see-through ground, as title
+    /// logos are drawn.
+    static func logo(width: Int, height: Int) -> Data {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: height / 4, width: width, height: height / 2))
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
+    }
+
     /// A frame inside black bars: `top`/`bottom`/`side` pixels of black, and
     /// the picture between them orange on the left, teal on the right.
     static func letterboxed(width: Int, height: Int, top: Int, bottom: Int, side: Int = 0) -> Data {
@@ -56,9 +71,9 @@ enum GalleryFixture {
 /// ADR-0024: stills saved from the player, filed on boards inside boards.
 @MainActor
 final class GalleryTests: XCTestCase {
-    private func film(_ name: String = "Arrival", type: String = "Movie") -> DetailsDto {
+    private func film(_ name: String = "Arrival", type: String = "Movie", poster: String? = nil) -> DetailsDto {
         DetailsDto(provider: "P", providerId: "P-id", url: "https://p.invalid/\(name)", name: name, type: type,
-                   posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: 2016, durationMinutes: 116,
+                   posterUrl: poster, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: 2016, durationMinutes: 116,
                    score: nil, tags: [], actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
     }
 
@@ -298,6 +313,9 @@ final class GalleryTests: XCTestCase {
         }
         XCTAssertEqual(GalleryPolicy.timestamp(59.9), "0:59")
         XCTAssertEqual(GalleryPolicy.timestamp(.nan), "0:00")
+        XCTAssertEqual(GalleryPolicy.timestamp(.infinity), "0:00")
+        XCTAssertEqual(GalleryPolicy.timestamp(-5), "0:00")
+        XCTAssertFalse(GalleryPolicy.timestamp(1e300).isEmpty, "a damaged moment never stops the Gallery")
     }
     // MARK: Part 3: export, import and credits
 
@@ -410,6 +428,80 @@ final class GalleryTests: XCTestCase {
             _ = try await there.importGallery(newer, from: result.folder, into: nil, owner: there.captureProfileOperation())
             XCTFail("a newer export is refused")
         } catch {}
+    }
+
+    func testNotesTravelInExports() async throws {
+        let here = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let noted = try await addStill(here)
+        let plain = try await addStill(here, capture: GalleryCapture(details: film("Dune"), episode: nil, positionSeconds: 5))
+        try here.setGalleryNote("Window light, 40mm", stillID: noted.id)
+        let result = try await here.exportGallery(.all, to: try temporaryFolder())
+
+        var manifest = try XCTUnwrap(GalleryTransfer.readManifest(in: result.folder))
+        XCTAssertEqual(manifest.version, 1, "older apps still read it")
+        XCTAssertEqual(manifest.stills.first { $0.id == noted.id }?.note, "Window light, 40mm")
+        XCTAssertNil(manifest.stills.first { $0.id == plain.id }?.note)
+        let there = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        _ = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        XCTAssertEqual(try there.galleryStill(id: noted.id)?.note, "Window light, 40mm")
+        XCTAssertEqual(try there.galleryStill(id: plain.id)?.note, "")
+
+        // An export without notes, as before 1.6, has no such field.
+        manifest.stills.removeAll { $0.id == noted.id }
+        let older = try GalleryTransfer.encode(manifest)
+        XCTAssertFalse(String(decoding: older, as: UTF8.self).contains(#""note""#))
+        XCTAssertNil(try GalleryTransfer.decode(older).stills.first?.note)
+
+        // A note from elsewhere is held to the app's own length.
+        manifest.stills[0].id = UUID().uuidString
+        manifest.stills[0].note = " " + String(repeating: "x", count: GalleryPolicy.maxNoteLength + 10)
+        _ = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        XCTAssertEqual(try there.galleryStill(id: manifest.stills[0].id)?.note.count, GalleryPolicy.maxNoteLength)
+    }
+
+    func testADamagedMomentInAnExportIsImportedAsTheStart() async throws {
+        let here = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        _ = try await addStill(here)
+        let result = try await here.exportGallery(.all, to: try temporaryFolder())
+        var manifest = try XCTUnwrap(GalleryTransfer.readManifest(in: result.folder))
+        manifest.stills[0].positionSeconds = 1e300
+        let there = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        _ = try await there.importGallery(manifest, from: result.folder, into: nil, owner: there.captureProfileOperation())
+        let still = try XCTUnwrap(there.galleryStills(in: .all).first)
+        XCTAssertEqual(still.positionSeconds, 0)
+        XCTAssertEqual(still.timestamp, "0:00")
+    }
+
+    func testAnImportCutShortByItsLimitSaysSo() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let source = try temporaryFolder()
+        for name in ["a", "b", "c"] {
+            try GalleryFixture.png(width: 60, height: 40).write(to: source.appendingPathComponent(name + ".png"))
+        }
+        let cut = try await store.importGalleryImages([source], onto: nil, owner: store.captureProfileOperation(), limit: 2)
+        XCTAssertEqual(cut, GalleryTransfer.ImportReport(added: 2, limitReached: 2))
+        XCTAssertEqual(cut.summary, "Added 2 stills. Only the first 2 images were imported.")
+        let whole = try await store.importGalleryImages([source], onto: nil, owner: store.captureProfileOperation(), limit: 3)
+        XCTAssertEqual(whole.summary, "Added 3 stills.")
+        XCTAssertEqual(GalleryTransfer.ImportReport(added: 2_000, limitReached: 2_000).summary,
+                       "Added 2000 stills. Only the first 2,000 images were imported.")
+    }
+
+    func testAnExportOfAnySizeIsImportedWhole() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        let still = GalleryTransfer.Manifest.Still(
+            id: "", file: "", capturedAt: Date(), title: "T", mediaType: "Movie", providerName: "P", providerURL: "",
+            positionSeconds: 0, tags: [], palette: [], barsTrimmed: false, director: "", cinematographer: "", boardIDs: [])
+        let count = GalleryTransfer.maxImportFiles + 1
+        let stills = (0..<count).map { _ in
+            var copy = still
+            copy.id = UUID().uuidString
+            return copy
+        }
+        let manifest = GalleryTransfer.Manifest(format: GalleryTransfer.format, version: GalleryTransfer.version, exportedAt: Date(),
+                                                boards: [], stills: stills)
+        let report = try await store.importGallery(manifest, from: try temporaryFolder(), into: nil, owner: store.captureProfileOperation())
+        XCTAssertEqual(report.unreadable, count, "every still was tried")
     }
 
     func testCreditsComeFromTMDbOnceAndAFailureIsAskedAgain() async throws {
@@ -676,7 +768,7 @@ final class GalleryTests: XCTestCase {
         let poster = try await store.addGalleryPoster(GalleryFixture.letterboxed(width: 200, height: 300, top: 20, bottom: 20),
                                                       capture: GalleryCapture(poster: details, imageURL: "https://p.invalid/dune.jpg"),
                                                       owner: store.captureProfileOperation())
-        XCTAssertTrue(poster.isPoster)
+        XCTAssertEqual(poster.artwork, .poster)
         XCTAssertFalse(poster.barsTrimmed, "a poster's borders are part of it")
         XCTAssertEqual(poster.pixelWidth, 200)
         XCTAssertEqual(poster.pixelHeight, 300)
@@ -698,6 +790,51 @@ final class GalleryTests: XCTestCase {
             XCTFail("an unreadable answer isn't filed")
         } catch {}
         XCTAssertEqual(try store.galleryStills(in: .all).count, 2)
+    }
+
+    /// Right-clicking a title page's backdrop or logo saved the poster.
+    func testEachPictureOfATitleIsSavedAsItself() async throws {
+        let store = LibraryStore(inMemory: true)
+        let details = film("Dune", poster: "https://image.tmdb.org/t/p/w500/poster.jpg")
+        let backdrop = try XCTUnwrap(ArtworkRequest(url: "https://image.tmdb.org/t/p/w1280/wide.jpg", headers: ["Referer": "https://p.invalid/"]))
+        let logo = try XCTUnwrap(ArtworkRequest(url: "https://image.tmdb.org/t/p/w500/logo.png"))
+        let owner = try store.captureProfileOperation()
+
+        let wide = try await GalleryTransferService.file(.backdrop, from: backdrop, of: details, in: store, owner: owner) { candidates, headers in
+            XCTAssertEqual(candidates, ["https://image.tmdb.org/t/p/original/wide.jpg", "https://image.tmdb.org/t/p/w1280/wide.jpg"],
+                           "the backdrop at its largest size, never the poster")
+            XCTAssertEqual(headers["Referer"], "https://p.invalid/")
+            return GalleryFixture.letterboxed(width: 320, height: 180, top: 20, bottom: 20)
+        }
+        let mark = try await GalleryTransferService.file(.logo, from: logo, of: details, in: store, owner: owner) { candidates, _ in
+            XCTAssertEqual(candidates.first, "https://image.tmdb.org/t/p/original/logo.png")
+            return GalleryFixture.logo(width: 400, height: 100)
+        }
+        let poster = try await store.addGalleryPoster(GalleryFixture.png(width: 200, height: 300),
+                                                      capture: GalleryCapture(poster: details, imageURL: "https://p.invalid/dune.jpg"),
+                                                      owner: owner)
+
+        let saved = try store.galleryStills(in: .all)
+        XCTAssertEqual(Set(saved.map(\.id)), [wide.id, mark.id, poster.id], "none replaces another")
+        XCTAssertEqual([wide, mark, poster].map(GalleryKind.of), [.backdrop, .logo, .poster])
+        XCTAssertEqual([wide, mark, poster].map(\.momentLabel), ["Backdrop", "Title Logo", "Poster"])
+        XCTAssertEqual(GalleryTransfer.fileBaseName(for: wide), "Dune (2016) Backdrop")
+        XCTAssertEqual(GalleryTransfer.fileBaseName(for: mark), "Dune (2016) Title Logo")
+        XCTAssertEqual([wide.pixelWidth, wide.pixelHeight], [320, 180], "a backdrop keeps its edges")
+        XCTAssertFalse(wide.barsTrimmed)
+        XCTAssertEqual([mark.pixelWidth, mark.pixelHeight], [400, 100])
+        XCTAssertEqual(wide.posterURL, details.posterUrl, "the film's own poster stands for it in the details")
+        XCTAssertFalse(wide.canPlayFromHere)
+        XCTAssertEqual(GalleryArrangement.groups(saved, by: .film).count, 1, "all sit with their film")
+
+        // The logo stays see-through, in the gallery's card copy too.
+        for url in [store.stillImageURL(id: mark.id), store.stillThumbnailURL(id: mark.id)] {
+            let image = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)))
+            XCTAssertEqual(try XCTUnwrap(image.colorAt(x: 2, y: 2)).alphaComponent, 0, accuracy: 0.01, url.lastPathComponent)
+            XCTAssertEqual(try XCTUnwrap(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)).alphaComponent, 1, accuracy: 0.01)
+        }
+        XCTAssertFalse(mark.palette.isEmpty)
+        XCTAssertTrue(mark.palette.allSatisfy { $0.hasPrefix("#F") }, "\(mark.palette): the see-through ground is no colour")
     }
 
     func testChosenStillsExportAsOneFolderAndCoversFollowTheirStills() async throws {
@@ -748,13 +885,15 @@ final class GalleryTests: XCTestCase {
         XCTAssertEqual(session.selectedStills, ["e"], "with no start, ⇧-click picks one")
     }
 
-    func testViewsOfDeletedBoardsAreForgotten() {
+    func testOnlyTheViewsOfDeletedBoardsAreForgotten() {
         let suite = AppEnvironment.scratchDefaults(UUID().uuidString)!
         let preferences = UserPreferences(defaults: suite)
-        preferences.galleryViewOptions = ["all": GalleryViewOptions(), "board:A": GalleryViewOptions(), "board:B": GalleryViewOptions()]
-        preferences.pruneGalleryViewOptions(keepingBoards: ["A"])
-        XCTAssertEqual(Set(preferences.galleryViewOptions.keys), ["all", "board:A"])
-        XCTAssertEqual(Set(UserPreferences(defaults: suite).galleryViewOptions.keys), ["all", "board:A"])
+        // "other" is a board of another profile: this one's library can't tell it exists.
+        preferences.galleryViewOptions = ["all": GalleryViewOptions(), "board:A": GalleryViewOptions(), "board:B": GalleryViewOptions(),
+                                          "board:other": GalleryViewOptions()]
+        preferences.forgetGalleryViewOptions(ofBoards: ["B", "never arranged"])
+        XCTAssertEqual(Set(preferences.galleryViewOptions.keys), ["all", "board:A", "board:other"])
+        XCTAssertEqual(Set(UserPreferences(defaults: suite).galleryViewOptions.keys), ["all", "board:A", "board:other"])
     }
 
     // MARK: - Viewer zoom

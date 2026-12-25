@@ -90,7 +90,7 @@ final class UserPreferences {
         didSet { defaults.set(resumeBehavior.rawValue, forKey: "resumeBehavior") }
     }
 
-    // MARK: Playback (Offline-Features-Plan Phase 4)
+    // MARK: Playback
 
     /// Seconds of "Up Next" countdown before auto-advancing; 0 = advance
     /// only when the episode ends.
@@ -135,7 +135,7 @@ final class UserPreferences {
         didSet { defaults.set(playbackMaxQuality, forKey: "playbackMaxQuality") }
     }
 
-    /// What playback does when a source keeps buffering (PLAY-01).
+    /// What playback does when a source keeps buffering.
     var stallAction: StallAction {
         didSet { defaults.set(stallAction.rawValue, forKey: "stallAction") }
     }
@@ -152,7 +152,7 @@ final class UserPreferences {
 
     /// Sources seen in real provider sessions, most recently used first, so
     /// the priority editor can offer them. Capped; the least recently used
-    /// goes first (DATA-05).
+    /// goes first.
     var knownSources: [KnownSource] {
         didSet { Self.storeKnownSources(knownSources, in: defaults) }
     }
@@ -161,7 +161,7 @@ final class UserPreferences {
         didSet { defaults.set(screenshotDirectory.path, forKey: "screenshotDirectory") }
     }
 
-    // MARK: Subtitles (Offline-Features-Plan Phase 5)
+    // MARK: Subtitles
 
     /// Turn subtitles on automatically in the first available language of
     /// `preferredSubtitleLanguages`.
@@ -199,7 +199,7 @@ final class UserPreferences {
     static let knownSourcesLimit = 200
 
     /// Remembers the sources of a real provider session and when they were
-    /// last used (DATA-05). The caller leaves out trailers and local files.
+    /// last used. The caller leaves out trailers and local files.
     func noteSources(_ links: [StreamLinkDto], providerID: String, now: Date = Date()) {
         let seen = links.compactMap { link -> KnownSource? in
             guard let name = Self.sourceName(of: link) else { return nil }
@@ -264,7 +264,7 @@ final class UserPreferences {
         return Array(sorted.prefix(knownSourcesLimit))
     }
 
-    /// Names only, as builds before DATA-05 kept them: they become sources
+    /// Names only, as older builds kept them: they become sources
     /// last used at `seen`, from no known extension.
     static func sourcesFromNames(_ names: [String], seen: Date) -> [KnownSource] {
         mergingSources([], names.compactMap { name -> KnownSource? in
@@ -315,7 +315,7 @@ final class UserPreferences {
     }
 
     /// Groups of library titles without a source the user kept as they
-    /// are, by profile ID (DATA-04). The Library banner leaves them out.
+    /// are, by profile ID. The Library banner leaves them out.
     var keptUnresolvedGroups: [String: [String]] {
         didSet { defaults.set(keptUnresolvedGroups, forKey: "keptUnresolvedGroups") }
     }
@@ -331,17 +331,42 @@ final class UserPreferences {
         keptUnresolvedGroups[profileID.uuidString] = kept
     }
 
-    /// Provider whose homepage Home shows (Phase 6).
+    /// Provider whose homepage Home shows.
     var discoverProvider: String {
         didSet { defaults.set(discoverProvider, forKey: "discoverProvider") }
     }
+
+    /// Title cards show the artwork alone, without the title and the line
+    /// under it (Settings ▸ Library). The title stays in the tooltip and
+    /// the accessibility label.
+    var showPostersOnly: Bool {
+        didSet { defaults.set(showPostersOnly, forKey: "showPostersOnly") }
+    }
+
+    /// Size of poster and episode cards on every screen, in percent of the
+    /// standard size (Settings ▸ Library). Kept inside `posterSizeRange`.
+    var posterSize: Int {
+        didSet { defaults.set(posterSize, forKey: "posterSize") }
+    }
+
+    static let posterSizeRange = BackupPreferencePolicy.posterSizeRange
+    static let standardPosterSize = 100
+
+    /// What card widths are multiplied by; 1 is the standard size.
+    var posterScale: CGFloat { CGFloat(posterSize) / CGFloat(Self.standardPosterSize) }
 
     /// Home sections the user hid.
     var showDiscoverOnHome: Bool {
         didSet { defaults.set(showDiscoverOnHome, forKey: "showDiscoverOnHome") }
     }
 
-    /// Periodically check Watching series for new episodes (Phase 6).
+    /// Suggestions from the user's own library on Home and title pages
+    /// (ADR-0027). Off also stops remembering which title pages were opened.
+    var showSuggestions: Bool {
+        didSet { defaults.set(showSuggestions, forKey: "showSuggestions") }
+    }
+
+    /// Periodically check Watching series for new episodes.
     var checkForNewEpisodes: Bool {
         didSet { defaults.set(checkForNewEpisodes, forKey: "checkForNewEpisodes") }
     }
@@ -367,11 +392,11 @@ final class UserPreferences {
         didSet { defaults.set(try? JSONEncoder().encode(galleryViewOptions), forKey: "galleryViewOptions") }
     }
 
-    /// Drops the views of boards not in `boardIDs`; the Gallery page's stays.
-    func pruneGalleryViewOptions(keepingBoards boardIDs: Set<String>) {
-        let kept = galleryViewOptions.filter { key, _ in
-            key == GalleryViewOptions.key(boardID: nil) || boardIDs.contains { GalleryViewOptions.key(boardID: $0) == key }
-        }
+    /// Drops the views of deleted boards. Only theirs: the other profiles'
+    /// boards are kept here too, and this profile's library doesn't know them.
+    func forgetGalleryViewOptions(ofBoards boardIDs: Set<String>) {
+        let deleted = Set(boardIDs.map { GalleryViewOptions.key(boardID: $0) })
+        let kept = galleryViewOptions.filter { key, _ in !deleted.contains(key) }
         if kept.count != galleryViewOptions.count { galleryViewOptions = kept }
     }
 
@@ -433,6 +458,10 @@ final class UserPreferences {
             ?? Self.defaultArtworkCacheLimitBytes
         self.notifyNewEpisodes = defaults.object(forKey: "notifyNewEpisodes") as? Bool ?? true
         self.showDiscoverOnHome = defaults.object(forKey: "showDiscoverOnHome") as? Bool ?? true
+        self.showSuggestions = defaults.object(forKey: "showSuggestions") as? Bool ?? true
+        self.showPostersOnly = defaults.bool(forKey: "showPostersOnly")
+        self.posterSize = (defaults.object(forKey: "posterSize") as? Int)
+            .flatMap { Self.posterSizeRange.contains($0) ? $0 : nil } ?? Self.standardPosterSize
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
         let legacyLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
         self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages") ?? [legacyLanguage]
@@ -488,7 +517,7 @@ final class UserPreferences {
         recentlySearched.removeAll { $0.id == result.id }
     }
 
-    // MARK: - Backup (Phase 7)
+    // MARK: - Backup
 
     /// Preference keys that travel in a backup: behaviour and appearance
     /// only — no paths (machine-specific), no onboarding/migration flags, no
@@ -502,7 +531,16 @@ final class UserPreferences {
                 result[key] = value
             }
         }
-        return result
+        // Read as the app uses them: the stored value may be from a build
+        // that wrote it another way (see `init`).
+        if result["stallAction"] != nil { result["stallAction"] = .string(stallAction.rawValue) }
+        if result["subtitleTextColor"] != nil, let subtitleTextColor { result["subtitleTextColor"] = .string(subtitleTextColor) }
+        if result["subtitleBackgroundColor"] != nil, let subtitleBackgroundColor {
+            result["subtitleBackgroundColor"] = .string(subtitleBackgroundColor)
+        }
+        let (values, dropped) = BackupPreferencePolicy.usable(result)
+        if !dropped.isEmpty { DaemonLog.client("backup.preferences_skipped", fields: ["keys": dropped.joined(separator: ",")]) }
+        return values
     }
 
     /// Restores whitelisted values through the typed properties (so observers
@@ -528,8 +566,8 @@ final class UserPreferences {
         if let v = string("subtitleLanguage") { subtitleLanguage = v }
         if let v = double("subtitleFontSize"), (10...200).contains(v) { subtitleFontSize = v }
         if let v = double("subtitleOutlineWidth"), (0...20).contains(v) { subtitleOutlineWidth = v }
-        if let v = string("subtitleTextColor") { subtitleTextColor = v }
-        if let v = string("subtitleBackgroundColor") { subtitleBackgroundColor = v }
+        if let v = string("subtitleTextColor") { subtitleTextColor = SubtitleColor.migratingLegacy(v) }
+        if let v = string("subtitleBackgroundColor") { subtitleBackgroundColor = SubtitleColor.migratingLegacy(v) }
         if let v = bool("autoUpdateLibraryStatus") { autoUpdateLibraryStatus = v }
         if let v = string("resumeBehavior").flatMap(ResumeBehavior.init(rawValue:)) { resumeBehavior = v }
         if let v = int("nextEpisodeCountdown"), (0...120).contains(v) { nextEpisodeCountdown = v }
@@ -555,6 +593,9 @@ final class UserPreferences {
         if let v = int("subtitlePosition") { subtitlePosition = min(150, max(0, v)) }
         if let v = string("discoverProvider") { discoverProvider = v }
         if let v = bool("showDiscoverOnHome") { showDiscoverOnHome = v }
+        if let v = bool("showSuggestions") { showSuggestions = v }
+        if let v = bool("showPostersOnly") { showPostersOnly = v }
+        if let v = int("posterSize"), Self.posterSizeRange.contains(v) { posterSize = v }
         if let v = bool("checkForNewEpisodes") { checkForNewEpisodes = v }
         if let v = bool("notifyNewEpisodes") { notifyNewEpisodes = v }
         if let v = bool("autoBackupEnabled") { autoBackupEnabled = v }
@@ -576,23 +617,23 @@ final class UserPreferences {
         }
     }
 
-    /// Require Touch ID / password to open the app (Phase 7.3).
+    /// Require Touch ID / password to open the app.
     var requireUnlock: Bool {
         didSet {
             defaults.set(requireUnlock, forKey: "requireUnlock")
-            // The app lock also keeps library titles out of Spotlight (L4).
+            // The app lock also keeps library titles out of Spotlight.
             if oldValue != requireUnlock { spotlightPreferenceChanged?() }
         }
     }
 
     /// Artwork disk cache limit, one of `artworkCacheLimitOptions`
-    /// (Settings ▸ Storage, PERF-05, D2). Not part of backups: it is this Mac's.
+    /// (Settings ▸ Storage). Not part of backups: it is this Mac's.
     var artworkCacheLimitBytes: Int64 {
         didSet { defaults.set(artworkCacheLimitBytes, forKey: "artworkCacheLimitBytes") }
     }
 
-    /// The artwork limits Settings ▸ Storage offers (decision D2) and the
-    /// default (PERF-01). Here, not in `ImageCache`, so the preference
+    /// The artwork limits Settings ▸ Storage offers and the
+    /// default. Here, not in `ImageCache`, so the preference
     /// policy builds without the UI.
     nonisolated static let artworkCacheLimitOptions: [Int64] = [500_000_000, 1_000_000_000, 2_000_000_000, 5_000_000_000]
     nonisolated static let defaultArtworkCacheLimitBytes: Int64 = 1_000_000_000
@@ -603,7 +644,7 @@ final class UserPreferences {
         didSet { defaults.set(lockAfterMinutes, forKey: "lockAfterMinutes") }
     }
 
-    // MARK: System integration (Phase 9)
+    // MARK: System integration
 
     /// Bound by the application-owned indexer. Keeping this a Foundation-only
     /// callback preserves preference validation in the isolated backup harness.
@@ -624,7 +665,7 @@ final class UserPreferences {
         didSet { defaults.set(showDockBadge, forKey: "showDockBadge") }
     }
 
-    /// Daily rolling backups in Application Support (Phase 7).
+    /// Daily rolling backups in Application Support.
     var autoBackupEnabled: Bool {
         didSet { defaults.set(autoBackupEnabled, forKey: "autoBackupEnabled") }
     }
@@ -651,7 +692,7 @@ final class UserPreferences {
     }
 }
 
-/// A source the priority editor offers (DATA-05).
+/// A source the priority editor offers.
 struct KnownSource: Codable, Sendable, Hashable {
     static let providerLimit = 16
 
@@ -664,8 +705,8 @@ struct KnownSource: Codable, Sendable, Hashable {
     var providerIDs: [String]
 }
 
-/// What Settings ▸ Playback ▸ Source priority ▸ Clean Up… offers to remove
-/// (DATA-05): sources only uninstalled extensions offered, and Default
+/// What Settings ▸ Playback ▸ Source priority ▸ Clean Up… offers to remove:
+/// sources only uninstalled extensions offered, and Default
 /// sources not used for 90 days. Preferred and Avoided sources are listed
 /// but start unticked.
 enum SourceCleanup {
@@ -723,7 +764,7 @@ enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Settings ▸ Playback ▸ "When a source keeps buffering" (PLAY-01).
+/// Settings ▸ Playback ▸ "When a source keeps buffering".
 /// The player never asks: it moves to the next source on its own, or, with
 /// Do Nothing, stays where it is.
 enum StallAction: String, CaseIterable, Identifiable, Sendable {

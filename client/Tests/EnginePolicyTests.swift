@@ -81,6 +81,27 @@ final class EnginePolicyTests: XCTestCase {
         XCTAssertTrue(watch.expired(at: start.advanced(by: limit * 2)), "no progress for the whole limit")
     }
 
+    func testTheRestoreWaitsForTheUnlock() {
+        typealias Watch = EngineConnection.RestoreWatch
+        XCTAssertEqual(Watch.step(isLocked: true, providersRestored: true), .hold, "no credentials reach the engine while locked")
+        XCTAssertEqual(Watch.step(isLocked: true, providersRestored: false), .hold)
+        XCTAssertEqual(Watch.step(isLocked: false, providersRestored: true), .bootstrap)
+        XCTAssertEqual(Watch.step(isLocked: false, providersRestored: false), .wait, "this time counts against the engine")
+    }
+
+    func testTimeBehindTheLockScreenDoesNotCountAgainstTheEngine() {
+        let start = ContinuousClock.now
+        var watch = EngineConnection.RestoreWatch(now: start)
+        var now = start
+        for _ in 0..<300 { // ten minutes, looked at every two seconds
+            now = now.advanced(by: .seconds(2))
+            watch.hold(at: now)
+            XCTAssertFalse(watch.expired(at: now))
+        }
+        XCTAssertFalse(watch.expired(at: now.advanced(by: .seconds(119))))
+        XCTAssertTrue(watch.expired(at: now.advanced(by: .seconds(121))), "it counts again after the unlock")
+    }
+
     func testReadinessRequiresVerifiedIPCCompletedRestoreAndCurrentGeneration() {
         var connection = EngineConnection()
         let endpoint = DaemonEndpoint(port: 50_001, token: "fixture")
@@ -158,7 +179,7 @@ final class EnginePolicyTests: XCTestCase {
         XCTAssertNil(CDSArchivePolicy.validatedArchive(archive: archive, jar: jar, java: java))
     }
 
-    // MARK: Engine output logs (audit A53)
+    // MARK: Engine output logs
 
     private func launch(_ script: String, in directory: URL, id: UUID, maxBytes: UInt64 = EngineOutputLog.maxBytes) throws -> EngineLaunchConfiguration {
         let process = Process()
@@ -224,28 +245,25 @@ final class EnginePolicyTests: XCTestCase {
         XCTAssertEqual(files.sorted(), [EngineOutputLog.names[0], EngineOutputLog.names[0] + ".1"])
     }
 
-    // MARK: Demand-aware bridge polling (measured idle cost)
+    // MARK: Demand
 
-    func testBridgePollsRunAtFullSpeedOnlyWhileTheEngineIsInUse() {
+    func testTheEngineCountsAsInUseDuringAndShortlyAfterARequest() {
         EngineDemand.reset()
         defer { EngineDemand.reset() }
         let now = ContinuousClock.now
-        func interval(_ at: ContinuousClock.Instant) -> Duration {
-            EngineDemand.pollInterval(active: .milliseconds(500), idle: .seconds(3), now: at)
-        }
-        XCTAssertEqual(interval(now), .seconds(3), "idle: no request has been made")
+        XCTAssertFalse(EngineDemand.isActive(now: now), "idle: no request has been made")
         // The polls themselves, and health checks, are not demand.
         for path in EngineDemand.passivePaths { EngineDemand.begin(path).end() }
         XCTAssertFalse(EngineDemand.isActive(now: now))
 
         let search = EngineDemand.begin("search/stream")
         let details = EngineDemand.begin("details")
-        XCTAssertEqual(interval(now.advanced(by: .seconds(600))), .milliseconds(500), "a long request keeps the bridges fast throughout")
+        XCTAssertTrue(EngineDemand.isActive(now: now.advanced(by: .seconds(600))), "a long request counts throughout")
         search.end()
         XCTAssertTrue(EngineDemand.isActive(now: now.advanced(by: .seconds(600))), "another request is still in flight")
         details.end()
         let ended = ContinuousClock.now
-        XCTAssertEqual(interval(ended.advanced(by: .seconds(5))), .milliseconds(500), "just finished: follow-up work is likely")
-        XCTAssertEqual(interval(ended.advanced(by: EngineDemand.lingering + .seconds(1))), .seconds(3), "then the app is idle again")
+        XCTAssertTrue(EngineDemand.isActive(now: ended.advanced(by: .seconds(5))), "just finished: follow-up work is likely")
+        XCTAssertFalse(EngineDemand.isActive(now: ended.advanced(by: EngineDemand.lingering + .seconds(1))), "then the app is idle again")
     }
 }

@@ -1,6 +1,6 @@
 import XCTest
 
-/// Extension flows that need no network (plan T9.2). The app runs with an
+/// Extension flows that need no network. The app runs with an
 /// isolated in-memory library and a temporary engine data root, so these
 /// tests never touch the user's saved extensions or library.
 final class ExtensionsUITests: XCTestCase {
@@ -144,7 +144,7 @@ final class ExtensionsUITests: XCTestCase {
     }
 
     /// Automated accessibility audit of the Extensions screen with an extension
-    /// installed (complements the manual VoiceOver checklist, plan T7.8).
+    /// installed (complements the manual VoiceOver checklist).
     @MainActor
     func testExtensionsScreenPassesTheAccessibilityAudit() throws {
         let fixture = developerFixture()

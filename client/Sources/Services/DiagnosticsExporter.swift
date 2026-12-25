@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
-/// Support bundle (plan T8.5): the engine's redacted diagnostics plus app and
+/// Support bundle: the engine's redacted diagnostics plus app and
 /// system details. Nothing is sent anywhere; the user picks where to save it.
 @MainActor
 enum DiagnosticsExporter {

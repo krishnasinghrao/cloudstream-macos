@@ -200,7 +200,7 @@ class ProviderExecutorTest {
         assertEquals(listOf(true, false), home.lists.map { it.isHorizontal })
         assertEquals(setOf("/a", "/b", "/c"), requests.map { it.data }.toSet())
         assertTrue(home.hasNext)
-        assertEquals(listOf("Broken"), home.failedSections, "the section that did not load is named (PERF-02)")
+        assertEquals(listOf("Broken"), home.failedSections, "the section that did not load is named")
         assertEquals("partial", home.outcome)
     }
 
@@ -250,7 +250,7 @@ class ProviderExecutorTest {
         val home = ProviderExecutor.loadHome(provider, 1)
         assertEquals(listOf("First", "Slow"), calls)
         assertEquals(listOf("First"), home.lists.map { it.name })
-        assertEquals(listOf("Slow", "Never"), home.failedSections, "sections cut off by the budget did not load either (PERF-02)")
+        assertEquals(listOf("Slow", "Never"), home.failedSections, "sections cut off by the budget did not load either")
     }
 
     private class CountingApi(override var name: String) : MainAPI() {

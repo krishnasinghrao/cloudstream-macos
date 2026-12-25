@@ -1,5 +1,9 @@
 package com.lagradost.macos
 
+import com.lagradost.macos.models.LinksResponseDto
+import com.lagradost.macos.worker.FrameCodec
+import com.lagradost.macos.worker.LinksRequest
+import com.lagradost.macos.worker.Op
 import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerExtensionRuntime
 import com.lagradost.macos.worker.WorkerHandle
@@ -10,6 +14,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.*
 
 /**
@@ -39,7 +46,7 @@ class WorkerIsolationTest {
         val fetcher = repo.publish(mapOf("Fixture" to fixture, "Hostile" to hostile), revision = 1)
         val runtime = WorkerExtensionRuntime(WorkerLauncher(sandboxed = sandboxed, heapMb = heapMb))
         manager = ExtensionTestSupport.use(InstallationManager(runtime, fetcher))
-        WorkerPool.onQuarantine = { id, reason -> manager.quarantine(id, reason) }
+        WorkerPool.onQuarantine = { id, generation, reason -> manager.quarantine(id, generation, reason) }
         WorkerPool.onTranslation = { id, generation, hashes -> manager.recordTranslation(id, generation, hashes) }
         WorkerPool.onAssessment = { id, generation, report -> manager.recordAssessment(id, generation, report) }
         return manager.install(repo.url, "Fixture") to manager.install(repo.url, "Hostile")
@@ -54,6 +61,22 @@ class WorkerIsolationTest {
         val main = command.indexOf("com.lagradost.macos.MainKt")
         assertTrue(command.indexOf("-Xlog:disable") in 0 until main)
         assertTrue(command.indexOf("-Xlog:all=warning:stderr") in command.indexOf("-Xlog:disable") until main)
+        home.deleteRecursively()
+    }
+
+    @Test fun `a worker's threads have the stack that extensions' page patterns need`() {
+        val home = java.nio.file.Files.createTempDirectory("worker-cmd").toFile()
+        val command = WorkerLauncher(sandboxed = false).command(home, File(home, "x.cs3"))
+        assertEquals(listOf("-Xss8m"), command.filter { it.startsWith("-Xss") })
+        assertTrue(command.indexOf("-Xss8m") < command.indexOf("com.lagradost.macos.MainKt"))
+        home.deleteRecursively()
+    }
+
+    @Test fun `a worker reaches the egress proxy over IPv4, the only loopback form the sandbox lets through`() {
+        val home = java.nio.file.Files.createTempDirectory("worker-cmd").toFile()
+        val command = WorkerLauncher(sandboxed = false).command(home, File(home, "x.cs3"))
+        assertTrue(command.indexOf("-Djava.net.preferIPv4Stack=true") in 0 until command.indexOf("com.lagradost.macos.MainKt"))
+        assertEquals("127.0.0.1", java.net.InetAddress.getLoopbackAddress().hostAddress)
         home.deleteRecursively()
     }
 
@@ -75,7 +98,7 @@ class WorkerIsolationTest {
         assertIs<com.lagradost.macos.worker.WorkerPlugin>(PluginBridge.loadedInstallation(record.id)!!.plugin)
     }
 
-    /** PERF-04 (D8): each worker keeps the configured HTTP cache in its own home; Clear empties every worker's. */
+    /** Each worker keeps the configured HTTP cache in its own home; Clear empties every worker's. */
     @Test fun `a worker keeps the configured HTTP cache in its own home, and Clear empties every worker's`() = runBlocking<Unit> {
         NetworkSetup.apply(DaemonState.NetworkSettings(httpCacheMb = 50))
         try {
@@ -105,7 +128,103 @@ class WorkerIsolationTest {
         }
     }
 
-    /** PERF-04 on a Mac: the sandbox profile already lets the worker write its cache in its home; nothing is widened. */
+    /** Stops [record]'s worker and waits until its home is free. */
+    private suspend fun stopWorker(record: DaemonState.InstalledExtension) {
+        provider(record).handle.stop()
+        withTimeout(10_000) { while (record.id in WorkerPool.activeInstallationIds()) delay(20) }
+    }
+
+    private fun plant(link: File, target: File) {
+        SafeFiles.deleteTree(link)
+        Files.createSymbolicLink(link.toPath(), target.toPath())
+    }
+
+    @Test fun `deleting a worker's files never follows links it planted`() = runBlocking<Unit> {
+        val outside = Files.createTempDirectory("worker-outside-").toFile()
+        val kept = listOf(File(outside, "mine.txt"), File(outside, "folder/also-mine.txt"))
+        kept.forEach { it.parentFile.mkdirs(); it.writeText("mine") }
+        fun intact(step: String) = kept.forEach { assertTrue(it.isFile, "$step kept ${it.name}") }
+        try {
+            val (record, _) = install()
+            val home = WorkerHandle.homeFor(record.id)
+            stopWorker(record)
+            plant(File(home, "tmp/x"), outside)
+            plant(File(home, "cache/http"), outside)
+            plant(File(home, "cache/plugins"), outside)
+
+            assertEquals(0L, WorkerPool.httpCacheBytes(), "nor is it counted as cache")
+            WorkerPool.clearHttpCaches()
+            intact("Clear")
+
+            plant(File(home, "cache/http"), outside)
+            assertEquals(2, ProviderExecutor.loadHome(provider(record), 1).lists.size)
+            intact("a start")
+            assertTrue(SafeFiles.isRealDirectory(File(home, "cache/plugins")), "the start made its own folder again")
+
+            stopWorker(record)
+            plant(File(home, "cache"), outside)
+            WorkerPool.clearHttpCaches()
+            intact("Clear with a linked cache folder")
+            ExtensionStorage.delete(record.id)
+            intact("uninstalling")
+            assertFalse(Files.exists(home.toPath(), NOFOLLOW_LINKS), "its own files are gone")
+        } finally { outside.deleteRecursively() }
+    }
+
+    @Test fun `a worker home replaced by a link is recreated, and its target is never used`() = runBlocking<Unit> {
+        val outside = Files.createTempDirectory("worker-outside-").toFile()
+        File(outside, "secret.txt").writeText("secret")
+        try {
+            val (record, _) = install()
+            val home = WorkerHandle.homeFor(record.id)
+            stopWorker(record)
+            plant(home, outside)
+            assertEquals(2, ProviderExecutor.loadHome(provider(record), 1).lists.size)
+            assertTrue(SafeFiles.isRealDirectory(home))
+            assertEquals(listOf("secret.txt"), outside.list()?.toList(), "nothing was written to the target")
+            assertTrue(AuditLog.recent().any { "extension.home_replaced" in it && record.id in it })
+        } finally { outside.deleteRecursively() }
+    }
+
+    @Test fun `the launcher refuses a linked home`() {
+        val folder = Files.createTempDirectory("worker-linked-").toFile()
+        try {
+            val real = File(folder, "real").apply { mkdirs() }
+            val link = File(folder, "link").also { plant(it, real) }
+            assertFailsWith<IllegalArgumentException> { WorkerLauncher(sandboxed = false).command(link, File(link, "x.cs3")) }
+            assertTrue(WorkerLauncher(sandboxed = false).command(real, File(real, "x.cs3")).isNotEmpty())
+        } finally { SafeFiles.deleteTree(folder) }
+    }
+
+    /** The receipt a handle was made from has no translation yet right after an install or update. */
+    @Test fun `a restarted worker loads the cached translation`() = runBlocking<Unit> {
+        val (record, _) = install()
+        val translated = CopyOnWriteArrayList<String>()
+        WorkerPool.onTranslation = { id, _, _ -> translated += id }
+        val jars = File(WorkerHandle.homeFor(record.id), "cache/plugins").listFiles { file -> file.name.endsWith(".jar") }.orEmpty()
+        assertTrue(jars.isNotEmpty())
+        val old = 1_000_000_000_000L
+        jars.forEach { assertTrue(it.setLastModified(old)) }
+        stopWorker(record)
+        assertEquals(2, ProviderExecutor.loadHome(provider(record), 1).lists.size)
+        assertEquals(List(jars.size) { old }, jars.map { it.lastModified() }, "not translated again")
+        assertEquals(emptyList(), translated.toList())
+    }
+
+    @Test fun `a network change makes a worker forget the links it resolved before`() = runBlocking<Unit> {
+        val fetcher = repo.publish(mapOf("LocalMedia" to ExtensionTestSupport.extension("local-media")), revision = 1)
+        manager = ExtensionTestSupport.use(InstallationManager(WorkerExtensionRuntime(WorkerLauncher(sandboxed = false)), fetcher))
+        val provider = provider(manager.install(repo.url, "LocalMedia"))
+        val request = FrameCodec.json.encodeToJsonElement(LinksRequest.serializer(), LinksRequest(provider.name, "https://local-media.invalid/rotating"))
+        suspend fun resolve() = provider.handle.call(Op.LINKS, request, LinksResponseDto.serializer(), 20_000).links.single().url
+        val first = resolve()
+        assertEquals(first, resolve(), "remembered for a call whose first caller left")
+        provider.handle.call(Op.NETWORK, FrameCodec.json.encodeToJsonElement(DaemonState.NetworkSettings.serializer(), NetworkSetup.current),
+            kotlinx.serialization.serializer<Boolean>(), 10_000)
+        assertNotEquals(first, resolve(), "found over the old connection settings")
+    }
+
+    /** On a Mac, the sandbox profile already lets the worker write its cache in its home; nothing is widened. */
     @Test fun `a sandboxed worker keeps its HTTP cache in its own home`() = runBlocking<Unit> {
         assumeTrue("macOS sandbox required", WorkerLauncher.SANDBOX_AVAILABLE)
         val (record, _) = install(sandboxed = true)
@@ -149,7 +268,7 @@ class WorkerIsolationTest {
         assertTrue(RepositoryService.installedPlugin(record.id)!!.compatibility!!.current)
     }
 
-    /** RT-13: compiled resources work inside the sandbox, read from the verified archive only. */
+    /** Compiled resources work inside the sandbox, read from the verified archive only. */
     @Test fun `an extension with compiled Android resources operates in a sandboxed worker`() = runBlocking<Unit> {
         assumeTrue("macOS sandbox required", WorkerLauncher.SANDBOX_AVAILABLE)
         val fetcher = repo.publish(mapOf("AndroidResources" to ExtensionTestSupport.extension("android-resources")), revision = 1)
@@ -212,9 +331,9 @@ class WorkerIsolationTest {
 
     @Test fun `exits after engine shutdown begins never quarantine`() {
         val quarantined = mutableListOf<String>()
-        WorkerPool.onQuarantine = { id, _ -> quarantined += id }
+        WorkerPool.onQuarantine = { id, _, _ -> quarantined += id }
         WorkerPool.beginShutdown()
-        repeat(WorkerPool.CRASH_BUDGET + 1) { WorkerPool.recordCrash("shutdown-fixture", "exited (code 143)") }
+        repeat(WorkerPool.CRASH_BUDGET + 1) { WorkerPool.recordCrash("shutdown-fixture", "generation", "exited (code 143)") }
         assertTrue(quarantined.isEmpty())
     }
 
@@ -409,6 +528,13 @@ class WorkerIsolationTest {
         assertTrue(profile.indexOf("(deny sysctl-read)") > import, "system.sb allows every sysctl; the deny must follow it")
         assertTrue(profile.indexOf("(deny process-info*)") > import)
         assertTrue("(allow process-info* (target self))" in profile)
+        val path = home.canonicalPath
+        val grant = profile.indexOf("(allow file-read* file-write* (subpath \"$path\"))")
+        assertTrue(grant >= 0)
+        assertTrue(profile.indexOf("(deny file-write-unlink file-write-create (literal \"$path\"))") > grant,
+            "the worker can't rename or replace its home; the deny must follow the grant")
+        assertTrue(profile.indexOf("(deny file-write-create (require-all (subpath \"$path\") (vnode-type SYMLINK)))") > grant,
+            "nor make links in it")
         assertFalse("(allow sysctl-read)\n" in profile)
         assertFalse("(allow file-read-metadata)\n" in profile, "metadata is limited to listed paths")
         assertFalse("(allow network-outbound)\n" in profile, "no general outbound grant")

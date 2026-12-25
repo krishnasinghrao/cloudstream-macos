@@ -2,7 +2,7 @@ import WebKit
 import XCTest
 @testable import CloudStream
 
-/// Security audit 2026-11 (H1, L2): WebKit content an extension asks for, and
+/// WebKit content an extension asks for, and
 /// artwork it names, never reaches this Mac or the local network.
 @MainActor
 final class WebContentNetworkPolicyTests: XCTestCase {
@@ -89,6 +89,43 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         let proxies = configuration.websiteDataStore.proxyConfigurations
         XCTAssertEqual(proxies.count, 1)
         XCTAssertEqual(proxies.first?.allowFailover, false)
+        XCTAssertTrue(configuration.userContentController.userScripts.contains {
+            $0.source == WebContentNetworkPolicy.peerConnectionBlock.source && !$0.isForMainFrameOnly
+        })
+    }
+
+    /// WebRTC connects without the proxy and the rule list, so no frame of an
+    /// extension's page may have it, on its first page or a later one.
+    func testNoFrameCanOpenPeerConnections() async throws {
+        let service = WebViewSessionService.shared
+        let engine = RecordingWebViewEngine()
+        let session = UUID().uuidString
+        defer { service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "destroy"), client: engine) }
+        for page in ["first", "second"] {
+            service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "load",
+                html: "<title>\(page)</title><body><iframe id='loaded' srcdoc='<p>x</p>'></iframe></body>",
+                baseUrl: "https://example.test/"), client: engine)
+            let script = """
+            (function () {
+              if (document.title !== "\(page)" || document.readyState !== "complete") { return null; }
+              var empty = document.createElement("iframe");
+              document.body.appendChild(empty);
+              return [window, document.getElementById("loaded").contentWindow, empty.contentWindow]
+                .map(function (frame) { return typeof frame.RTCPeerConnection; }).join();
+            })()
+            """
+            var types: String?
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while ContinuousClock.now < deadline {
+                let id = UUID().uuidString
+                service.handle(WebViewCommandDto(commandId: id, session: session, op: "eval", script: script), client: engine)
+                try await waitUntil { await engine.results[id] != nil }
+                types = await engine.results[id]?.result
+                if let types, types != "null" { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertEqual(types, "\"undefined,undefined,undefined\"", page)
+        }
     }
 
     func testExtensionWebViewsRefuseLocalPagesAndOrigins() async throws {
@@ -163,7 +200,7 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertTrue(WebViewSolverService.shared.canSolve(targetUrl: "https://example.com/"))
     }
 
-    /// ENG-16: an attempt that ends without a clearance (timeout, page or
+    /// An attempt that ends without a clearance (timeout, page or
     /// network failure) tells the engine, so its parked request ends at once.
     @MainActor
     func testASolveThatGivesUpIsReportedToTheEngine() async throws {
@@ -194,7 +231,7 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(5), "ended at the first-attempt limit, not the full time")
     }
 
-    /// PERF-10: challenges for different tasks run side by side, up to the
+    /// Challenges for different tasks run side by side, up to the
     /// limit, and one task is never solved twice at once.
     @MainActor
     func testSeveralChallengesRunAtOnceUpToTheLimit() async throws {
@@ -220,7 +257,7 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertTrue(solver.canStartAnother)
     }
 
-    /// ENG-19: an attempt whose task the engine withdrew (nobody waits for
+    /// An attempt whose task the engine withdrew (nobody waits for
     /// it) stops without reporting a failure; one started from a newer list,
     /// or still listed, carries on.
     @MainActor
@@ -241,8 +278,8 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertEqual(reported, [], "a withdrawn task is not a failure")
     }
 
-    /// PLAY-17: a challenge that fails while offline or just after waking is
-    /// not reported, so the site is not put in the back-off (ENG-18).
+    /// A challenge that fails while offline or just after waking is
+    /// not reported, so the site is not put in the back-off.
     @MainActor
     func testAnAttemptThatFailsWhileTheNetworkIsDownIsNotHeldAgainstTheSite() async throws {
         let solver = WebViewSolverService.shared

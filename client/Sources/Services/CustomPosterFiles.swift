@@ -122,7 +122,7 @@ struct CustomPosterFiles: Sendable {
     }
 
     /// An image file's size in pixels, orientation applied, read from its
-    /// header (review 2026-12, L-3: a small decode reported 1024 px for any
+    /// header (a small decode reported 1024 px for any
     /// large picture). nil when it isn't an image the Mac can read within
     /// the decoder's pixel budget.
     static func pixelSize(of data: Data) -> CGSize? {

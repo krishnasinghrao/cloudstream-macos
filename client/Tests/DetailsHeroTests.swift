@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import CloudStream
 
-/// Remediation 1.3: the hero sizes itself to the artwork it actually has.
+/// The hero sizes itself to the artwork it actually has.
 final class DetailsHeroTests: XCTestCase {
     private func details(banner: String?, poster: String?) -> DetailsDto {
         DetailsDto(provider: "P", url: "https://p.invalid/t", name: "Title", type: "Movie",
@@ -57,6 +57,65 @@ final class DetailsHeroTests: XCTestCase {
         XCTAssertNil(Hero.posterToMeasure(in: details(banner: nil, poster: " ")))
     }
 
+    func testOnlyABackdropIsOfferedAsABackdrop() {
+        typealias Hero = MediaDetailView.HeroArtwork
+        let headers = ["Referer": "https://p.invalid/"]
+        let backdrop = Hero(details: details(banner: "https://img.invalid/b.jpg", poster: "https://img.invalid/p.jpg"))
+        XCTAssertEqual(backdrop.backdropRequest(headers: headers)?.url, "https://img.invalid/b.jpg", "what is shown, not the poster")
+        XCTAssertEqual(backdrop.backdropRequest(headers: headers)?.headers, headers)
+        for other: Hero in [.poster("https://img.invalid/p.jpg"), .thumbnail("https://img.invalid/p.jpg"), .none] {
+            XCTAssertNil(other.backdropRequest(headers: headers), "the poster is saved as the poster")
+        }
+    }
+
+    // MARK: Loading and leaving a page
+
+    func testALoadThatWasCutOffSaysNothing() {
+        typealias View = DetailsDestinationView
+        let page = details(banner: nil, poster: nil)
+        for result: Result<DetailsDto, Error> in [.failure(URLError(.cancelled)), .success(page)] {
+            for hasDetails in [true, false] {
+                guard case .ignored = View.outcome(of: result, isCancelled: true, hasDetails: hasDetails, isSaved: hasDetails) else {
+                    return XCTFail("a page that was left, or loads again, shows no error")
+                }
+            }
+        }
+        let failure: Result<DetailsDto, Error> = .failure(URLError(.timedOut))
+        guard case .savedCopyStays = View.outcome(of: failure, isCancelled: false, hasDetails: true, isSaved: true) else { return XCTFail() }
+        guard case .pageStays = View.outcome(of: failure, isCancelled: false, hasDetails: true, isSaved: false) else { return XCTFail() }
+        guard case .nothingToShow = View.outcome(of: failure, isCancelled: false, hasDetails: false, isSaved: false) else { return XCTFail() }
+        guard case .loaded(let shown) = View.outcome(of: .success(page), isCancelled: false, hasDetails: true, isSaved: true) else { return XCTFail() }
+        XCTAssertEqual(shown.name, page.name)
+    }
+
+    // MARK: The note
+
+    func testANoteIsSavedOnlyWhenItWasTypedHere() {
+        func note(_ draft: String, _ loaded: String, _ stored: String) -> String? {
+            MediaDetailView.noteToSave(draft: draft, loaded: loaded, stored: stored)
+        }
+        XCTAssertNil(note("old", "old", "old"))
+        XCTAssertNil(note("old", "old", "newer, from elsewhere"), "a field that was only clicked into puts nothing back")
+        XCTAssertNil(note(" old\n", "old", "old"), "white space around it is no change")
+        XCTAssertEqual(note(" new ", "", ""), "new")
+        XCTAssertEqual(note("new", "old", "old"), "new")
+        XCTAssertEqual(note("", "old", "old"), "", "clearing it is a change")
+        XCTAssertNil(note("same", "old", "same"), "both made the same change")
+        XCTAssertNil(note("old and more", "old", "old and more"), "added in both places, kept once")
+    }
+
+    func testANoteChangedInTwoPlacesKeepsBoth() {
+        func note(_ draft: String, _ loaded: String, _ stored: String) -> String? {
+            MediaDetailView.noteToSave(draft: draft, loaded: loaded, stored: stored)
+        }
+        XCTAssertEqual(note("old, edited", "old", "old\n\nadded"), "old, edited\n\nadded")
+        XCTAssertEqual(note("typed", "", "added"), "added\n\ntyped")
+        XCTAssertEqual(note("typed", "old", "rewritten"), "rewritten\n\ntyped")
+        XCTAssertEqual(note("typed", "old", ""), "typed")
+        XCTAssertEqual(note("", "old", "old\n\nadded"), "added")
+        XCTAssertNil(note("", "old", "rewritten"), "clearing the old note doesn't take the new one along")
+    }
+
     func testCardGeometryPreservesCommonRatiosAndBoundsExtremeArtwork() {
         let landscape = geometry(1280, 720)
         let portrait = geometry(600, 900)
@@ -99,6 +158,24 @@ final class DetailsHeroTests: XCTestCase {
         XCTAssertEqual(geometry(1280, 720).shelfWidth(posterWidth: 168), 448, accuracy: 0.001)
         XCTAssertEqual(ArtworkCardLayout.shelf(posterWidth: 150, landscapeHint: true).width(for: nil)! / (16 / 9), 225, accuracy: 0.001,
                        "a hinted placeholder already has the row height")
+    }
+
+    func testPosterSizeScalesEveryShelfShapeAndKeepsOneRowHeight() throws {
+        let shelf = ArtworkCardLayout.shelf(posterWidth: 168)
+        for scale in [0.6, 1, 1.6] as [CGFloat] {
+            for shape in [geometry(600, 900), geometry(800, 800), geometry(1280, 720)] {
+                let width = try XCTUnwrap(shelf.width(for: shape, scale: scale))
+                XCTAssertEqual(width / shape.standardCardRatio, 252 * scale, accuracy: 0.001,
+                               "\(shape.width)×\(shape.height) keeps the row's height at \(scale)")
+            }
+            XCTAssertEqual(try XCTUnwrap(shelf.width(for: nil, scale: scale)), 168 * scale, accuracy: 0.001)
+            let hinted = ArtworkCardLayout.shelf(posterWidth: 150, landscapeHint: true)
+            XCTAssertEqual(try XCTUnwrap(hinted.width(for: nil, scale: scale)), 400 * scale, accuracy: 0.001)
+        }
+        XCTAssertNil(ArtworkCardLayout.grid.width(for: nil, scale: 1.6), "a grid's columns set the width")
+        XCTAssertEqual(ArtworkRendition.card(scale: 0.6), .thumbnail)
+        XCTAssertEqual(ArtworkRendition.card(scale: 1), .thumbnail)
+        XCTAssertEqual(ArtworkRendition.card(scale: 1.1), .large)
     }
 
     func testRequestIdentityMatchesCacheCredentialsAndRendition() throws {
@@ -184,6 +261,10 @@ final class DetailsHeroTests: XCTestCase {
         let session = WindowSession()
         session.openLibraryItem(id: item.id, provider: item.providerName, providerID: item.providerID, url: item.providerURL)
         XCTAssertEqual(session.detailPath, [item.detailCoordinate])
+        XCTAssertTrue(item.hasDetailsPage)
+        let file = StoredMediaItem(id: LibraryIdentity.localDownload(UUID()), title: "Show", providerName: "Provider",
+                                   providerURL: "/Movies/show.mp4", mediaType: "Download")
+        XCTAssertFalse(file.hasDetailsPage, "a file played from Downloads has no page for More Info to open")
     }
 }
 

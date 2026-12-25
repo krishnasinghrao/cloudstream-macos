@@ -1,42 +1,109 @@
 import SwiftUI
 
-/// Home: Continue Watching rail plus a library row the user picks: a watch
-/// status, Favorites or one of their pages, in the same order as its own
-/// Library screen.
-struct HomeView: View {
+/// Home (ADR-0027): a hero of suggestions from the user's own library,
+/// Continue Watching, a library row the user picks (a watch status, Favorites
+/// or one of their pages, in the same order as its own Library screen), a few
+/// rows of suggestions, then the provider's homepage.
+struct HomeView: View, Equatable {
+    /// The window's passes make this view anew; only another service is news.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.service === rhs.service }
+
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var service: RecommendationService = .shared
+    /// The page's size; only the hero reads it, so resizing the window does
+    /// not read the library again.
+    @State private var page = HomePageSize()
+    /// The hero is behind the toolbar, not yet scrolled out from under it.
+    @State private var heroUnderToolbar = true
 
     /// Reading the store version registers observation: any library mutation
     /// invalidates this body. No `.id()` identity nukes.
     private var storeVersion: UInt64 { LibraryStore.shared.version }
 
     var body: some View {
+        let _ = storeVersion
+        let store = LibraryStore.shared
+        let plan = appState.preferences.showSuggestions ? service.plan : HomePlan()
+        let inProgress = store.readForDisplay(or: [], { try store.continueWatching })
+        // A brand new library gets one hint instead of a row of empty boxes.
+        let isNew = inProgress.isEmpty && store.readForDisplay(or: false, { try store.isEmptyLibrary() })
+        let hasHero = !plan.hero.isEmpty || (appState.preferences.showSuggestions && service.expectsHero)
+        // Where the toolbar is solid the hero starts below it, as on a
+        // title's page.
+        let bleeds = hasHero && ArtworkHero.runsUnderToolbar(in: windowSession, colorScheme: colorScheme)
+        let clearToolbar = bleeds && heroUnderToolbar
+
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 32) {
-                continueWatchingSection
-                if appState.preferences.showDiscoverOnHome {
-                    DiscoverSection()
+                if hasHero {
+                    HomeHeroSlot(picks: plan.hero, page: page, onShown: service.noteShown)
+                        .padding(.bottom, -8)
                 }
-                customCollectionSection
+                if isNew {
+                    welcome
+                } else {
+                    if !inProgress.isEmpty || plan.isEmpty {
+                        continueWatchingSection(inProgress)
+                    }
+                    HomeLibraryRow()
+                }
+                ForEach(plan.rows) { row in
+                    HomeSuggestionRow(row: row, onShown: service.noteShown)
+                }
+                if appState.preferences.showDiscoverOnHome {
+                    // Beside suggestions the provider's page starts short, so
+                    // the user's own titles are not buried again.
+                    DiscoverSection(startsShort: !plan.isEmpty && !isNew)
+                }
             }
-            .padding(.vertical, 24)
+            .padding(.top, hasHero ? 0 : 24)
+            .padding(.bottom, 24)
+            // A hero nobody made room for (the first titles of a new library)
+            // slides the page down instead of making it jump.
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: hasHero)
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { page.size = $0 }
+        .onScrollGeometryChange(for: Bool.self) {
+            $0.contentOffset.y < HomeHero.size(in: $0.containerSize).height - HomeHero.fade / 2 - Self.toolbarHeight
+        } action: { _, under in heroUnderToolbar = under }
+        .ignoresSafeArea(edges: bleeds ? .top : [])
+        // Over the artwork the toolbar shows its controls alone; its own
+        // background and title come back once the rows pass under it. An
+        // empty title keeps its place, so the search field doesn't move.
+        .toolbarBackgroundVisibility(clearToolbar ? .hidden : .automatic, for: .windowToolbar)
+        .navigationTitle(clearToolbar ? "" : "Home")
+        .background(SuggestionsRefresh(service: service))
+    }
+
+    /// About the title bar and toolbar together.
+    private static let toolbarHeight: CGFloat = 60
+
+    private var welcome: some View {
+        ContentUnavailableView {
+            Label("Your Home grows with you", systemImage: "sparkles.tv")
+        } description: {
+            Text("Save titles or start watching something. CloudStream then brings back what you meant to watch, and what fits your taste, right here.")
+        } actions: {
+            Button("Search for a Title") { windowSession.navigateTo(.search) }
+        }
+        .frame(height: 220)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, HomeHero.margin)
     }
 
     // MARK: - Continue Watching
 
-    private var continueWatchingSection: some View {
-        let _ = storeVersion
-        let items = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.continueWatching })
-
-        return VStack(alignment: .leading, spacing: 12) {
+    private func continueWatchingSection(_ items: [StoredMediaItem]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Continue Watching")
                     .font(.title3.weight(.semibold))
                 Spacer()
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             if items.isEmpty {
                 ContentUnavailableView(
@@ -45,7 +112,7 @@ struct HomeView: View {
                     description: Text("Start watching any movie or episode to pick up where you left off."),
                 )
                 .frame(height: 180)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 16) {
@@ -54,6 +121,10 @@ struct HomeView: View {
                                 item: item,
                                 onPlay: {
                                     LibraryStore.shared.startResume(item: item, appState: appState)
+                                },
+                                onShowDetails: {
+                                    windowSession.openLibraryItem(id: item.id, provider: item.providerName,
+                                                                  providerID: item.providerID, url: item.providerURL)
                                 },
                                 onMarkWatched: {
                                     LibraryStore.shared.perform { try LibraryStore.shared.markWatched(itemID: item.id) }
@@ -64,15 +135,42 @@ struct HomeView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, HomeHero.margin)
                     .padding(.vertical, 6)
                 }
                 .scrollIndicators(.hidden)
             }
         }
     }
+}
 
-    // MARK: - Library Shelf
+/// Keeps the suggestions up to date while Home is open. A view of its own,
+/// because it follows the engine and the provider's page: read by Home, each
+/// of their changes read the library and laid the page out again.
+private struct SuggestionsRefresh: View {
+    @Environment(AppState.self) private var appState
+    let service: RecommendationService
+
+    var body: some View {
+        Color.clear
+            .task(id: service.trigger(appState: appState)) {
+                await service.refresh(service.trigger(appState: appState))
+                LibraryMetadataHydrator.shared.suggested = service.plan.hero.map(\.id)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+                service.dayChanged()
+            }
+    }
+}
+
+// MARK: - Library Shelf
+
+/// The library row the user picked. A view of its own, because it reads its
+/// whole collection: scrolling the hero away or new suggestions re-render
+/// Home, and at 10,000 titles each such read held the window up for a moment.
+private struct HomeLibraryRow: View {
+    @Environment(AppState.self) private var appState
+    @Environment(WindowSession.self) private var windowSession
 
     /// What the chosen row holds, read once per render.
     private enum ShelfContent {
@@ -87,8 +185,9 @@ struct HomeView: View {
         }
     }
 
-    private var customCollectionSection: some View {
-        let _ = storeVersion
+    var body: some View {
+        // Any change to the library reads the row again.
+        let _ = LibraryStore.shared.version
         let preferences = appState.preferences
         let store = LibraryStore.shared
         let pages = store.readForDisplay(or: [], { try store.pages() })
@@ -96,14 +195,14 @@ struct HomeView: View {
         let content: ShelfContent
         if case .page(let id) = preferences.homeShelf, let page = pages.first(where: { $0.id == id }) {
             shelf = .page(id: id)
-            content = .page(page, LibraryPageView.content(store.readForDisplay(or: [], { try store.pageEntries(pageID: id) }),
-                query: "", options: preferences.libraryViewOptions["page:\(id)"] ?? LibraryViewOptions()))
+            content = .page(page, LibraryPageView.load(pageID: id, query: "",
+                options: preferences.libraryViewOptions["page:\(id)"] ?? LibraryViewOptions(), store: store))
         } else {
             // A deleted page (or one of another profile) shows the default row.
             let collection: LibraryCollection = if case .collection(let chosen) = preferences.homeShelf { chosen } else { HomeShelf.defaultCollection }
             shelf = .collection(collection)
-            content = .titles(collection, LibraryView.arranged(LibraryView.items(in: collection),
-                options: preferences.libraryViewOptions[collection.rawValue] ?? LibraryViewOptions(), collection: collection))
+            content = .titles(collection, LibraryView.arranged(LibraryView.titles(in: collection),
+                options: preferences.libraryViewOptions[collection.rawValue] ?? LibraryViewOptions(), collection: collection).map(\.item))
         }
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -130,7 +229,7 @@ struct HomeView: View {
 
                 Spacer()
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             switch content {
             case .titles(let collection, let items) where items.isEmpty:
@@ -157,7 +256,7 @@ struct HomeView: View {
             case .page(_, let entries):
                 shelfRow {
                     ForEach(entries.titles, id: \.id) { PageEntryCard(entry: $0, progress: nil, layout: .shelf(posterWidth: 168)) }
-                    ForEach(entries.episodes, id: \.id) { PageEntryCard(entry: $0, progress: entries.progress[$0.id]).frame(width: 280) }
+                    ForEach(entries.episodes, id: \.id) { PageEntryCard(entry: $0, progress: entries.progress[$0.id]).frame(width: 280 * preferences.posterScale) }
                 }
             }
         }
@@ -166,13 +265,13 @@ struct HomeView: View {
     private func emptyShelf(_ title: String, systemImage: String, message: String) -> some View {
         ContentUnavailableView(title, systemImage: systemImage, description: Text(message))
             .frame(height: 180)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
     }
 
     private func shelfRow(@ViewBuilder _ cards: () -> some View) -> some View {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 16) { cards() }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
                 .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
@@ -199,10 +298,14 @@ struct DiscoverSection: View {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     @Environment(\.openSettings) private var openSettings
+    /// Shows the first shelves and a button for the rest.
+    var startsShort = false
+    @State private var showsAll = false
+    static let shortCount = 2
     private var store: DiscoverStore { DiscoverStore.shared }
+    private var provider: String { store.effectiveProvider(appState.preferences) }
 
     var body: some View {
-        @Bindable var preferences = appState.preferences
         let homepages = store.homepageProviders
 
         VStack(alignment: .leading, spacing: 20) {
@@ -211,7 +314,7 @@ struct DiscoverSection: View {
                     .font(.title3.weight(.semibold))
 
                 if !homepages.isEmpty {
-                    Picker("Provider", selection: $preferences.discoverProvider) {
+                    Picker("Provider", selection: Binding(get: { provider }, set: { appState.preferences.discoverProvider = $0 })) {
                         ForEach(homepages) { provider in
                             Text(provider.needsVPN ? "\(provider.name) (VPN)" : provider.name).tag(provider.id)
                         }
@@ -235,37 +338,37 @@ struct DiscoverSection: View {
                 }
 
                 Button {
-                    store.load(provider: preferences.discoverProvider, force: true, configuration: appState.providerDataGeneration)
+                    reload()
                 } label: {
                     Label("Reload", systemImage: "arrow.clockwise")
                 }
                 .labelStyle(.iconOnly)
-                .disabled(store.state == .loading || preferences.discoverProvider.isEmpty)
+                .disabled(store.state == .loading || provider.isEmpty)
                 .help("Reload homepage")
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
 
             content
         }
-        // The saved page shows at once, also while the engine starts (PERF-02).
+        // The saved page shows at once, also while the engine starts.
         .task { await store.showSaved(provider: appState.preferences.discoverProvider) }
         .task(id: appState.isEngineBootstrapped) {
             guard appState.isEngineBootstrapped else { return }
             await store.refreshProviders(preferences: appState.preferences)
-            store.load(provider: appState.preferences.discoverProvider, configuration: appState.providerDataGeneration)
+            store.load(provider: provider, configuration: appState.providerDataGeneration)
         }
-        .onChange(of: appState.preferences.discoverProvider) { _, provider in
+        .onChange(of: appState.preferences.discoverProvider) { _, _ in
             store.load(provider: provider, configuration: appState.providerDataGeneration)
         }
         .onChange(of: appState.extensions.providerGeneration) { _, _ in
             guard appState.isEngineBootstrapped else { return }
-            store.load(provider: appState.preferences.discoverProvider, configuration: appState.providerDataGeneration)
+            store.load(provider: provider, configuration: appState.providerDataGeneration)
         }
     }
 
     @ViewBuilder
     private var content: some View {
-        if !appState.isEngineBootstrapped {
+        if !appState.isEngineBootstrapped || !store.askedForProviders {
             if store.rows.isEmpty { SkeletonShelves() } else { shelves }
         } else if store.homepageProviders.isEmpty {
             ContentUnavailableView {
@@ -276,17 +379,15 @@ struct DiscoverSection: View {
                 Button("Browse Extensions") { windowSession.navigateTo(.extensions) }
             }
             .frame(height: 200)
-        } else if store.rows.isEmpty, store.state == .loading {
+        } else if store.rows.isEmpty, store.state == .loading || store.state == .idle {
             SkeletonShelves()
         } else if store.rows.isEmpty, case .failed(let message) = store.state {
             ContentUnavailableView {
-                Label("Couldn't load \(store.displayName(for: appState.preferences.discoverProvider))", systemImage: "wifi.exclamationmark")
+                Label("Couldn't load \(store.displayName(for: provider))", systemImage: "wifi.exclamationmark")
             } description: {
                 Text(message)
             } actions: {
-                Button("Retry") {
-                    store.load(provider: appState.preferences.discoverProvider, force: true, configuration: appState.providerDataGeneration)
-                }
+                Button("Retry") { reload() }
                 Button("Network Settings…") { openSettings() }
             }
             .frame(height: 220)
@@ -296,14 +397,22 @@ struct DiscoverSection: View {
     }
 
     /// The shown page: its age or why it could not be refreshed, its
-    /// sections, and each section that did not load (PERF-02).
+    /// sections, and each section that did not load.
     private var shelves: some View {
         LazyVStack(alignment: .leading, spacing: 28) {
             status
-            ForEach(store.rows) { row in
+            let isShort = startsShort && !showsAll && store.rows.count > Self.shortCount
+            ForEach(isShort ? Array(store.rows.prefix(Self.shortCount)) : store.rows) { row in
                 shelf(row)
             }
-            ForEach(store.failedSections, id: \.self) { name in
+            if isShort {
+                HStack {
+                    Spacer()
+                    Button("Show All \(store.rows.count) Shelves") { showsAll = true }
+                    Spacer()
+                }
+            }
+            ForEach(isShort ? [] : store.failedSections, id: \.self) { name in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(name)
                         .font(.headline)
@@ -314,9 +423,9 @@ struct DiscoverSection: View {
                             .disabled(store.state == .loading)
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
             }
-            if store.hasNextPage {
+            if store.hasNextPage, !isShort {
                 HStack {
                     Spacer()
                     Button(store.isLoadingMore ? "Loading…" : "Load More") { store.loadMore() }
@@ -329,27 +438,25 @@ struct DiscoverSection: View {
 
     @ViewBuilder
     private var status: some View {
-        if let updated = store.updatedAt {
-            let age = updated.formatted(.relative(presentation: .named))
+        if let status = DiscoverStore.statusText(state: store.state, updatedAt: store.updatedAt, hasRows: !store.rows.isEmpty) {
             HStack(spacing: 10) {
-                if case .failed(let message) = store.state {
-                    Label("Couldn't refresh. Showing the page from \(age).", systemImage: "exclamationmark.triangle")
-                        .help(message)
+                if status.retry {
+                    let reason: String = if case .failed(let message) = store.state { message } else { "" }
+                    Label(status.text, systemImage: "exclamationmark.triangle")
+                        .help(reason)
                     Button("Retry") { reload() }
-                } else if store.state == .loading {
-                    Text("Refreshing… Updated \(age).")
                 } else {
-                    Text("Updated \(age).")
+                    Text(status.text)
                 }
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
         }
     }
 
     private func reload() {
-        store.load(provider: appState.preferences.discoverProvider, force: true, configuration: appState.providerDataGeneration)
+        store.load(provider: provider, force: true, configuration: appState.providerDataGeneration)
     }
 
     private func shelf(_ row: HomePageListDto) -> some View {
@@ -364,7 +471,7 @@ struct DiscoverSection: View {
                         .help("This section didn't load. It shows the earlier copy.")
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, HomeHero.margin)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(row.items) { item in
@@ -384,7 +491,7 @@ struct DiscoverSection: View {
                         .contextMenu { DiscoverItemMenu(item: item) }
                     }
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HomeHero.margin)
                 .padding(.vertical, 4)
             }
             .scrollIndicators(.hidden)
@@ -395,8 +502,9 @@ struct DiscoverSection: View {
 
     /// The same artwork requests the shelf's cards make.
     static func prefetchRequests(_ items: [SearchResultDto]) -> [ArtworkRequest] {
-        items.prefix(ImageCache.shelfPrefetchCount).compactMap {
-            ArtworkRequest(url: LibraryStore.shared.displayPosterURL(for: $0), headers: $0.posterHeaders)
+        let rendition = ArtworkRendition.card(scale: UserPreferences.shared.posterScale)
+        return items.prefix(ImageCache.shelfPrefetchCount).compactMap {
+            ArtworkRequest(url: LibraryStore.shared.displayPosterURL(for: $0), headers: $0.posterHeaders, rendition: rendition)
         }
     }
 }
@@ -428,7 +536,7 @@ struct DiscoverItemMenu: View {
 
 /// Placeholder shelves while the homepage loads (no spinners on Home). The pulse is driven by a
 /// task that exists only while this view is on screen in an active window,
-/// and it settles after `maximumPulses` (Remediation 1.1): a load that never
+/// and it settles after `maximumPulses`: a load that never
 /// finishes, or a window in the background, no longer repaints forever.
 struct SkeletonShelves: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -438,6 +546,7 @@ struct SkeletonShelves: View {
     static let maximumPulses = 40
 
     var body: some View {
+        let scale = UserPreferences.shared.posterScale
         VStack(alignment: .leading, spacing: 28) {
             ForEach(0..<2, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 10) {
@@ -446,13 +555,17 @@ struct SkeletonShelves: View {
                         ForEach(0..<6, id: \.self) { _ in
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(Color.cardSurface)
-                                .frame(width: 150, height: 225)
+                                .frame(width: 150 * scale, height: 225 * scale)
                         }
                     }
+                    // Placeholders past the window's edge are cut off, not
+                    // allowed to widen the page.
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
                 }
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, HomeHero.margin)
         .opacity(pulse ? 0.55 : 1)
         // Restarted when the window becomes active; cancelled when it is not or the view goes away.
         .task(id: appearsActive && !reduceMotion) {

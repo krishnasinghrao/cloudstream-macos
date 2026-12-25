@@ -57,13 +57,13 @@ object PluginBridge {
         val extractors: List<ExtractorApi>,
         val jarHashes: List<String>,
         val unsupportedFeatures: List<String>,
-        /** Static host-compatibility evidence (RT-05); null for worker-hosted stubs. */
+        /** Static host-compatibility evidence; null for worker-hosted stubs. */
         val compatibility: CapabilityReport? = null,
-        /** The extension's own preferences (RT-15); null for worker-hosted stubs, whose worker holds it. */
+        /** The extension's own preferences; null for worker-hosted stubs, whose worker holds it. */
         internal val preferences: ExtensionPreferenceStore? = null,
     ) {
         internal val activeCalls = AtomicInteger(0)
-        /** Set before draining; leases taken after it are refused (T3.19). */
+        /** Set before draining; leases taken after it are refused. */
         @Volatile internal var retired = false
         val extractorCount: Int get() = extractors.size
     }
@@ -120,7 +120,7 @@ object PluginBridge {
             }
         }
         require(!pluginClassName.isNullOrBlank()) { "Missing plugin class in manifest" }
-        // Android builds an AssetManager over the artifact and sets plugin.resources before load (RT-13).
+        // Android builds an AssetManager over the artifact and sets plugin.resources before load.
         val resources = if (requiresResources || resourceTable != null || assets.isNotEmpty()) {
             val table = resourceTable?.let { bytes ->
                 try { ResourceTable.parse(bytes) } catch (failure: IllegalArgumentException) {
@@ -174,7 +174,7 @@ object PluginBridge {
             registration.providers.toList(), registration.extractors.toList(), jarHashes,
             registration.unsupported.toList() + oversized.flatten().take(16).map { "${it.label} (too large to translate)" } +
                 listOfNotNull("Android settings screens".takeIf { hasAndroidUi },
-                    // Workers serve WebViews through the app's WebKit (RT-14); an
+                    // Workers serve WebViews through the app's WebKit; an
                     // engine without that host (in-process development) cannot.
                     "Sources that run JavaScript in an Android WebView".takeIf {
                         WebViewSessions.transport == null &&
@@ -303,7 +303,7 @@ object PluginBridge {
 
     /** Publishes only host registry state; no plugin callback runs here.
      * Restores every registry if legacy mapping code throws.
-     * Lock order (ENG-06): `APIHolder.allProviders`, then `extractorApis`, then
+     * Lock order: `APIHolder.allProviders`, then `extractorApis`, then
      * the library's API-map lock (inside `addPluginMapping`/`removePluginMapping`);
      * the library never takes them the other way round. */
     @OptIn(com.lagradost.cloudstream3.InternalAPI::class)
@@ -364,7 +364,7 @@ object PluginBridge {
             try { descriptor.plugin.beforeUnload() } catch (failure: Throwable) {
                 DaemonLog.warn("plugin.beforeUnload_failed", mapOf("installation" to descriptor.installationId, "error" to failure.javaClass.simpleName))
             }
-            // Android callbacks the retired generation queued must not run its code later (RT-14).
+            // Android callbacks the retired generation queued must not run its code later.
             runCatching { android.os.Looper.removeCallbacksFrom(descriptor.plugin.javaClass.classLoader) }
             (descriptor.providers + descriptor.extractors).forEach { owners.remove(it) }
         }, "retire-${descriptor.installationId.take(8)}")
@@ -474,7 +474,7 @@ object PluginBridge {
      * Runs a real Android-compiled Kotlin extension (`self-test/runtime.cs3`)
      * in a real worker on this runtime — sandboxed when available — through
      * the actual protocol: INIT, search → details → links, then shutdown
-     * (plan RT-17). Fully offline: the fixture fabricates its results.
+     *. Fully offline: the fixture fabricates its results.
      */
     private fun workerSelfTest(work: java.nio.file.Path): String {
         val bytes = requireNotNull(PluginBridge::class.java.getResourceAsStream("/self-test/runtime.cs3")) { "Missing runtime self-test extension" }.readBytes()
@@ -550,8 +550,9 @@ object ExtensionStorage {
         if (RepositoryService.normalizedHash(installationId) != installationId) return
         val dir = File(CloudDirs.extensionDataDir, installationId)
         android.content.FileSharedPreferences.evictUnder(dir)
-        dir.deleteRecursively()
+        // The extension wrote in both folders: a link it left there must not lead the deletion out of them.
+        SafeFiles.deleteTree(dir)
         // Worker home: its Context storage, translation cache and temp (ADR-0016).
-        File(CloudDirs.home, "workers/$installationId").deleteRecursively()
+        SafeFiles.deleteTree(File(CloudDirs.home, "workers/$installationId"))
     }
 }

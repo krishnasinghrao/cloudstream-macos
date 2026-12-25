@@ -54,7 +54,7 @@ final class StillPresentationController: NSObject, NSWindowDelegate {
         session.stillPresented = true
         hideSystemBars()
         // A display unplugged, rearranged or resized while the still fills
-        // it (review 2026-12, L-4): follow the screen the window is on.
+        // it: follow the screen the window is on.
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in

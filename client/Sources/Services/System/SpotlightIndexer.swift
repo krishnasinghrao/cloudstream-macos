@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 protocol SpotlightIndexClient {
     func removeLibrary() async throws
+    func remove(_ ids: [String]) async throws
     func index(_ items: [CSSearchableItem]) async throws
 }
 
@@ -13,6 +14,9 @@ private struct SystemSpotlightIndex: SpotlightIndexClient {
     func removeLibrary() async throws {
         try await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [SpotlightIndexer.domain])
     }
+    func remove(_ ids: [String]) async throws {
+        try await CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: ids)
+    }
     func index(_ items: [CSSearchableItem]) async throws {
         try await CSSearchableIndex.default().indexSearchableItems(items)
     }
@@ -20,6 +24,10 @@ private struct SystemSpotlightIndex: SpotlightIndexClient {
 
 /// One ordered writer for the active profile's Spotlight domain. Cancellation
 /// cannot undo an OS index call, so newer removal waits behind in-flight writes.
+///
+/// After the first pass only the titles that changed are sent: rebuilding the
+/// whole domain after every favorite or status change kept Spotlight busy
+/// with a large library each time.
 @MainActor
 @Observable
 final class SpotlightIndexer {
@@ -37,6 +45,10 @@ final class SpotlightIndexer {
     @ObservationIgnored private var desired: Work?
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var lastIndexedKey: Key?
+    /// What the domain holds, as each title's ID and the hash of its entry;
+    /// nil while that is unknown (first pass, a failed or overtaken one),
+    /// when the domain is rebuilt.
+    @ObservationIgnored private var indexed: (owner: LibraryStore.ProfileOperationContext, entries: [String: Int])?
     private(set) var lastFailure: String?
 
     private struct Key: Equatable {
@@ -45,7 +57,24 @@ final class SpotlightIndexer {
     }
     private struct Snapshot {
         let key: Key
-        let items: [CSSearchableItem]
+        let entries: [Entry]
+    }
+
+    /// What Spotlight is told about a title.
+    struct Entry: Hashable {
+        let id: String
+        let title: String
+        let mediaType: String
+        let providerName: String
+        let watchTypeRaw: Int
+
+        init(_ title: SavedTitle) {
+            id = title.id
+            self.title = title.title
+            mediaType = title.mediaType
+            providerName = title.providerName
+            watchTypeRaw = title.watchTypeRaw
+        }
     }
     private struct Work {
         let generation: UInt64
@@ -67,7 +96,7 @@ final class SpotlightIndexer {
     deinit { pending?.cancel() }
 
     /// Indexing stops, and the domain is removed, whenever a lock applies: the
-    /// global app lock as well as a locked profile (audit L4).
+    /// global app lock as well as a locked profile.
     private var indexingAllowed: Bool {
         preferences.indexInSpotlight && !preferences.requireUnlock && !ProfileStore.shared.active.requiresUnlock
     }
@@ -111,9 +140,7 @@ final class SpotlightIndexer {
         do {
             let key = Key(owner: try library.captureProfileOperation(), version: library.version)
             guard lastIndexedKey != key || lastFailure != nil else { return }
-            let snapshot = Snapshot(key: key, items: Self.searchableItems(
-                for: try library.allEntries() + library.favorites + library.continueWatching))
-            await submit(snapshot).value
+            await submit(Snapshot(key: key, entries: Self.entries(for: try library.titles()))).value
         } catch {
             let cleanup = submit(nil, clearFailureOnSuccess: false)
             recordFailure(error)
@@ -153,23 +180,57 @@ final class SpotlightIndexer {
         return preferences.indexInSpotlight && library.owns(snapshot.key.owner)
     }
 
+    /// Whether a pass should go on: not once another library is shown or the
+    /// titles are to be removed. A newer version of the same library waits
+    /// for this pass, and then only needs what differs from it.
+    private func isWanted(_ work: Work) -> Bool {
+        guard let owner = work.snapshot?.key.owner, preferences.indexInSpotlight, library.owns(owner) else { return false }
+        return work.generation == generation || desired?.snapshot?.key.owner == owner
+    }
+
     private func drain() async {
         while let work = desired {
             desired = nil
             do {
                 lastIndexedKey = nil
-                try await client.removeLibrary()
-                guard isCurrent(work) else { continue }
-                if let snapshot = work.snapshot, !snapshot.items.isEmpty {
-                    try await client.index(snapshot.items)
-                    guard isCurrent(work) else {
-                        // Direct store changes also need cleanup even if their
-                        // caller did not explicitly submit a replacement.
-                        if desired == nil { desired = Work(generation: generation, snapshot: nil, clearFailureOnSuccess: false) }
-                        continue
+                guard let snapshot = work.snapshot else {
+                    indexed = nil
+                    try await client.removeLibrary()
+                    if isCurrent(work), work.clearFailureOnSuccess { lastFailure = nil }
+                    continue
+                }
+                let owner = snapshot.key.owner
+                let known = indexed.flatMap { $0.owner == owner ? $0.entries : nil }
+                indexed = nil
+                let hashes = Dictionary(snapshot.entries.map { ($0.id, $0.hashValue) }, uniquingKeysWith: { first, _ in first })
+                let entries = known.map { known in snapshot.entries.filter { known[$0.id] != hashes[$0.id] } } ?? snapshot.entries
+                if let known {
+                    let gone = known.keys.filter { hashes[$0] == nil }
+                    if !gone.isEmpty { try await client.remove(gone) }
+                } else {
+                    try await client.removeLibrary()
+                }
+                guard isWanted(work) else {
+                    if known != nil { clearUnlessReplaced() }
+                    continue
+                }
+                var isOvertaken = false
+                for start in stride(from: 0, to: entries.count, by: Self.batchSize) {
+                    try await client.index(Self.searchableItems(for: entries[start..<min(start + Self.batchSize, entries.count)]))
+                    guard isWanted(work) else {
+                        isOvertaken = true
+                        break
                     }
                 }
-                lastIndexedKey = work.snapshot?.key
+                guard !isOvertaken else {
+                    // Direct store changes also need cleanup even if their
+                    // caller did not explicitly submit a replacement.
+                    clearUnlessReplaced()
+                    continue
+                }
+                indexed = (owner, hashes)
+                guard isCurrent(work) else { continue }
+                lastIndexedKey = snapshot.key
                 if work.clearFailureOnSuccess { lastFailure = nil }
             } catch {
                 if isCurrent(work) { recordFailure(error) }
@@ -182,23 +243,38 @@ final class SpotlightIndexer {
         writer = nil
     }
 
+    /// The domain holds titles of a library that is no longer the one shown,
+    /// and nothing newer waits to replace them.
+    private func clearUnlessReplaced() {
+        guard desired == nil else { return }
+        desired = Work(generation: generation, snapshot: nil, clearFailureOnSuccess: false)
+    }
+
     private func recordFailure(_ error: Error) {
         lastIndexedKey = nil
         lastFailure = error.localizedDescription
         DaemonLog.client("spotlight.index_failed", fields: ["error": error.localizedDescription])
     }
 
-    static func searchableItems(for entries: [StoredMediaItem]) -> [CSSearchableItem] {
-        var seen = Set<String>()
-        return entries.filter { $0.mediaType != "Download" && seen.insert($0.id).inserted }.map { item in
+    /// Titles per index call: their items are built on the main thread, a
+    /// few at a time.
+    static let batchSize = 200
+
+    /// Every title in the library, favorite or in progress, once.
+    static func entries(for titles: [SavedTitle]) -> [Entry] {
+        titles.filter { $0.mediaType != "Download" && ($0.isListed || $0.isInProgress) }.map(Entry.init)
+    }
+
+    static func searchableItems(for entries: some Sequence<Entry>) -> [CSSearchableItem] {
+        entries.map { entry in
             let attributes = CSSearchableItemAttributeSet(contentType: .movie)
-            attributes.title = item.title
-            attributes.displayName = item.title
-            var parts = [MediaTypeDisplay.name(for: item.mediaType), item.providerName]
-            if let status = item.watchType?.label { parts.insert(status, at: 0) }
+            attributes.title = entry.title
+            attributes.displayName = entry.title
+            var parts = [MediaTypeDisplay.name(for: entry.mediaType), entry.providerName]
+            if let status = WatchType(rawValue: entry.watchTypeRaw)?.label { parts.insert(status, at: 0) }
             attributes.contentDescription = parts.joined(separator: " · ")
-            attributes.keywords = [item.providerName, MediaTypeDisplay.name(for: item.mediaType), "CloudStream"]
-            return CSSearchableItem(uniqueIdentifier: item.id, domainIdentifier: domain, attributeSet: attributes)
+            attributes.keywords = [entry.providerName, MediaTypeDisplay.name(for: entry.mediaType), "CloudStream"]
+            return CSSearchableItem(uniqueIdentifier: entry.id, domainIdentifier: domain, attributeSet: attributes)
         }
     }
 }

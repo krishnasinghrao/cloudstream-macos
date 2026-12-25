@@ -34,6 +34,9 @@ internal class WorkerLauncher(
      */
     internal fun command(workerHome: File, artifact: File, heapMb: Int, entry: String, runsExtensionCode: Boolean): List<String> {
         val home = canonical(workerHome.path)
+        // The profile below grants all of [home]: only ever the folder itself,
+        // never what a link left in its place points to.
+        require(home == File(canonical(workerHome.absoluteFile.parent), workerHome.name).path) { "The worker folder is a link" }
         val jvm = buildList {
             add(canonical(java))
             // Start small and give freed heap back: an idle worker should cost
@@ -42,7 +45,10 @@ internal class WorkerLauncher(
             add("-Xmx${heapMb}m")
             add("-XX:MinHeapFreeRatio=10")
             add("-XX:MaxHeapFreeRatio=30")
-            add("-Xss512k")
+            // Java's regex engine recurses once per character in patterns such as
+            // (.|\n)*, which extensions written for Android use a lot (ICU doesn't
+            // recurse there). Only the part of a stack that was used costs memory.
+            add("-Xss8m")
             add("-XX:+UseSerialGC")
             add("-XX:TieredStopAtLevel=1")
             add("-XX:+ExitOnOutOfMemoryError")
@@ -73,6 +79,12 @@ internal class WorkerLauncher(
             trustAnchors()?.let { add("-D${com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY}=${canonical(it.path)}") }
             // Extension traffic goes only through the engine's egress proxy
             // (installed at INIT), which connects to public addresses directly.
+            // The JVM writes 127.0.0.1 as the IPv6 address ::ffff:127.0.0.1 by
+            // default, which macOS (seen on 15.8.3 and 26.7.3) doesn't count as
+            // the "localhost" of the profile below: the worker then reaches
+            // nothing. Over IPv4 only, it is. The proxy resolves the names and
+            // still connects to IPv6 sites.
+            add("-Djava.net.preferIPv4Stack=true")
             add("-Djava.io.tmpdir=$home/tmp")
             add("-Dcs.cloudstream.home=$home")
             add("-cp")
@@ -106,7 +118,7 @@ internal class WorkerLauncher(
     private fun classpathEntries(): List<String> = classpath.split(File.pathSeparator).filter { it.isNotBlank() }
 
     /**
-     * The worker's complete environment (H1). Nothing is inherited from the
+     * The worker's complete environment. Nothing is inherited from the
      * engine: no `SSH_AUTH_SOCK`, agent sockets, credentials, `CS_DAEMON_*`
      * launch values or `JAVA_TOOL_OPTIONS`. `HOME` and `TMPDIR` point into the
      * worker's own sandboxed home.
@@ -118,7 +130,7 @@ internal class WorkerLauncher(
      *
      * Rules later in a profile take precedence, and the imported `system.sb`
      * grants every `sysctl-read`, so the narrowing below comes after the
-     * import (H1, M2):
+     * import:
      * - sysctl: only hardware, CPU and OS-version names the JVM needs; never
      *   `kern.proc*` / `kern.procargs*`, which expose other processes' command
      *   lines (ffmpeg headers, other apps' secrets).
@@ -145,6 +157,12 @@ internal class WorkerLauncher(
             appendLine("(allow process-exec (literal ${quote(canonical(java))}))")
             appendLine("(allow file-read* ${reads.joinToString(" ") { "(subpath ${quote(it)})" }} (literal ${quote(artifact)}))")
             appendLine("(allow file-read* file-write* (subpath ${quote(home)}))")
+            // Later rules win. The extension can neither rename nor replace
+            // the folder itself (both need unlink or create on it), nor make
+            // links in it that the engine, outside the sandbox, could follow.
+            // Nothing the JVM does in its home needs either.
+            appendLine("(deny file-write-unlink file-write-create (literal ${quote(home)}))")
+            appendLine("(deny file-write-create (require-all (subpath ${quote(home)}) (vnode-type SYMLINK)))")
             // Read-only, that one file: the exported trust anchors (public certificates).
             if (anchors != null) appendLine("(allow file-read* (literal ${quote(anchors)}))")
             // The JVM resolves its working directory at startup; a packaged
@@ -225,7 +243,7 @@ internal class WorkerLauncher(
             "LANG" to (System.getenv("LANG")?.takeIf { SAFE_LANG.matches(it) } ?: "en_US.UTF-8"),
         )
         const val DEFAULT_HEAP_MB = 256
-        /** The cap after an extension's worker ran out of memory once (W2). */
+        /** The cap after an extension's worker ran out of memory once. */
         const val RAISED_HEAP_MB = 512
         val SANDBOX_AVAILABLE: Boolean get() = File(SANDBOX_EXEC).canExecute() &&
             System.getProperty("os.name").orEmpty().startsWith("Mac")

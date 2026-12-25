@@ -37,6 +37,12 @@ final class DownloadService {
     static let linkFreshness: TimeInterval = 120
     /// Refuse to start with less free space than this on the target volume.
     static let minimumFreeBytes: Int64 = 512 * 1_048_576
+    /// An attempt that added this much to a direct file shows a working
+    /// mirror: its next interruption is not held against it…
+    static let meaningfulGain: Int64 = 1_048_576
+    /// …at most this many times in a row.
+    static let maximumProgressResumes = 20
+    private static let engineDownDetail = "The engine isn’t running"
 
     private enum ActiveJob {
         case ffmpeg(FFmpegJob)
@@ -54,10 +60,14 @@ final class DownloadService {
         let token: UUID
         let task: Task<Void, Never>
         var job: ActiveJob?
+        /// The transfer is over and its file is being checked for holes.
+        var isCheckingFile = false
     }
 
     private enum AttemptResult {
         case completed(URL)
+        /// Playable, but the source left out this many pieces of the video.
+        case incomplete(URL, missing: Int)
         case failed(FailureReason)
         /// Paused (direct), cancelled, superseded, or app quitting.
         case stopped
@@ -66,6 +76,8 @@ final class DownloadService {
     private enum ResolutionOutcome {
         case ready
         case failed(FailureReason)
+        /// The engine is down: not this item's fault, so it waits in the queue.
+        case engineUnavailable
         case stopped
     }
 
@@ -80,7 +92,7 @@ final class DownloadService {
     /// Tests stop finalization at a boundary, as a crash there would.
     enum FinalizationBoundary: CaseIterable { case intentSaved, renamed, completionSaved }
     @ObservationIgnored var finalizationFault: ((FinalizationBoundary) -> Bool)?
-    /// Test seam: an error the final rename fails with instead of running (audit M2).
+    /// Test seam: an error the final rename fails with instead of running.
     @ObservationIgnored var finalizationRenameFault: (() -> Error?)?
     @ObservationIgnored
     var engineFailure: () -> String? = {
@@ -92,12 +104,13 @@ final class DownloadService {
     @ObservationIgnored
     var engineWait: (() async throws -> Void)? = { try await AppState.shared.waitForUsableEngine() }
 
-    /// Link resolution (the daemon's `/links`). Injectable for end-to-end
-    /// queue tests against a local HTTP server.
+    /// Link resolution (the daemon's `/links`). `refresh` skips the engine's
+    /// short-lived copy of an earlier answer. Injectable for end-to-end queue
+    /// tests against a local HTTP server.
     @ObservationIgnored
-    var linkResolver: (_ provider: String, _ data: String) async throws -> LinksResponseDto
+    var linkResolver: (_ provider: String, _ data: String, _ refresh: Bool) async throws -> LinksResponseDto
 
-    /// Engine relay registration for credentialed streams (audit A2).
+    /// Engine relay registration for credentialed streams.
     /// Injectable so queue tests can run against a real engine they launch.
     @ObservationIgnored
     var relayRegistrar: @Sendable ([MediaRelayResourceDto]) async throws -> DaemonClient.MediaRelaySession = {
@@ -105,6 +118,18 @@ final class DownloadService {
     }
     @ObservationIgnored
     var relayRevoker: @Sendable (String) async -> Void = { await DaemonClient.shared.revokeMediaRelay(sessionID: $0) }
+
+    /// Extractor keep-alive of a link while it is downloaded. Injectable like the relay.
+    @ObservationIgnored
+    var verifierStarter: @Sendable (_ source: String, _ extractorData: String) async throws -> String? = {
+        try await DaemonClient.shared.startExtractorVerifier(source: $0, extractorData: $1)
+    }
+    @ObservationIgnored
+    var verifierStopper: @Sendable (String) async -> Void = { await DaemonClient.shared.stopExtractorVerifier(jobId: $0) }
+
+    /// How many pieces a finished HLS download lacks. Injectable to hold that check open.
+    @ObservationIgnored
+    var missingPieces: @Sendable (URL) async -> Int = { DownloadPolicy.missingPieces(inMP4: $0) }
 
     /// No progress for this long while downloading → the watchdog stops the
     /// attempt as stalled (ffmpeg's own `-rw_timeout` usually fires first).
@@ -133,8 +158,8 @@ final class DownloadService {
     @ObservationIgnored private var completedIndexVersion: UInt64?
 
     private init() {
-        linkResolver = { provider, data in
-            try await DaemonClient.shared.links(provider: provider, data: data)
+        linkResolver = { provider, data, refresh in
+            try await DaemonClient.shared.links(provider: provider, data: data, refresh: refresh)
         }
         do {
             try restorePersistedQueue()
@@ -165,17 +190,35 @@ final class DownloadService {
     private func removeOrphanedPartials() {
         guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return }
         let directories = Set([UserPreferences.shared.downloadDirectory] + records.map { $0.destinationURL.deletingLastPathComponent() })
-        let live = Set(queue.map { $0.partURL.standardizedFileURL.path })
+        // An ffmpeg that outlived a crash of the app still writes one of the
+        // queue's files; it is stopped before those files are looked at.
+        let unfinished = Set(queue.map { $0.partURL.path })
+        let ffmpeg = unfinished.isEmpty || AppEnvironment.isUnitTestHost ? nil : Self.ffmpegBinaryPath()
         Task.detached(priority: .utility) {
-            let removed = Self.orphanedPartials(in: Array(directories), live: live)
-            for url in removed {
-                try? FileManager.default.removeItem(at: url)
-                try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: url))
+            if let ffmpeg { await OrphanedTransfers.reap(ffmpegPath: ffmpeg, parts: unfinished) }
+            let removed = await Self.sweepOrphanedPartials(in: Array(directories)) {
+                Set(DownloadService.shared.queue.map { $0.partURL.standardizedFileURL.path })
             }
-            if !removed.isEmpty {
-                DaemonLog.client("download.orphans_removed", fields: ["count": "\(removed.count)"])
+            if removed > 0 {
+                DaemonLog.client("download.orphans_removed", fields: ["count": "\(removed)"])
             }
         }
+    }
+
+    /// Deletes the orphaned `.part` files in `directories`; returns how many.
+    /// The queue's own files (`live`) are asked for after the folders were
+    /// read: a download that starts meanwhile is then either not in the
+    /// listing or in the queue.
+    nonisolated static func sweepOrphanedPartials(in directories: [URL], live: @MainActor @Sendable () -> Set<String>) async -> Int {
+        let found = orphanedPartials(in: directories, live: [])
+        guard !found.isEmpty else { return 0 }
+        let inUse = await live()
+        let removed = found.filter { !inUse.contains($0.standardizedFileURL.path) }
+        for url in removed {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: url))
+        }
+        return removed.count
     }
 
     /// `.part` files in `directories` (non-recursive) that have a valid
@@ -256,6 +299,12 @@ final class DownloadService {
         DownloadPolicy.sanitizedFileName(raw)
     }
 
+    /// How two paths are compared: Mac volumes ignore case by default, and
+    /// write one accented name in more than one way.
+    nonisolated static func pathKey(_ url: URL) -> String {
+        url.standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased()
+    }
+
     /// First destination for `baseName` that collides neither with a file on
     /// disk (any video extension or an in-progress `.part`) nor with a path
     /// in `reserved` (base paths without extension).
@@ -264,10 +313,16 @@ final class DownloadService {
         baseName: String,
         reserved: Set<String> = [],
     ) -> URL {
+        uniqueDestination(directory: directory, baseName: baseName,
+                          reservedKeys: Set(reserved.map { pathKey(URL(fileURLWithPath: $0)) }))
+    }
+
+    /// The same, with the reserved base paths given as [pathKey]s.
+    private nonisolated static func uniqueDestination(directory: URL, baseName: String, reservedKeys: Set<String>) -> URL {
         let base = sanitizedFileName(baseName)
         let fm = FileManager.default
         func isTaken(_ stem: URL) -> Bool {
-            if reserved.contains(stem.standardizedFileURL.path) { return true }
+            if reservedKeys.contains(pathKey(stem)) { return true }
             if fm.fileExists(atPath: stem.appendingPathExtension("part").path) { return true }
             return DownloadPolicy.videoExtensions.contains { fm.fileExists(atPath: stem.appendingPathExtension($0).path) }
         }
@@ -280,14 +335,15 @@ final class DownloadService {
         return stem.appendingPathExtension("mp4")
     }
 
-    /// Base paths currently claimed by queue items and completed records.
+    /// Base paths currently claimed by queue items and completed records,
+    /// as [pathKey]s.
     private func reservedBasePaths(excluding itemID: UUID? = nil) throws -> Set<String> {
         var paths = Set<String>()
         for item in queue where item.id != itemID {
-            paths.insert(item.baseURL.standardizedFileURL.path)
+            paths.insert(Self.pathKey(item.baseURL))
         }
         for record in try LibraryStore.shared.downloadRecords() where record.id != itemID && record.status == .completed {
-            paths.insert(record.destinationURL.deletingPathExtension().standardizedFileURL.path)
+            paths.insert(Self.pathKey(record.destinationURL.deletingPathExtension()))
         }
         return paths
     }
@@ -297,10 +353,26 @@ final class DownloadService {
     /// Preferred entry point: the service picks a collision-free destination.
     @discardableResult
     func enqueue(_ request: Request, reportDuplicates: Bool = true) -> EnqueueResult {
+        // An earlier try that failed or was cancelled still holds the title's
+        // name: continue it, or drop it before a name is chosen. Only the same
+        // request goes on: an item keeps its extension and its profile.
+        if activeItem(forProvider: request.provider, episodeData: request.episodeData) == nil,
+           completedRecord(provider: request.provider, episodeData: request.episodeData) == nil,
+           let earlier = queue.last(where: { $0.provider == request.provider && $0.episodeData == request.episodeData
+               && $0.state.isFinished && $0.state != .completed }) {
+            if earlier.providerID == request.providerID, earlier.originProfileID == originProfile(),
+               earlier.preferredSource == request.preferredSource,
+               Self.pathKey(earlier.destinationURL.deletingLastPathComponent()) == Self.pathKey(request.directory) {
+                retry(earlier)
+                return earlier.state == .failed || earlier.state == .cancelled ? .persistenceFailed : .enqueued
+            }
+            // While its process is still exiting, its name stays taken.
+            if teardowns[earlier.id] == nil, !dropFinished(earlier) { return .persistenceFailed }
+        }
         let reserved: Set<String>
         do { reserved = try reservedBasePaths() }
         catch { AppState.shared.presentError("Couldn’t read download records: \(error.localizedDescription)"); return .persistenceFailed }
-        let destination = Self.uniqueDestination(directory: request.directory, baseName: request.baseName, reserved: reserved)
+        let destination = Self.uniqueDestination(directory: request.directory, baseName: request.baseName, reservedKeys: reserved)
         return enqueue(
             title: request.title,
             episodeLabel: request.episodeLabel,
@@ -316,11 +388,77 @@ final class DownloadService {
 
     /// Queues many episodes (season download). Already-queued and
     /// already-downloaded episodes are skipped silently and summarized once.
+    /// The records are read once and the new ones saved together: one read
+    /// and one save per episode froze the app for a very long season.
     @discardableResult
     func enqueueBatch(_ requests: [Request]) -> (enqueued: Int, skipped: Int) {
-        var enqueued = 0
+        guard dropCancelledTries(of: requests) else { return (0, requests.count) }
+        var reserved: Set<String>
+        do { reserved = try reservedBasePaths() }
+        catch {
+            AppState.shared.presentError("Couldn’t read download records: \(error.localizedDescription)")
+            return (0, requests.count)
+        }
+        var activeKeys = Set<String>()
+        var finishedKeys = Set<String>()
+        for item in queue {
+            let key = Self.key(provider: item.provider, episodeData: item.episodeData)
+            if item.state.isActive { activeKeys.insert(key) } else { finishedKeys.insert(key) }
+        }
+
+        var items: [QueueItem] = []
+        var earlierTries: [Request] = []
         var skipped = 0
+        let now = Date()
+        let origin = originProfile()
         for request in requests {
+            let key = Self.key(provider: request.provider, episodeData: request.episodeData)
+            guard !activeKeys.contains(key),
+                  completedRecord(provider: request.provider, episodeData: request.episodeData) == nil else {
+                skipped += 1
+                continue
+            }
+            activeKeys.insert(key)
+            if finishedKeys.contains(key) {
+                earlierTries.append(request)
+                continue
+            }
+            let destination = Self.uniqueDestination(directory: request.directory, baseName: request.baseName, reservedKeys: reserved)
+            reserved.insert(Self.pathKey(destination.deletingPathExtension()))
+            items.append(QueueItem(
+                title: request.title,
+                episodeLabel: request.episodeLabel,
+                provider: request.provider,
+                episodeData: request.episodeData,
+                destinationURL: destination,
+                durationSeconds: request.durationSeconds,
+                // Distinct times: the queue is restored in this order.
+                createdAt: now.addingTimeInterval(Double(items.count) * 0.001),
+                providerID: request.providerID,
+                preferredSource: request.preferredSource,
+                originProfileID: origin,
+            ))
+        }
+
+        if !items.isEmpty {
+            let records = items.map { item in
+                NewDownloadRecord(id: item.id, title: item.title, episodeLabel: item.episodeLabel, provider: item.provider,
+                                  providerID: item.providerID, episodeData: item.episodeData, destinationPath: item.destinationURL.path,
+                                  durationSeconds: item.durationSeconds, createdAt: item.createdAt,
+                                  preferredSource: item.preferredSource?.storage, originProfileID: item.originProfileID)
+            }
+            do { try LibraryStore.shared.insertDownloadRecords(records) }
+            catch {
+                AppState.shared.presentError("Couldn’t save the downloads: \(error.localizedDescription)")
+                return (0, requests.count)
+            }
+            queue.append(contentsOf: items)
+            activityTrigger += 1
+            requestNotificationPermissionIfNeeded()
+            drainQueue()
+        }
+        var enqueued = items.count
+        for request in earlierTries {
             if enqueue(request, reportDuplicates: false) == .enqueued {
                 enqueued += 1
             } else {
@@ -334,6 +472,29 @@ final class DownloadService {
             )
         }
         return (enqueued, skipped)
+    }
+
+    /// A cancelled download has no partial file to continue, so a batch takes
+    /// it off the list, all with one save, and queues it as a new one.
+    /// Returns false when that couldn't be saved.
+    private func dropCancelledTries(of requests: [Request]) -> Bool {
+        var tries: [String: [QueueItem]] = [:]
+        for item in queue { tries[Self.key(provider: item.provider, episodeData: item.episodeData), default: []].append(item) }
+        var dropped: [QueueItem] = []
+        for request in requests {
+            // Removed from the lookup: one episode can be asked for twice.
+            guard let items = tries.removeValue(forKey: Self.key(provider: request.provider, episodeData: request.episodeData)),
+                  // While its process is still exiting, its name stays taken.
+                  items.allSatisfy({ $0.state == .cancelled && teardowns[$0.id] == nil }),
+                  completedRecord(provider: request.provider, episodeData: request.episodeData) == nil else { continue }
+            dropped += items
+        }
+        guard !dropped.isEmpty else { return true }
+        let ids = Set(dropped.map(\.id))
+        guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecords(ids: Array(ids)) }) else { return false }
+        for item in dropped { discardPartialFiles(for: item) }
+        queue.removeAll { ids.contains($0.id) }
+        return true
     }
 
     /// Compatibility entry point taking an explicit destination. A
@@ -352,12 +513,12 @@ final class DownloadService {
         catch { AppState.shared.presentError("Couldn’t read download records: \(error.localizedDescription)"); return false }
         let stem = destinationURL.deletingPathExtension()
         let destination: URL
-        if reserved.contains(stem.standardizedFileURL.path)
+        if reserved.contains(Self.pathKey(stem))
             || DownloadPolicy.videoExtensions.contains(where: { FileManager.default.fileExists(atPath: stem.appendingPathExtension($0).path) }) {
             destination = Self.uniqueDestination(
                 directory: destinationURL.deletingLastPathComponent(),
                 baseName: stem.lastPathComponent,
-                reserved: reserved,
+                reservedKeys: reserved,
             )
         } else {
             destination = destinationURL
@@ -405,11 +566,7 @@ final class DownloadService {
             $0.provider == provider && $0.episodeData == episodeData && $0.state.isFinished
         }
         for item in stale {
-            if item.state != .completed {
-                guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecord(id: item.id) }) else { return .persistenceFailed }
-                discardPartialFiles(for: item)
-            }
-            queue.removeAll { $0.id == item.id }
+            guard dropFinished(item) else { return .persistenceFailed }
         }
 
         let item = QueueItem(
@@ -431,6 +588,17 @@ final class DownloadService {
         return .enqueued
     }
 
+    /// Takes a finished item off the list. A completed download keeps its
+    /// record and file; anything else loses its record and partial files.
+    private func dropFinished(_ item: QueueItem) -> Bool {
+        if item.state != .completed {
+            guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecord(id: item.id) }) else { return false }
+            discardPartialFiles(for: item)
+        }
+        queue.removeAll { $0.id == item.id }
+        return true
+    }
+
     // MARK: - Transport controls
 
     /// ffmpeg remuxes are frozen with SIGSTOP (keeps the stream position for
@@ -444,6 +612,7 @@ final class DownloadService {
             networkPausedIDs.remove(item.id)
             item.statusDetail = nil
             activityTrigger += 1
+            upsertRecord(for: item)
             return
         }
         guard item.state == .downloading || item.state == .resolving || item.state == .queued else { return }
@@ -451,13 +620,20 @@ final class DownloadService {
         if item.state == .queued {
             item.state = .paused
             item.resumeRequested = false
+            networkPausedIDs.remove(item.id)
             item.statusDetail = nil
             activityTrigger += 1
             upsertRecord(for: item)
             return
         }
 
-        if item.state == .resolving {
+        // A finished file being checked: ending the run now would throw it
+        // away, and the next attempt would download it all again.
+        if let run = runs[item.id], run.isCheckingFile { return }
+
+        // Nothing is transferring yet: links are looked for, or the transfer
+        // is being prepared. The run is dropped; it notices before it starts.
+        if item.state == .resolving || runs[item.id]?.job == nil {
             item.state = .paused
             item.resumeRequested = false
             item.statusDetail = nil
@@ -494,9 +670,16 @@ final class DownloadService {
     /// the network is available; anything else re-queues.
     func resume(_ item: QueueItem) {
         guard item.state == .paused else { return }
+        if item.awaitsFinalization {
+            reconcileFinalizing(item)
+            activityTrigger += 1
+            drainQueue()
+            return
+        }
         if let run = runs[item.id], case .ffmpeg? = run.job {
             item.resumeRequested = true
             item.statusDetail = isNetworkSuspended ? "Waiting for network" : "Waiting for a free slot"
+            upsertRecord(for: item)
         } else {
             // Direct file (resumes from its .part) or restored after relaunch.
             item.state = .queued
@@ -508,7 +691,7 @@ final class DownloadService {
         drainQueue()
     }
 
-    // MARK: - Connectivity (Offline-Features-Plan Phase 3)
+    // MARK: - Connectivity
 
     /// Network path lost: pause every running transfer (direct files keep
     /// their `.part` for a Range resume) and hold the queue. Items the user
@@ -518,10 +701,13 @@ final class DownloadService {
         isNetworkSuspended = true
         let running = queue.filter { $0.state == .downloading }
         for item in running {
+            // Before the pause saves the item: a hold is not the user's pause.
+            networkPausedIDs.insert(item.id)
             pause(item)
             if item.state == .paused {
                 item.statusDetail = "Waiting for network"
-                networkPausedIDs.insert(item.id)
+            } else {
+                networkPausedIDs.remove(item.id)
             }
         }
         activityTrigger += 1
@@ -604,15 +790,17 @@ final class DownloadService {
         do { reserved = try reservedBasePaths(excluding: item.id) }
         catch { AppState.shared.presentError("Couldn’t read download records: \(error.localizedDescription)"); return }
         let stem = item.baseURL
-        if reserved.contains(stem.standardizedFileURL.path)
+        if reserved.contains(Self.pathKey(stem))
             || DownloadPolicy.videoExtensions.contains(where: { FileManager.default.fileExists(atPath: stem.appendingPathExtension($0).path) }) {
             item.destinationURL = Self.uniqueDestination(
                 directory: stem.deletingLastPathComponent(),
                 baseName: stem.lastPathComponent,
-                reserved: reserved,
+                reservedKeys: reserved,
             )
         }
         item.resetForRetry()
+        // The engine remembers links for minutes: the ones that just failed.
+        item.forceResolve = true
         item.state = .queued
         activityTrigger += 1
         upsertRecord(for: item)
@@ -719,6 +907,8 @@ final class DownloadService {
             try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID, inProfileStore: store)
         }
         try LibraryStore.shared.deleteDownloadRecord(id: recordID)
+        // Its subtitles may still be arriving.
+        runs[recordID]?.task.cancel()
         queue.removeAll { $0.id == recordID }
         activityTrigger += 1
     }
@@ -819,8 +1009,12 @@ final class DownloadService {
 
     // MARK: - Persistence
 
-    static func persistedStatus(for item: QueueItem) -> ItemState {
+    /// What the next launch should do with the item: only a pause the user
+    /// chose stays a pause. One held by a lost connection, or waiting for a
+    /// slot to continue, goes on by itself.
+    static func persistedStatus(for item: QueueItem, heldByNetwork: Bool) -> ItemState {
         if item.state == .failed, case .finalizeFailed = item.failureReason { return .finalizing }
+        if item.state == .paused, heldByNetwork || item.resumeRequested { return .queued }
         return item.state
     }
 
@@ -838,8 +1032,8 @@ final class DownloadService {
                 // stored as `finalizing` so the next launch (or Retry) goes
                 // through reconcileFinalizing and retries it; the finished
                 // part is never downloaded again. Older builds also reconcile
-                // `finalizing`, so no new persisted status exists (audit M2).
-                statusRaw: Self.persistedStatus(for: item).rawValue,
+                // `finalizing`, so no new persisted status exists.
+                statusRaw: Self.persistedStatus(for: item, heldByNetwork: networkPausedIDs.contains(item.id)).rawValue,
                 bytesWritten: item.bytesWritten,
                 durationSeconds: item.durationSeconds,
                 failureReason: item.failureReason?.label,
@@ -948,7 +1142,14 @@ final class DownloadService {
             upsertRecord(for: item)
         }
 
+        // With the engine down every item would fail in turn; they wait for
+        // it instead (AppState drains the queue once it is usable again).
+        let engineIsDown = engineFailure() != nil
         for item in queue where item.state == .queued {
+            if engineIsDown { item.statusDetail = Self.engineDownDetail }
+            else if item.statusDetail == Self.engineDownDetail { item.statusDetail = nil }
+        }
+        for item in queue where item.state == .queued && !engineIsDown {
             guard busyTotal < maxConcurrent else { break }
             guard runs[item.id] == nil, teardowns[item.id] == nil else { continue }
             guard busyByProvider[item.provider, default: 0] < maxPerProvider else { continue }
@@ -991,28 +1192,45 @@ final class DownloadService {
             let stale = item.linksResolvedAt.map { Date().timeIntervalSince($0) > Self.linkFreshness } ?? true
             if item.orderedLinks.isEmpty || stale || item.forceResolve {
                 item.state = .resolving
-                switch await resolveLinks(for: item, token: token) {
+                let resolution = await resolveLinks(for: item, token: token)
+                // Paused or cancelled meanwhile: its state is not touched again.
+                guard isCurrent(item, token) else { return }
+                switch resolution {
                 case .ready: break
                 case .stopped: return
+                case .engineUnavailable:
+                    requeue(item, detail: Self.engineDownDetail)
+                    return
+                case .failed(.linkResolution(_)) where isNetworkSuspended, .failed(.noLinks) where isNetworkSuspended:
+                    // Being offline says nothing about this title's links.
+                    requeue(item, detail: "Waiting for network")
+                    return
                 case .failed(let reason):
                     fail(item, reason)
                     return
                 }
             }
-            guard isCurrent(item, token) else { return }
             // The network went away while links were resolving: do not start
             // IO. The item waits in the queue until the path returns.
             if isNetworkSuspended {
-                item.state = .queued
-                item.statusDetail = "Waiting for network"
-                activityTrigger += 1
-                upsertRecord(for: item)
+                requeue(item, detail: "Waiting for network")
                 return
             }
 
             // 2. Choose the mirror: the current one when retrying it,
             //    otherwise the first not yet given up on.
-            guard let (link, mirrorKey) = selectMirror(for: item) else {
+            var selected = selectMirror(for: item)
+            if selected == nil, let key = item.nearCompleteMirrorKey {
+                // No source has the whole video: go back to the one that
+                // lacked only a few pieces, and keep it this time.
+                item.nearCompleteMirrorKey = nil
+                item.triedMirrorKeys.remove(key)
+                item.activeLinkIndex = item.triedMirrorKeys.count
+                item.currentMirrorKey = key
+                item.retriedCurrentMirror = true
+                selected = selectMirror(for: item)
+            }
+            guard let (link, mirrorKey) = selected else {
                 fail(item, item.lastFailure ?? .unknown("None of the sources could be downloaded."))
                 return
             }
@@ -1042,55 +1260,98 @@ final class DownloadService {
             activityTrigger += 1
             guard upsertRecord(for: item) else { return }
 
+            let startingBytes = resumableBytes(of: item)
             let result = await attempt(item, link: link, mirrorKey: mirrorKey, token: token)
             guard isCurrent(item, token), item.state == .downloading else { return }
 
+            let reason: FailureReason
             switch result {
             case .stopped:
                 return
             case .completed(let partURL):
                 await finalize(item, partURL: partURL, token: token)
                 return
-            case .failed(let reason):
-                item.lastFailure = reason
-                DaemonLog.client("download.attempt_failed", fields: [
-                    "item": item.id.uuidString,
-                    "mirror": "\(item.activeLinkIndex + 1)",
-                    "reason": reason.label,
-                ])
-                switch reason.disposition {
-                case .terminal:
-                    fail(item, reason)
+            case .incomplete(let partURL, let missing):
+                let isNearlyWhole = missing <= DownloadPolicy.acceptedMissingParts
+                let hasOtherMirror = item.orderedMirrorKeys.contains { $0 != mirrorKey && !item.triedMirrorKeys.contains($0) }
+                if isNearlyWhole, item.retriedCurrentMirror, !hasOtherMirror {
+                    // Every source was tried: a few short holes are better than no video.
+                    DaemonLog.client("download.completed_with_gaps", fields: ["item": item.id.uuidString, "missing": "\(missing)"])
+                    item.missingParts = missing
+                    await finalize(item, partURL: partURL, token: token)
                     return
-                case .retrySameMirror where reason == .incompatibleContainer && !item.useMatroska:
-                    // Stream codecs MP4 can't hold (DTS, TrueHD, PGS…): same
-                    // mirror, Matroska output. Doesn't consume the retry.
-                    item.useMatroska = true
-                    item.statusDetail = "Retrying as MKV…"
-                case .retrySameMirror where !item.retriedCurrentMirror:
-                    item.retriedCurrentMirror = true
-                    item.forceResolve = true
-                    item.statusDetail = "Retrying…"
-                case .retrySameMirror, .nextMirror:
-                    item.triedMirrorKeys.insert(mirrorKey)
-                    item.activeLinkIndex += 1
-                    item.retriedCurrentMirror = false
-                    item.useMatroska = false
-                    item.forceResolve = true
-                    item.statusDetail = "Trying another source…"
                 }
-                item.state = .resolving
-                guard upsertRecord(for: item) else { return }
+                if isNearlyWhole { item.nearCompleteMirrorKey = mirrorKey }
+                reason = .truncated
+            case .failed(let failure):
+                reason = failure
             }
+
+            item.lastFailure = reason
+            DaemonLog.client("download.attempt_failed", fields: [
+                "item": item.id.uuidString,
+                "mirror": "\(item.activeLinkIndex + 1)",
+                "reason": reason.label,
+            ])
+            let gained = resumableBytes(of: item) - startingBytes
+            switch reason.disposition {
+            case .terminal:
+                fail(item, reason)
+                return
+            case .retrySameMirror where reason == .incompatibleContainer && !item.useMatroska:
+                // Stream codecs MP4 can't hold (DTS, TrueHD, PGS…): same
+                // mirror, Matroska output. Doesn't consume the retry.
+                item.useMatroska = true
+                item.statusDetail = "Retrying as MKV…"
+            case .retrySameMirror where gained >= Self.meaningfulGain && item.progressResumes < Self.maximumProgressResumes:
+                // A dropped connection in the middle of a long transfer: the
+                // mirror works, so continue from here. Doesn't consume the retry.
+                item.progressResumes += 1
+                item.retriedCurrentMirror = false
+                item.forceResolve = true
+                item.statusDetail = "Retrying…"
+            case .retrySameMirror where !item.retriedCurrentMirror:
+                item.retriedCurrentMirror = true
+                item.forceResolve = true
+                item.statusDetail = "Retrying…"
+            case .retrySameMirror, .nextMirror:
+                item.triedMirrorKeys.insert(mirrorKey)
+                item.activeLinkIndex += 1
+                item.retriedCurrentMirror = false
+                item.progressResumes = 0
+                item.useMatroska = false
+                item.forceResolve = true
+                item.statusDetail = "Trying another source…"
+            }
+            item.state = .resolving
+            guard upsertRecord(for: item) else { return }
         }
+    }
+
+    /// Back to the queue with nothing lost: what stopped the item was not its own doing.
+    private func requeue(_ item: QueueItem, detail: String) {
+        item.state = .queued
+        item.statusDetail = detail
+        activityTrigger += 1
+        upsertRecord(for: item)
+    }
+
+    /// Bytes a next attempt can continue from. Only a direct file has any
+    /// (its resume record is there); ffmpeg starts over.
+    private func resumableBytes(of item: QueueItem) -> Int64 {
+        let part = item.partURL
+        guard FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: part).path) else { return 0 }
+        return (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
     }
 
     // MARK: - Link resolution
 
     /// The sources a download of this episode can use, in automatic order
-    /// (for the "Download from…" picker).
+    /// (for the "Download from…" picker). Throws `DownloadPolicy.EncryptedOnly`
+    /// when they can only be streamed.
     func availableSources(provider: String, providerID: String?, episodeData: String) async throws -> [StreamLinkDto] {
-        let response = try await linkResolver(providerID ?? provider, episodeData)
+        let response = try await linkResolver(providerID ?? provider, episodeData, false)
+        if DownloadPolicy.isEncryptedOnly(response.links) { throw DownloadPolicy.EncryptedOnly() }
         return DownloadPolicy.orderedCandidates(
             response.links,
             preferredQuality: UserPreferences.shared.preferredQuality,
@@ -1115,12 +1376,16 @@ final class DownloadService {
         }
         item.statusDetail = "Resolving links…"
 
+        // The first resolution may use what the engine remembers; every later
+        // one is needed because those links failed or are old.
+        let refresh = item.forceResolve || item.linksResolvedAt != nil
         var lastError = ""
         let backoff: [UInt64] = [2, 4, 8, 16]
         for attempt in 0...backoff.count {
             guard isCurrent(item, token) else { return .stopped }
+            if isNetworkSuspended, attempt > 0 { return .failed(.linkResolution(lastError)) }
             do {
-                let response = try await linkResolver(item.providerID ?? item.provider, item.episodeData)
+                let response = try await linkResolver(item.providerID ?? item.provider, item.episodeData, refresh)
                 guard isCurrent(item, token) else { return .stopped }
                 let ordered = DownloadPolicy.orderedCandidates(
                     response.links,
@@ -1131,7 +1396,9 @@ final class DownloadService {
                 if ordered.isEmpty {
                     // Keep previously resolved mirrors if a re-resolve comes
                     // back empty (transient scrape failure).
-                    if item.orderedLinks.isEmpty { return .failed(.noLinks) }
+                    if item.orderedLinks.isEmpty {
+                        return .failed(DownloadPolicy.isEncryptedOnly(response.links) ? .encryptedOnly : .noLinks)
+                    }
                 } else {
                     item.orderedLinks = ordered
                     item.orderedMirrorKeys = DownloadPolicy.mirrorKeys(for: ordered)
@@ -1176,12 +1443,13 @@ final class DownloadService {
         do {
             if !isEngineReady(), let engineWait { try await engineWait() }
             while !isEngineReady() {
-                if let failure = engineFailure() { return .failed(.linkResolution(failure)) }
+                if engineFailure() != nil { return .engineUnavailable }
                 try await Task.sleep(for: .milliseconds(500))
                 guard isCurrent(item, token) else { return .stopped }
             }
             return isCurrent(item, token) ? nil : .stopped
         } catch is CancellationError { return .stopped }
+        catch is EngineConnection.Unavailable { return .engineUnavailable }
         catch { return .failed(.linkResolution(error.localizedDescription)) }
     }
 
@@ -1212,14 +1480,26 @@ final class DownloadService {
     }
 
     private func selectMirror(for item: QueueItem) -> (StreamLinkDto, String)? {
-        let pairs = zip(item.orderedLinks, item.orderedMirrorKeys)
+        let pairs = Array(zip(item.orderedLinks, item.orderedMirrorKeys))
         if item.retriedCurrentMirror || item.useMatroska,
            let current = item.currentMirrorKey,
            !item.triedMirrorKeys.contains(current),
            let match = pairs.first(where: { $0.1 == current }) {
             return match
         }
-        return pairs.first { !item.triedMirrorKeys.contains($0.1) }
+        guard let first = pairs.first(where: { !item.triedMirrorKeys.contains($0.1) }) else { return nil }
+        // Equal sources change places between resolutions. A partial file can
+        // only be continued from its own source, so that one goes first
+        // unless a better one is there now.
+        if FileManager.default.fileExists(atPath: item.partURL.path),
+           let held = DirectFileJob.loadMetadata(at: DirectFileJob.metadataURL(forPart: item.partURL))?.mirrorKey,
+           !item.triedMirrorKeys.contains(held),
+           let match = pairs.first(where: { $0.1 == held }),
+           match.0.quality >= first.0.quality,
+           item.preferredSource?.matchRank(first.0) == nil || item.preferredSource?.matchRank(match.0) != nil {
+            return match
+        }
+        return first
     }
 
     // MARK: - Destination preflight
@@ -1260,17 +1540,20 @@ final class DownloadService {
         let verifierID = await startVerifierIfNeeded(for: link)
         defer {
             if let verifierID {
-                Task { await DaemonClient.shared.stopExtractorVerifier(jobId: verifierID) }
+                let stop = verifierStopper
+                Task { await stop(verifierID) }
             }
         }
+        // Paused or cancelled meanwhile: nothing starts and no file is touched.
+        guard isCurrent(item, token), item.state == .downloading else { return .stopped }
 
         if DownloadPolicy.isDirectFile(link) {
             let direct = await attemptDirect(item, link: link, mirrorKey: mirrorKey, token: token)
             switch direct {
-            case .notDirect:
-                // The "direct" link served an HLS playlist: remux it instead.
+            case .notDirect(let manifest):
+                // The "direct" link served a playlist or manifest: remux it instead.
                 guard isCurrent(item, token), item.state == .downloading else { return .stopped }
-                return await attemptFFmpeg(item, link: link, token: token)
+                return await attemptFFmpeg(item, link: link, token: token, manifest: manifest)
             case .result(let result):
                 return result
             }
@@ -1280,7 +1563,7 @@ final class DownloadService {
 
     private enum DirectAttempt {
         case result(AttemptResult)
-        case notDirect
+        case notDirect(DirectFileJob.Manifest)
     }
 
     private func attemptDirect(_ item: QueueItem, link: StreamLinkDto, mirrorKey: String, token: UUID) async -> DirectAttempt {
@@ -1314,8 +1597,8 @@ final class DownloadService {
         case .failed(let reason):
             if item.stallDetected { return .result(.failed(.stalled)) }
             return .result(.failed(reason))
-        case .notDirect:
-            return .notDirect
+        case .notDirect(let manifest):
+            return .notDirect(manifest)
         case .cancelled:
             // Pause, cancel, or quit — or the watchdog stopping a stall.
             if item.stallDetected, isCurrent(item, token), item.state == .downloading {
@@ -1328,7 +1611,10 @@ final class DownloadService {
         }
     }
 
-    private func attemptFFmpeg(_ item: QueueItem, link: StreamLinkDto, token: UUID) async -> AttemptResult {
+    /// [manifest]: what a link that looked like a file really served; its
+    /// address does not say so.
+    private func attemptFFmpeg(_ item: QueueItem, link: StreamLinkDto, token: UUID,
+                               manifest: DirectFileJob.Manifest? = nil) async -> AttemptResult {
         guard let ffmpegPath = Self.ffmpegBinaryPath() else {
             return .failed(.unknown("bundled ffmpeg missing"))
         }
@@ -1338,14 +1624,15 @@ final class DownloadService {
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: partURL))
 
         // Input kinds come from the original addresses: a relay URL has no extension.
-        let hlsInputs = [DownloadPolicy.isHLS(url: link.url, type: link.type)]
+        let videoIsHLS = manifest == .hls || DownloadPolicy.isHLS(url: link.url, type: link.type)
+        let hlsInputs = [videoIsHLS]
             + link.audioTracks.map { DownloadPolicy.isHLS(url: $0.url, type: nil) }
         var activeLink = link
         var relaySessionID: String? = nil
         // Credentials never travel in ffmpeg's argv, where any same-user process
         // (an extension worker included) could read them: such a stream,
         // playlist or manifest included, is read through the engine relay,
-        // which adds each resource's headers itself (audit A2, security M2).
+        // which adds each resource's headers itself.
         if Self.needsRelay(link) {
             let resources = MediaResourcePolicy.relayResources(video: link.url, headers: link.headers, orderedAudio: link.audioTracks)
             let revoke = relayRevoker
@@ -1356,9 +1643,10 @@ final class DownloadService {
                 await revoke(session.sessionID)
                 return .failed(.relayUnavailable)
             }
-            // A pause or cancel during registration revokes the session instead of leaking it (audit M6b).
-            guard isCurrent(item, token), item.state == .downloading, !Task.isCancelled else {
-                await revoke(session.sessionID)
+            // A pause or cancel during registration revokes the session instead of leaking it.
+            guard isCurrent(item, token), item.state == .downloading else {
+                // A request made by a cancelled task is never sent.
+                Task { await revoke(session.sessionID) }
                 return .stopped
             }
             relaySessionID = session.sessionID
@@ -1378,11 +1666,15 @@ final class DownloadService {
 
         let itemID = item.id
         let arguments: [String]
-        do { arguments = try Self.ffmpegArguments(link: activeLink, outputPath: partURL.path, format: format, hlsInputs: hlsInputs) }
+        do {
+            arguments = try Self.ffmpegArguments(link: activeLink, outputPath: partURL.path, format: format,
+                                                 hlsInputs: hlsInputs, forceHLS: manifest == .hls)
+        }
         catch { return .failed(.invalidMedia) }
         let job = FFmpegJob(
             executableURL: URL(fileURLWithPath: ffmpegPath),
             arguments: arguments,
+            stopsOnUnknownDuration: videoIsHLS,
             onProgress: { block in
                 Task { @MainActor in
                     DownloadService.shared.applyProgressBlock(block, itemID: itemID, token: token)
@@ -1404,6 +1696,7 @@ final class DownloadService {
         if let launchError = outcome.launchError {
             return .failed(.unknown("ffmpeg failed to start: \(launchError)"))
         }
+        if outcome.isLiveInput { return .failed(.liveStream) }
         if outcome.wasTerminated {
             if item.stallDetected, isCurrent(item, token), item.state == .downloading {
                 return .failed(.stalled)
@@ -1420,16 +1713,26 @@ final class DownloadService {
         if DownloadPolicy.isTruncated(written: outcome.lastOutTimeSeconds, expected: outcome.inputDurationSeconds) {
             return .failed(.truncated)
         }
+        var missing = outcome.missingSegments
+        if hlsInputs.contains(true) {
+            // Reads the file, so off the main thread; the item may be cancelled meanwhile.
+            if runs[item.id]?.token == token { runs[item.id]?.isCheckingFile = true }
+            let check = missingPieces
+            let inFile = await Task.detached(priority: .utility) { await check(partURL) }.value
+            if runs[item.id]?.token == token { runs[item.id]?.isCheckingFile = false }
+            guard isCurrent(item, token), item.state == .downloading else { return .stopped }
+            missing = max(missing, inFile)
+        }
         item.destinationURL = item.baseURL.appendingPathExtension(item.useMatroska ? "mkv" : "mp4")
         item.bytesWritten = size
-        return .completed(partURL)
+        return missing > 0 ? .incomplete(partURL, missing: missing) : .completed(partURL)
     }
 
     /// Header names that are credentials: such a link is only downloaded through the relay.
     nonisolated static func needsRelay(_ link: StreamLinkDto) -> Bool { MediaResourcePolicy.carriesCredentials(link) }
 
     /// Registration runs in its own task, so a cancelled caller still receives
-    /// the session and can revoke it, rather than abandoning a live one (M6b).
+    /// the session and can revoke it, rather than abandoning a live one.
     private func registerRelayShielded(_ resources: [MediaRelayResourceDto]) async -> DaemonClient.MediaRelaySession? {
         let register = relayRegistrar
         let registration = Task { try await register(resources) }
@@ -1445,11 +1748,14 @@ final class DownloadService {
     }
 
     /// An engine restart ends this keep-alive with the old engine. Unlike the
-    /// player (audit M7), a download does not restart it: a link that then
+    /// player, a download does not restart it: a link that then
     /// expires fails over and is resolved again, which also renews its job.
     private func startVerifierIfNeeded(for link: StreamLinkDto) async -> String? {
         guard let data = link.extractorData, !data.isEmpty else { return nil }
-        return try? await DaemonClient.shared.startExtractorVerifier(source: link.source, extractorData: data)
+        let start = verifierStarter, source = link.source
+        // Its own task: a paused or cancelled download still learns the job's
+        // ID and can stop it.
+        return await Task { try? await start(source, data) }.value
     }
 
     // MARK: - Completion
@@ -1458,6 +1764,7 @@ final class DownloadService {
         // Final name: the planned stem with the real extension; if something
         // else appeared there meanwhile, take the next free name.
         var final = item.destinationURL
+        var partURL = partURL
         let fm = FileManager.default
         if fm.fileExists(atPath: final.path) {
             let reserved: Set<String>
@@ -1472,9 +1779,14 @@ final class DownloadService {
             let unique = Self.uniqueDestination(
                 directory: final.deletingLastPathComponent(),
                 baseName: final.deletingPathExtension().lastPathComponent,
-                reserved: reserved,
+                reservedKeys: reserved,
             )
             final = unique.deletingPathExtension().appendingPathExtension(final.pathExtension)
+            do { partURL = try movePart(partURL, besides: final) }
+            catch {
+                failFinalization(item, error)
+                return
+            }
         }
 
         // 1. Journal the intent: planned final path and byte count, before
@@ -1490,15 +1802,16 @@ final class DownloadService {
         // 2. Rename within the folder (same filesystem). A name taken in the
         // meantime gets one more unique name; any other failure keeps the
         // finished part and the journal, so Retry or the next launch can
-        // complete the rename instead of downloading again (audit M2).
+        // complete the rename instead of downloading again.
         do {
             try renamePart(partURL, to: final)
         } catch let error as CocoaError where error.code == .fileWriteFileExists {
             do {
                 let reserved = try reservedBasePaths(excluding: item.id)
                 let unique = Self.uniqueDestination(directory: final.deletingLastPathComponent(),
-                    baseName: final.deletingPathExtension().lastPathComponent, reserved: reserved)
+                    baseName: final.deletingPathExtension().lastPathComponent, reservedKeys: reserved)
                 final = unique.deletingPathExtension().appendingPathExtension(final.pathExtension)
+                partURL = try movePart(partURL, besides: final)
                 item.destinationURL = final
                 guard upsertRecord(for: item) else { return }
                 try renamePart(partURL, to: final)
@@ -1516,7 +1829,7 @@ final class DownloadService {
         // entry and the notification follow the committed state.
         guard commitFinalization(item, part: partURL) else { return }
         if finalizationFault?(.completionSaved) == true { return }
-        notify(title: "Download complete", body: "\(item.title) — \(item.episodeLabel)", id: item.id)
+        notify(.completed(note: DownloadPolicy.missingPartsNote(item.missingParts)), item)
 
         // 4. Subtitle sidecars (Android parity): bounded, best effort, and
         // unable to turn the saved video back into an unrecorded transfer.
@@ -1527,6 +1840,18 @@ final class DownloadService {
         if !wanted.isEmpty {
             await Self.downloadSubtitles(wanted, for: final)
         }
+    }
+
+    /// Gives the part the name of a changed destination, before that
+    /// destination is journaled: recovery finds the part by it.
+    private func movePart(_ part: URL, besides final: URL) throws -> URL {
+        let fm = FileManager.default
+        let target = DownloadPolicy.partURL(for: final)
+        try fm.moveItem(at: part, to: target)
+        let metadata = DirectFileJob.metadataURL(forPart: target)
+        try? fm.removeItem(at: metadata)
+        try? fm.moveItem(at: DirectFileJob.metadataURL(forPart: part), to: metadata)
+        return target
     }
 
     private func renamePart(_ part: URL, to final: URL) throws {
@@ -1541,7 +1866,7 @@ final class DownloadService {
         item.state = .completed
         item.progress = 1
         item.failureReason = nil
-        item.statusDetail = nil
+        item.statusDetail = DownloadPolicy.missingPartsNote(item.missingParts)
         activityTrigger += 1
         guard upsertRecord(for: item) else { return false }
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: part))
@@ -1559,13 +1884,14 @@ final class DownloadService {
         activityTrigger += 1
         upsertRecord(for: item)
         DaemonLog.client("download.finalize_failed", fields: ["item": item.id.uuidString, "reason": reason.label])
-        notify(title: "Download couldn’t be saved", body: "\(item.title) — \(item.episodeLabel): \(reason.label)", id: item.id)
+        notify(.unsaved(reason), item)
     }
 
     /// Launch reconciliation for a record left in `finalizing`: the transfer
     /// was complete, so the outcome is decided from the files — never by
     /// downloading again over, or overwriting, something that is there.
     private func reconcileFinalizing(_ item: QueueItem) {
+        item.awaitsFinalization = false
         let fm = FileManager.default
         let final = item.destinationURL
         let part = item.partURL
@@ -1587,8 +1913,10 @@ final class DownloadService {
             guard commitFinalization(item, part: part) else { return }
             DaemonLog.client("download.finalize_reconciled", fields: ["item": item.id.uuidString, "outcome": "renamed"])
         case (nil, nil) where Self.availability(of: final) == .volumeUnavailable:
-            // Unplugged, not absent: keep the journal and decide next launch.
+            // Unplugged, not absent: keep the journal and decide on Resume
+            // or at the next launch.
             item.state = .paused
+            item.awaitsFinalization = true
             item.statusDetail = "The download’s disk is not connected"
         default:
             // Missing, a different size, or both a part and a final file:
@@ -1609,7 +1937,7 @@ final class DownloadService {
         item.speedBytesPerSecond = 0
         // A remux partial is worthless; a direct partial stays so Retry can
         // resume it (its sidecar metadata proves which file it belongs to).
-        // A finished part whose rename failed is never deleted (audit M2).
+        // A finished part whose rename failed is never deleted.
         let finishedPart: Bool = { if case .finalizeFailed = reason { true } else { false } }()
         if !finishedPart, !FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: item.partURL).path) {
             try? FileManager.default.removeItem(at: item.partURL)
@@ -1617,7 +1945,7 @@ final class DownloadService {
         activityTrigger += 1
         upsertRecord(for: item)
         DaemonLog.client("download.failed", fields: ["item": item.id.uuidString, "reason": reason.label])
-        notify(title: "Download failed", body: "\(item.title) — \(item.episodeLabel): \(reason.label)", id: item.id)
+        notify(.failed(reason), item)
     }
 
     // MARK: - Progress delivery
@@ -1646,17 +1974,30 @@ final class DownloadService {
     private func ensureWatchdog() {
         guard watchdogTask == nil, !isTerminating else { return }
         watchdogTask = Task { @MainActor [weak self] in
+            var lastTick = Date()
             while !Task.isCancelled {
                 let interval = self?.watchdogInterval ?? 15
                 try? await Task.sleep(for: .seconds(interval))
                 guard let self else { return }
-                self.checkForStalls()
+                let now = Date()
+                if Self.spansSleep(last: lastTick, now: now, interval: interval) {
+                    // The Mac slept: that time counts against no transfer.
+                    for item in self.queue where item.state == .downloading { item.lastProgressAt = now }
+                } else {
+                    self.checkForStalls()
+                }
+                lastTick = now
                 if self.runs.isEmpty {
                     self.watchdogTask = nil
                     return
                 }
             }
         }
+    }
+
+    /// Whether a watchdog tick came so late that the Mac must have slept.
+    nonisolated static func spansSleep(last: Date, now: Date, interval: TimeInterval) -> Bool {
+        now.timeIntervalSince(last) > interval + 30
     }
 
     private func checkForStalls() {
@@ -1692,13 +2033,7 @@ final class DownloadService {
         }
     }
 
-    // MARK: - Failure taxonomy (plan WS-3.6)
-
-    nonisolated static func classifyFailure(exitStatus: Int32, stderrTail: String) -> FailureReason {
-        DownloadPolicy.classifyFFmpegFailure(exitStatus: exitStatus, stderrTail: stderrTail)
-    }
-
-    // MARK: - Notifications (plan WS-3.6)
+    // MARK: - Notifications
 
     private func requestNotificationPermissionIfNeeded() {
         guard !notificationPermissionRequested else { return }
@@ -1707,12 +2042,31 @@ final class DownloadService {
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    private func notify(title: String, body: String, id: UUID) {
+    enum Notice: Equatable {
+        case completed(note: String?)
+        case unsaved(FailureReason)
+        case failed(FailureReason)
+    }
+
+    /// What a notification says. A locked app names no title and no reason,
+    /// which can hold a title or an extension's name.
+    nonisolated static func notificationText(for notice: Notice, name: String, locked: Bool) -> (title: String, body: String) {
+        switch notice {
+        case .completed where locked: return ("Downloads", "A download finished.")
+        case .unsaved where locked, .failed where locked: return ("Downloads", "A download needs attention.")
+        case .completed(let note): return ("Download complete", name + (note.map { ". \($0)." } ?? ""))
+        case .unsaved(let reason): return ("Download couldn’t be saved", "\(name): \(reason.label)")
+        case .failed(let reason): return ("Download failed", "\(name): \(reason.label)")
+        }
+    }
+
+    private func notify(_ notice: Notice, _ item: QueueItem) {
+        let text = Self.notificationText(for: notice, name: "\(item.title) — \(item.episodeLabel)", locked: AppLock.shared.isLocked)
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
+        content.title = text.title
+        content.body = text.body
         content.sound = .default
-        let request = UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: item.id.uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
 
@@ -1744,7 +2098,10 @@ final class DownloadService {
 
     // MARK: - Subtitle sidecars
 
-    /// Files named `<video base>.<lang>.<ext>` next to the video.
+    /// The subtitle files CloudStream saved next to the video, named
+    /// `<video base>.<lang>.<ext>`. These are deleted with it, so a longer
+    /// name ("Dune.Part.Two.srt" beside "Dune.mp4") and the subtitles of
+    /// another video ("Dune.Part.srt" beside "Dune.Part.mkv") don't count.
     nonisolated static func sidecarSubtitleFiles(for videoURL: URL) -> [URL] {
         let directory = videoURL.deletingLastPathComponent()
         let prefix = videoURL.deletingPathExtension().lastPathComponent + "."
@@ -1754,26 +2111,36 @@ final class DownloadService {
             options: [.skipsHiddenFiles],
         )) ?? []
         return contents.filter { url in
-            url.lastPathComponent.hasPrefix(prefix)
-                && DownloadPolicy.subtitleExtensions.contains(url.pathExtension.lowercased())
+            guard url.lastPathComponent.hasPrefix(prefix),
+                  DownloadPolicy.subtitleExtensions.contains(url.pathExtension.lowercased()) else { return false }
+            let stem = url.deletingPathExtension()
+            let language = stem.lastPathComponent.dropFirst(prefix.count)
+            return !language.isEmpty && !language.contains(".") && !DownloadPolicy.videoExtensions.contains {
+                FileManager.default.fileExists(atPath: stem.appendingPathExtension($0).path)
+            }
         }
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// Sidecars as player subtitle tracks for local playback.
+    /// Sidecars as player subtitle tracks for local playback, with a file
+    /// the user put there under the video's own name (`<video base>.srt`).
     nonisolated static func sidecarSubtitles(for videoURL: URL) -> [SubtitleDto] {
-        let base = videoURL.deletingPathExtension().lastPathComponent
-        return sidecarSubtitleFiles(for: videoURL).map { file in
-            let middle = file.deletingPathExtension().lastPathComponent.dropFirst(base.count + 1)
-            let language = middle.split(separator: ".").first.map(String.init) ?? "und"
+        let stem = videoURL.deletingPathExtension()
+        let own = DownloadPolicy.subtitleExtensions.map { stem.appendingPathExtension($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        return (sidecarSubtitleFiles(for: videoURL) + own).map { file in
+            let middle = file.deletingPathExtension().lastPathComponent.dropFirst(stem.lastPathComponent.count + 1)
+            let language = middle.isEmpty ? "und" : String(middle)
             return SubtitleDto(url: file.path, language: language, label: language.uppercased(), mimeType: nil)
         }
     }
 
     /// Optional enrichment: a sidecar that is unavailable or over its byte
-    /// budget is skipped and never fails the saved video.
+    /// budget is skipped and never fails the saved video. Nothing is left
+    /// beside a video that was deleted or moved in the meantime.
     nonisolated static func downloadSubtitles(_ subtitles: [SubtitleDto], for videoURL: URL,
                                               maxBytes: Int = BoundedHTTPResource.subtitleBytes) async {
+        func videoExists() -> Bool { FileManager.default.fileExists(atPath: videoURL.path) }
         var usedNames = Set<String>()
         for subtitle in subtitles {
             guard !Task.isCancelled, let url = URL(string: subtitle.url), DownloadPolicy.isAllowedRemoteURL(subtitle.url) else { continue }
@@ -1794,7 +2161,10 @@ final class DownloadService {
             let target = videoURL.deletingPathExtension()
                 .appendingPathExtension(name)
                 .appendingPathExtension(DownloadPolicy.subtitleExtension(for: subtitle))
+            guard !Task.isCancelled, videoExists() else { return }
             try? data.write(to: target, options: .atomic)
+            // Deleted during the write: the deletion could not see this file yet.
+            if !videoExists() { try? FileManager.default.removeItem(at: target) }
         }
     }
 
@@ -1835,9 +2205,11 @@ final class DownloadService {
     /// same user can read, so a link with credentials never reaches here
     /// with them: [attemptFFmpeg] relays it and passes no headers at all.
     /// [hlsInputs]: whether each input (video, then audio) is HLS, taken from
-    /// the original addresses when the inputs are relay URLs.
+    /// the original addresses when the inputs are relay URLs. [forceHLS]:
+    /// name the video's format, for a playlist that neither its address nor
+    /// its content type gives away; ffmpeg refuses to guess it.
     nonisolated static func ffmpegArguments(link: StreamLinkDto, outputPath: String, format: String,
-                                            hlsInputs: [Bool]? = nil) throws -> [String] {
+                                            hlsInputs: [Bool]? = nil, forceHLS: Bool = false) throws -> [String] {
         try MediaResourcePolicy.validate(link)
         if needsRelay(link) { throw MediaResourcePolicy.Rejection.unsupportedURL }
         var arguments = [
@@ -1886,6 +2258,7 @@ final class DownloadService {
             return DownloadPolicy.isHLS(url: url, type: type)
         }
         arguments.append(contentsOf: try inputOptions(headers: link.headers, hls: isHLS(0, url: link.url, type: link.type)))
+        if forceHLS { arguments.append(contentsOf: ["-f", "hls"]) }
         arguments.append(contentsOf: ["-i", link.url])
 
         // Split audio (separate audio renditions): add each as an input and
@@ -1917,9 +2290,9 @@ final class DownloadService {
             "-sn",
             "-dn",
         ])
-        if format == "mp4" {
-            arguments.append(contentsOf: ["-movflags", "+faststart"])
-        }
+        // No +faststart for MP4: it helps only a file streamed from the web,
+        // and rewrites the whole file at the end, silently, which on a slow
+        // disk outlasts the stall watchdog.
         arguments.append(contentsOf: ["-f", format, outputPath])
         return arguments
     }

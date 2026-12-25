@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 /**
  * `JwPlayerHelper.extractStreamLinks` reads `sources` and `tracks` whether the
  * page writes their keys bare (`file:`) or quoted (`"file":`), and never
- * rewrites text inside a value (LIB-02).
+ * rewrites text inside a value.
  *
  * The sources are progressive files, so no playlist is fetched.
  */
@@ -96,5 +96,24 @@ class JwPlayerHelperTest {
             "https://example.com/file/720.mp4",
             "English" to "https://example.com/subs/en.vtt",
         )
+    }
+
+    /** A signed address or `data:` URI runs to thousands of characters, on a thread with little stack. */
+    @Test
+    fun aLongValueIsReadOnASmallStack() {
+        val file = "https://example.com/v/720.mp4?token=" + "a1b2c3d4\\/".repeat(500)
+        val track = "https://example.com/subs/en.vtt?token=" + "a1b2c3d4".repeat(625)
+        // The JSON reader starts up on a thread of the usual size.
+        bareKeys()
+        var failure: Throwable? = null
+        Thread(null, {
+            failure = runCatching {
+                extract(
+                    """jwplayer("vplayer").setup({sources: [{file:"$file",label:"720p"}], """ +
+                        """tracks: [{file:"$track",kind:"captions",label:"English"}]});"""
+                ).assertFound(file.replace("\\/", "/"), "English" to track)
+            }.exceptionOrNull()
+        }, "small", 512L * 1024).apply { start() }.join()
+        failure?.let { throw it }
     }
 }

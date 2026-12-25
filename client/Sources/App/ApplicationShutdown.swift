@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class ApplicationShutdown {
     static let shared = ApplicationShutdown(persist: {
+        WindowSessionRegistry.shared.commitEdits()
         AppState.shared.player.close()
         try LibraryStore.shared.flushPendingProgress()
     }, quiesce: {

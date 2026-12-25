@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phases 4–5: pure playback policies.
+/// Pure playback policies.
 final class PlaybackPolicyTests: XCTestCase {
     @MainActor
     func testTimelineFormattingRejectsUnsafeNativeTimestampsWithoutTruncatingHours() {
@@ -336,6 +336,38 @@ final class PlaybackPolicyTests: XCTestCase {
     // MARK: Local subtitles & learned intro
 
     @MainActor
+    func testWantedLanguagesAndLocalFilesSurviveALongSubtitleList() throws {
+        func remote(_ index: Int, _ language: String, label: String? = nil) throws -> PlaybackSubtitle {
+            try .remote(SubtitleDto(url: "https://subs/\(index).srt", language: language, label: label, mimeType: nil))
+        }
+        var list = try (0..<40).map { try remote($0, "fr") }
+        list[30] = try remote(30, "English (CC)")
+        list[35] = try remote(35, "und", label: "German")
+        list.append(list[0])
+        let file = URL(fileURLWithPath: "/tmp/mine.srt")
+        let local = try PlaybackSubtitle.authorizedLocal(SubtitleDto(url: file.path, language: "und", label: nil, mimeType: nil), file: file)
+
+        let kept = SubtitleSelection.attachable(remote: list, local: [local], wanted: ["de", "en"])
+        var expected = ["https://subs/35.srt", "https://subs/30.srt"]
+        expected += (0..<14).map { "https://subs/\($0).srt" }
+        expected.append(file.path)
+        XCTAssertEqual(kept.map(\.resource.url), expected)
+        XCTAssertEqual(SubtitleSelection.attachable(remote: Array(list.prefix(3)), local: [], wanted: []), Array(list.prefix(3)))
+
+        // Late ones: any language up to the cap, then only a few wanted ones.
+        XCTAssertTrue(SubtitleSelection.acceptsLate(try remote(50, "fr"), attached: Array(list.prefix(15)) + [local], wanted: ["en"]))
+        var attached = Array(list.prefix(SubtitleSelection.cap)) + [local]
+        XCTAssertFalse(SubtitleSelection.acceptsLate(try remote(50, "fr"), attached: attached, wanted: ["en"]))
+        for index in 60..<(60 + SubtitleSelection.lateAllowance) {
+            let late = try remote(index, "en")
+            XCTAssertTrue(SubtitleSelection.acceptsLate(late, attached: attached, wanted: ["en"]))
+            attached.append(late)
+            XCTAssertFalse(SubtitleSelection.acceptsLate(late, attached: attached, wanted: ["en"]), "already there")
+        }
+        XCTAssertFalse(SubtitleSelection.acceptsLate(try remote(70, "en"), attached: attached, wanted: ["en"]))
+    }
+
+    @MainActor
     func testLocalSubtitleFileRecognition() {
         let dto = PlayerViewModel.localSubtitle(for: URL(fileURLWithPath: "/tmp/Show.S01E02.en.srt"))
         XCTAssertEqual(dto?.language, "en")
@@ -374,7 +406,7 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(store.version, before, "playback memory must not re-render library views")
     }
 
-    // MARK: Playback sequence (audit A34)
+    // MARK: Playback sequence
 
     private func sequenceEpisode(_ number: Int?, season: Int? = 1, audio: String? = nil, data: String? = nil) -> EpisodeDto {
         EpisodeDto(data: data ?? "s\(season ?? -1)e\(number ?? -1)\(audio ?? "")", name: nil, season: season, episode: number,
@@ -423,6 +455,39 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertTrue(PlaybackSequence(details: sequenceDetails([one]), containing: nil).episodes.isEmpty)
     }
 
+    func testSpecialsComeAfterTheSeasonsAndAreNotPlayedNext() {
+        let special1 = sequenceEpisode(1, season: 0), special2 = sequenceEpisode(2, season: 0)
+        let extra = sequenceEpisode(1, season: nil), one = sequenceEpisode(1), two = sequenceEpisode(1, season: 2)
+        let sequence = PlaybackSequence(episodes: [extra, special2, two, special1, one], edition: nil)
+        XCTAssertEqual(sequence.episodes, [one, two, special1, special2, extra])
+        XCTAssertEqual(PlaybackSequence.regularEpisodes([extra, special2, two, special1, one]), [two, one], "the given order is kept")
+        XCTAssertEqual(sequence.next(after: one), two)
+        XCTAssertNil(sequence.next(after: two), "the last regular episode does not lead into the specials")
+        XCTAssertEqual(sequence.next(after: special1), special2)
+        XCTAssertEqual(sequence.next(after: special2), extra)
+        XCTAssertEqual(sequence.peers(of: two), [one, two], "marking earlier episodes leaves specials alone")
+        XCTAssertEqual(sequence.peers(of: special2), [special1, special2, extra])
+
+        // Without numbered seasons only a marked special is one.
+        XCTAssertEqual(PlaybackSequence(episodes: [special1, extra], edition: nil).episodes, [extra, special1])
+        XCTAssertEqual(PlaybackSequence.regularEpisodes([special1, extra]), [extra])
+        XCTAssertEqual(PlaybackSequence.regularEpisodes([special1, special2]), [special1, special2], "a title of specials only plays them")
+    }
+
+    func testPlayStartsWithTheShowUnlessASpecialIsInProgress() {
+        func history(_ episode: EpisodeDto, position: Double = 1440, watched: Bool = true) -> EpisodeProgressSnapshot {
+            EpisodeProgressSnapshot(episodeData: episode.data, positionSeconds: position, durationSeconds: 1440, watched: watched, updatedAt: Date())
+        }
+        let special = sequenceEpisode(1, season: 0), one = sequenceEpisode(1), two = sequenceEpisode(2)
+        let episodes = PlaybackSequence(episodes: [special, one, two], edition: nil).episodes
+        XCTAssertEqual(NextEpisodeResolver.pick(episodes: episodes, progress: [:], lastEpisodeData: nil), .init(episode: one, resumeAt: nil))
+        let finished = [one.data: history(one), two.data: history(two)]
+        XCTAssertEqual(NextEpisodeResolver.pick(episodes: episodes, progress: finished, lastEpisodeData: two.data),
+                       .init(episode: one, resumeAt: nil), "a finished show offers a rewatch, not a special")
+        XCTAssertEqual(NextEpisodeResolver.pick(episodes: episodes, progress: [special.data: history(special, position: 300, watched: false)],
+                                                lastEpisodeData: special.data), .init(episode: special, resumeAt: 300))
+    }
+
     @MainActor
     func testPlayerNeighboursUseTheSessionSequence() {
         let e2sub = sequenceEpisode(2, audio: "sub"), e1dub = sequenceEpisode(1, audio: "dub")
@@ -447,7 +512,7 @@ final class PlaybackPolicyTests: XCTestCase {
     }
 }
 
-/// DATA-05: the source list remembers when and where each source was used,
+/// The source list remembers when and where each source was used,
 /// and can forget.
 @MainActor
 final class SourceListTests: XCTestCase {

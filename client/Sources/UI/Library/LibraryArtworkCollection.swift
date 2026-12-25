@@ -27,6 +27,15 @@ enum LibraryArtworkCategory: String, CaseIterable, Identifiable {
         case .portrait, .unclassified: 160
         }
     }
+
+    /// How narrow and how wide a grid's columns get at the user's poster size.
+    func columnWidths(scale: CGFloat) -> ClosedRange<CGFloat> {
+        let maximumWidth: CGFloat = switch self {
+        case .portrait, .unclassified: 200
+        case .landscape, .square: minimumWidth * 1.4
+        }
+        return minimumWidth * scale...maximumWidth * scale
+    }
 }
 
 /// Plain layout inputs are captured with the library's arrangement, not read
@@ -205,24 +214,27 @@ enum LibraryGalleryLayout {
     }
 }
 
-/// Row membership is kept while the cards and width stay the same, so an
+/// Row membership is kept while the cards, width and poster size stay the same, so an
 /// image that finishes loading resizes its own row without moving any card
 /// into a different row.
 @MainActor
 final class LibraryGalleryArrangement {
     private var ids: [String] = []
     private var width: CGFloat = 0
+    private var scale: CGFloat = 1
     private(set) var membership: [[String]] = []
 
-    func update(_ entries: [LibraryArtworkItem], width: CGFloat, catalog: LibraryArtworkCatalog) -> [LibraryGalleryLayout.Row] {
+    func update(_ entries: [LibraryArtworkItem], width: CGFloat, scale: CGFloat = 1,
+                catalog: LibraryArtworkCatalog) -> [LibraryGalleryLayout.Row] {
         let ratios = catalog.snapshot(for: entries).mapValues(\.cardAspectRatio)
-        let target = LibraryGalleryLayout.targetHeight(width: width)
+        let target = LibraryGalleryLayout.targetHeight(width: width) * scale
         let nextIDs = entries.map(\.id)
         // Whole points: sub-point resize noise must not regroup the rows.
         let nextWidth = width.rounded(.down)
-        if ids != nextIDs || self.width != nextWidth {
+        if ids != nextIDs || self.width != nextWidth || self.scale != scale {
             ids = nextIDs
             self.width = nextWidth
+            self.scale = scale
             membership = LibraryGalleryLayout.rowMembership(ids: ids, ratios: ratios, width: nextWidth, targetHeight: target)
         }
         return LibraryGalleryLayout.rows(membership: membership, ratios: ratios, width: nextWidth, targetHeight: target)
@@ -249,6 +261,19 @@ struct LibraryLayoutPicker: View {
         .accessibilityValue(selection.title)
         .help("Choose a grid, artwork categories, or a gallery that keeps each artwork's shape")
     }
+}
+
+/// One card, built when it is shown. A type of its own tells the lazy grid
+/// that every entry is exactly one view: with the card's closure inline it
+/// built every card up to the place scrolled to just to count them, and
+/// observed each title it met, which took seconds in a list of thousands.
+private struct LibraryArtworkCell<Card: View>: View {
+    let entry: LibraryArtworkItem
+    let catalog: LibraryArtworkCatalog
+    let usesCatalog: Bool
+    let card: (LibraryArtworkItem, ArtworkGeometry?, LibraryArtworkCatalog) -> Card
+
+    var body: some View { card(entry, usesCatalog ? catalog.geometry(for: entry) : nil, catalog) }
 }
 
 /// Shared by watch-state collections and the titles on custom pages. The
@@ -289,7 +314,7 @@ struct LibraryArtworkCollection<Card: View>: View {
             } else {
                 switch mode {
                 case .grid:
-                    grid(entries, minimum: 160)
+                    grid(entries, columns: .portrait)
                 case .categorized:
                     categorized
                 case .gallery:
@@ -308,9 +333,13 @@ struct LibraryArtworkCollection<Card: View>: View {
         .task(id: entries) { await catalog.prepare(entries, cache: imageCache) }
     }
 
-    private func grid(_ items: [LibraryArtworkItem], minimum: CGFloat) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum, maximum: minimum == 160 ? 200 : minimum * 1.4), spacing: 20, alignment: .top)], spacing: 24) {
-            ForEach(items) { entry in card(entry, catalog.geometry(for: entry), catalog) }
+    private func grid(_ items: [LibraryArtworkItem], columns: LibraryArtworkCategory) -> some View {
+        let widths = columns.columnWidths(scale: UserPreferences.shared.posterScale)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: widths.lowerBound, maximum: widths.upperBound), spacing: 20, alignment: .top)], spacing: 24) {
+            // In the plain grid a card's own artwork decides its shape. Asking
+            // the catalog there would draw every card again for each few
+            // pictures that finish loading.
+            ForEach(items) { entry in LibraryArtworkCell(entry: entry, catalog: catalog, usesCatalog: mode != .grid, card: card) }
         }
     }
 
@@ -327,7 +356,7 @@ struct LibraryArtworkCollection<Card: View>: View {
                             Text("Artwork is grouped as its dimensions become available.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
-                        grid(items, minimum: category.minimumWidth)
+                        grid(items, columns: category)
                     }
                 }
             }
@@ -335,14 +364,14 @@ struct LibraryArtworkCollection<Card: View>: View {
     }
 
     private var galleryRows: some View {
-        let rows = gallery.update(entries, width: width ?? 0, catalog: catalog)
+        let rows = gallery.update(entries, width: width ?? 0, scale: UserPreferences.shared.posterScale, catalog: catalog)
         let byID = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return LazyVStack(alignment: .leading, spacing: LibraryGalleryLayout.rowSpacing) {
             ForEach(rows) { row in
                 HStack(alignment: .top, spacing: LibraryGalleryLayout.spacing) {
                     ForEach(row.slots) { slot in
                         if let entry = byID[slot.id] {
-                            card(entry, catalog.geometry(for: entry), catalog)
+                            LibraryArtworkCell(entry: entry, catalog: catalog, usesCatalog: true, card: card)
                                 .frame(width: slot.width)
                                 .environment(\.artworkCardShape, .natural)
                         }

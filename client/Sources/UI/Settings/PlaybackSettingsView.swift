@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Settings ▸ Playback (Offline-Features-Plan Phase 4).
+/// Settings ▸ Playback.
 struct PlaybackSettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var showSourceEditor = false
@@ -104,6 +104,7 @@ struct PlaybackSettingsView: View {
         .sheet(isPresented: $showSourceEditor) {
             SourcePriorityEditor(preferences: appState.preferences, installedProviders: appState.installedProviderKeys,
                                  extensionNames: extensionNames())
+                .closesOnLock()
         }
         .confirmationDialog("Forget the source remembered for each title?", isPresented: $confirmForgetSources) {
             Button("Forget Sources", role: .destructive) { forgetRememberedSources() }
@@ -114,6 +115,10 @@ struct PlaybackSettingsView: View {
             if case .success(let url) = result {
                 appState.preferences.screenshotDirectory = url
             }
+        }
+        .onLock {
+            confirmForgetSources = false
+            showScreenshotPicker = false
         }
     }
 
@@ -218,6 +223,7 @@ struct SourcePriorityEditor: View {
         .onAppear(perform: load)
         .sheet(isPresented: $showCleanup) {
             SourceCleanupSheet(candidates: cleanupCandidates) { keys in remove(keys) }
+                .closesOnLock()
         }
     }
 
@@ -288,7 +294,7 @@ struct SourcePriorityEditor: View {
         avoided.removeAll { keys.contains($0.key) }
         selection.subtract(keys)
         // Applies at once, with their Preferred and Avoided entries; Cancel
-        // keeps it (DATA-05).
+        // keeps it.
         preferences.removeSources(keys)
     }
 
@@ -391,7 +397,7 @@ struct SourceCleanupSheet: View {
     }
 }
 
-/// Settings ▸ Subtitles (Offline-Features-Plan Phase 5).
+/// Settings ▸ Subtitles.
 struct SubtitleSettingsView: View {
     @Environment(AppState.self) private var appState
     @State private var newLanguage = ""

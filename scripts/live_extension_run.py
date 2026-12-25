@@ -1,4 +1,4 @@
-"""Live extension run (RT-17): the published app's own engine, on a copy of
+"""Live extension run: the published app's own engine, on a copy of
 this Mac's engine data (installed extensions), runs search -> details -> links
 for every provider and writes:
 
@@ -13,7 +13,7 @@ The real data root is only read (copied); nothing is written back.
       its WebKit solves challenges, runs WebViewResolver pages and extension
       WebViews (a window opens while it runs; the app quits at the end)
   python3 scripts/live_extension_run.py --recheck [query]
-      first runs Check for Changes (RT-08) on every extension installed
+      first runs Check for Changes on every extension installed
       without a publisher hash, then the search as above
 """
 import json, os, secrets, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request

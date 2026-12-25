@@ -172,7 +172,7 @@ enum DownloadedFiles {
     static func files(for destinations: [URL], fileManager: FileManager = .default) -> [URL] {
         var files: [URL] = []
         for destination in destinations {
-            let part = destination.appendingPathExtension("part")
+            let part = DownloadPolicy.partURL(for: destination)
             var related = [destination, part, DirectFileJob.metadataURL(forPart: part)]
             related += DownloadService.sidecarSubtitleFiles(for: destination)
             for url in related {

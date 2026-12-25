@@ -178,10 +178,14 @@ private struct BoardEditing: ViewModifier {
             ) { board in
                 Button("Delete Board", role: .destructive) {
                     let store = LibraryStore.shared
+                    let before = try? store.galleryBoardTree().map(\.id)
                     guard store.perform({ try store.deleteGalleryBoard(id: board.id) }) else { return }
-                    // Views remembered for boards that are gone.
-                    let remaining = Set(store.readForDisplay(or: [], { try store.galleryBoardTree() }).map(\.id))
-                    UserPreferences.shared.pruneGalleryViewOptions(keepingBoards: remaining)
+                    // The remembered views of this board and of those inside it.
+                    var deleted: Set = [board.id]
+                    if let before, let after = try? store.galleryBoardTree().map(\.id) {
+                        deleted.formUnion(Set(before).subtracting(after))
+                    }
+                    UserPreferences.shared.forgetGalleryViewOptions(ofBoards: deleted)
                     // The board on screen may have been inside the one deleted.
                     if case .board(let shown) = windowSession.selection,
                        store.readForDisplay(or: nil, { try store.galleryBoard(id: shown) }) == nil {
@@ -203,6 +207,7 @@ private struct BoardEditing: ViewModifier {
                 Button("Delete Still", role: .destructive) {
                     guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteGalleryStill(id: still.id) }) else { return }
                     if windowSession.openStill?.id == still.id { windowSession.openStill = nil }
+                    windowSession.selectedStills.remove(still.id)
                 }
             } message: { _ in
                 Text("The image is removed from the gallery and every board.")
@@ -219,8 +224,7 @@ struct AddToBoardMenu: View {
     let stillID: String
     /// Nil where no board sheet can open (the player window).
     var onNewBoard: (() -> Void)? = nil
-    /// Runs once the still is on a board: the player hides its button then
-    /// (review 2026-12, L-11).
+    /// Runs once the still is on a board: the player hides its button then.
     var onFiled: (() -> Void)? = nil
 
     var body: some View {
@@ -356,8 +360,26 @@ struct SavePosterToGalleryButton: View {
             Button("Save Poster to Gallery") {
                 transfer.savePoster(of: details, appState: appState)
             }
-            .disabled(AppLock.shared.isLocked || transfer.savingPosters.contains(poster))
+            .disabled(AppLock.shared.isLocked || transfer.isSaving(.poster, address: poster))
         }
+    }
+}
+
+/// "Save Backdrop to Gallery" or "Save Title Logo to Gallery": the picture
+/// under the pointer on a title page, at its largest size.
+struct SaveArtworkToGalleryButton: View {
+    let artwork: TitleArtwork
+    /// What the page shows it from.
+    let request: ArtworkRequest
+    let details: DetailsDto
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        let transfer = GalleryTransferService.shared
+        Button("Save \(artwork.rawValue) to Gallery") {
+            transfer.save(artwork, from: request, of: details, appState: appState)
+        }
+        .disabled(AppLock.shared.isLocked || transfer.isSaving(artwork, address: request.url))
     }
 }
 

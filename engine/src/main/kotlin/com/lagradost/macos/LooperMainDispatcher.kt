@@ -11,7 +11,7 @@ import kotlin.coroutines.CoroutineContext
 /**
  * `Dispatchers.Main` for extensions, as kotlinx-coroutines-android provides it:
  * coroutines run on the main [Looper]. That looper is the engine's
- * `android-main` thread (plan RT-14), never the Mac app's UI thread. Loaded
+ * `android-main` thread, never the Mac app's UI thread. Loaded
  * through the standard `MainDispatcherFactory` service entry.
  */
 @OptIn(InternalCoroutinesApi::class)

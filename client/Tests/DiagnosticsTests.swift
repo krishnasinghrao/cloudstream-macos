@@ -1,7 +1,7 @@
 import XCTest
 @testable import CloudStream
 
-/// Offline-Features-Plan Phase 8: log handling and test reports.
+/// Log handling and test reports.
 final class DiagnosticsTests: XCTestCase {
     @MainActor
     func testSupportBundleSerializesMissingEngineValuesAsNull() async throws {
@@ -77,6 +77,38 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(ProviderStatDto(provider: "x", success: 0, failure: 0, lastError: nil, lastLatencyMs: 0).successRate)
     }
 
+    @MainActor
+    func testDisablingFailingProvidersNamesTheOnesThatStayed() {
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 1, failed: []), "Disabled 1 provider")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 3, failed: []), "Disabled 3 providers")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 3, failed: ["A", "B"]),
+                       "Disabled 3 of 5 providers. The others couldn't be changed: A, B.")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 1, failed: ["A"]),
+                       "Disabled 1 of 2 providers. The other couldn't be changed: A.")
+        XCTAssertEqual(DiagnosticsView.disableSummary(done: 0, failed: ["A", "B"]), "Couldn't disable A, B.")
+    }
+
+    @MainActor
+    func testDeletingCloudStreamSaysTheGalleryIsNotBackedUp() {
+        XCTAssertNil(DeleteCloudStreamView.galleryNote(count: 0))
+        XCTAssertEqual(DeleteCloudStreamView.galleryNote(count: 1), "1 still in the Gallery is not part of a backup.")
+        XCTAssertEqual(DeleteCloudStreamView.galleryNote(count: 12), "12 stills in the Gallery are not part of a backup.")
+    }
+
+    func testGalleryStillsAreCountedInEveryProfileFolder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-count-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(DeleteCloudStreamView.stillCount(in: root), 0, "no gallery yet")
+        let files = GalleryFiles(root: root)
+        for store in ["Main", "Kids"] {
+            try files.prepareFolder(storeName: store)
+            let id = UUID().uuidString
+            try Data("x".utf8).write(to: files.imageURL(stillID: id, storeName: store))
+            try Data("x".utf8).write(to: files.thumbnailURL(stillID: id, storeName: store))
+        }
+        XCTAssertEqual(DeleteCloudStreamView.stillCount(in: root), 2, "cards' small copies are not stills")
+    }
+
     func testClientLogLinesAreValidEscapedJSON() throws {
         let line = ClientLogFile.line(event: "e\"vil", fields: ["msg": "a \"quoted\"\nline"])
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: String])
@@ -107,7 +139,7 @@ final class DiagnosticsTests: XCTestCase {
     }
 }
 
-/// Offline-Features-Plan Phase 10: orphaned partial downloads.
+/// Orphaned partial downloads.
 final class OrphanedPartialTests: XCTestCase {
     func testOnlyOurUnreferencedPartialsAreOrphans() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("orphans-\(UUID().uuidString)")
@@ -127,5 +159,29 @@ final class OrphanedPartialTests: XCTestCase {
         let result = DownloadService.orphanedPartials(in: [directory, directory.appendingPathComponent("missing")],
                                                       live: [live.standardizedFileURL.path])
         XCTAssertEqual(result.map(\.lastPathComponent), ["Old.part"])
+    }
+
+    func testADownloadStartedDuringTheSweepKeepsItsPartialFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sweep-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sidecar = try JSONEncoder().encode(DirectFileJob.ResumeMetadata(mirrorKey: "m"))
+        let old = directory.appendingPathComponent("Old.part")
+        let queued = directory.appendingPathComponent("Queued.part")
+        let started = directory.appendingPathComponent("Started.part")
+        for url in [old, queued] {
+            try Data("x".utf8).write(to: url)
+            try sidecar.write(to: DirectFileJob.metadataURL(forPart: url))
+        }
+        let removed = await DownloadService.sweepOrphanedPartials(in: [directory]) {
+            // Its file appears after the folder was read.
+            try? Data("x".utf8).write(to: started)
+            try? sidecar.write(to: DirectFileJob.metadataURL(forPart: started))
+            return [queued.standardizedFileURL.path]
+        }
+        XCTAssertEqual(removed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: queued.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: started.path))
     }
 }

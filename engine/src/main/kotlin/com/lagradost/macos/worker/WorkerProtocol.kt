@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -29,13 +31,65 @@ internal data class Frame(
 )
 
 internal object FrameCodec {
-    const val MAX_FRAME_BYTES = 16 * 1024 * 1024
+    /** An answer past this fails its own call: the side that made it refuses to send it. */
+    const val MAX_FRAME_BYTES = 8 * 1024 * 1024
+    /**
+     * Values one frame may hold. Decoded, each costs some hundred bytes, so a
+     * few megabytes of tiny ones could exhaust the engine's heap and end it
+     * for every extension. The largest answer the engine accepts (20,000
+     * episodes) has about 300,000.
+     */
+    const val MAX_FRAME_VALUES = 500_000
+    /**
+     * A challenge, extraction or page request may be this large; an honest one
+     * (an address, a few patterns, a script) is far below, and so is a WebView
+     * request that carries neither a page nor a script. The engine holds up
+     * to [WorkerClient.MAX_WORKER_REQUESTS] of them while they wait their turn.
+     */
+    const val MAX_REQUEST_BYTES = 256 * 1024
+    /** Values such a request, or any WebView request, may hold: more is padding, or patterns no page needs. */
+    const val MAX_REQUEST_VALUES = 4_000
+    private val SMALL_REQUESTS = setOf(Op.SOLVE, Op.EXTRACT, Op.MEDIA)
+    /** The WebView requests that carry a page or a script. */
+    private val WEBVIEW_CONTENT = setOf("load", "eval")
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
     fun encode(frame: Frame): ByteArray {
         val bytes = json.encodeToString(Frame.serializer(), frame).toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_FRAME_BYTES) { "Frame exceeds ${MAX_FRAME_BYTES} bytes" }
+        requireRequestSize(frame, bytes.size, requireDecodable(bytes))
         return bytes
+    }
+
+    private fun requireRequestSize(frame: Frame, size: Int, values: Int) {
+        val small = frame.type in SMALL_REQUESTS
+        if (!small && frame.type != Op.WEBVIEW) return
+        require(values <= MAX_REQUEST_VALUES) { "Request holds more than $MAX_REQUEST_VALUES values" }
+        if (size <= MAX_REQUEST_BYTES) return
+        val op = ((frame.payload as? JsonObject)?.get("op") as? JsonPrimitive)?.content
+        require(!small && op in WEBVIEW_CONTENT) { "Request exceeds $MAX_REQUEST_BYTES bytes" }
+    }
+
+    /** How many values the frame holds; throws when they are too many to decode. */
+    private fun requireDecodable(bytes: ByteArray): Int = valueCount(bytes).also {
+        require(it <= MAX_FRAME_VALUES) { "Frame holds more than $MAX_FRAME_VALUES values" }
+    }
+
+    /** How many values the JSON text [bytes] holds, near enough, without decoding it: one per comma and opening bracket outside strings. */
+    internal fun valueCount(bytes: ByteArray): Int {
+        var count = 0
+        var inString = false
+        var index = 0
+        while (index < bytes.size) {
+            when (bytes[index].toInt().toChar()) {
+                '"' -> inString = !inString
+                '\\' -> if (inString) index++ // the escaped character is never the closing quote
+                ',', '[', '{' -> if (!inString) count++
+                else -> {}
+            }
+            index++
+        }
+        return count
     }
 
     /** Callers serialize writes on [out]. */
@@ -67,8 +121,10 @@ internal object FrameCodec {
         require(size in 0..MAX_FRAME_BYTES) { "Invalid frame length $size" }
         val bytes = ByteArray(size)
         input.readFully(bytes)
+        val values = requireDecodable(bytes)
         return json.decodeFromString(Frame.serializer(), bytes.toString(Charsets.UTF_8)).also {
             require(it.protocolVersion == 2) { "Incompatible worker protocol" }
+            requireRequestSize(it, size, values)
         }
     }
 
@@ -112,18 +168,18 @@ internal object Op {
     const val EXTRACT = "extract"
     const val VERIFY = "verify"
     const val CONFIGURE = "configure"
-    /** Read / edit the extension's own preferences (RT-15). */
+    /** Read / edit the extension's own preferences. */
     const val PREFS_GET = "prefs_get"
     const val PREFS_SET = "prefs_set"
     const val NETWORK = "network"
-    /** Empties the worker's HTTP cache; answers the cache's limit in bytes (PERF-04). */
+    /** Empties the worker's HTTP cache; answers the cache's limit in bytes. */
     const val HTTP_CACHE_CLEAR = "http_cache_clear"
     const val CANCEL = "cancel"
     const val SHUTDOWN = "shutdown"
     const val SOLVE = "solve"
-    /** Worker-initiated WebViewResolver page load (RT-11). */
+    /** Worker-initiated WebViewResolver page load. */
     const val MEDIA = "resolve_media"
-    /** Worker-initiated operation on an extension-created WebView (RT-14). */
+    /** Worker-initiated operation on an extension-created WebView. */
     const val WEBVIEW = "webview"
     const val RESULT = "result"
     const val EVENT = "event"
@@ -147,7 +203,7 @@ data class ProviderDescriptor(
     val mainPageTimeoutMs: Long? = null,
 )
 
-/** An extractor an extension registered; lets the control plane route hosts to it without running it (RT-12). */
+/** An extractor an extension registered; lets the control plane route hosts to it without running it. */
 @Serializable
 data class ExtractorDescriptor(
     val name: String,
@@ -193,7 +249,7 @@ internal data class InitResult(
 @Serializable internal data class DetailsRequest(val provider: String, val url: String)
 @Serializable internal data class LinksRequest(val provider: String, val data: String, val refresh: Boolean = false, val budgetMs: Long? = null)
 /**
- * Runs extractors on one URL. For routed extraction (RT-12) [visited] holds the
+ * Runs extractors on one URL. For routed extraction [visited] holds the
  * installations already on the route, [hops] its depth and [budgetMs] the time
  * left; the control plane re-checks all three.
  */

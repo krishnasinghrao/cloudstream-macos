@@ -8,7 +8,7 @@ import kotlin.Unit;
 import kotlin.coroutines.Continuation;
 import kotlin.jvm.functions.Function1;
 
-/** A provider whose links are video-host URLs another extension extracts (RT-12). The data string is the host URL. */
+/** A provider whose links are video-host URLs another extension extracts. The data string is the host URL. */
 public class ConsumerApi extends MainAPI {
     public ConsumerApi() {
         setName("ConsumerProvider");

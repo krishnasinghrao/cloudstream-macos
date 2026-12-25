@@ -15,7 +15,7 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var inputMonitor: PlayerInputMonitor?
     private weak var player: PlayerViewModel?
-    /// Last aspect ratio the window was fitted to (D8) — refit only on change.
+    /// Last aspect ratio the window was fitted to — refit only on change.
     private var fittedAspect: CGFloat?
 
     /// Set by the gallery's still view in full screen: the next player
@@ -23,7 +23,10 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     /// starts can't carry it to a later, unrelated one.
     private var fullScreenRequestDeadline: Date?
 
-    func present(player: PlayerViewModel) {
+    /// - Parameter activates: false when playback moves on by itself. A
+    ///   window that is visible or in the Dock then stays as it is, so the
+    ///   next episode can't take the keyboard from what the user is typing in.
+    func present(player: PlayerViewModel, activates: Bool = true) {
         self.player = player
 
         guard let window else {
@@ -32,7 +35,8 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
             return
         }
         window.title = Self.title(for: player)
-        if !window.isVisible || !window.isKeyWindow {
+        let staysPut = !activates && (window.isVisible || window.isMiniaturized)
+        if !staysPut, !window.isVisible || !window.isKeyWindow {
             window.makeKeyAndOrderFront(nil)
         }
         applyFullScreenRequest()
@@ -59,7 +63,7 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Locks live resizing to the video's aspect ratio and, once per new
-    /// aspect, fits the window to the video (D8) — QuickTime-style: natural
+    /// aspect, fits the window to the video — QuickTime-style: natural
     /// size, scaled down to the screen, centered, never off-screen.
     func setVideoAspectRatio(_ size: NSSize) {
         guard let window, size.width > 0, size.height > 0 else { return }
@@ -198,7 +202,7 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
         window.backgroundColor = .black
         window.collectionBehavior.insert(.fullScreenPrimary)
         // The HUD auto-hide relies on mouse-moved events reaching the local
-        // monitor; windows don't deliver them by default (U3).
+        // monitor; windows don't deliver them by default.
         window.acceptsMouseMovedEvents = true
         // The HUD draws the centered title; a transparent titlebar would
         // draw the window title a second time next to the traffic lights.
@@ -242,7 +246,7 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         removeMonitor()
         // The window is already closing — the VM must not ask to close it
-        // again (T11).
+        // again.
         player?.close(fromWindow: true)
         window = nil
         fittedAspect = nil
@@ -319,7 +323,7 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     /// (monitor swallows it); unmatched keys pass through to the system.
     func handleKey(_ event: NSEvent, player: PlayerViewModel) -> Bool {
         // Bare keys only: ⌘M (Minimize), ⌘F, ⌘K, ⌃⌘F… must reach the menu
-        // bar and the system (D3). Arrow keys carry .numericPad/.function,
+        // bar and the system. Arrow keys carry .numericPad/.function,
         // which are not modifiers.
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         // Shift+←/→ doubles the seek step; every other shortcut is bare.

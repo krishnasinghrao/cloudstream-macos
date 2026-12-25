@@ -286,27 +286,15 @@ final class EngineLifecycleTests: XCTestCase {
         let supervisor = own(DaemonSupervisor(configuration: fastConfiguration(), makeLaunch: { [self] safe in
             prepared(root: root, index: 1, safeMode: safe)
         }, healthProbe: { _ in true }, activitiesEnabled: false))
-        let old = Task { for await _ in supervisor.stateChanges { if Task.isCancelled { break } } }
-        old.cancel()
-        await old.value
         supervisor.start()
         try await until { supervisor.endpoint != nil }
-        var first = supervisor.endpointChanges.makeAsyncIterator()
-        var second = supervisor.endpointChanges.makeAsyncIterator()
-        let firstEndpoint = await first.next()
-        let secondEndpoint = await second.next()
-        XCTAssertEqual(firstEndpoint, supervisor.endpoint)
-        XCTAssertEqual(secondEndpoint, supervisor.endpoint)
-        var state = supervisor.stateChanges.makeAsyncIterator()
-        let initialState = await state.next()
-        XCTAssertEqual(initialState, supervisor.state)
         let cancelled = Task { for await _ in supervisor.connectionChanges { if Task.isCancelled { break } } }
         cancelled.cancel()
         await cancelled.value
         var connection = supervisor.connectionChanges.makeAsyncIterator()
         let ready = await connection.next()
         XCTAssertEqual(ready, supervisor.connectionSnapshot)
-        XCTAssertEqual(ready?.endpoint, firstEndpoint)
+        XCTAssertEqual(ready?.endpoint, supervisor.endpoint)
         XCTAssertNotNil(ready?.launchID)
         await stop(supervisor)
         let disconnected = await connection.next()
@@ -349,6 +337,43 @@ final class EngineLifecycleTests: XCTestCase {
         XCTAssertTrue(transfer.isRunning)
         await stop(supervisor)
         XCTAssertFalse(transfer.isRunning)
+    }
+
+    func testGivingUpOnTheEngineLeavesTransfersRunning() async throws {
+        let root = try fixture()
+        var config = fastConfiguration(); config.recovery.maximumRetries = 1
+        var launched = 0
+        let supervisor = own(DaemonSupervisor(configuration: config, makeLaunch: { [self] safe in
+            launched += 1
+            return prepared(root: root, index: launched, safeMode: safe)
+        }, healthProbe: { _ in false }, activitiesEnabled: false))
+        let transfer = Process()
+        transfer.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        transfer.arguments = ["60"]
+        try transfer.run()
+        processes.append(transfer)
+        supervisor.track(child: transfer)
+        supervisor.start()
+        try await until { if case .error = supervisor.state { return supervisor.launchID == nil }; return false }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(transfer.isRunning, "a download doesn't need the engine to finish")
+        await stop(supervisor)
+        XCTAssertFalse(transfer.isRunning)
+    }
+
+    func testOnlyAnAbandonedTransferOfThisQueueIsAnOrphan() {
+        let ffmpeg = "/Applications/CloudStream.app/Contents/Resources/Binaries/ffmpeg"
+        let parts: Set = ["/Users/someone/Movies/Show E1.part"]
+        func isOrphan(_ arguments: [String], parent: UInt32 = 1) -> Bool {
+            OrphanedTransfers.isOrphan(arguments: arguments, parentPID: parent, ffmpegPath: ffmpeg, parts: parts)
+        }
+        let ours = [ffmpeg, "-i", "https://cdn.example/a.m3u8", "-f", "mp4", "/Users/someone/Movies/Show E1.part"]
+        XCTAssertTrue(isOrphan(ours))
+        XCTAssertFalse(isOrphan(ours, parent: 4242), "a running app still owns it")
+        XCTAssertFalse(isOrphan(Array(ours.dropLast()) + ["/Users/someone/Movies/Other.part"]), "not a file of this queue")
+        XCTAssertFalse(isOrphan(["/opt/homebrew/bin/ffmpeg"] + ours.dropFirst()), "someone's own ffmpeg")
+        XCTAssertFalse(isOrphan(["/x/java", "-Dcs.cloudstream.home=/Users/someone/.cloudstream-macos", "-jar", "tools/daemon.jar", "0"]))
+        XCTAssertFalse(isOrphan([]))
     }
 
     func testSustainedHealthResetsRetryBudgetButPreservesDesiredSafeMode() async throws {

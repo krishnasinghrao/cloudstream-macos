@@ -7,7 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.*
 
 /**
- * Plan RT-17: an offline engine restart with every kind of installation
+ * An offline engine restart with every kind of installation
  * present — signed, community with a publisher digest, hashless (locally
  * observed), disabled and quarantined — and with a state file written before
  * this runtime's newer receipt fields existed. Real translation and loading.
@@ -44,7 +44,7 @@ class RestartMatrixTest {
             "Quarantined" to manager.install(signed.url, "Quarantined").id,
         )
         manager.setEnabled(ids.getValue("Disabled"), false)
-        manager.quarantineSync(ids.getValue("Quarantined"), "crashed repeatedly")
+        ids.getValue("Quarantined").let { manager.quarantineSync(it, DaemonState.snapshot().installations.getValue(it).generation, "crashed repeatedly") }
         assertEquals(setOf("signed_catalog", "publisher_digest", "local_observation"),
             RepositoryService.installedPlugins().mapNotNull { it.verificationMode }.toSet())
 

@@ -1,8 +1,8 @@
 # ADR-0021: library pages for titles and single episodes
 
 **Status:** Accepted. 2026-10-08.
-**[To-dos](../archive/plans/To-dos/to-dos.md):** feature ideas 1 (custom library pages), 2 (individual episodes on
-a page) and 5 (Favorites, and now pages, on the Home row).
+**Covers:** custom library pages, single episodes on a page, and Favorites and
+pages on the Home row.
 
 ## Context
 
@@ -31,6 +31,9 @@ being cleared, and needs no title row to exist. The title's ID still links
 the entry to its history, so episode cards show progress and watched marks,
 and the provider-identity migration re-keys entries with everything else.
 
+Entries of a merged title sit under its primary, and a title or episode counts
+as on a page whichever of its sources it was added from (ADR-0020).
+
 **Episodes play from the page.** Clicking an episode card loads the show's
 episode list and plays that episode, resuming it when it was left part-way.
 Episode data that a provider has changed is found again by season, number
@@ -50,8 +53,12 @@ a file path; the menus hide Add to Page for them and the store refuses them.
   item and New Page…, on title pages (toolbar), episode rows, library cards,
   search and Discover results, and page cards.
 - A page shows **Titles** as 2:3 posters and **Episodes** as 16:9 cards, the
-  same shape as the episode list on a show's page. It sorts by date added or
-  name and is filtered by the window's search field.
+  same shape as the episode list on a show's page. It sorts by custom order,
+  date added, release date or name and is filtered by the window's search
+  field. Custom order is the arrangement kept in each entry's `sortPosition`
+  (entries added since come first). A page that was arranged shows it until
+  the person picks another sort; any other page starts with date added. The
+  Home row reads a page through the same code, so both show one order.
 - The Home row picker offers the watch statuses, Favorites and every page.
   A deleted page falls back to Plan to Watch.
 
