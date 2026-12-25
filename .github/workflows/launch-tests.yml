@@ -1,0 +1,41 @@
+name: launch-tests
+on:
+  push:
+    branches: [claude/launch-probe-tests]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [fixed, old]
+    runs-on: macos-15
+    env:
+      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/mac-toolchain
+      - run: |
+          ./gradlew :engine:jar :engine:sbom --console=plain -q
+          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar > /dev/null
+          CS_MEDIA_MIN_OS=15.0 scripts/bundle_media.sh > /dev/null
+      - if: matrix.side == 'old'
+        run: |
+          python3 - <<'P'
+          p='client/Sources/UI/Navigation/RootView.swift'; s=open(p).read()
+          width="            .navigationSplitViewColumnWidth(min: SidebarLayout.minWidth, ideal: SidebarLayout.idealWidth, max: SidebarLayout.maxWidth)\n"
+          assert width in s
+          s=s.replace(width,"").replace("        toolbar(removing: .sidebarToggle)\n","        navigationSplitViewColumnWidth(min: SidebarLayout.minWidth, ideal: SidebarLayout.idealWidth, max: SidebarLayout.maxWidth)\n            .toolbar(removing: .sidebarToggle)\n")
+          open(p,'w').write(s)
+          P
+          git diff | head -30
+      - run: |
+          cd client; xcodegen generate -q
+          xcodebuild -project CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DD \
+            -only-testing:CloudStreamMacTests/LaunchLayoutTests -only-testing:CloudStreamMacTests/HomeSuggestionsTests test CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1 > t.log 2>&1 || echo FAILED
+          grep -E "error:|Test Case.*(passed|failed)|Executed" t.log | sort -u | head -80
