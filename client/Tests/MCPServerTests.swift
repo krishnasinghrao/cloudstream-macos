@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import Network
+import SwiftData
 import XCTest
 @testable import CloudStream
 
@@ -915,6 +916,58 @@ final class MCPBridgeToolTests: XCTestCase {
                        "every applied change keeps a recovery snapshot first")
         XCTAssertEqual(state.prompts.map(\.title), Array(repeating: "Open an address from the assistant?", count: 3),
                        "auto-approve applies reversible changes without asking; only each new address is asked about, once")
+    }
+
+    func testAPageEntryIsNamedByItsIDAndAMergeNamesTheTitleItKeeps() async throws {
+        let recorder = CurationRecorder()
+        let (bridge, store, token, _) = try curationHarness(recorder: recorder)
+        let first = curationDetails(url: "https://example.invalid/films/Heat"), second = curationDetails(url: "https://example.invalid/films/Contact")
+        for title in [first, second] { try store.upsertLibraryEntry(details: title, watchType: .planToWatch) }
+        try store.recordProgress(details: first, episode: nil, progressSeconds: 600, totalDurationSeconds: 6000)
+
+        // One episode on the page twice, as merging in 1.5.0 could leave it.
+        let page = try store.createPage(named: "Favorite Episodes")
+        let context = try XCTUnwrap(store.container).mainContext
+        for data in ["old|1|1", "new|1|1||"] {
+            let episode = EpisodeDto(data: data, name: nil, season: 1, episode: 1, posterUrl: nil, description: nil, score: nil,
+                                     date: nil, runTimeMinutes: nil, audio: nil)
+            context.insert(LibraryPageEntry(pageID: page, itemID: second.id, details: second, episode: episode))
+        }
+        try context.save()
+        let args: [String: MCPJSONValue] = ["pageId": .string(page), "dryRun": .bool(false)]
+        let twice = try await call(bridge, token: token, "library_page_remove",
+                                   args.merging(["itemId": .string(second.id), "season": .int(1), "episode": .int(1)]) { $1 })
+        XCTAssertEqual(twice.outcome, "invalid_arguments")
+        XCTAssertTrue(twice.error?.contains("entryId") == true, twice.error ?? "")
+        let entryId = LibraryPageEntry.key(pageID: page, itemID: second.id, episodeData: "old|1|1")
+        let wrongTitle = try await call(bridge, token: token, "library_page_remove",
+                                        args.merging(["entryId": .string(entryId), "itemId": .string(first.id)]) { $1 })
+        XCTAssertEqual(wrongTitle.outcome, "invalid_arguments")
+        let removed = try await call(bridge, token: token, "library_page_remove", args.merging(["entryId": .string(entryId)]) { $1 })
+        XCTAssertTrue(removed.ok, removed.error ?? "")
+        XCTAssertEqual(try store.pageEntries(pageID: page).map(\.episodeData), ["new|1|1||"])
+        let gone = try await call(bridge, token: token, "library_page_remove", args.merging(["entryId": .string(entryId)]) { $1 })
+        XCTAssertEqual(gone.outcome, "not_found")
+        let nothingNamed = try await call(bridge, token: token, "library_page_remove", args)
+        XCTAssertEqual(nothingNamed.outcome, "invalid_arguments")
+
+        let ids: MCPJSONValue = .array([.string(second.id), .string(first.id)])
+        let preview = try await call(bridge, token: token, "library_reassign_or_merge", ["action": .string("merge"), "itemIds": ids])
+        XCTAssertEqual(preview.outcome, "dry_run")
+        XCTAssertTrue(preview.payload.objectValue?["plannedAction"]?.stringValue?.contains("itemId \(first.id)") == true, "the one played last")
+        let merged = try await call(bridge, token: token, "library_reassign_or_merge",
+                                    ["action": .string("merge"), "itemIds": ids, "dryRun": .bool(false)])
+        XCTAssertEqual(data(merged)["itemId"]?.stringValue, first.id)
+        XCTAssertEqual(try store.pageEntries(pageID: page).map(\.itemID), [first.id], "its place on the page follows")
+        let again = try await call(bridge, token: token, "library_reassign_or_merge",
+                                   ["action": .string("merge"), "itemIds": ids, "dryRun": .bool(false)])
+        XCTAssertEqual(again.outcome, "invalid_arguments")
+
+        // Saved but in no collection is not the same as not saved at all.
+        try store.setWatchType(itemIDs: [first.id], watchType: nil)
+        let analytics = data(try await call(bridge, token: token, "library_analytics"))
+        XCTAssertEqual(analytics["pageOnlyEntryCount"]?.intValue, 1)
+        XCTAssertEqual(analytics["unlinkedPageEntryCount"]?.intValue, 0)
     }
 
     func testNewReversibleToolsChangeNothingWhilePreviewing() async throws {

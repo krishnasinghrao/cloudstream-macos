@@ -31,6 +31,9 @@ being cleared, and needs no title row to exist. The title's ID still links
 the entry to its history, so episode cards show progress and watched marks,
 and the provider-identity migration re-keys entries with everything else.
 
+Entries of a merged title sit under its primary, and a title or episode counts
+as on a page whichever of its sources it was added from (ADR-0020).
+
 **Episodes play from the page.** Clicking an episode card loads the show's
 episode list and plays that episode, resuming it when it was left part-way.
 Episode data that a provider has changed is found again by season, number

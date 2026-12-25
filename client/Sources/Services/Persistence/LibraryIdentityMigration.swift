@@ -173,3 +173,66 @@ extension LibraryIdentityMigration {
         }
     }
 }
+
+/// Where a provider keeps a title, apart from the host that served it. Some
+/// providers answer from several mirrors and put the current one before the
+/// same address, so the full address alone names one title twice.
+struct TitleAddress: Sendable {
+    let providerID: String
+    /// Everything after the host.
+    let place: String
+    let title: String
+    let year: Int?
+    let family: String
+
+    /// Nil when the address is no web address with a place of its own, and
+    /// for downloads and live channels, which never join another entry.
+    init?(providerID: String?, url: String, title: String, year: Int?, mediaType: String) {
+        let type = mediaType.lowercased()
+        guard let providerID, !providerID.isEmpty, !["download", "live", "livestream"].contains(type),
+              let place = Self.place(in: url) else { return nil }
+        self.providerID = providerID
+        self.place = place
+        self.title = title
+        self.year = year
+        family = LibraryStore.typeFamily(mediaType) ?? type
+    }
+
+    init?(_ item: StoredMediaItem) {
+        self.init(providerID: item.providerID, url: item.providerURL, title: item.title, year: item.releaseYear, mediaType: item.mediaType)
+    }
+
+    init?(_ details: DetailsDto) {
+        self.init(providerID: details.providerId, url: details.url, title: details.name, year: details.year, mediaType: details.type)
+    }
+
+    /// Titles that can only be the same one share this.
+    var key: String { "\(providerID)\u{1F}\(place)" }
+
+    /// Whether both are one title behind two hosts. One provider may also
+    /// serve several sites that number their titles alike, so the place alone
+    /// is not enough: it has to hold an ID too long to be shared by chance,
+    /// or the name and the known year agree as well.
+    func isSameTitle(as other: TitleAddress) -> Bool {
+        guard key == other.key, family == other.family else { return false }
+        if Self.holdsLongID(place) { return true }
+        guard let year, year > 0, year == other.year else { return false }
+        let name = LibraryStore.normalizedTitle(title)
+        return !name.isEmpty && name == LibraryStore.normalizedTitle(other.title)
+    }
+
+    static func place(in url: String) -> String? {
+        guard let scheme = url.range(of: "://"), ["http", "https"].contains(url[..<scheme.lowerBound].lowercased()),
+              let start = url[scheme.upperBound...].firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) else { return nil }
+        let place = String(url[start...])
+        return place.count > 1 ? place : nil
+    }
+
+    /// A number of 12 digits or more, or a hexadecimal ID of 24 or more.
+    static func holdsLongID(_ place: String) -> Bool {
+        place.split { !$0.isASCII || !($0.isLetter || $0.isNumber) }.contains { word in
+            word.count >= 12 && word.allSatisfy(\.isNumber)
+                || word.count >= 24 && word.allSatisfy(\.isHexDigit) && word.contains(where: \.isNumber)
+        }
+    }
+}

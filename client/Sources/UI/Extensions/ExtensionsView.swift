@@ -448,6 +448,10 @@ private struct InstalledExtensionRow: View {
                 if plugin.updateAvailable == true, let available = plugin.availableVersion {
                     Text("Version \(available) is available").font(.caption).foregroundStyle(.blue)
                 }
+                if plugin.updateAvailable == true, let error = plugin.updateError, !error.isEmpty {
+                    Label("The update couldn’t be used, so the installed version stays. \(error)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange).lineLimit(3).help(error)
+                }
                 if plugin.repositoryPresent == false {
                     Text("Its repository was removed; this extension no longer receives updates.").font(.caption).foregroundStyle(.secondary)
                 } else if plugin.missingFromCatalog == true {

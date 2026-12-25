@@ -471,10 +471,14 @@ struct MCPToolDispatcher: Sendable {
             let visibleIDs = Set(items.map(\.id))
             var unlinked: [MCPJSONValue] = []
             var unlinkedCount = 0
+            var pageOnlyCount = 0
             for page in try store.pages() {
                 for entry in try store.pageEntries(pageID: page.id) where !visibleIDs.contains(entry.itemID) {
-                    let primary = try store.item(id: entry.itemID)?.mergedIntoID
-                    if let primary, visibleIDs.contains(primary) { continue }
+                    if let item = try store.item(id: entry.itemID) {
+                        // Saved, only not in a collection: kept on pages alone.
+                        if !visibleIDs.contains(item.mergedIntoID ?? item.id) { pageOnlyCount += 1 }
+                        continue
+                    }
                     unlinkedCount += 1
                     if unlinked.count < 50 {
                         unlinked.append(.object([
@@ -498,6 +502,7 @@ struct MCPToolDispatcher: Sendable {
                 "byWatchType": counts(byStatus),
                 "ratingDistribution": .object(Dictionary(uniqueKeysWithValues: ratings.enumerated().map { (String($0.offset), MCPJSONValue.int($0.element)) })),
                 "watchSecondsByMediaType": .object(secondsByType.mapValues(MCPJSONValue.double)),
+                "pageOnlyEntryCount": .int(pageOnlyCount),
                 "unlinkedPageEntryCount": .int(unlinkedCount),
                 "unlinkedPageEntries": .array(unlinked),
             ])
@@ -619,34 +624,11 @@ struct MCPToolDispatcher: Sendable {
 
         case "library_find_duplicates":
             let store = deps.libraryStore()
-            let items = try visibleLibraryItems(in: store)
-            var strongBuckets: [String: [StoredMediaItem]] = [:]
-            var softBuckets: [String: [StoredMediaItem]] = [:]
-            for item in items where item.mediaType != "Download" {
-                if let strong = LibraryStore.strongMatchKey(item) {
-                    strongBuckets[strong, default: []].append(item)
-                }
-                let normalized = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let softKey = "\(item.mediaType.lowercased())::\(normalized)"
-                softBuckets[softKey, default: []].append(item)
-            }
-            var groups: [MCPJSONValue] = []
-            var coveredIDs = Set<String>()
-            for (_, bucket) in strongBuckets where bucket.count > 1 {
-                bucket.forEach { coveredIDs.insert($0.id) }
-                groups.append(.object([
-                    "matchConfidence": .string("strong_with_year"),
-                    "items": .array(bucket.map(serializeItemSummary)),
-                ]))
-            }
-            for (_, bucket) in softBuckets where bucket.count > 1 {
-                let uncovered = bucket.filter { !coveredIDs.contains($0.id) }
-                if uncovered.count > 1 {
-                    groups.append(.object([
-                        "matchConfidence": .string("title_and_type"),
-                        "items": .array(uncovered.map(serializeItemSummary)),
-                    ]))
-                }
+            let groups: [MCPJSONValue] = try store.duplicateGroups().map { group in
+                .object([
+                    "matchConfidence": .string(group.match.rawValue),
+                    "items": .array(group.items.map(serializeItemSummary)),
+                ])
             }
             return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                 "groupCount": .int(groups.count),
@@ -1054,12 +1036,44 @@ struct MCPToolDispatcher: Sendable {
 
         case "library_page_remove":
             let pageId = try requiredString("pageId", in: args)
-            let itemId = try requiredString("itemId", in: args)
+            let entryId = try optionalString("entryId", in: args, maxLength: 1_024)
             let season = try optionalInt("season", in: args, range: 0...10_000)
             let episodeNumber = try optionalInt("episode", in: args, range: 0...100_000)
             if season != nil && episodeNumber == nil { throw MCPToolError.invalidArguments("season needs an episode.") }
             let store = deps.libraryStore()
             guard let page = try store.page(id: pageId) else { throw MCPToolError.notFound("Library page not found.") }
+            if let entryId {
+                guard episodeNumber == nil else { throw MCPToolError.invalidArguments("entryId already names one entry; leave out season and episode.") }
+                guard let entry = try store.pageEntries(pageID: pageId).first(where: { $0.id == entryId }) else {
+                    throw MCPToolError.notFound("This page has no entry with this entryId. library_list_pages lists them.")
+                }
+                if let itemId = try optionalString("itemId", in: args, maxLength: 1_024), !itemId.isEmpty, itemId != entry.itemID,
+                   try !store.titleSources(itemID: entry.itemID).contains(where: { $0.id == itemId }) {
+                    throw MCPToolError.invalidArguments("This entry belongs to another itemId.")
+                }
+                let (itemID, entrySeason, entryEpisode) = (entry.itemID, entry.season, entry.episode)
+                let what = (entry.isEpisode ? "\(entry.episodeLabel ?? "an episode") of " : "") + MCPConfirmationRequest.quoted(entry.title)
+                if let preview = await gateTier2(
+                    def: def, args: args, context: context,
+                    title: entry.isEpisode ? "Remove episode from page?" : "Remove title from page?",
+                    detail: "Remove \(what) from the page \(MCPConfirmationRequest.quoted(page.name))."
+                ) { return preview }
+                guard try store.pageEntries(pageID: pageId).contains(where: { $0.id == entryId }) else {
+                    throw MCPToolError.notFound("The entry changed or was removed while the confirmation was open; nothing changed.")
+                }
+                let snapshot = try recoverySnapshot(def, deps: deps)
+                try store.removePageEntry(id: entryId)
+                return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
+                    "pageId": .string(pageId),
+                    "entryId": .string(entryId),
+                    "itemId": .string(itemID),
+                    "season": .optionalInt(entrySeason),
+                    "episode": .optionalInt(entryEpisode),
+                    "isMember": .bool(false),
+                    "recoverySnapshot": .bool(snapshot),
+                ])))
+            }
+            let itemId = try requiredString("itemId", in: args)
             guard let item = try findItem(id: itemId, in: store) else { throw MCPToolError.notFound("Library title not found.") }
             var entry: LibraryPageEntry?
             if let episodeNumber {
@@ -1069,7 +1083,9 @@ struct MCPToolDispatcher: Sendable {
                 }
                 guard !matches.isEmpty else { throw MCPToolError.notFound("This episode is not on the page.") }
                 guard matches.count == 1 else {
-                    throw MCPToolError.invalidArguments("More than one matching episode is on the page; give its season.")
+                    throw MCPToolError.invalidArguments(Set(matches.map(\.season)).count > 1
+                        ? "More than one matching episode is on the page; give its season."
+                        : "This episode is on the page more than once; give the entryId of one from library_list_pages.")
                 }
                 entry = matches[0]
             }
@@ -1282,15 +1298,23 @@ struct MCPToolDispatcher: Sendable {
                     throw MCPToolError.invalidArguments("merge requires at least 2 itemIds.")
                 }
                 let names = try titleNames(itemIds, in: store)
+                guard let kept = try store.mergePrimary(itemIDs: itemIds) else {
+                    throw MCPToolError.invalidArguments("There is nothing to merge: these are sources of one title already, or downloaded files.")
+                }
                 if let preview = await gateTier2(
                     def: def, args: args, context: context,
                     title: "Merge library titles?",
-                    detail: "Merge \(itemIds.count) titles into one:\n\(names)"
+                    detail: "Merge \(itemIds.count) titles into one:\n\(names)\nIn front stays \(quoted(kept)), itemId \(MCPConfirmationRequest.clean(kept.id, keepNewlines: false, limit: 200)): the one played last, or changed last when none was, among those whose extension is installed."
                 ) { return preview }
-                try store.mergeTitles(itemIDs: itemIds)
+                let snapshot = try recoverySnapshot(def, deps: deps)
+                guard let primaryID = try store.mergeTitles(itemIDs: itemIds) else {
+                    throw MCPToolError.notFound("The titles changed while the confirmation was open; nothing changed.")
+                }
                 return ok(def, MCPToolCallResponse.envelope(origin: .userLibrary, data: .object([
                     "action": .string("merge"),
                     "mergedCount": .int(itemIds.count),
+                    "itemId": .string(primaryID),
+                    "recoverySnapshot": .bool(snapshot),
                 ])))
             case "reassign":
                 let providerId = try requiredString("providerId", in: args)
@@ -1376,7 +1400,7 @@ struct MCPToolDispatcher: Sendable {
             guard details.type != "Download", details.localDownloadID == nil else {
                 throw MCPToolError.invalidArguments("The provider returned an unsupported title type.")
             }
-            let progress = try store.episodeProgress(itemID: source.id)
+            let progress = try store.episodeProgress(itemID: source.id, episodes: details.episodes)
             let episode: EpisodeDto?
             let savedPosition: Double?
             if let episodeNumber {
@@ -1389,7 +1413,9 @@ struct MCPToolDispatcher: Sendable {
                 savedPosition = film == nil ? titleResumePoint(source) : resumePoint(film)
             } else {
                 let sequence = PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? source.lastAudio : nil)
-                let pick = NextEpisodeResolver.pick(episodes: sequence.episodes, progress: progress, lastEpisodeData: source.lastEpisodeData)
+                let pick = NextEpisodeResolver.pick(episodes: sequence.episodes, progress: progress,
+                    lastEpisodeData: EpisodeHistory.Index(details.episodes).data(of: source.lastEpisodeData, season: source.lastSeason,
+                                                                                episode: source.lastEpisode, audio: source.lastAudio))
                 if pick?.resumeAt == nil,
                    let last = try? LibraryStore.resumeEpisode(in: details, data: source.lastEpisodeData, season: source.lastSeason,
                                                               episode: source.lastEpisode, audio: source.lastAudio),
@@ -2289,6 +2315,7 @@ struct MCPToolDispatcher: Sendable {
             "providers": .array(plugin.providers.map(MCPJSONValue.string)),
             "providerIds": .array((plugin.providerIds ?? []).map(MCPJSONValue.string)),
             "updateAvailable": .optionalBool(plugin.updateAvailable),
+            "updateError": .optionalString(plugin.updateError),
             "process": .optionalString(plugin.process),
             "lastError": .optionalString(plugin.lastError),
             "compatibility": plugin.compatibility.map { compat in

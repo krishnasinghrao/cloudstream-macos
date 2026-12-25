@@ -174,6 +174,8 @@ data class PluginDto(
     val installedAt: Long = 0,
     val availableVersion: Int? = null,
     val updateAvailable: Boolean = false,
+    /** Why the update offered could not start when it was last tried; the installed version stayed. */
+    val updateError: String? = null,
     val previousVersion: Int? = null,
     val missingFromCatalog: Boolean = false,
     val repositoryPresent: Boolean = true,

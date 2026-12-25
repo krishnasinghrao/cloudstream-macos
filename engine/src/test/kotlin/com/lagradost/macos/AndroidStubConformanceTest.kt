@@ -143,6 +143,15 @@ class AndroidStubConformanceTest {
         assertFailsWith<PolicyException> { policy.requireRepository("https://b.invalid/repo.json", userInitiated = true) }
     }
 
+    @Test fun `the Android version is there and names the API the host types follow`() {
+        // Extensions read these as static fields of the nested classes.
+        assertEquals(35, android.os.Build.VERSION::class.java.getField("SDK_INT").getInt(null))
+        assertEquals("15", android.os.Build.VERSION::class.java.getField("RELEASE").get(null))
+        assertEquals("android.os.Build\$VERSION", android.os.Build.VERSION::class.java.name)
+        assertEquals(26, android.os.Build.VERSION_CODES::class.java.getField("O").getInt(null))
+        assertTrue(CompatibilityAssessment.hostProvides("android/os/Build\$VERSION"))
+    }
+
     /** #69: UI and package types that popular extensions reach while loading or searching. */
     @Test fun `typefaces keep family and style like Android`() {
         assertEquals(android.graphics.Typeface.NORMAL, android.graphics.Typeface.DEFAULT.getStyle())

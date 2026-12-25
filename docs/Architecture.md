@@ -35,7 +35,8 @@ library writes use the same contract; library/history navigation and Handoff/
 deep links carry the provider ID separately from the display name. Older
 name-only routes remain readable.
 
-Existing known-provider legacy rows are located by exact provider ID and URL.
+Existing known-provider rows are located by exact provider ID and URL, or by the
+same address at another mirror of the provider (`TitleAddress`, ADR-0020).
 Migration first preserves the original schema before opening an older store and
 then takes a verified SQLite backup of the current graph before rekeying. SQLite
 backup includes committed WAL contents. One owned SwiftData transaction updates

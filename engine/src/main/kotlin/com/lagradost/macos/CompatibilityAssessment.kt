@@ -15,7 +15,7 @@ import java.util.zip.ZipInputStream
  * assessments are recognizably stale.
  */
 object RuntimeProfile {
-    const val VERSION = "cloudstream-macos-runtime-7"
+    const val VERSION = "cloudstream-macos-runtime-8"
 
     // 2: android.os Handler/Looper/Message/SystemClock/Bundle and android.text.TextUtils (RT-14).
     // 3: Android resources (RT-13), app types (Event, MainActivity, PluginManager, CommonActivity,
@@ -27,6 +27,7 @@ object RuntimeProfile {
     // 6: android.content.DialogInterface and android.view.View with their listener interfaces (inert UI).
     // 7: android.graphics.Typeface, android.view.ViewGroup (+ LayoutParams), android.widget.TextView (inert UI),
     //    android.content.pm.PackageManager/PackageInfo and Context.getPackageManager (host package only) (#69).
+    // 8: android.os.Build.VERSION and VERSION_CODES.
 
     /** The JDK: always present, never assessed. */
     internal val PLATFORM_PACKAGES = listOf("java/", "javax/", "jdk/", "sun/")

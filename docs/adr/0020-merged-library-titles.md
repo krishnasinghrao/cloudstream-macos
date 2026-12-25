@@ -23,7 +23,10 @@ lightweight migration). The row it points to is the title's **primary**.
   changing them. A secondary is also left out of Continue Watching.
 - **Progress stays with its source.** A secondary keeps its resume pointer,
   per-episode progress, playback preferences and history rows; nothing is
-  re-keyed or translated between providers.
+  re-keyed between providers. A title page reads the episodes of all its
+  sources together, matched by season, number and edition (ADR-0011), so
+  what was watched at one is ticked at the others. Marking an episode
+  unwatched and Clear Watch History therefore reach every source.
 - **The source last played fronts the title.** Recording progress on a
   secondary promotes it: it takes the title's status, favourite, rating,
   note, custom order and chosen poster (ADR-0025), and the other sources point
@@ -41,6 +44,23 @@ lightweight migration). The row it points to is the title's **primary**.
   Conflicts resolve to: the most active status (Watching > On Hold >
   Plan to Watch > Completed > Dropped, by most recent change), favourite if
   any source is, the most recently changed rating, both notes.
+  `mergePrimary` tells which source would stay in front, and the MCP tool
+  names it before and after merging.
+- **Mirrors are one source, not two.** A provider that rotates its host puts
+  another one before the same address, and so before the same title.
+  `TitleAddress` compares addresses without the host. It takes two for one
+  title only within one provider installation and type of title, and only when
+  the address holds an ID too long to be shared by chance (12 digits, or 24
+  hexadecimal characters) or the name and known year agree too: one provider
+  may serve several sites that number their titles alike. Opening such a
+  title finds the row it was saved under. Rows already doubled are folded into
+  one like an explicit reassignment (#66), after a recovery copy, at launch
+  and after a restore, unless the user took them apart or they belong to two
+  different merged titles. IDs are never recomputed: they stay what backups
+  and older versions know.
+- **Pages follow the title.** An entry of a merged source moves to the
+  primary, and again when another source is played. A whole title is on a page
+  once. An episode keeps the address it was saved from.
 - **Separating** a source clears its `mergedIntoID` and gives it a copy of
   the title's status, so it reappears where the title is. It also sets
   `keptSeparate` on that source: automatic merging skips it from then on,

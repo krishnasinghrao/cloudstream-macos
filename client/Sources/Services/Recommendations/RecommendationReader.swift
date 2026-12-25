@@ -217,14 +217,20 @@ enum RecommendationReader {
     private static func readHistory(_ context: ModelContext) throws -> (byItem: [String: Played], plays: [ViewingHabits.Play]) {
         var descriptor = FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.positionSeconds > 0 || $0.watched })
         // Episode data strings can be long, and none of them are used.
-        descriptor.propertiesToFetch = [\.itemID, \.positionSeconds, \.watched, \.updatedAt, \.kind]
+        descriptor.propertiesToFetch = [\.itemID, \.season, \.episode, \.audio, \.positionSeconds, \.watched, \.updatedAt, \.kind]
+        // One episode may have a row for each way its provider wrote it.
+        var counted = Set<String>()
+        func isFirst(_ row: EpisodeProgress, as count: String) -> Bool {
+            guard let season = row.season, let episode = row.episode else { return true }
+            return counted.insert("\(row.itemID)|\(season)|\(episode)|\(row.audio ?? "")|\(count)").inserted
+        }
         var byItem: [String: Played] = [:]
         var plays: [ViewingHabits.Play] = []
         for row in try context.fetch(descriptor) {
             var played = byItem[row.itemID] ?? Played()
             if row.isMovie { played.filmWatched = played.filmWatched || row.watched } else {
-                if row.watched { played.watched += 1 }
-                played.started += 1
+                if row.watched, isFirst(row, as: "watched") { played.watched += 1 }
+                if isFirst(row, as: "started") { played.started += 1 }
             }
             // A row marked watched by hand was not played then.
             if row.positionSeconds > 0 { plays.append(.init(date: row.updatedAt, isFilm: row.isMovie)) }

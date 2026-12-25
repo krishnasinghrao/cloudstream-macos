@@ -139,6 +139,25 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   stopped them, pause at once, and finish behind the lock when a site needs a
   hidden page. After a downloaded episode the next one plays from disk too,
   also without a connection.
+- **One title, once**: a provider that answers from changing mirror addresses
+  (MovieBox) no longer makes a saved title look new, with **Add to Library**
+  and its history on a second entry. Entries already doubled that way are
+  joined when your library opens, after a recovery copy, with their status,
+  favorite, rating, notes, pages and history.
+- **Watched episodes stay marked** when a provider changes how it writes its
+  episodes, and a title with several sources shows what you watched at any of
+  them. History lists each episode once. **Clear Watch History** clears every
+  source of the title.
+- **Extension updates that can't run on your Mac** say why on the Extensions
+  screen, and automatic updates stop trying the same file over and over.
+  Extensions that ask for the Android version, such as Eclipsia's update, no
+  longer stop there.
+- **Pages follow merged titles**: an entry moves to the title that is shown,
+  and a title is on a page once, whichever source you added it from.
+- **AI assistants (MCP)**: duplicates are found by address, TMDB or IMDb ID
+  and title, also among titles you only played; merging names the title that
+  stays in front; one of two equal page entries can be removed with `entryId`;
+  and analytics counts titles kept only on pages apart from missing ones.
 - **Private notes are saved while you type**, and before you quit, lock or
   switch profiles. A note changed elsewhere meanwhile is kept beside yours.
 - **Your own order**: rearranging a collection while another sort was showing
