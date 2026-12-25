@@ -1,0 +1,17 @@
+name: mini-probe
+on:
+  push:
+    branches: [claude/launch-probe]
+permissions:
+  contents: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - run: probe/mini/run.sh
