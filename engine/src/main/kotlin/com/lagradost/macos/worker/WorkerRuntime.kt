@@ -860,14 +860,18 @@ internal object WorkerPool {
         }
         val now = System.currentTimeMillis()
         val key = crashKey(installationId, generation)
-        // A replaced generation's crashes are of no use any more.
-        crashes.keys.removeIf { it != key && it.startsWith(crashKey(installationId, "")) }
-        val recent = crashes.compute(key) { _, list ->
-            (list ?: mutableListOf()).apply { add(now); removeAll { now - it > CRASH_WINDOW_MS } }
-        }!!
-        DaemonLog.warn("worker.crashed", mapOf("installation" to installationId, "reason" to reason, "recent" to recent.size))
-        if (recent.size >= CRASH_BUDGET) {
-            crashes.remove(key)
+        val recent = synchronized(crashes) {
+            // Only what is too old goes: an update that crashes while it is
+            // tried out must not clear the record of the version still in use.
+            crashes.values.removeIf { times -> times.none { now - it <= CRASH_WINDOW_MS } }
+            val times = crashes.getOrPut(key) { mutableListOf() }
+            times += now
+            times.removeAll { now - it > CRASH_WINDOW_MS }
+            if (times.size >= CRASH_BUDGET) crashes.remove(key)
+            times.size
+        }
+        DaemonLog.warn("worker.crashed", mapOf("installation" to installationId, "reason" to reason, "recent" to recent))
+        if (recent >= CRASH_BUDGET) {
             onQuarantine(installationId, generation, "The extension stopped responding or crashed repeatedly ($reason). Retry to load it again.")
         }
     }
@@ -877,7 +881,7 @@ internal object WorkerPool {
         val owned = snapshot()
         owned.forEach { it.handle.retire() }
         runBlocking { withTimeout(10_000) { owned.forEach { it.released.await() } } }
-        crashes.clear()
+        synchronized(crashes) { crashes.clear() }
         raisedHeap.clear()
         synchronized(poolLock) { pins.clear() }
         shuttingDown = false

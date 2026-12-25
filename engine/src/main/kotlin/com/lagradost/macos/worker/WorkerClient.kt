@@ -408,6 +408,8 @@ internal class WorkerClient(
                     acquired = true
                 }
                 if (!acquired) throw com.lagradost.macos.WorkerCapacityException()
+                // The slot came free because the caller left: this one is being withdrawn too.
+                if (liveCallRemainingMs() <= 0) throw CancellationException("No call is left")
                 work(budgetMs - (monotonicMs() - started))
             } finally { if (acquired) slots.release() }
         }

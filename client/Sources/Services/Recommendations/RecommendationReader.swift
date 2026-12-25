@@ -50,7 +50,10 @@ enum RecommendationReader {
         func fileKey(_ name: String) -> TitleKey { TitleKey(name: name, mediaType: "", year: nil) }
         let files = Dictionary(grouping: try downloads.fetch(FetchDescriptor<DownloadRecord>()).filter { $0.statusRaw == 4 }) { fileKey($0.title).text }
         func isFile(_ record: DownloadRecord, of row: StoredMediaItem) -> Bool {
-            guard fileKey(record.title).matches(fileKey(row.title)), !record.isFilm || row.knownEpisodeCount == 0 else { return false }
+            let type = row.mediaType.lowercased()
+            let isShow = row.knownEpisodeCount > 0 || type == "tvseries" || type == "asiandrama"
+            let isMovie = row.knownEpisodeCount == 0 && TitleKey.family(of: type) == "movie"
+            guard fileKey(record.title).matches(fileKey(row.title)), !(record.isFilm ? isShow : isMovie) else { return false }
             guard let id = record.providerID, !id.isEmpty, let own = row.providerID, !own.isEmpty else { return record.provider == row.providerName }
             return id == own
         }

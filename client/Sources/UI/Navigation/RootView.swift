@@ -7,7 +7,7 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppState.self) private var appState
     @State private var windowSession = WindowSession()
-    @State private var showOnboarding = !UserPreferences.shared.onboardingComplete
+    @State private var showOnboarding = !UserPreferences.shared.onboardingComplete && !AppLock.shared.isLocked
     /// Height of the title bar + toolbar, so top-trailing banners sit below
     /// the toolbar's search field instead of covering it.
     @State private var toolbarInset: CGFloat = 52

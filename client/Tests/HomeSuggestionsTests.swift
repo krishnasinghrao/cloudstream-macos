@@ -268,6 +268,16 @@ final class HomeSuggestionsTests: XCTestCase {
         XCTAssertTrue(try title(show).isDownloaded)
         XCTAssertFalse(try title(show).isUntouched)
         XCTAssertFalse(try title(show).isFinished, "neither one episode nor the film of that name is the show")
+
+        // By type too, for titles whose page was never opened.
+        let heist = details("Heist", year: 1995), series = details("Heist", type: "TvSeries", year: 2017, url: "https://a.test/heist-series")
+        for title in [heist, series] { try store.upsertLibraryEntry(details: title, watchType: .planToWatch) }
+        _ = try addDownload(series, label: "S1, E1", to: store)
+        XCTAssertFalse(try title(heist).isDownloaded, "an episode is no film")
+        let heistFile = try addDownload(heist, label: DownloadRecord.filmLabel, to: store)
+        try store.recordProgress(details: heistFile, episode: nil, progressSeconds: 5900, totalDurationSeconds: 6000)
+        XCTAssertTrue(try title(heist).isFinished)
+        XCTAssertFalse(try title(series).isFinished)
     }
 
     func testThePositionSaidIsTheOnePlayWouldStartAt() throws {

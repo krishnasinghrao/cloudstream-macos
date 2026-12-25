@@ -90,6 +90,7 @@ final class DetailsHeroTests: XCTestCase {
         XCTAssertEqual(note("new", "old", "old"), "new")
         XCTAssertEqual(note("", "old", "old"), "", "clearing it is a change")
         XCTAssertNil(note("same", "old", "same"), "both made the same change")
+        XCTAssertNil(note("old and more", "old", "old and more"), "added in both places, kept once")
     }
 
     func testANoteChangedInTwoPlacesKeepsBoth() {

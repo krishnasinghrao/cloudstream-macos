@@ -3909,10 +3909,17 @@ extension LibraryStore {
 
     /// Folds [titles] (each a primary) into the one last played, so its
     /// position stays in sight; when none was played, the one last changed.
+    /// A source whose extension is gone leads only when all are gone: the
+    /// title's card opens the one in front.
     private func merge(_ titles: [StoredMediaItem], plays: [String: Date], in context: ModelContext) throws {
         func activity(_ item: StoredMediaItem) -> Date { max(item.lastUpdated, item.progressUpdatedAt ?? .distantPast) }
-        let played = titles.filter { plays[$0.id] != nil }.max { (plays[$0.id] ?? .distantPast) < (plays[$1.id] ?? .distantPast) }
-        guard let primary = played ?? titles.max(by: { activity($0) < activity($1) }) else { return }
+        // Empty until the engine has listed its providers.
+        let usable = titles.filter { title in
+            installedProviders.contains { title.providerID?.isEmpty == false ? $0.id == title.providerID : $0.name == title.providerName }
+        }
+        let candidates = usable.isEmpty ? titles : usable
+        let played = candidates.filter { plays[$0.id] != nil }.max { (plays[$0.id] ?? .distantPast) < (plays[$1.id] ?? .distantPast) }
+        guard let primary = played ?? candidates.max(by: { activity($0) < activity($1) }) else { return }
         for source in titles where source.id != primary.id {
             Self.absorbTitleState(of: source, into: primary)
             for field: ReferenceWritableKeyPath<StoredMediaItem, Date?> in [\.watchTypeUpdatedAt, \.favoriteUpdatedAt, \.ratingUpdatedAt, \.noteUpdatedAt] {
