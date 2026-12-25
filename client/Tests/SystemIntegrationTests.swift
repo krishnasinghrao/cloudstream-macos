@@ -32,9 +32,8 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertEqual(route("https://example.com"), .ignored)
     }
 
-    func testTitleURLRoundTrips() throws {
-        let url = try XCTUnwrap(DeepLinkRouter.titleURL(provider: "P & Q", url: "https://s/a?b=c&d=e"))
-        XCTAssertEqual(DeepLinkRouter.route(url), .openTitle(provider: "P & Q", url: "https://s/a?b=c&d=e"))
+    func testATitleLinkKeepsAnAddressWithItsOwnQuery() {
+        XCTAssertEqual(route("cloudstreamapp://open?provider=P%20%26%20Q&url=https://s/a?b%3Dc%26d%3De"), .openTitle(provider: "P & Q", url: "https://s/a?b=c&d=e"))
     }
 
     func testOverlongLinksAreIgnored() {

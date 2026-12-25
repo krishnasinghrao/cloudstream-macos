@@ -229,16 +229,6 @@ final class MCPBridgeService {
         )
     }
 
-    /// JSON for `mcpServers` in Claude Desktop, Cursor and similar clients.
-    func configSnippet(executablePath: String = MCPBridgeService.defaultExecutablePath()) -> String {
-        setupSnippet(for: .claudeDesktop, executablePath: executablePath)
-    }
-
-    /// A `claude mcp add` command line for Claude Code.
-    func claudeCodeCommand(executablePath: String = MCPBridgeService.defaultExecutablePath()) -> String {
-        setupSnippet(for: .claudeCode, executablePath: executablePath)
-    }
-
     nonisolated static func shellQuoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }

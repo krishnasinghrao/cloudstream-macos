@@ -21,8 +21,7 @@ extension RecommendationTitle {
         return DetailsDto(
             provider: source?.providerName ?? "", providerId: source?.providerID, url: source?.url ?? "", name: name,
             type: mediaType, posterUrl: posterURL.flatMap { CustomPosterReference.id(from: $0) == nil ? $0 : nil },
-            backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: year, durationMinutes: nil, score: nil, tags: [],
-            actors: [], contentRating: nil, comingSoon: false, episodes: [], movieData: nil, posterHeaders: posterHeaders
+            year: year, posterHeaders: posterHeaders
         )
     }
 

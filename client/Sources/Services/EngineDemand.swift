@@ -1,9 +1,7 @@
 import Synchronization
 
-/// Whether the app is asking the engine for anything. The two bridge polls
-/// (anti-bot solve, web-view media) exist to serve engine work, so they run
-/// at full speed while a request is in flight or just finished and back off
-/// when the app is idle, instead of waking both processes forever.
+/// Whether the app is asking the engine for anything: the health check runs
+/// often while it is, and seldom while the app is idle.
 enum EngineDemand {
     struct Lease: Sendable {
         fileprivate let counted: Bool
@@ -12,7 +10,7 @@ enum EngineDemand {
 
     /// Requests that are themselves polling and say nothing about demand.
     static let passivePaths: Set<String> = ["solve/pending", "media/pending", "webview/pending", "health"]
-    /// How long after the last request the bridges stay at full speed.
+    /// How long after the last request it counts as in use.
     static let lingering: Duration = .seconds(20)
 
     private static let state = Mutex<(inFlight: Int, lastEnded: ContinuousClock.Instant?)>((0, nil))
@@ -29,11 +27,6 @@ enum EngineDemand {
 
     static func isActive(now: ContinuousClock.Instant = .now) -> Bool {
         state.withLock { $0.inFlight > 0 || ($0.lastEnded.map { now - $0 < lingering } ?? false) }
-    }
-
-    /// The interval a bridge poll should wait before its next request.
-    static func pollInterval(active: Duration, idle: Duration, now: ContinuousClock.Instant = .now) -> Duration {
-        isActive(now: now) ? active : idle
     }
 
     /// Tests: forget earlier requests.

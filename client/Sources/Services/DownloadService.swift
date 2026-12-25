@@ -2033,12 +2033,6 @@ final class DownloadService {
         }
     }
 
-    // MARK: - Failure taxonomy
-
-    nonisolated static func classifyFailure(exitStatus: Int32, stderrTail: String) -> FailureReason {
-        DownloadPolicy.classifyFFmpegFailure(exitStatus: exitStatus, stderrTail: stderrTail)
-    }
-
     // MARK: - Notifications
 
     private func requestNotificationPermissionIfNeeded() {

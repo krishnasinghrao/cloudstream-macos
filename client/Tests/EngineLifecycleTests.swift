@@ -286,27 +286,15 @@ final class EngineLifecycleTests: XCTestCase {
         let supervisor = own(DaemonSupervisor(configuration: fastConfiguration(), makeLaunch: { [self] safe in
             prepared(root: root, index: 1, safeMode: safe)
         }, healthProbe: { _ in true }, activitiesEnabled: false))
-        let old = Task { for await _ in supervisor.stateChanges { if Task.isCancelled { break } } }
-        old.cancel()
-        await old.value
         supervisor.start()
         try await until { supervisor.endpoint != nil }
-        var first = supervisor.endpointChanges.makeAsyncIterator()
-        var second = supervisor.endpointChanges.makeAsyncIterator()
-        let firstEndpoint = await first.next()
-        let secondEndpoint = await second.next()
-        XCTAssertEqual(firstEndpoint, supervisor.endpoint)
-        XCTAssertEqual(secondEndpoint, supervisor.endpoint)
-        var state = supervisor.stateChanges.makeAsyncIterator()
-        let initialState = await state.next()
-        XCTAssertEqual(initialState, supervisor.state)
         let cancelled = Task { for await _ in supervisor.connectionChanges { if Task.isCancelled { break } } }
         cancelled.cancel()
         await cancelled.value
         var connection = supervisor.connectionChanges.makeAsyncIterator()
         let ready = await connection.next()
         XCTAssertEqual(ready, supervisor.connectionSnapshot)
-        XCTAssertEqual(ready?.endpoint, firstEndpoint)
+        XCTAssertEqual(ready?.endpoint, supervisor.endpoint)
         XCTAssertNotNil(ready?.launchID)
         await stop(supervisor)
         let disconnected = await connection.next()

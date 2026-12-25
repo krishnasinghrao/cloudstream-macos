@@ -56,17 +56,4 @@ enum DeepLinkRouter {
             return legacy.isEmpty ? .navigate(.search) : .search(String(legacy.prefix(200)))
         }
     }
-
-    /// The link that `route` opens as this title. Nothing in the app hands
-    /// one out yet; the tests use it to check that both directions agree.
-    static func titleURL(provider: String, providerID: String? = nil, url: String) -> URL? {
-        var components = URLComponents()
-        components.scheme = "cloudstreamapp"
-        components.host = "open"
-        components.queryItems = [URLQueryItem(name: "provider", value: provider), URLQueryItem(name: "url", value: url)]
-        if let providerID, !providerID.isEmpty {
-            components.queryItems?.append(URLQueryItem(name: "providerId", value: providerID))
-        }
-        return components.url
-    }
 }

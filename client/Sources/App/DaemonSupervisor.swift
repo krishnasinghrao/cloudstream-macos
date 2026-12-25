@@ -53,16 +53,10 @@ final class DaemonSupervisor {
     }
 
     private(set) var state: DaemonState = .initializing {
-        didSet {
-            stateSubscribers.values.forEach { $0.yield(state) }
-            publishConnectionSnapshot()
-        }
+        didSet { publishConnectionSnapshot() }
     }
     private(set) var endpoint: DaemonEndpoint? {
-        didSet {
-            if let endpoint { endpointSubscribers.values.forEach { $0.yield(endpoint) } }
-            publishConnectionSnapshot()
-        }
+        didSet { publishConnectionSnapshot() }
     }
     private(set) var launchID: UUID?
     private(set) var restartCount = 0
@@ -83,8 +77,6 @@ final class DaemonSupervisor {
     /// One reap per start request, so a lock held by something else cannot loop.
     private var orphanReapAttempted = false
     private let activitiesEnabled: Bool
-    @ObservationIgnored private var stateSubscribers: [UUID: AsyncStream<DaemonState>.Continuation] = [:]
-    @ObservationIgnored private var endpointSubscribers: [UUID: AsyncStream<DaemonEndpoint>.Continuation] = [:]
     @ObservationIgnored private var connectionSubscribers: [UUID: AsyncStream<ConnectionSnapshot>.Continuation] = [:]
 
     struct ConnectionSnapshot: Equatable, Sendable {
@@ -99,6 +91,8 @@ final class DaemonSupervisor {
 
     /// State and endpoint travel together, including disconnection. Consumers
     /// can reject a queued older snapshot against the current launch snapshot.
+    /// Every access is a subscription of its own that starts with the current
+    /// one; cancelling a window's cannot end another's.
     var connectionChanges: AsyncStream<ConnectionSnapshot> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
@@ -113,29 +107,6 @@ final class DaemonSupervisor {
     private func publishConnectionSnapshot() {
         let snapshot = connectionSnapshot
         connectionSubscribers.values.forEach { $0.yield(snapshot) }
-    }
-
-    /// Every access creates an independent subscription and replays current
-    /// state. Cancelling one window/consumer cannot terminate another's stream.
-    var stateChanges: AsyncStream<DaemonState> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            stateSubscribers[id] = continuation
-            continuation.yield(state)
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor in self?.stateSubscribers.removeValue(forKey: id) }
-            }
-        }
-    }
-    var endpointChanges: AsyncStream<DaemonEndpoint> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            endpointSubscribers[id] = continuation
-            if let endpoint { continuation.yield(endpoint) }
-            continuation.onTermination = { [weak self] _ in
-                Task { @MainActor in self?.endpointSubscribers.removeValue(forKey: id) }
-            }
-        }
     }
 
     private var launch: Launch?

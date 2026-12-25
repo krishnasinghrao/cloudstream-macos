@@ -51,8 +51,6 @@ struct OperationFailureDto: Codable, Sendable {
     let redactedCause: String?
     let remoteStatus: Int?
     let elapsedMs: Int
-    /// The error's own message, redacted by the engine; diagnostics only.
-    var redactedDetail: String? = nil
 }
 
 struct ErrorResponseDto: Codable, Sendable {

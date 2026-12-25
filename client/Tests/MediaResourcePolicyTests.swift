@@ -65,7 +65,6 @@ final class MediaResourcePolicyTests: XCTestCase {
             link(audio: [.init(url: "edl://file:///tmp/sentinel")]),
             link(audio: [.init(url: "https://cdn.example/audio", headers: ["Cookie": "bad\nheader"])])] {
             XCTAssertThrowsError(try PlayerViewModel.loadPlan(for: unsafe))
-            XCTAssertThrowsError(try PlayerViewModel.playableURL(for: unsafe))
             XCTAssertThrowsError(try DownloadService.ffmpegArguments(link: unsafe, outputPath: "/tmp/unused.part", format: "mp4"))
             XCTAssertFalse(DownloadPolicy.isDownloadable(unsafe))
         }

@@ -188,8 +188,6 @@ final class ProviderIdentityTests: XCTestCase {
         XCTAssertThrowsError(try backup.validate())
         backup.items = [item, entry(first, id: "different-legacy-key")]
         XCTAssertThrowsError(try backup.validate())
-        let link = try XCTUnwrap(DeepLinkRouter.titleURL(provider: first.provider, providerID: first.providerId, url: first.url))
-        XCTAssertEqual(DeepLinkRouter.route(link), .openTitle(provider: first.provider, providerID: first.providerId, url: first.url))
         XCTAssertEqual(DetailCoordinate.libraryItem(id: first.id, provider: first.provider, providerID: first.providerId, url: first.url).requestProvider, "stable")
     }
 }

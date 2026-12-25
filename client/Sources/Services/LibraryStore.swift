@@ -1375,18 +1375,7 @@ final class LibraryStore {
             name: item.title,
             type: item.mediaType,
             posterUrl: item.posterURL,
-            backgroundPosterUrl: item.bannerURL,
-            logoUrl: nil,
-            plot: nil,
-            year: nil,
-            durationMinutes: nil,
-            score: nil,
-            tags: [],
-            actors: [],
-            contentRating: nil,
-            comingSoon: false,
-            episodes: [],
-            movieData: nil,
+            backgroundPosterUrl: item.bannerURL
         )
         details.localDownloadID = item.downloadRecordID
         return details
@@ -1402,18 +1391,8 @@ final class LibraryStore {
             name: result.name,
             type: result.type,
             posterUrl: result.posterUrl,
-            backgroundPosterUrl: nil,
-            logoUrl: nil,
-            plot: nil,
             year: result.year,
-            durationMinutes: nil,
-            score: result.score,
-            tags: [],
-            actors: [],
-            contentRating: nil,
-            comingSoon: false,
-            episodes: [],
-            movieData: nil,
+            score: result.score
         )
     }
 
@@ -4423,9 +4402,7 @@ extension LibraryStore {
                 guard keys.insert(key).inserted else { continue }
                 let row = LibraryPageEntry(pageID: page.id, itemID: itemID, details: DetailsDto(
                     provider: entry.providerName, providerId: entry.providerID, url: entry.providerURL, name: entry.title,
-                    type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL, logoUrl: nil,
-                    plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
-                    comingSoon: false, episodes: [], movieData: nil,
+                    type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL
                 ), episode: entry.episodeData.map {
                     EpisodeDto(data: $0, name: entry.episodeName, season: entry.season, episode: entry.episode,
                                posterUrl: entry.episodeThumbnailURL, description: nil, score: nil, date: nil,
@@ -4518,17 +4495,6 @@ extension LibraryStore {
                 entry.sortPosition = Double(index + 1)
             }
             guard context.hasChanges else { return }
-            try save(context: context)
-        }
-    }
-
-    /// Sets what the page is for; empty clears it.
-    func setPageDescription(id: String, to rawDescription: String) throws {
-        try withMutation(shared: false) { context in
-            guard let page = try pageRow(id: id, in: context) else { throw PageError.pageNotFound }
-            let description = LibraryPagePolicy.normalizedDescription(rawDescription)
-            guard description != page.pageDescription else { return }
-            page.pageDescription = description
             try save(context: context)
         }
     }
@@ -4639,9 +4605,7 @@ extension LibraryStore {
     func detailsPreview(for entry: LibraryPageEntry) -> DetailsDto {
         DetailsDto(
             provider: entry.providerName, providerId: entry.providerID, url: entry.providerURL, name: entry.title,
-            type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL, logoUrl: nil,
-            plot: nil, year: nil, durationMinutes: nil, score: nil, tags: [], actors: [], contentRating: nil,
-            comingSoon: false, episodes: [], movieData: nil,
+            type: entry.mediaType, posterUrl: entry.posterURL, backgroundPosterUrl: entry.bannerURL
         )
     }
 
@@ -5121,9 +5085,7 @@ extension LibraryStore {
                 return
             }
             var details = DetailsDto(provider: record.provider, url: record.destinationPath, name: record.title, type: "Download",
-                posterUrl: nil, backgroundPosterUrl: nil, logoUrl: nil, plot: nil, year: nil,
-                durationMinutes: record.durationSeconds.map { Int($0 / 60) }, score: nil, tags: [], actors: [],
-                contentRating: nil, comingSoon: false, episodes: [], movieData: nil)
+                durationMinutes: record.durationSeconds.map { Int($0 / 60) })
             details.localDownloadID = record.id
             Task {
                 await appState.player.play(details: details, episode: nil, resumeAt: resumeAt,

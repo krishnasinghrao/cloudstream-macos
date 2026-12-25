@@ -529,19 +529,7 @@ struct DownloadedRow: View {
                 url: record.destinationPath,
                 name: record.title,
                 type: "Download",
-                posterUrl: nil,
-                backgroundPosterUrl: nil,
-                logoUrl: nil,
-                plot: nil,
-                year: nil,
-                durationMinutes: record.durationSeconds.map { Int($0 / 60) },
-                score: nil,
-                tags: [],
-                actors: [],
-                contentRating: nil,
-                comingSoon: false,
-                episodes: [],
-                movieData: nil,
+                durationMinutes: record.durationSeconds.map { Int($0 / 60) }
             )
             details.localDownloadID = record.id
             // The film's saved position, unless the user always starts over.

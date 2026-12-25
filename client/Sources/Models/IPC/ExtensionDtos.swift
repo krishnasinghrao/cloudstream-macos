@@ -128,7 +128,6 @@ struct PluginInstallRequestDto: Encodable, Sendable {
     let internalName: String
     let pluginUrl: String
     let fileHash: String?
-    var allowDowngrade: Bool = false
 }
 
 /// Body for update / rollback / retry / uninstall (IPC v4).
@@ -176,7 +175,6 @@ struct BackgroundRefreshDto: Codable, Sendable, Hashable {
     let repositories: Int
     let syncFailures: Int
     var updated: [String] = []
-    var updateFailures: [String] = []
 }
 
 struct ExtensionSettingsUpdateDto: Encodable, Sendable {
@@ -317,7 +315,6 @@ struct PluginDto: Codable, Sendable, Identifiable, Hashable {
     /// running, starting, disabled, failed, revoked, quarantined or safe_mode (IPC v4).
     var state: String? = nil
     var tier: String? = nil
-    var installedAt: Int? = nil
     var availableVersion: Int? = nil
     var updateAvailable: Bool? = nil
     /// Why the update offered could not start when it was last tried; the installed version stayed.
@@ -325,7 +322,6 @@ struct PluginDto: Codable, Sendable, Identifiable, Hashable {
     var previousVersion: Int? = nil
     var missingFromCatalog: Bool? = nil
     var repositoryPresent: Bool? = nil
-    var extractorCount: Int? = nil
     var providerIds: [String]? = nil
     var unsupportedFeatures: [String]? = nil
     /// Android/app APIs the extension references that this Mac engine lacks.
@@ -334,8 +330,6 @@ struct PluginDto: Codable, Sendable, Identifiable, Hashable {
     var process: String? = nil
     var health: [OperationHealthDto]? = nil
     var verificationMode: String? = nil
-    var publisherHash: String? = nil
-    var proofFormatVersion: Int? = nil
     /// Provider names other installed extensions also register.
     var sharedProviderNames: [SharedProviderNameDto]? = nil
 
@@ -430,7 +424,6 @@ struct PreflightMissingTypeDto: Codable, Sendable, Hashable {
     let type: String
     let role: String
     var isMember: Bool = false
-    var referencedBy: [String] = []
 }
 
 struct ExtensionPreflightDto: Codable, Sendable, Hashable {

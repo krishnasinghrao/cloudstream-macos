@@ -46,7 +46,6 @@ struct ActorDto: Codable, Sendable, Hashable {
     let role: String?
     let image: String?
     var voiceActor: String? = nil
-    var voiceActorImage: String? = nil
 }
 
 struct DetailsDto: Codable, Sendable, Identifiable {
@@ -55,22 +54,21 @@ struct DetailsDto: Codable, Sendable, Identifiable {
     let url: String
     let name: String
     let type: String
-    let posterUrl: String?
-    let backgroundPosterUrl: String?
-    let logoUrl: String?
-    let plot: String?
-    let year: Int?
-    let durationMinutes: Int?
-    let score: Int?
-    let tags: [String]
-    let actors: [ActorDto]
-    let contentRating: String?
-    let comingSoon: Bool
-    let episodes: [EpisodeDto]
-    let movieData: String?
+    var posterUrl: String? = nil
+    var backgroundPosterUrl: String? = nil
+    var logoUrl: String? = nil
+    var plot: String? = nil
+    var year: Int? = nil
+    var durationMinutes: Int? = nil
+    var score: Int? = nil
+    var tags: [String] = []
+    var actors: [ActorDto] = []
+    var contentRating: String? = nil
+    var comingSoon = false
+    var episodes: [EpisodeDto] = []
+    var movieData: String? = nil
 
-    // IPC v3 — all optional so the memberwise
-    // initialiser and older payloads stay valid.
+    // Optional, so older payloads stay valid.
     var recommendations: [SearchResultDto]? = nil
     var trailers: [TrailerDto]? = nil
     /// "Ongoing" | "Completed"

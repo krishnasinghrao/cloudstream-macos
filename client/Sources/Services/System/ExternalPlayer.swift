@@ -137,9 +137,6 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
         "demuxer-lavf-o=" + MetalVideoView.demuxerOptions,
     ]
 
-    /// Whether this player can be told to confine nested resources.
-    var confinesNestedResources: Bool { self == .mpv || self == .iina }
-
     enum LaunchError: LocalizedError {
         case notInstalled(String)
         case unsupported(String)

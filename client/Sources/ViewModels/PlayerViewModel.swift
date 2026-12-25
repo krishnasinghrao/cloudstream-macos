@@ -1690,21 +1690,6 @@ final class PlayerViewModel {
         return LoadPlan(resource: try .remote(link.url), audioTracks: [])
     }
 
-    /// Playlist links (segmented extractor output) play through mpv's EDL
-    /// concatenation; every segment URL is length-prefixed so `;`/`,` in
-    /// query strings cannot break the syntax.
-    static func playableURL(for link: StreamLinkDto) throws -> String {
-        try MediaResourcePolicy.validate(link)
-        guard link.isPlaylist, !link.playlist.isEmpty else { return link.url }
-        return try PlaybackResource.playlist(link.playlist).url
-    }
-
-    /// mpv codec name for a lazily opened audio track, inferred from the
-    /// label or URL (googlevideo URLs carry `mime=audio/webm|mp4`).
-    static func audioCodecGuess(_ track: AudioTrackDto) -> String { PlaybackResource.audioCodecGuess(track) }
-
-    static func edlQuoted(_ value: String) -> String { PlaybackResource.edlQuoted(value) }
-
     /// Audio preference: the user's language first, then AAC/M4A (decoded by
     /// the system, the most widely compatible), then the highest bitrate.
     static func preferredAudioOrder(_ tracks: [AudioTrackDto], preferredLanguages: [String] = Locale.preferredLanguages) -> [AudioTrackDto] {
