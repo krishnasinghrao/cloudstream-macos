@@ -149,10 +149,21 @@ close future, cancelling unfinished work even when the text writer is idle;
 the close listener is removed on completion. This is deliberately tied to the
 daemon's existing Netty engine and must be revalidated on engine upgrades.
 
-**Translation bound.** Translation runs in the worker's 256 MB heap. A method
-whose size × register count exceeds a fixed bound is translated as a named
-throwing stub (`TranslationGuard`) and reported on the extension's row, so one
-oversized method — or a crafted DEX — cannot exhaust the worker.
+**Translation bound.** Translation runs in the worker's 256 MB heap. dex2jar
+keeps an object per local variable and statement in its last two passes, which
+took over a gigabyte for one large method with many exception handlers. The
+engine replaces those passes (`com.lagradost.macos.dex`) with ones that keep a
+bit per local at each label, so the largest extension seen (StreamPlay) needs
+about 160 MB in all, and most need under 50 MB. The same code comes out, except
+that in large methods copies between variables are joined, which cuts their size
+to about a third: the JVM refuses a method over 64 KB. Only a method over that
+limit, or past the bounds in `TranslationGuard` that sit just above it, becomes
+a named throwing stub, reported on the extension's row and in the failure it
+causes.
+
+A worker that runs out of memory while loading is started once more at once
+with a 512 MB heap. The engine remembers that for this version of the extension,
+in its own state folder, which no extension can write to.
 
 **Residual.** A routed extractor runs with the *target* extension's network
 identity and private data, not the caller's; the caller receives only

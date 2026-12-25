@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.VPNStatus
 import com.lagradost.cloudstream3.plugins.BasePlugin
 import com.lagradost.macos.ArtifactStore
+import com.lagradost.macos.AtomicFiles
 import com.lagradost.macos.CloudDirs
 import com.lagradost.macos.DaemonLog
 import com.lagradost.macos.DaemonState
@@ -62,7 +63,7 @@ internal class WorkerHandle(
     private val startupTimeoutMs: Long = INIT_TIMEOUT_MS + WorkerPool.DEFAULT_CAPACITY_WAIT_MS + 5_000,
     private val homePreparation: (() -> File)? = null,
     private val workerCommand: (File, File) -> List<String> = { home, file ->
-        WorkerPool.heapFor(record.id)?.let { launcher.command(home, file, it) } ?: launcher.command(home, file)
+        WorkerPool.heapFor(record.id, record.artifactHash)?.let { launcher.command(home, file, it) } ?: launcher.command(home, file)
     },
     private val initTimeoutMs: Long = INIT_TIMEOUT_MS,
 ) {
@@ -118,9 +119,7 @@ internal class WorkerHandle(
             check(!retired) { "This extension version was replaced or removed." }
             starting?.takeIf { !it.isCompleted } ?: run {
                 client?.takeIf { it.acceptingCalls }?.let { return it }
-                WorkerPool.scope.async {
-                    withTimeout(startupTimeoutMs) { start(waitForCapacity) }
-                }.also { starting = it }
+                WorkerPool.scope.async { startWithEnoughMemory(waitForCapacity) }.also { starting = it }
             }
         }
         return try { start.await() } catch (stopped: CancellationException) {
@@ -134,6 +133,22 @@ internal class WorkerHandle(
             } else {
                 WorkerFailure(WorkerFailure.Kind.CRASHED, "The extension was stopped while starting.")
             }
+        }
+    }
+
+    /**
+     * An extension that ran out of memory while loading is started once more at
+     * once with the raised cap: every start with the default one would end the
+     * same way, and nothing else would ask for it again.
+     */
+    private suspend fun startWithEnoughMemory(waitForCapacity: Boolean): WorkerClient {
+        val raisedBefore = WorkerPool.heapFor(record.id, record.artifactHash) != null
+        return try {
+            withTimeout(startupTimeoutMs) { start(waitForCapacity) }
+        } catch (failure: WorkerFailure) {
+            if (failure.code != WorkerFailure.OUT_OF_MEMORY || raisedBefore || retired) throw failure
+            // Admission waits for the old process's exit, which raises the cap.
+            withTimeout(startupTimeoutMs) { start(waitForCapacity) }
         }
     }
 
@@ -180,9 +195,11 @@ internal class WorkerHandle(
                     proxy.revoke(egress)
                     exitedStderr = exited.recentStderr()
                     synchronized(lifecycleLock) { if (client === exited) client = null }
+                    // Before the slot is free: the next start reads it. A first shortage is
+                    // answered with more memory, so it doesn't count against the extension.
+                    val raised = exited.outOfMemory && WorkerPool.raiseHeap(record.id, record.artifactHash)
                     WorkerPool.release(slot)
-                    if (exited.outOfMemory) WorkerPool.raiseHeap(record.id)
-                    if (!expected && !retired) WorkerPool.recordCrash(record.id, record.generation, reason)
+                    if (!expected && !retired && !raised) WorkerPool.recordCrash(record.id, record.generation, reason)
                 },
                 onRecycleDue = { WorkerPool.recycleIfIdle(this) }).also { started = it }
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
@@ -845,17 +862,40 @@ internal object WorkerPool {
     /** How long engine shutdown waits for workers to finish their own shutdown. */
     const val SHUTDOWN_WAIT_MS = 1_500L
 
-    /** Installations whose worker ran out of memory this session: they restart with [WorkerLauncher.RAISED_HEAP_MB]. */
-    private val raisedHeap = ConcurrentHashMap.newKeySet<String>()
+    /**
+     * Extensions that ran out of memory, with the version (artifact hash) that
+     * did: it restarts with [WorkerLauncher.RAISED_HEAP_MB], also after the app
+     * was quit. Kept in the engine's own folder, where no extension can raise
+     * its own cap. An update starts with the default again.
+     */
+    private val raisedHeap = ConcurrentHashMap<String, String>()
+    private val raisedHeapDir: File get() = File(CloudDirs.stateDir, "raised-heap")
 
     /** The heap cap for [installationId]'s next start, or null for the launcher's default. */
-    fun heapFor(installationId: String): Int? = WorkerLauncher.RAISED_HEAP_MB.takeIf { installationId in raisedHeap }
-
-    fun raiseHeap(installationId: String) {
-        if (raisedHeap.add(installationId)) {
-            DaemonLog.warn("worker.heap_raised", mapOf("installation" to installationId, "heapMb" to WorkerLauncher.RAISED_HEAP_MB))
-        }
+    fun heapFor(installationId: String, artifactHash: String = ""): Int? {
+        val raisedFor = raisedHeap[installationId] ?: runCatching {
+            File(raisedHeapDir, installationId).takeIf { it.length() == ARTIFACT_HASH_CHARS }?.readText()
+        }.getOrNull()?.also { raisedHeap.putIfAbsent(installationId, it) }
+        return WorkerLauncher.RAISED_HEAP_MB.takeIf { raisedFor == artifactHash }
     }
+
+    /** Returns false when this version already had the raised cap. */
+    fun raiseHeap(installationId: String, artifactHash: String = ""): Boolean {
+        if (raisedHeap.put(installationId, artifactHash) == artifactHash) return false
+        if (artifactHash.isNotEmpty()) runCatching { AtomicFiles.write(File(raisedHeapDir, installationId).toPath(), artifactHash.toByteArray()) }
+        DaemonLog.warn("worker.heap_raised", mapOf("installation" to installationId, "heapMb" to WorkerLauncher.RAISED_HEAP_MB))
+        return true
+    }
+
+    /** Forgets extensions that are no longer installed. */
+    fun forgetRaisedHeaps(installed: Set<String>) {
+        raisedHeapDir.listFiles()?.filter { it.name !in installed }?.forEach { it.delete() }
+    }
+
+    /** As after an engine restart (tests). */
+    internal fun forgetRaisedHeapsInMemory() = raisedHeap.clear()
+
+    private const val ARTIFACT_HASH_CHARS = 64L
 
     private fun crashKey(installationId: String, generation: String) = "$installationId\u0000$generation"
 
@@ -889,6 +929,7 @@ internal object WorkerPool {
         runBlocking { withTimeout(10_000) { owned.forEach { it.released.await() } } }
         synchronized(crashes) { crashes.clear() }
         raisedHeap.clear()
+        forgetRaisedHeaps(emptySet())
         synchronized(poolLock) { pins.clear() }
         shuttingDown = false
         maxRunning = 8

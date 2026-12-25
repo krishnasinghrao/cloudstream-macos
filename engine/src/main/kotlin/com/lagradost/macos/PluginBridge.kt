@@ -1,6 +1,5 @@
 package com.lagradost.macos
 
-import com.googlecode.d2j.dex.Dex2jar
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.plugins.BasePlugin
@@ -31,7 +30,7 @@ interface UnsupportedFeatureSink {
 /**
  * Extension runtime (Architecture.md §3.2):
  *
- * committed receipt → verified source bytes → dex2jar (cache keyed by source
+ * committed receipt → verified source bytes → translation (cache keyed by source
  * digest + translation profile, reused only when its digest matches the
  * receipt) → [VerifiedClassLoader] over in-memory verified bytes → staged
  * registration → atomic publication of a generation.
@@ -41,7 +40,7 @@ interface UnsupportedFeatureSink {
  */
 object PluginBridge {
     /** Bump whenever dex2jar options, the translator or the android.* stub ABI change. */
-    const val TRANSLATION_PROFILE = "d2j-2.4/reuse-topo-sync-nodebug/stubs-7/host-abi-2/repro-1/guard-2"
+    const val TRANSLATION_PROFILE = "d2j-2.4/reuse-topo-sync-nodebug/stubs-7/host-abi-2/repro-1/guard-3"
     private const val RETIRE_DRAIN_MS = 30_000L
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -216,11 +215,11 @@ object PluginBridge {
                 DaemonLog.warn("plugin.jar_rebuilt", mapOf("artifact" to sourceHash, "index" to index))
             }
             AtomicFiles.privateDirectory(target.parent)
-            val oversized = TranslationGuard.scan(dex)
+            val translated = TranslationGuard.translate(dex)
+            val oversized = translated.untranslated
             val temp = Files.createTempFile(target.parent, ".translate-", ".jar")
             try {
-                Dex2jar.from(TranslationGuard.guard(dex, oversized)).reUseReg(true).topoLogicalSort().optimizeSynchronized().skipDebug().to(temp)
-                val bytes = reproducibleJar(HostAbiAdapter.adaptJar(Files.readAllBytes(temp)))
+                val bytes = reproducibleJar(HostAbiAdapter.adaptJar(translated.jar))
                 require(bytes.isNotEmpty()) { "DEX translation produced no output" }
                 Files.write(temp, bytes)
                 Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)
@@ -446,11 +445,7 @@ object PluginBridge {
         }
         val work = Files.createTempDirectory("cs-self-test")
         try {
-            val jars = dex.values.mapIndexed { index, bytes ->
-                val out = work.resolve("$index.jar")
-                Dex2jar.from(bytes).reUseReg(true).topoLogicalSort().optimizeSynchronized().skipDebug().to(out)
-                Files.readAllBytes(out)
-            }
+            val jars = dex.values.map { TranslationGuard.translate(it).jar }
             val loader = VerifiedClassLoader(jars, PluginBridge::class.java.classLoader, "self-test")
             val type = Class.forName(requireNotNull(pluginClass), false, loader)
             require(BasePlugin::class.java.isAssignableFrom(type)) { "Self-test class is not a plugin" }

@@ -117,8 +117,7 @@ class TranslationGuardTest {
         assertEquals("ResourcePlugin.load", oversized.single().label)
         val out = kotlin.io.path.createTempFile(suffix = ".jar")
         try {
-            com.googlecode.d2j.dex.Dex2jar.from(TranslationGuard.guard(dex, oversized)).reUseReg(true).topoLogicalSort()
-                .optimizeSynchronized().skipDebug().to(out)
+            java.nio.file.Files.write(out, com.lagradost.macos.dex.DexTranslator.translate(TranslationGuard.guard(dex, oversized)) { it.name }.jar)
             val loader = java.net.URLClassLoader(arrayOf(out.toUri().toURL()), javaClass.classLoader)
             val plugin = loader.loadClass("fixture.ResourcePlugin").getDeclaredConstructor().newInstance()
             val failure = assertFailsWith<java.lang.reflect.InvocationTargetException> {
@@ -126,13 +125,15 @@ class TranslationGuardTest {
             }.targetException
             assertIs<UnsupportedOperationException>(failure)
             assertEquals("fixture.ResourcePlugin.load is too large to translate for macOS and cannot run.", failure.message)
+            val shown = OperationFailures.capture(null, "load", java.lang.RuntimeException(failure)).failure
+            assertEquals("unsupported_capability", shown.code)
+            assertTrue("too large to convert" in shown.publicMessage, shown.publicMessage)
             // Untouched methods of the same DEX still work.
             val api = loader.loadClass("fixture.ResourceApi").getConstructor(String::class.java, String::class.java).newInstance("n", "https://u.invalid")
             assertEquals("n", api.javaClass.getMethod("getName").invoke(api))
         } finally { java.nio.file.Files.deleteIfExists(out) }
     }
 
-    /** Try blocks drive dex2jar's liveness cost (a real 8k-statement method with 177 try blocks needs ~390 MB). */
     @Test fun `statements times try blocks bounds translation independently of registers`() {
         val dex = ExtensionTestSupport.dexOf("android-resources")
         // ResourcePlugin.load: 161 statements, 11 registers, 6 try blocks.

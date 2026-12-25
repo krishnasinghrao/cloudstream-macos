@@ -30,7 +30,7 @@ if [[ ! -x "$JLINK" ]]; then
     exit 1
 fi
 
-# jdk.zipfs: dex2jar writes translated extensions through the zip filesystem.
+# jdk.zipfs: extensions may open archives through the zip filesystem.
 # jdk.charsets: providers decode pages in legacy (non-UTF) encodings.
 # Management modules preserve SystemClock CPU time and ActivityManager memory APIs.
 # jdk.incubator.foreign: F_FULLFSYNC for durable commits (engine FullFsync.java).
