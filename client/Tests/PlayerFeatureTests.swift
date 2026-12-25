@@ -861,6 +861,23 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
     }
 
+    /// Splitting a file into 4 MiB requests is for googlevideo, which slows
+    /// one long request down. Other hosts answered 32 requests in a row with
+    /// "too many requests", and the download ended there.
+    func testOnlyGooglevideoIsReadInPieces() throws {
+        for url in ["https://cdn.example/film.mkv", "https://cdn.example/r?u=https%3A%2F%2Fx.googlevideo.com%2Fv",
+                    "https://googlevideo.com.example/v.mp4", "http://127.0.0.1:5000/media/relay/a"] {
+            XCTAssertFalse(MetalVideoView.httpStreamOptions(for: url).contains("request_size"), url)
+        }
+        let video = "https://rr3---sn-abc.googlevideo.com/videoplayback?id=1"
+        XCTAssertTrue(MetalVideoView.httpStreamOptions(for: video).contains("request_size=4194304"))
+        let split = try PlaybackResource.split(video: video, orderedAudio: [AudioTrackDto(url: video + "&itag=140", label: nil, language: nil)])
+        XCTAssertTrue(MetalVideoView.httpStreamOptions(for: split.url).contains("request_size=4194304"), "a merged stream names its parts")
+        for options in [MetalVideoView.httpStreamOptions, MetalVideoView.splitHTTPStreamOptions] {
+            XCTAssertTrue(options.contains("protocol_whitelist"), "every form keeps the protocol confinement")
+        }
+    }
+
     /// 25 Dec 2026 log: 4K streams opened within 10 to 18 s, then showed
     /// nothing for up to 42 s more.
     func testAnOpenedStreamWithoutAPictureStepsDownAQualityOnce() async {

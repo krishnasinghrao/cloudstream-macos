@@ -351,7 +351,7 @@ final class MetalVideoView: NSView {
         let requiredResourceOptions = [
             ("config", "no"), ("load-scripts", "no"), ("autoload-files", "no"),
             ("load-unsafe-playlists", "no"), ("demuxer-lavf-o", Self.demuxerOptions),
-            ("stream-lavf-o", Self.httpStreamOptions),
+            ("stream-lavf-o", Self.httpStreamOptions(for: resource.url)),
         ]
         for (name, value) in requiredResourceOptions {
             guard setOption(mpv, name, value) else {
@@ -378,12 +378,10 @@ final class MetalVideoView: NSView {
         // pauses.
         setOption(mpv, "cache-pause-wait", String(standard.resumeSeconds))
         setOption(mpv, "network-timeout", "20")
-        // Bounded range requests (`request_size`) instead of one open-ended
-        // GET: CDNs such as googlevideo throttle open-ended downloads to
-        // ~2 Mbit/s (measured 248 KB/s vs. 1.5+ MB/s for bounded ranges),
-        // which starved the video track mid-playback and desynced it from
-        // audio. Keep-alive + reconnect make transient network errors
-        // invisible instead of fatal.
+        // One open request per file, as other players make; `loadStream`
+        // asks for pieces where a host needs it (`httpStreamOptions(for:)`).
+        // Keep-alive + reconnect make transient network errors invisible
+        // instead of fatal.
 
         // Native macOS audio output: AVFoundation (AVSampleBufferAudioRenderer) with CoreAudio fallback.
         setOption(mpv, "ao", "avfoundation,coreaudio")
@@ -448,6 +446,7 @@ final class MetalVideoView: NSView {
                     self?.onStartFile?()
                 },
                 onPlaybackRestart: { [weak self] in
+                    self?.restoreExactSeeks()
                     self?.onPlaybackRestart?()
                 },
                 onChapters: { [weak self] chapters in
@@ -517,6 +516,7 @@ final class MetalVideoView: NSView {
         addedSubtitleURLs = []
         fileLoaded = false
         eofReported = false
+        startsAtKeyframe = true
         lastForwardedTimePos = -1
         currentElapsed = max(0, startAt ?? 0)
         currentDuration = 0
@@ -564,6 +564,7 @@ final class MetalVideoView: NSView {
         }
         if !fileOptions.isEmpty { args += ["-1", fileOptions.joined(separator: ",")] }
         let loadArgs = args
+        let httpOptions = Self.httpStreamOptions(for: resource.url)
         // Credential headers never get here: such streams play through the
         // engine relay. The rest go both to mpv's own HTTP
         // stream and, per file above, to FFmpeg's demuxer.
@@ -574,6 +575,12 @@ final class MetalVideoView: NSView {
             Self.setStringAsync(mpv, "user-agent", userAgent)
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
             Self.applyBufferPlan(mpv, plan)
+            Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
+            // Start at the keyframe before the position. An exact start shows
+            // nothing until everything from that keyframe on is downloaded:
+            // up to ten seconds of video, 22 s on a source that sends 2 Mbit/s,
+            // while a timeline preview needs the keyframe alone.
+            Self.setStringAsync(mpv, "hr-seek", Self.startSeekMode)
             // HLS: the variant this connection can carry (`max` until it is measured).
             Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
             Self.commandAsync(mpv, loadArgs, tag: loadTag)
@@ -587,6 +594,18 @@ final class MetalVideoView: NSView {
     /// cannot be taken for the new file's and skip a mirror.
     func suspendFileEvents() {
         core?.sink.beginLoad()
+    }
+
+    nonisolated static let startSeekMode = "no"
+    /// mpv's own default: a seek to a position is exact.
+    nonisolated static let playingSeekMode = "default"
+    private var startsAtKeyframe = false
+
+    /// The file shows a picture: the user's seeks land exactly from here on.
+    private func restoreExactSeeks() {
+        guard startsAtKeyframe, let mpv = mpvHandle else { return }
+        startsAtKeyframe = false
+        Self.setStringAsync(mpv, "hr-seek", Self.playingSeekMode)
     }
 
     /// What `queueNext` appended, until it is used or dropped.
@@ -1576,9 +1595,23 @@ final class MetalVideoView: NSView {
         "reconnect_delay_total_max=8",
     ]
 
-    /// ffmpeg HTTP protocol options for network streams (see setup).
-    nonisolated static let httpStreamOptions = ([remoteProtocolOptions, "request_size=4194304", "multiple_requests=1"]
+    /// ffmpeg HTTP protocol options for network streams: one request for the
+    /// whole file, as browsers and other players make.
+    nonisolated static let httpStreamOptions = ([remoteProtocolOptions, "multiple_requests=1"]
         + networkRetryOptions).joined(separator: ",")
+
+    /// The same in requests of 4 MiB. googlevideo throttles an open-ended
+    /// download to ~2 Mbit/s (measured 248 KB/s vs. 1.5+ MB/s in pieces).
+    /// Elsewhere the pieces do harm: filling the buffer takes 32 of them in a
+    /// row, which hosts answer with "too many requests", and the download
+    /// ends there.
+    nonisolated static let splitHTTPStreamOptions = httpStreamOptions + ",request_size=4194304"
+
+    /// - Parameter url: a stream's address, or an EDL that names several.
+    nonisolated static func httpStreamOptions(for url: String) -> String {
+        url.range(of: #"//[^/?#]*\.googlevideo\.com[:/]"#, options: [.regularExpression, .caseInsensitive]) != nil
+            ? splitHTTPStreamOptions : httpStreamOptions
+    }
 
     nonisolated static let remoteProtocolOptions = "protocol_whitelist=%\(DownloadPolicy.ffmpegProtocolWhitelist.utf8.count)%\(DownloadPolicy.ffmpegProtocolWhitelist)"
 

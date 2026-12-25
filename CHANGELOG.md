@@ -9,6 +9,14 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **Videos start again on slow sources**: when a video resumed or changed
+  source, nothing showed until every second of video up to the exact spot had
+  downloaded, although the timeline previews already worked. It now starts at
+  the nearest full picture before your place, usually a few seconds earlier.
+- **Fewer "too many requests" refusals**: the player asked for each video in
+  many small pieces, which some servers refuse after a while, and the video
+  then stopped. It now asks once, except on YouTube's servers, which need the
+  pieces.
 - **A 4K source that is too slow no longer keeps you waiting**: when a video
   has opened but shows no picture after 15 seconds, the player moves to the next
   lower quality and says so. It used to wait 45 seconds or more. A source you

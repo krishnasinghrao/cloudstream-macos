@@ -265,7 +265,8 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
     nonisolated static let options: [(String, String)] = [
         ("config", "no"), ("load-scripts", "no"), ("autoload-files", "no"),
         ("load-unsafe-playlists", "no"), ("demuxer-lavf-o", MetalVideoView.demuxerOptions),
-        ("stream-lavf-o", MetalVideoView.httpStreamOptions),
+        // In pieces: a preview reads little, so little more is sent for it.
+        ("stream-lavf-o", MetalVideoView.splitHTTPStreamOptions),
         ("vo", "null"), ("ao", "null"), ("audio", "no"), ("sid", "no"),
         ("pause", "yes"), ("idle", "yes"), ("keep-open", "always"),
         // Keyframe seeks: no decoding forward to the exact frame.

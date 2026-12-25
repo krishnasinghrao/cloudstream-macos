@@ -380,9 +380,9 @@ final class PlayerEngineLiveTests: XCTestCase {
                 firstPosition = time
             }
         }
-        view.setup(resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:], subtitles: [], audioTracks: [], startAt: 2.5)
+        view.setup(resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:], subtitles: [], audioTracks: [], startAt: 2.5) // keyframe at 2 s
         try await waitUntil(timeout: 5) { firstPosition != nil }
-        XCTAssertGreaterThanOrEqual(firstPosition ?? 0, 2.0, "loadfile start= must open at the resume point, not 0:00 (T9)")
+        XCTAssertGreaterThanOrEqual(firstPosition ?? 0, 2.0, "loadfile start= must open at the keyframe before the resume point, not 0:00")
     }
 
     func testEndOfFileFiresOnceUnderKeepOpen() async throws {

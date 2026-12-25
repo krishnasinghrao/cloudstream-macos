@@ -148,6 +148,30 @@ final class PlayerStartupBenchmarkTests: XCTestCase {
 
     /// Sources mpv cannot seek: a server that ignores Range, and an MP4 whose
     /// index (moov) sits at the end of the file.
+    /// A source that sends 250 KB/s and a resume point nine seconds after a
+    /// keyframe. An exact start waited for all nine seconds of video, about
+    /// half a minute, while a timeline preview, which needs the keyframe
+    /// alone, showed at once.
+    func testResumeOnASlowSourceDoesNotWaitForTheExactPosition() async throws {
+        try requireBench()
+        let slow = ProcessInfo.processInfo.environment["CS_BENCH_BASE_SLOW"] ?? ""
+        guard !slow.isEmpty else { throw XCTSkip("CS_BENCH_BASE_SLOW not set") }
+        var modes: [String?] = []
+        let result = try await run("slow resume39", url: "\(slow)/long_gop.mp4", start: 39, seconds: 12) { view in
+            let report = view.onPlaybackRestart
+            view.onPlaybackRestart = { [weak view] in
+                report?()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(300))
+                    modes.append(view?.diagnosticProperty("hr-seek"))
+                }
+            }
+        }
+        XCTAssertLessThan(try XCTUnwrap(result.restartAt, "no picture within 12 s"), 8)
+        XCTAssertEqual(result.firstPos ?? 0, 30, accuracy: 1.5, "starts at the keyframe before the position")
+        XCTAssertEqual(modes.first, MetalVideoView.playingSeekMode, "the user's own seeks are exact again")
+    }
+
     func testUnseekableSourcesResume() async throws {
         try requireBench()
         let noRange = ProcessInfo.processInfo.environment["CS_BENCH_BASE_NORANGE"] ?? ""

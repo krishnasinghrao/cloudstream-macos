@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Shared by run_player_benchmarks.sh and run_full_client_tests.sh: generates the
-# local CDN media once into $dir (ffmpeg in $ffmpeg), starts two CDN simulators
-# (with and without byte ranges) in the calling shell, and sets $base and
-# $norange. The caller's EXIT trap must run bench_cleanup.
-# shellcheck disable=SC2154,SC2034 # $repo, $dir and $ffmpeg come from the caller, which uses $base and $norange.
+# local CDN media once into $dir (ffmpeg in $ffmpeg), starts three CDN simulators
+# (with and without byte ranges, and a slow one) in the calling shell, and sets
+# $base, $norange and $slow. The caller's EXIT trap must run bench_cleanup.
+# shellcheck disable=SC2154,SC2034 # $repo, $dir and $ffmpeg come from the caller, which uses $base, $norange and $slow.
 servers=""
 bench_cleanup() { for pid in $servers; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done; }
 mkdir -p "$dir/hls" "$dir/yt"
@@ -23,6 +23,9 @@ make_once "$dir/muxed_moovend.mp4" -i "$dir/muxed.mp4" -c copy
 make_once "$dir/v.mp4" -i "$dir/muxed.mp4" -an -c copy -movflags +faststart
 make_once "$dir/a1.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 128k -movflags +faststart
 make_once "$dir/a2.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 64k -movflags +faststart
+# A keyframe every 10 s, as films often have, for a resume point far from one.
+make_once "$dir/long_gop.mp4" -f lavfi -i "testsrc2=size=1280x720:rate=24" -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 60 \
+    -c:v libx264 -preset ultrafast -g 240 -keyint_min 240 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -b:a 96k -movflags +faststart
 if [ ! -s "$dir/hls/index.m3u8" ]; then
     echo "==> $dir/hls"
     run -i "$dir/muxed.mp4" -c copy -f hls -hls_time 6 -hls_playlist_type vod \
@@ -46,8 +49,10 @@ start_server() { # port file, extra args; runs in this shell so cleanup can stop
 ports="$(mktemp -d)"
 start_server "$ports/range"
 start_server "$ports/norange" --no-range
+start_server "$ports/slow" --rate 250000
 port="$(head -1 "$ports/range")"
 norange="http://127.0.0.1:$(head -1 "$ports/norange")"
+slow="http://127.0.0.1:$(head -1 "$ports/slow")"
 rm -rf "$ports"
 base="http://127.0.0.1:$port"
 echo "$base/yt/video.mp4" > "$dir/yt_video.txt"
