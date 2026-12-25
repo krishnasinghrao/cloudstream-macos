@@ -121,7 +121,10 @@ struct PosterCard: View {
             self.hovering = hovering
             if hovering, let onRest { hoverIntent.begin(onRest) } else { hoverIntent.end() }
         }
-        .onDisappear { hoverIntent.end() }
+        .onDisappear {
+            hoverIntent.end()
+            artworkLoader.release()
+        }
     }
 
     /// Settings ▸ Library ▸ Show posters only hides the text under the
