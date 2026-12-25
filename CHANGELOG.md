@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.6.0
+
 ### Added
 
 - **Suggestions from your own library**: Home now opens with a few titles
