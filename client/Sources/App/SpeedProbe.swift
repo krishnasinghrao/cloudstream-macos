@@ -187,20 +187,21 @@ enum SpeedProbe {
             // Half in Completed, a fifth in Plan to Watch, the rest shared.
             let status = index % 10 < 5 ? WatchType.completed : index % 10 < 7 ? .planToWatch : index % 10 == 7 ? .watching : index % 10 == 8 ? .onHold : .dropped
             let series = index % 3 != 0
+            let used = stamp.addingTimeInterval(-Double(index) * 60)
             items.append(.init(id: id, title: "\(words[index % 16]) \(words[(index / 16) % 16]) \(index)", posterURL: "https://img.large.example/\(index).jpg", bannerURL: nil,
                 providerName: "Large", providerURL: url, mediaType: series ? "TvSeries" : "Movie", watchTypeRaw: status.rawValue, isFavorite: index % 7 == 0,
                 lastEpisodeData: series ? "e-\(index)-0" : nil, lastSeason: series ? 1 : nil, lastEpisode: series ? 1 : nil,
-                progressSeconds: index % 40 == 7 ? 600 : 0, totalDurationSeconds: 1440, lastUpdated: stamp.addingTimeInterval(-Double(index) * 60),
-                createdAt: stamp.addingTimeInterval(-Double(index) * 3600), knownEpisodeCount: 5, userNote: index % 50 == 0 ? "note" : nil, userRating: index % 6,
+                progressSeconds: index % 40 == 7 ? 600 : 0, totalDurationSeconds: 1440, lastUpdated: used,
+                createdAt: stamp.addingTimeInterval(-86_400 * 700 - Double(index) * 3600), knownEpisodeCount: 5, userNote: index % 50 == 0 ? "note" : nil, userRating: index % 6,
                 providerID: "inst:Large", identityVersion: LibraryIdentity.version, identityResolution: "resolved",
-                noteUpdatedAt: nil, ratingUpdatedAt: stamp, favoriteUpdatedAt: stamp, watchTypeUpdatedAt: stamp, progressUpdatedAt: stamp))
+                noteUpdatedAt: nil, ratingUpdatedAt: used, favoriteUpdatedAt: used, watchTypeUpdatedAt: used, progressUpdatedAt: used))
             for episode in 0..<(series ? 5 : 0) {
                 episodes.append(.init(itemID: id, episodeData: "e-\(index)-\(episode)", season: 1, episode: episode + 1, positionSeconds: 300, durationSeconds: 1440,
                     watched: episode % 2 == 0, updatedAt: stamp.addingTimeInterval(-Double(index * 5 + episode) * 600), kind: "episode", audio: nil))
             }
         }
         do { try store.importSnapshot(.init(items: items, episodes: episodes, playback: []), mode: .replace) }
-        catch { say("SEED failed \(error)"); return true }
+        catch { say("SEED failed \(error)"); exit(3) }
         func details(_ index: Int, episodes: Int) -> DetailsDto {
             let series = index % 3 != 0
             return DetailsDto(provider: "Large", providerId: "inst:Large", url: "https://large.example/title/\(index)", name: items[index].title,
