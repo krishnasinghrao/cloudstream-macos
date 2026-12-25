@@ -291,10 +291,15 @@ final class RecommendationService {
 
     // MARK: Plot vectors
 
-    /// Plots per batch; a batch takes well under a second.
-    static let vectorBatch = 24
+    /// Plots per batch. macOS reads one on every core it can get: the plots
+    /// of 480 titles in a row kept three cores busy for eight seconds, while
+    /// the app was opening. Few at a time, with a pause between, go unnoticed.
+    static let vectorBatch = 8
+    static let vectorPause: Duration = .seconds(2)
     /// Batches in a row; the rest wait for the next time Home is used.
-    static let vectorBatches = 20
+    static let vectorBatches = 60
+    /// The app has opened and its first pictures are there by then.
+    static let vectorDelay: Duration = .seconds(20)
 
     /// Reads new plots in the background, a few at a time. What they add is
     /// used from the next change on, not at once: nothing moves on its own.
@@ -303,8 +308,8 @@ final class RecommendationService {
               let owner = try? library.captureProfileOperation() else { return }
         let embed = embed
         embedTask = Task { [weak self] in
-            for _ in 0..<Self.vectorBatches {
-                try? await Task.sleep(for: .seconds(1))
+            for batch in 0..<Self.vectorBatches {
+                try? await Task.sleep(for: batch == 0 ? Self.vectorDelay : Self.vectorPause)
                 guard let self, self.library.owns(owner), !AppLock.shared.isLocked, AppState.shared.player.session == nil,
                       let plots = try? self.library.plotsWithoutVector(limit: Self.vectorBatch), !plots.isEmpty else { break }
                 let texts = plots.map(\.plot)
