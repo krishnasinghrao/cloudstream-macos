@@ -523,28 +523,11 @@ struct DownloadedRow: View {
 
     /// Local playback through the embedded mpv pipeline.
     private func playLocalFile() {
-        Task {
-            var details = DetailsDto(
-                provider: record.provider,
-                url: record.destinationPath,
-                name: record.title,
-                type: "Download",
-                durationMinutes: record.durationSeconds.map { Int($0 / 60) }
-            )
-            details.localDownloadID = record.id
-            // The film's saved position, unless the user always starts over.
-            let saved = LibraryStore.shared.readForDisplay(or: [:], { try LibraryStore.shared.episodeProgress(details: details) })
-            let film = saved[EpisodeProgress.moviePlaybackData]
-            let resumes = film?.isResumable == true && UserPreferences.shared.resumeBehavior != .alwaysStartOver
-            // The local path is the stream — mpv plays filesystem paths
-            // directly, no daemon /links resolution.
-            await AppState.shared.player.play(
-                details: details,
-                episode: nil,
-                resumeAt: resumes ? film?.positionSeconds : nil,
-                preferences: UserPreferences.shared,
-                localMediaURL: record.destinationURL,
-            )
-        }
+        let details = LibraryStore.details(ofDownload: record)
+        // The film's saved position, unless the user always starts over.
+        let saved = LibraryStore.shared.readForDisplay(or: [:], { try LibraryStore.shared.episodeProgress(details: details) })
+        let film = saved[EpisodeProgress.moviePlaybackData]
+        let resumes = film?.isResumable == true && UserPreferences.shared.resumeBehavior != .alwaysStartOver
+        LibraryStore.playLocalFile(record, resumeAt: resumes ? film?.positionSeconds : nil, appState: .shared)
     }
 }

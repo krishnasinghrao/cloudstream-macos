@@ -4613,7 +4613,21 @@ extension LibraryStore {
     /// The player opens at once and the provider's episode list loads behind
     /// its spinner; a renamed episode is found again by season and number.
     func playPageEpisode(_ entry: LibraryPageEntry, appState: AppState) {
-        guard !AppLock.shared.isLocked, let data = entry.episodeData else { return }
+        guard let data = entry.episodeData else { return }
+        let (itemID, season, number, audio) = (entry.itemID, entry.season, entry.episode, entry.audio)
+        openAndPlay(entry.title, provider: entry.providerID ?? entry.providerName, url: entry.providerURL, appState: appState) { store, details in
+            let episode = try Self.resumeEpisode(in: details, data: data, season: season, episode: number, audio: audio)
+            let progress = try store.episodeProgress(itemID: itemID, episodes: details.episodes)[episode.data]
+            return (episode, progress?.isResumable == true ? progress?.positionSeconds : nil)
+        }
+    }
+
+    /// Opens the player at once and loads the title's page behind its
+    /// spinner; `start` picks the episode and position from the page. Locking,
+    /// switching profile, an engine restart or closing the window ends it.
+    private func openAndPlay(_ title: String, provider: String, url: String, appState: AppState,
+                             start: @escaping @MainActor (LibraryStore, DetailsDto) throws -> (episode: EpisodeDto?, position: Double?)) {
+        guard !AppLock.shared.isLocked else { return }
         guard appState.isEngineBootstrapped else {
             appState.presentError("The engine is still preparing providers. Try again when it is ready.")
             return
@@ -4621,8 +4635,6 @@ extension LibraryStore {
         let owner: ProfileOperationContext
         do { owner = try captureProfileOperation() }
         catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
-        let (title, provider, url, itemID) = (entry.title, entry.providerID ?? entry.providerName, entry.providerURL, entry.itemID)
-        let (season, number, audio) = (entry.season, entry.episode, entry.audio)
         let engine = appState.connection.generation
         let lock = AppLock.shared.generation
         let id = UUID()
@@ -4636,18 +4648,33 @@ extension LibraryStore {
             do {
                 let details = try await DaemonClient.shared.details(provider: provider, url: url)
                 guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
-                let episode = try Self.resumeEpisode(in: details, data: data, season: season, episode: number, audio: audio)
                 guard current() else { return }
-                let progress = try self.episodeProgress(itemID: itemID, episodes: details.episodes)[episode.data]
+                let (episode, position) = try start(self, details)
                 if let pending, !appState.player.isPending(pending) { return }
-                await appState.player.play(details: details, episode: episode,
-                    resumeAt: progress?.isResumable == true ? progress?.positionSeconds : nil, preferences: UserPreferences.shared)
+                await appState.player.play(details: details, episode: episode, resumeAt: position, preferences: UserPreferences.shared)
             } catch {
                 guard current(), !(error is CancellationError) else { return }
                 if let pending { appState.player.endPending(pending) }
                 appState.presentError("Couldn't play \(title): \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Plays a finished download from its file.
+    static func playLocalFile(_ record: DownloadRecord, resumeAt: Double?, appState: AppState) {
+        let details = details(ofDownload: record)
+        let file = record.destinationURL
+        Task {
+            await appState.player.play(details: details, episode: nil, resumeAt: resumeAt,
+                                       preferences: UserPreferences.shared, localMediaURL: file)
+        }
+    }
+
+    static func details(ofDownload record: DownloadRecord) -> DetailsDto {
+        var details = DetailsDto(provider: record.provider, url: record.destinationPath, name: record.title, type: "Download",
+                                 durationMinutes: record.durationSeconds.map { Int($0 / 60) })
+        details.localDownloadID = record.id
+        return details
     }
 
     private static var pageOrder: FetchDescriptor<LibraryPage> {
@@ -5084,50 +5111,12 @@ extension LibraryStore {
                 appState.presentError("The downloaded file of \(still.title) is no longer on this Mac.")
                 return
             }
-            var details = DetailsDto(provider: record.provider, url: record.destinationPath, name: record.title, type: "Download",
-                durationMinutes: record.durationSeconds.map { Int($0 / 60) })
-            details.localDownloadID = record.id
-            Task {
-                await appState.player.play(details: details, episode: nil, resumeAt: resumeAt,
-                                           preferences: UserPreferences.shared, localMediaURL: record.destinationURL)
-            }
+            Self.playLocalFile(record, resumeAt: resumeAt, appState: appState)
             return
         }
-        guard appState.isEngineBootstrapped else {
-            appState.presentError("The engine is still preparing providers. Try again when it is ready.")
-            return
-        }
-        let owner: ProfileOperationContext
-        do { owner = try captureProfileOperation() }
-        catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
-        let provider = still.providerID ?? still.providerName
-        let engine = appState.connection.generation
-        let lock = AppLock.shared.generation
-        let id = UUID()
-        let pending = appState.player.beginPending(title: still.title)
-        resumeTasks[id] = Task { [weak self] in
-            guard let self else { return }
-            defer { self.resumeTasks.removeValue(forKey: id) }
-            defer { if let pending { appState.player.endPending(pending) } }
-            let current = { !Task.isCancelled && self.owns(owner) && !AppLock.shared.isLocked && AppLock.shared.generation == lock
-                && appState.isEngineBootstrapped && appState.connection.generation == engine }
-            do {
-                let details = try await DaemonClient.shared.details(provider: provider, url: still.providerURL)
-                guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
-                var episode: EpisodeDto?
-                if still.episodeData != nil || still.episode != nil {
-                    episode = try Self.resumeEpisode(in: details, data: still.episodeData, season: still.season,
-                                                     episode: still.episode, audio: still.audio)
-                }
-                guard current() else { return }
-                if let pending, !appState.player.isPending(pending) { return }
-                await appState.player.play(details: details, episode: episode, resumeAt: resumeAt,
-                                           preferences: UserPreferences.shared)
-            } catch {
-                guard current(), !(error is CancellationError) else { return }
-                if let pending { appState.player.endPending(pending) }
-                appState.presentError("Couldn't play \(still.title): \(error.localizedDescription)")
-            }
+        openAndPlay(still.title, provider: still.providerID ?? still.providerName, url: still.providerURL, appState: appState) { _, details in
+            guard still.episodeData != nil || still.episode != nil else { return (nil, resumeAt) }
+            return (try Self.resumeEpisode(in: details, data: still.episodeData, season: still.season, episode: still.episode, audio: still.audio), resumeAt)
         }
     }
 
@@ -6116,36 +6105,9 @@ extension LibraryStore {
     /// Plays a suggested title where it was left, or from its start. The
     /// player opens at once and the title's page loads behind its spinner.
     func playSuggestion(_ title: RecommendationTitle, appState: AppState) {
-        guard !AppLock.shared.isLocked, let source = title.sources.first else { return }
-        guard appState.isEngineBootstrapped else {
-            appState.presentError("The engine is still preparing providers. Try again when it is ready.")
-            return
-        }
-        let owner: ProfileOperationContext
-        do { owner = try captureProfileOperation() }
-        catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
-        let engine = appState.connection.generation
-        let lock = AppLock.shared.generation
-        let id = UUID()
-        let pending = appState.player.beginPending(title: title.name)
-        resumeTasks[id] = Task { [weak self] in
-            guard let self else { return }
-            defer { self.resumeTasks.removeValue(forKey: id) }
-            defer { if let pending { appState.player.endPending(pending) } }
-            let current = { !Task.isCancelled && self.owns(owner) && !AppLock.shared.isLocked && AppLock.shared.generation == lock
-                && appState.isEngineBootstrapped && appState.connection.generation == engine }
-            do {
-                let details = try await DaemonClient.shared.details(provider: source.providerID ?? source.providerName, url: source.url)
-                guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
-                guard current() else { return }
-                let start = try self.startingPoint(in: details, itemID: source.id)
-                if let pending, !appState.player.isPending(pending) { return }
-                await appState.player.play(details: details, episode: start.episode, resumeAt: start.position, preferences: UserPreferences.shared)
-            } catch {
-                guard current(), !(error is CancellationError) else { return }
-                if let pending { appState.player.endPending(pending) }
-                appState.presentError("Couldn't play \(title.name): \(error.localizedDescription)")
-            }
+        guard let source = title.sources.first else { return }
+        openAndPlay(title.name, provider: source.providerID ?? source.providerName, url: source.url, appState: appState) { store, details in
+            try store.startingPoint(in: details, itemID: source.id)
         }
     }
 
