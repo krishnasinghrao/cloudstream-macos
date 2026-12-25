@@ -195,11 +195,12 @@ internal class WorkerHandle(
                     proxy.revoke(egress)
                     exitedStderr = exited.recentStderr()
                     synchronized(lifecycleLock) { if (client === exited) client = null }
-                    // Before the slot is free: the next start reads it. A first shortage is
-                    // answered with more memory, so it doesn't count against the extension.
+                    // Before the slot is free: the next start reads it.
                     val raised = exited.outOfMemory && WorkerPool.raiseHeap(record.id, record.artifactHash)
                     WorkerPool.release(slot)
-                    if (!expected && !retired && !raised) WorkerPool.recordCrash(record.id, record.generation, reason)
+                    // A first shortage while loading is answered with another start, so it doesn't count.
+                    val startsAgain = raised && !synchronized(lifecycleLock) { published }
+                    if (!expected && !retired && !startsAgain) WorkerPool.recordCrash(record.id, record.generation, reason)
                 },
                 onRecycleDue = { WorkerPool.recycleIfIdle(this) }).also { started = it }
             check(WorkerPool.attach(slot, worker)) { "The extension startup was stopped." }
