@@ -7,100 +7,18 @@ permissions:
   actions: read
 concurrency:
   group: speed-probe-${{ github.sha }}
-  cancel-in-progress: true
 defaults:
   run:
     shell: bash
 jobs:
-  versions:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.v.outputs.matrix }}
-      labels: ${{ steps.v.outputs.labels }}
-      plan: ${{ steps.v.outputs.plan }}
-      reuse: ${{ steps.v.outputs.reuse }}
-    steps:
-      - uses: actions/checkout@v7
-      - id: v
-        run: |
-          echo "matrix=$(jq -c .versions scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
-          echo "labels=$(jq -r '[.versions[].label]|join(" ")' scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
-          echo "reuse=$(jq -r '.reuse // ""' scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
-          echo "plan=$(jq -c .runs scripts/probe/plan.json)" >> "$GITHUB_OUTPUT"
-  build:
-    needs: versions
-    if: needs.versions.outputs.reuse == ''
+  window:
     runs-on: macos-15
-    strategy:
-      matrix:
-        version: ${{ fromJSON(needs.versions.outputs.matrix) }}
-    env:
-      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ matrix.version.ref }}
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          path: probe
-          persist-credentials: false
-      - uses: ./.github/actions/mac-toolchain
-      - name: Build
-        run: |
-          set -euo pipefail
-          cp probe/client/Sources/App/SpeedProbe.swift client/Sources/App/
-          python3 probe/scripts/probe/hook.py .
-          ./gradlew :engine:jar :engine:sbom --console=plain -q
-          scripts/bundle_runtime.sh engine/build/libs/daemon.jar > /dev/null
-          source scripts/lib_artifact.sh
-          prepare_media distribution
-          (cd client && xcodegen generate)
-          cd client
-          if ! xcodebuild -project CloudStreamMac.xcodeproj -scheme CloudStreamMac -configuration Release -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath build/DerivedData build CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1 > build.log 2>&1; then
-            grep -E "error:|BUILD" build.log | sort -u | head -40; exit 1; fi
-          cd ..
-          app=client/build/DerivedData/Build/Products/Release/CloudStream.app
-          record_archive "$app"
-          /usr/libexec/PlistBuddy -c "Add :com.apple.security.get-task-allow bool true" client/CloudStreamMac.entitlements
-          sign_bundle "$app" -
-          tar -C client/build/DerivedData/Build/Products/Release -cf app.tar CloudStream.app
-      - uses: actions/upload-artifact@v7
-        with:
-          name: app-${{ matrix.version.label }}
-          path: app.tar
-          compression-level: 1
-  measure:
-    needs: [versions, build]
-    if: ${{ !cancelled() && needs.versions.result == 'success' && needs.build.result != 'failure' }}
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        run: ${{ fromJSON(needs.versions.outputs.plan) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
-        with:
-          path: apps
-          run-id: ${{ needs.versions.outputs.reuse || github.run_id }}
-          github-token: ${{ github.token }}
-      - name: Measure
-        env:
-          LABELS: ${{ needs.versions.outputs.labels }}
-          TITLES: ${{ matrix.run.titles }}
-          REPEAT: ${{ matrix.run.repeat }}
-          SAMPLE: ${{ matrix.run.sample }}
-          CS_PROBE_MODE: ${{ matrix.run.mode || 'run' }}
-        run: |
-          set -uo pipefail
-          sysctl -n hw.memsize hw.ncpu; sw_vers -productVersion; csrutil status
-          for label in $LABELS; do mkdir -p "run/$label"; tarball="apps/app-$label/app.tar"; [[ -f "$tarball" ]] || tarball=apps/app.tar; tar -C "run/$label" -xf "$tarball"; done
-          for round in $(seq 1 "$REPEAT"); do
-            for label in $LABELS; do
-              scripts/probe/run.sh "$PWD/run/$label/CloudStream.app" "$label.$round" "$TITLES" ${SAMPLE:+$PWD/samples/$label}
-              if [[ -n "$SAMPLE" ]]; then echo "######## SAMPLES $label"; python3 scripts/probe/samples.py "samples/$label"; fi
-            done
-          done
-          if [[ -f "$RUNNER_TEMP/shot.png" ]]; then sips -Z 900 -s format jpeg -s formatOptions 40 "$RUNNER_TEMP/shot.png" --out shot.jpg > /dev/null; echo "SHOT-BEGIN"; base64 -i shot.jpg | fold -w 180; echo "SHOT-END"; fi
+        with: { path: apps, run-id: 51769546951, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v7
+        with: { path: apps/app-base, name: app-base, run-id: 51767857088, github-token: "${{ github.token }}" }
+      - run: |
+          for label in dec24 flicker base; do mkdir -p "run/$label"; tar -C "run/$label" -xf "apps/app-$label/app.tar"; done
+          scripts/probe/window.sh "$PWD/run"
