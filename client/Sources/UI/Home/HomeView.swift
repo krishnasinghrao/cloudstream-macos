@@ -11,6 +11,7 @@ struct HomeView: View, Equatable {
     @Environment(AppState.self) private var appState
     @Environment(WindowSession.self) private var windowSession
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var service: RecommendationService = .shared
     /// The page's size; only the hero reads it, so resizing the window does
     /// not read the library again.
@@ -60,6 +61,9 @@ struct HomeView: View, Equatable {
             }
             .padding(.top, hasHero ? 0 : 24)
             .padding(.bottom, 24)
+            // A hero nobody made room for (the first titles of a new library)
+            // slides the page down instead of making it jump.
+            .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: hasHero)
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { page.size = $0 }
         .onScrollGeometryChange(for: Bool.self) {
@@ -364,7 +368,7 @@ struct DiscoverSection: View {
 
     @ViewBuilder
     private var content: some View {
-        if !appState.isEngineBootstrapped {
+        if !appState.isEngineBootstrapped || !store.askedForProviders {
             if store.rows.isEmpty { SkeletonShelves() } else { shelves }
         } else if store.homepageProviders.isEmpty {
             ContentUnavailableView {
@@ -375,7 +379,7 @@ struct DiscoverSection: View {
                 Button("Browse Extensions") { windowSession.navigateTo(.extensions) }
             }
             .frame(height: 200)
-        } else if store.rows.isEmpty, store.state == .loading {
+        } else if store.rows.isEmpty, store.state == .loading || store.state == .idle {
             SkeletonShelves()
         } else if store.rows.isEmpty, case .failed(let message) = store.state {
             ContentUnavailableView {

@@ -33,6 +33,7 @@ final class RecommendationService {
         let profile: UInt64
         let installed: Set<String>?
         let homepage: Date?
+        let usesHomepage: Bool
         let day: Int
     }
 
@@ -111,6 +112,9 @@ final class RecommendationService {
         let enabled: Bool
         /// What changes behind the lock is caught up with when it opens.
         let locked: Bool
+        /// Home shows a provider's page, whose saved copy counts from the
+        /// first answer on: a small library's hero comes from it.
+        var usesHomepage = false
     }
 
     func trigger(appState: AppState) -> Trigger {
@@ -118,7 +122,8 @@ final class RecommendationService {
                 installed: appState.installedProviderKeys,
                 homepage: appState.preferences.showDiscoverOnHome ? DiscoverStore.shared.updatedAt : nil,
                 enabled: appState.preferences.showSuggestions,
-                locked: AppLock.shared.isLocked)
+                locked: AppLock.shared.isLocked,
+                usesHomepage: appState.preferences.showDiscoverOnHome)
     }
 
     // MARK: Working it out
@@ -144,6 +149,7 @@ final class RecommendationService {
         }
         let wanted = Stamp(library: library.version, facts: library.factsVersion, profile: library.profileGeneration,
                            installed: installedProviders(trigger.installed), homepage: trigger.homepage,
+                           usesHomepage: trigger.usesHomepage || trigger.homepage != nil,
                            day: RecommendationEngine.day(of: now(), calendar: calendar))
         guard wanted != stamp || computedRevision != revision else { return }
         // Ends its own turn: whoever waits for it must find the place free.
@@ -180,7 +186,7 @@ final class RecommendationService {
             failedProfile = library.profileGeneration
             return
         }
-        let candidates = wanted.homepage == nil ? [] : await homepage()
+        let candidates = wanted.usesHomepage ? await homepage() : []
         let date = now()
         let calendar = calendar
         let started = ContinuousClock.now

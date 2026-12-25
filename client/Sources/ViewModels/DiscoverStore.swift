@@ -78,6 +78,9 @@ final class DiscoverStore {
 
     /// The engine has answered with its providers; false until then.
     private var hasProviderList = false
+    /// The engine was asked for its providers, with or without an answer.
+    /// Until then Home can't say that there are no homepages.
+    private(set) var askedForProviders = false
 
     /// Provider list from the daemon; a first run picks the first homepage.
     func refreshProviders(preferences: UserPreferences) async {
@@ -85,9 +88,11 @@ final class DiscoverStore {
             providers = try await loadProviders()
         } catch {
             // Keep the previous list; the rows section reports load errors.
+            if !Task.isCancelled { askedForProviders = true }
             return
         }
         hasProviderList = true
+        askedForProviders = true
         let homepages = homepageProviders, chosen = preferences.discoverProvider
         guard !homepages.contains(where: { $0.id == chosen }) else { return }
         // Selections are stable provider IDs; migrate a saved name when it is
