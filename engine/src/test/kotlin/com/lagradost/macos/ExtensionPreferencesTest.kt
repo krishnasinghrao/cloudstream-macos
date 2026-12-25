@@ -76,25 +76,44 @@ class ExtensionPreferencesTest {
         assertTrue(ExtensionPreferences.describe(record.id).fields.none { it.isSet }, "a rejected change stores nothing")
     }
 
+    /** What the scanner finds in a class with one method, whose code is [body]. */
+    private fun scan(descriptor: String, body: org.objectweb.asm.MethodVisitor.() -> Unit): PreferenceSchema {
+        val writer = org.objectweb.asm.ClassWriter(0)
+        writer.visit(org.objectweb.asm.Opcodes.V1_8, org.objectweb.asm.Opcodes.ACC_PUBLIC, "x/Dynamic", null, "java/lang/Object", null)
+        writer.visitMethod(org.objectweb.asm.Opcodes.ACC_STATIC, "use", descriptor, null, null).apply {
+            visitCode()
+            body()
+            visitInsn(org.objectweb.asm.Opcodes.ARETURN)
+            visitMaxs(3, 2)
+            visitEnd()
+        }
+        writer.visitEnd()
+        val jar = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(jar).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("x/Dynamic.class")); zip.write(writer.toByteArray()); zip.closeEntry()
+        }
+        return PreferenceSchemaScanner.scan(listOf(jar.toByteArray()))
+    }
+
+    /** The scanner only accepts a constant key pushed immediately before the call. */
     @Test fun `keys built at runtime are never reported`() {
-        // The scanner only accepts a constant key pushed immediately before the call.
-        val schema = PreferenceSchemaScanner.scan(listOf(java.io.ByteArrayOutputStream().also { out ->
-            java.util.zip.ZipOutputStream(out).use { zip ->
-                val writer = org.objectweb.asm.ClassWriter(0)
-                writer.visit(org.objectweb.asm.Opcodes.V1_8, org.objectweb.asm.Opcodes.ACC_PUBLIC, "x/Dynamic", null, "java/lang/Object", null)
-                val m = writer.visitMethod(org.objectweb.asm.Opcodes.ACC_STATIC, "read", "(Landroid/content/SharedPreferences;Ljava/lang/String;)Ljava/lang/String;", null, null)
-                m.visitCode()
-                m.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0)
-                m.visitLdcInsn("looks_like_a_key")
-                m.visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 1) // the real key is a runtime value
-                m.visitInsn(org.objectweb.asm.Opcodes.SWAP)
-                m.visitMethodInsn(org.objectweb.asm.Opcodes.INVOKEINTERFACE, "android/content/SharedPreferences", "getString",
-                    "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", true)
-                m.visitInsn(org.objectweb.asm.Opcodes.ARETURN)
-                m.visitMaxs(3, 2); m.visitEnd(); writer.visitEnd()
-                zip.putNextEntry(java.util.zip.ZipEntry("x/Dynamic.class")); zip.write(writer.toByteArray()); zip.closeEntry()
-            }
-        }.toByteArray()))
-        assertEquals(emptyList(), schema.fields)
+        val read = scan("(Landroid/content/SharedPreferences;Ljava/lang/String;)Ljava/lang/String;") {
+            visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0)
+            visitLdcInsn("looks_like_a_key")
+            visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 1) // the real key is a runtime value
+            visitInsn(org.objectweb.asm.Opcodes.SWAP)
+            visitMethodInsn(org.objectweb.asm.Opcodes.INVOKEINTERFACE, "android/content/SharedPreferences", "getString",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", true)
+        }
+        assertEquals(emptyList(), read.fields)
+        val editor = "android/content/SharedPreferences\$Editor"
+        val written = scan("(L$editor;Ljava/lang/String;)L$editor;") {
+            visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 0)
+            visitVarInsn(org.objectweb.asm.Opcodes.ALOAD, 1)
+            visitLdcInsn("looks_like_a_key") // the value written, not its key
+            visitMethodInsn(org.objectweb.asm.Opcodes.INVOKEINTERFACE, editor, "putString",
+                "(Ljava/lang/String;Ljava/lang/String;)L$editor;", true)
+        }
+        assertEquals(emptyList(), written.fields)
     }
 }

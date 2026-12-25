@@ -1,12 +1,14 @@
 package com.lagradost.macos
 
+import java.io.IOException
 import java.io.StringReader
-import java.io.StringWriter
+import java.io.Writer
 import java.net.URI
 import java.util.Locale
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.OutputKeys
+import javax.xml.transform.TransformerException
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
@@ -20,8 +22,16 @@ import org.xml.sax.InputSource
  * the headers it needs. [map] turns an absolute http(s) URL into a relay
  * path; anything that cannot be expressed that way refuses the manifest
  * (an unknown scheme, or a template identifier inside a host name).
+ *
+ * A relay path is some 80 characters, so a playlist of one-letter lines grows
+ * forty times: the number of references and the result are bounded too, and
+ * checked while the result is built.
  */
 internal object ManifestRewriter {
+    /** A day of two-second segments is about 43,000. */
+    private const val MAX_REFERENCES = 100_000
+    private const val MAX_OUTPUT = 12 * 1024 * 1024
+
     /** Retire old relay mappings only when a dynamic MPD explicitly bounds
      * the advertised DVR window. Missing/indefinite windows stay protected. */
     fun dynamicWindowMs(text: String): Long? = runCatching {
@@ -43,9 +53,16 @@ internal object ManifestRewriter {
         }
     }
 
-    fun rewrite(kind: Kind, text: String, manifestUrl: String, map: (String) -> String): String = when (kind) {
-        Kind.HLS -> hls(text, URI(manifestUrl), map)
-        Kind.DASH -> dash(text, URI(manifestUrl), map)
+    fun rewrite(kind: Kind, text: String, manifestUrl: String, map: (String) -> String): String {
+        var references = 0
+        val counted = { url: String ->
+            if (++references > MAX_REFERENCES) throw Unsupported("size")
+            map(url)
+        }
+        return when (kind) {
+            Kind.HLS -> hls(text, URI(manifestUrl), counted)
+            Kind.DASH -> dash(text, URI(manifestUrl), counted)
+        }
     }
 
     private val uriAttribute = Regex("""URI="([^"]*)"""")
@@ -70,14 +87,18 @@ internal object ManifestRewriter {
 
     private fun hls(text: String, base: URI, map: (String) -> String): String {
         if (!text.trimStart().startsWith("#EXTM3U")) throw Unsupported("not a playlist")
-        return text.lineSequence().joinToString("\n") { line ->
+        val out = StringBuilder(text.length)
+        for ((index, line) in text.lineSequence().withIndex()) {
+            if (index > 0) out.append('\n')
             val trimmed = line.trim()
-            when {
+            out.append(when {
                 trimmed.isEmpty() -> line
                 trimmed.startsWith("#") -> uriAttribute.replace(line) { "URI=\"" + map(absolute(base, it.groupValues[1])) + "\"" }
                 else -> map(absolute(base, trimmed))
-            }
+            })
+            if (out.length > MAX_OUTPUT) throw Unsupported("size")
         }
+        return out.toString()
     }
 
     /** Attributes that may hold a segment URL (or a SegmentTemplate pattern). */
@@ -106,7 +127,25 @@ internal object ManifestRewriter {
 
     private const val TEMPLATE_PLACEHOLDER = "cs-template-segment"
 
+    /** Text up to [MAX_OUTPUT]; what would pass it is refused. */
+    private class BoundedWriter : Writer() {
+        private val text = StringBuilder()
+        var full = false
+            private set
+
+        override fun write(buffer: CharArray, offset: Int, length: Int) {
+            full = full || text.length + length > MAX_OUTPUT
+            if (full) throw IOException("size")
+            text.append(buffer, offset, length)
+        }
+        override fun flush() {}
+        override fun close() {}
+        override fun toString() = text.toString()
+    }
+
     private fun parseDash(text: String): org.w3c.dom.Document {
+        // Each element becomes an object of some 200 bytes.
+        if (text.count { it == '<' } > MAX_REFERENCES) throw Unsupported("size")
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             isExpandEntityReferences = false
@@ -156,6 +195,12 @@ internal object ManifestRewriter {
             setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
         }.newTransformer()
         transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8")
-        return StringWriter().also { transformer.transform(DOMSource(document), StreamResult(it)) }.toString()
+        val out = BoundedWriter()
+        try {
+            transformer.transform(DOMSource(document), StreamResult(out))
+        } catch (failure: TransformerException) {
+            throw if (out.full) Unsupported("size") else failure
+        }
+        return out.toString()
     }
 }

@@ -961,6 +961,9 @@ suspend fun loadExtractor(
                 if (e is CancellationException) {
                     throw e
                 }
+            } catch (e: StackOverflowError) {
+                // One extractor's page pattern must not stop the title's other links.
+                logError(e)
             }
             return true
         }
@@ -981,6 +984,9 @@ suspend fun loadExtractor(
                 if (e is CancellationException) {
                     throw e
                 }
+            } catch (e: StackOverflowError) {
+                // One extractor's page pattern must not stop the title's other links.
+                logError(e)
             }
             return true
         }

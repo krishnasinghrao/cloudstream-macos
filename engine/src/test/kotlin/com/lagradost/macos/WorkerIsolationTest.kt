@@ -46,7 +46,7 @@ class WorkerIsolationTest {
         val fetcher = repo.publish(mapOf("Fixture" to fixture, "Hostile" to hostile), revision = 1)
         val runtime = WorkerExtensionRuntime(WorkerLauncher(sandboxed = sandboxed, heapMb = heapMb))
         manager = ExtensionTestSupport.use(InstallationManager(runtime, fetcher))
-        WorkerPool.onQuarantine = { id, reason -> manager.quarantine(id, reason) }
+        WorkerPool.onQuarantine = { id, generation, reason -> manager.quarantine(id, generation, reason) }
         WorkerPool.onTranslation = { id, generation, hashes -> manager.recordTranslation(id, generation, hashes) }
         WorkerPool.onAssessment = { id, generation, report -> manager.recordAssessment(id, generation, report) }
         return manager.install(repo.url, "Fixture") to manager.install(repo.url, "Hostile")
@@ -61,6 +61,14 @@ class WorkerIsolationTest {
         val main = command.indexOf("com.lagradost.macos.MainKt")
         assertTrue(command.indexOf("-Xlog:disable") in 0 until main)
         assertTrue(command.indexOf("-Xlog:all=warning:stderr") in command.indexOf("-Xlog:disable") until main)
+        home.deleteRecursively()
+    }
+
+    @Test fun `a worker's threads have the stack that extensions' page patterns need`() {
+        val home = java.nio.file.Files.createTempDirectory("worker-cmd").toFile()
+        val command = WorkerLauncher(sandboxed = false).command(home, File(home, "x.cs3"))
+        assertEquals(listOf("-Xss8m"), command.filter { it.startsWith("-Xss") })
+        assertTrue(command.indexOf("-Xss8m") < command.indexOf("com.lagradost.macos.MainKt"))
         home.deleteRecursively()
     }
 
@@ -323,9 +331,9 @@ class WorkerIsolationTest {
 
     @Test fun `exits after engine shutdown begins never quarantine`() {
         val quarantined = mutableListOf<String>()
-        WorkerPool.onQuarantine = { id, _ -> quarantined += id }
+        WorkerPool.onQuarantine = { id, _, _ -> quarantined += id }
         WorkerPool.beginShutdown()
-        repeat(WorkerPool.CRASH_BUDGET + 1) { WorkerPool.recordCrash("shutdown-fixture", "exited (code 143)") }
+        repeat(WorkerPool.CRASH_BUDGET + 1) { WorkerPool.recordCrash("shutdown-fixture", "generation", "exited (code 143)") }
         assertTrue(quarantined.isEmpty())
     }
 

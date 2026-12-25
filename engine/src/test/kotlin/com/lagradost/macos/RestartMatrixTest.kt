@@ -44,7 +44,7 @@ class RestartMatrixTest {
             "Quarantined" to manager.install(signed.url, "Quarantined").id,
         )
         manager.setEnabled(ids.getValue("Disabled"), false)
-        manager.quarantineSync(ids.getValue("Quarantined"), "crashed repeatedly")
+        ids.getValue("Quarantined").let { manager.quarantineSync(it, DaemonState.snapshot().installations.getValue(it).generation, "crashed repeatedly") }
         assertEquals(setOf("signed_catalog", "publisher_digest", "local_observation"),
             RepositoryService.installedPlugins().mapNotNull { it.verificationMode }.toSet())
 

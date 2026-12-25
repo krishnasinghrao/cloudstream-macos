@@ -199,17 +199,19 @@ object ProviderExecutor {
      * results at once instead of asking every site again. Only results that
      * came back are kept, never a failure or an empty answer, and an entry
      * lasts [SEARCH_CACHE_TTL_MS]. Keyed by provider and the query with case
-     * and spacing evened out.
+     * and spacing evened out. [AnswerCache] bounds the memory they take.
      */
     const val SEARCH_CACHE_TTL_MS = 10 * 60_000L
     private const val SEARCH_CACHE_MAX_ENTRIES = 400
 
     private data class CachedSearch(val result: ProviderSearchResult, val storedAt: Long)
 
-    private val searchCache = object : LinkedHashMap<String, CachedSearch>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearch>?): Boolean =
-            size > SEARCH_CACHE_MAX_ENTRIES
+    private val searchCache = AnswerCache<CachedSearch>(SEARCH_CACHE_MAX_ENTRIES) { cached ->
+        cached.result.results.sumOf { it.textLength() }
     }
+
+    /** Test seam: characters of text the search memory holds. */
+    internal val rememberedSearchText: Long get() = synchronized(searchCache) { searchCache.text }
 
     internal fun normalizedQuery(query: String): String =
         query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").lowercase(java.util.Locale.ROOT)
@@ -385,17 +387,15 @@ object ProviderExecutor {
      * Details cache (Android `APIRepository.load` parity): re-opening a title,
      * resuming from Continue Watching and background episode checks within
      * [DETAILS_CACHE_TTL_MS] reuse the last load instead of re-scraping.
-     * Keyed by provider + URL; failures are never cached.
+     * Keyed by provider + URL; failures are never cached, nor pages too long
+     * for [AnswerCache].
      */
     private const val DETAILS_CACHE_TTL_MS = 10 * 60_000L
     private const val DETAILS_CACHE_MAX_ENTRIES = 50
 
     private data class CachedDetails(val details: DetailsDto, val storedAt: Long)
 
-    private val detailsCache = object : LinkedHashMap<String, CachedDetails>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDetails>?): Boolean =
-            size > DETAILS_CACHE_MAX_ENTRIES
-    }
+    private val detailsCache = AnswerCache<CachedDetails>(DETAILS_CACHE_MAX_ENTRIES) { it.details.textLength() }
 
     /** Test/diagnostic clock seam. */
     internal var now: () -> Long = System::currentTimeMillis
@@ -457,8 +457,8 @@ object ProviderExecutor {
         val prefix = "$providerId\u0000"
         cacheGeneration.incrementAndGet()
         forgetFlights { it.startsWith(prefix) }
-        synchronized(detailsCache) { detailsCache.keys.removeAll { it.startsWith(prefix) } }
-        synchronized(searchCache) { searchCache.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
+        synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
             linksCache.keys.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }
@@ -470,8 +470,8 @@ object ProviderExecutor {
         val prefix = "$installationId:"
         cacheGeneration.incrementAndGet()
         forgetFlights { it.startsWith(prefix) }
-        synchronized(detailsCache) { detailsCache.keys.removeAll { it.startsWith(prefix) } }
-        synchronized(searchCache) { searchCache.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
+        synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
             linksCache.keys.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }

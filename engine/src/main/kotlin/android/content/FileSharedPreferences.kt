@@ -75,13 +75,16 @@ internal class FileSharedPreferences private constructor(private val file: File)
         override fun commit(): Boolean {
             val changed = mutableListOf<String?>()
             synchronized(lock) {
-                val next = if (clear) HashMap() else HashMap(values)
-                if (clear && values.isNotEmpty()) changed += null
-                synchronized(this) {
-                    for ((key, value) in puts) {
-                        if (value == null || value === REMOVED) next.remove(key) else next[key] = value
-                        changed += key
-                    }
+                // An editor starts empty again after each commit, even a failed
+                // one: a kept editor must not write its earlier values back.
+                val (edits, cleared) = synchronized(this) {
+                    (LinkedHashMap(puts) to clear).also { puts.clear(); clear = false }
+                }
+                val next = if (cleared) HashMap() else HashMap(values)
+                if (cleared && values.isNotEmpty()) changed += null
+                for ((key, value) in edits) {
+                    if (value == null || value === REMOVED) next.remove(key) else next[key] = value
+                    changed += key
                 }
                 try { persist(next) } catch (_: Exception) { return false }
                 values = next

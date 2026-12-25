@@ -59,7 +59,7 @@ open class Userload : ExtractorApi() {
         subchar.forEach {
             txtresult = txtresult.plus(it.toInt(8).toChar())
         }
-        val val1 = Regex(""""morocco="((.|\\n)*?)"&mycountry="""").find(txtresult)?.groups?.get(1)?.value.toString().drop(1).dropLast(1)
+        val val1 = Regex(""""morocco="([\s\S]*?)"&mycountry="""").find(txtresult)?.groups?.get(1)?.value.toString().drop(1).dropLast(1)
         val val2 = txtresult.substringAfter("""&mycountry="+""").substringBefore(")")
 
         return listOf(val1, val2)
@@ -69,7 +69,7 @@ open class Userload : ExtractorApi() {
         val extractedLinksList: MutableList<ExtractorLink> = mutableListOf()
 
         val response = app.get(url).text
-        val jsToUnpack = Regex("ext/javascript\">eval((.|\\n)*?)</script>").find(response)?.groups?.get(1)?.value
+        val jsToUnpack = Regex("ext/javascript\">eval([\\s\\S]*?)</script>").find(response)?.groups?.get(1)?.value
         val unpacked = JsUnpacker(jsToUnpack).unpack()
         val videoJs = app.get("$mainUrl/api/assets/userload/js/videojs.js")
         val videoJsToDecode = videoJs.text

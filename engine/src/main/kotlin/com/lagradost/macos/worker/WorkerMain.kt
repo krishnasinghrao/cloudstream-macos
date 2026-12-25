@@ -108,7 +108,7 @@ internal object WorkerMain {
                 val result = ProviderExecutor.searchOne(provider(request.provider), request.query, fresh = true)
                 val failure = result.failure?.let { unresolved(frame.id, it) }
                 reply(frame.id, SearchResponsePayload.serializer(),
-                    SearchResponsePayload(if (result.error == null) result.results.take(RemoteProvider.MAX_RESULTS) else null, failure?.publicMessage ?: result.error, failure))
+                    SearchResponsePayload(if (result.error == null) RemoteProvider.fitResults(result.results) else null, failure?.publicMessage ?: result.error, failure))
             }
             Op.HOME -> handle(frame) {
                 val request = decode<HomeRequest>(frame.payload)
@@ -122,7 +122,8 @@ internal object WorkerMain {
             Op.DETAILS -> handle(frame) {
                 val request = decode<DetailsRequest>(frame.payload)
                 reply(frame.id, DetailsResponsePayload.serializer(),
-                    DetailsResponsePayload(ProviderExecutor.loadDetails(provider(request.provider), request.url, refresh = true)))
+                    DetailsResponsePayload(RemoteProvider.fitDetails(
+                        ProviderExecutor.loadDetails(provider(request.provider), request.url, refresh = true))))
             }
             Op.LINKS -> handle(frame) {
                 val request = decode<LinksRequest>(frame.payload)

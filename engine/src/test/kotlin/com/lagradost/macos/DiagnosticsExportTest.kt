@@ -47,6 +47,18 @@ class DiagnosticsExportTest {
         }
     }
 
+    /** Extensions print whole responses; an encrypted one is a single run of letters and digits. */
+    @Test fun `a long unbroken line is redacted quickly`() {
+        val hex = "0123456789abcdef".repeat(125)
+        val best = (1..5).minOf {
+            val started = System.nanoTime()
+            assertEquals(hex, DiagnosticsExport.redactText(hex))
+            (System.nanoTime() - started) / 1_000_000
+        }
+        assertTrue(best < 50, "took $best ms")
+        assertEquals("$hex.token=[REDACTED]", DiagnosticsExport.redactText("$hex.token=secret-value"))
+    }
+
     @Test fun `token-like path segments are redacted while ordinary paths stay readable (L1)`() {
         val redacted = DiagnosticsExport.redactText("fetch https://files.invalid/d/Xk29fLq8Zp3Rt7Wm1Nv5Bc0Yh/video.mp4 then https://cdn.invalid/series/season-1/episode-12.m3u8")
         assertFalse("Xk29fLq8Zp3Rt7Wm1Nv5Bc0Yh" in redacted)

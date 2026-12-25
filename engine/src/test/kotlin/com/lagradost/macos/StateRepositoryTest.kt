@@ -30,6 +30,20 @@ class StateRepositoryTest {
         assertEquals(setOf("disabled"), store.snapshot().disabledProviders)
     }
 
+    @Test fun `an interrupted thread still commits`() = withStore { store, _ ->
+        store.load()
+        store.update { it.copy(disabledProviders = setOf("first")) }
+        Thread.currentThread().interrupt()
+        try {
+            store.update { it.copy(disabledProviders = setOf("second")) }
+            assertTrue(Thread.currentThread().isInterrupted, "the caller still learns of it")
+        } finally { Thread.interrupted() }
+        assertNull(store.recoveryError)
+        val restarted = StateRepository(store.file)
+        restarted.load()
+        assertEquals(setOf("second"), restarted.snapshot().disabledProviders)
+    }
+
     @Test fun `corrupt state cannot silently restore older security policy`() = withStore { store, _ ->
         store.load()
         store.update { it.copy(disabledProviders = setOf("old")) }

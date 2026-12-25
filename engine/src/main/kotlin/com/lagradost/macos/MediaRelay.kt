@@ -20,6 +20,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.lagradost.macos.models.MediaManifestDto
 import com.lagradost.macos.network.LocalNetwork
 import okhttp3.Call
@@ -69,6 +71,9 @@ internal object MediaRelay {
     /** Directory resources one session's manifests may create. */
     const val MAX_DIRECTORIES = 64
     private const val MAX_MANIFEST_BYTES = 8L * 1024 * 1024
+    /** Manifests longer than this are rewritten one at a time: each may take several times its size in memory. */
+    private const val LARGE_MANIFEST = 1024 * 1024
+    private val largeRewrite = Semaphore(1)
 
     /** [directory]: a URL prefix ending in `/`, read as `<path>/<rest under it>`. */
     class Resource(val url: String, val headers: Map<String, String>, val directory: Boolean = false)
@@ -586,41 +591,11 @@ internal object MediaRelay {
                 if (source.request(MAX_MANIFEST_BYTES + 1)) null else source.readUtf8()
             }
         }
-        val rewritten = text?.let {
-            try {
-                val rolling = kind == ManifestRewriter.Kind.HLS && !it.contains("#EXT-X-ENDLIST")
-                val window = Regex("#EXTINF:([0-9.]+)").findAll(it).sumOf { match -> match.groupValues[1].toDoubleOrNull() ?: 0.0 }
-                // Fallback expiry for mappings that could not retire while
-                // read. Current/previous generations and active reads stay
-                // protected; master/unknown playlists never opt into expiry.
-                val retention = when {
-                    rolling && window > 0 -> maxOf(60_000L, (window * 3_000).toLong())
-                    kind == ManifestRewriter.Kind.DASH -> ManifestRewriter.dynamicWindowMs(it)?.let { milliseconds -> maxOf(60_000L, milliseconds * 3) }
-                    else -> null
-                }
-                if (retention != null) {
-                    val keys = HashSet<String>()
-                    // Discover the whole next generation before retiring any
-                    // path: a later reference in this manifest may still need it.
-                    ManifestRewriter.rewrite(kind, it, manifestUrl) { url ->
-                        keys += directoryKey(url, resource.headers, resource.url)
-                        if (keys.size > MAX_DIRECTORIES) throw RejectedMediaResourceException("directories")
-                        url
-                    }
-                    // A stable requested playlist may redirect to a new directory
-                    // on every refresh. Its owner is the requested resource;
-                    // relative references still resolve against the final URL.
-                    advanceManifestWindow(sessionId, resourceId + "\n" + URI(resource.url).rawPath, keys)
-                }
-                ManifestRewriter.rewrite(kind, it, manifestUrl) { url -> pathFor(sessionId, url, resource.headers, resource.url, retention) }
-            } catch (failure: Exception) {
-                if (failure !is ManifestRewriter.Unsupported && failure !is RejectedMediaResourceException && failure !is IllegalArgumentException) throw failure
-                DaemonLog.warn("relay.manifest_refused", mapOf("kind" to kind.name, "reason" to (failure.message ?: failure.javaClass.simpleName)))
-                null
-            }
+        val bytes = text?.let {
+            if (it.length > LARGE_MANIFEST) largeRewrite.withPermit { rewriteManifest(it, kind, manifestUrl, sessionId, resourceId, resource) }
+            else rewriteManifest(it, kind, manifestUrl, sessionId, resourceId, resource)
         }
-        if (rewritten == null) { call.respond(HttpStatusCode.UnsupportedMediaType, ""); return }
-        val bytes = rewritten.toByteArray()
+        if (bytes == null) { call.respond(HttpStatusCode.UnsupportedMediaType, ""); return }
         call.respond(object : OutgoingContent.ByteArrayContent() {
             override val status = HttpStatusCode.OK
             // Always the manifest type: the relay path has no extension, and
@@ -629,5 +604,41 @@ internal object MediaRelay {
             override val contentLength = bytes.size.toLong()
             override fun bytes(): ByteArray = if (head) ByteArray(0) else bytes
         })
+    }
+
+    /** The manifest as the player reads it, or null when it can't be relayed. */
+    private fun rewriteManifest(text: String, kind: ManifestRewriter.Kind, manifestUrl: String, sessionId: String, resourceId: String,
+                                resource: Resource): ByteArray? {
+        return try {
+            val rolling = kind == ManifestRewriter.Kind.HLS && !text.contains("#EXT-X-ENDLIST")
+            val window = Regex("#EXTINF:([0-9.]+)").findAll(text).sumOf { match -> match.groupValues[1].toDoubleOrNull() ?: 0.0 }
+            // Fallback expiry for mappings that could not retire while
+            // read. Current/previous generations and active reads stay
+            // protected; master/unknown playlists never opt into expiry.
+            val retention = when {
+                rolling && window > 0 -> maxOf(60_000L, (window * 3_000).toLong())
+                kind == ManifestRewriter.Kind.DASH -> ManifestRewriter.dynamicWindowMs(text)?.let { milliseconds -> maxOf(60_000L, milliseconds * 3) }
+                else -> null
+            }
+            if (retention != null) {
+                val keys = HashSet<String>()
+                // Discover the whole next generation before retiring any
+                // path: a later reference in this manifest may still need it.
+                ManifestRewriter.rewrite(kind, text, manifestUrl) { url ->
+                    keys += directoryKey(url, resource.headers, resource.url)
+                    if (keys.size > MAX_DIRECTORIES) throw RejectedMediaResourceException("directories")
+                    url
+                }
+                // A stable requested playlist may redirect to a new directory
+                // on every refresh. Its owner is the requested resource;
+                // relative references still resolve against the final URL.
+                advanceManifestWindow(sessionId, resourceId + "\n" + URI(resource.url).rawPath, keys)
+            }
+            ManifestRewriter.rewrite(kind, text, manifestUrl) { url -> pathFor(sessionId, url, resource.headers, resource.url, retention) }.toByteArray()
+        } catch (failure: Exception) {
+            if (failure !is ManifestRewriter.Unsupported && failure !is RejectedMediaResourceException && failure !is IllegalArgumentException) throw failure
+            DaemonLog.warn("relay.manifest_refused", mapOf("kind" to kind.name, "reason" to (failure.message ?: failure.javaClass.simpleName)))
+            null
+        }
     }
 }

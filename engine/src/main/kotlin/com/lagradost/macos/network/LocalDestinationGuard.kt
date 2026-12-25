@@ -42,8 +42,12 @@ internal object LocalNetwork {
      * True for an address of this Mac or of a neighbour on its network. A
      * public IPv4 prefix wider than /24 is a provider's or campus range that
      * also holds ordinary servers: only the Mac's own address counts there.
+     * A NAT64 address reaches the IPv4 address in it, so that one counts too.
      */
-    fun isOnThisNetwork(address: InetAddress): Boolean {
+    fun isOnThisNetwork(address: InetAddress): Boolean =
+        isAssignedNearby(address) || RepositoryTransport.translatedIPv4(address)?.let(::isAssignedNearby) == true
+
+    private fun isAssignedNearby(address: InetAddress): Boolean {
         val target = address.address
         return assigned().any { own ->
             val bytes = own.address.address

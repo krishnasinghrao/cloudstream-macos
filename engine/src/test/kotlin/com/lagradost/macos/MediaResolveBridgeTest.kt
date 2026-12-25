@@ -107,6 +107,15 @@ class MediaResolveBridgeTest {
         }
     }
 
+    /** With canonical equivalence, compiling would try every order of the accents: twelve of them never end. */
+    @Test fun `a pattern of many accents is compiled at once`() = runBlocking<Unit> {
+        val accents = PatternSpec("a" + (0 until 12).map { '\u0300' + it }.joinToString(""), java.util.regex.Pattern.CANON_EQ)
+        val result = async(kotlinx.coroutines.Dispatchers.IO) { MediaResolveBridge.resolve(spec(timeoutMs = 5_000).copy(intercept = accents)) }
+        withTimeout(2_000) { while (MediaResolveBridge.pending().isEmpty()) delay(20) }
+        assertTrue(MediaResolveBridge.complete(MediaCompleteRequestDto(MediaResolveBridge.pending().single().taskId)))
+        result.await()
+    }
+
     @Test fun `patterns extensions use are accepted`() = runBlocking<Unit> {
         val patterns = listOf(
             "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}", "[a-z0-9]{64}/[0-9]{32}/[a-z]{64}",

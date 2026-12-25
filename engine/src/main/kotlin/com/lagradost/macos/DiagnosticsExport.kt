@@ -25,9 +25,10 @@ internal object DiagnosticsExport {
     /**
      * key=value / key: value / "key": "value" secrets. Prefixed and camel-cased
      * names count (`access_token`, `hashedToken`, `X-Auth-Token`), so there is
-     * no leading word boundary; JSON keys may be quoted.
+     * no leading word boundary; JSON keys may be quoted. The name is read from
+     * its start only: from every letter of a long hex line it takes half a second.
      */
-    private val keyValue = Regex("""(?i)(["']?)([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)""")
+    private val keyValue = Regex("""(?i)(["']?)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)""")
     /** A path segment that looks like a credential: long, and mixing letters with digits. */
     private val opaqueSegment = Regex("""^[A-Za-z0-9_~.=-]{24,}$""")
 
