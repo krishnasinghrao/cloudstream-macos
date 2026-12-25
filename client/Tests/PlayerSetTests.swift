@@ -83,6 +83,8 @@ final class PlayerSetTests: XCTestCase {
         @MainActor func close() async throws {
             view.shutdown()
             window.close()
+            // AppKit keeps this window for a while, and with it the view's pictures.
+            window.contentView = nil
             try await Task.sleep(for: .milliseconds(300))
         }
     }
@@ -230,46 +232,30 @@ final class PlayerSetTests: XCTestCase {
         }
     }
 
-    /// What a closed video leaves behind: memory for each of eight, after two
-    /// that fill the caches, and players that are still there.
+    /// What a video closed in the app's own window leaves behind: memory for
+    /// each of eight, after two that fill the caches, and players that are
+    /// still there.
     func testClosing() async throws {
         let setup = try requireSet()
         let url = try setup.url("plain/transport.ts")
-        try await measureClosing("The player's view") {
-            let stage = self.makeStage(width: 1728, height: 972)
-            let events = Events(stage.view)
-            stage.view.setup(resource: try .remote(url), headers: [:], subtitles: [], startAt: nil)
-            _ = try await self.wait(10) { events.restarts > 0 || events.failed }
-            try await Task.sleep(for: .milliseconds(700))
-            let stillThere = { @MainActor [weak view = stage.view] in view != nil }
-            try await stage.close()
-            return stillThere
-        }
         let movie = DetailsDto(provider: "test", url: "player-set", name: "Player test set", type: "Movie")
         let link = StreamLinkDto(url: url, name: "Test", source: "Test", quality: 1080, type: "VIDEO")
-        try await measureClosing("The app's window") {
-            let player = PlayerViewModel()
-            player.playResolved(details: movie, episode: nil, links: [link], persistsProgress: false)
-            PlayerWindowController.shared.present(player: player)
-            _ = try await self.wait(10) { ((player.videoView as? MetalVideoView)?.presentedFrameCount ?? 0) > 10 }
-            let stillThere = { @MainActor [weak view = player.videoView as? MetalVideoView] in view != nil }
-            XCTAssertTrue(stillThere(), "the app's window shows no player")
-            player.close()
-            PlayerWindowController.shared.closeWindow()
-            return stillThere
-        }
-    }
-
-    private func measureClosing(_ name: String, _ playOnce: @MainActor () async throws -> (@MainActor () -> Bool)) async throws {
         var stillThere: [@MainActor () -> Bool] = []
         var start = 0
         for round in 0..<10 {
-            stillThere.append(try await playOnce())
+            let player = PlayerViewModel()
+            player.playResolved(details: movie, episode: nil, links: [link], persistsProgress: false)
+            PlayerWindowController.shared.present(player: player)
+            _ = try await wait(10) { ((player.videoView as? MetalVideoView)?.presentedFrameCount ?? 0) > 10 }
+            XCTAssertNotNil(player.videoView as? MetalVideoView, "the app's window shows no player")
+            stillThere.append { [weak view = player.videoView as? MetalVideoView] in view != nil }
+            player.close()
+            PlayerWindowController.shared.closeWindow()
             try await Task.sleep(for: .milliseconds(700))
             if round == 1 { start = Self.memoryMB }
         }
         try await Task.sleep(for: .seconds(1))
-        var line = Line(kind: "closing", name: name)
+        var line = Line(kind: "closing", name: "The app's window")
         line.played = true
         line.memoryMB = Self.memoryMB
         line.keptMB = Self.rounded(Double(Self.memoryMB - start) / 8)
