@@ -2781,12 +2781,14 @@ final class PlayerViewModel {
     }
 
     /// A stop of two seconds or more to buffer: how long it took, what the
-    /// source delivered and what the video needs. Numbers only.
+    /// source delivered and what the video needs, both in kbit/s so they
+    /// compare at a glance (`cacheSpeed` is mpv's bytes/s). Numbers only.
     private func logStall(_ length: Duration) {
         guard length >= .seconds(2) else { return }
         let fit = currentFit
         var fields = ["ms": String(Int(length / .milliseconds(1))), "cacheSpeed": String(Int(fit.sourceRate ?? 0)),
                       "verdict": fit.verdict.rawValue]
+        if let rate = fit.sourceRate { fields["sourceKbps"] = String(Int(rate * 8 / 1000)) }
         if let bitrate = fit.bitrate { fields["kbps"] = String(Int(bitrate / 1000)) }
         DaemonLog.client("player.stalled", fields: fields)
     }

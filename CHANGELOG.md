@@ -18,6 +18,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Videos with a chosen language start sooner**: the player opened the file's
   own default sound or subtitles, then switched to the language you picked and
   loaded the start again. It now opens with your language.
+- **More extensions install**: some extensions look up what device they run on
+  while they load, and stopped because the app didn't provide every detail that
+  Android does. It now does, along with a few other small parts of Android that
+  extensions use as they load.
+- **Diagnostics name what an extension misses**: when an extension needs
+  something the app doesn't have, the exported log now says what it is.
 
 ## 1.6.1
 

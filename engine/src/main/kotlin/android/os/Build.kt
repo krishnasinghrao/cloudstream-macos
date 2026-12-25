@@ -2,14 +2,47 @@ package android.os
 
 /**
  * Android's Build identity, describing this Mac truthfully rather than
- * inventing an Android device.
+ * inventing an Android device. Every field Android declares is here: reading
+ * one that isn't stops the extension with a NoSuchFieldError, often while it
+ * loads. What a Mac has no value for is [UNKNOWN], as on Android.
  */
 object Build {
+    const val UNKNOWN: String = "unknown"
     @JvmField val BRAND: String = "Apple"
     @JvmField val MANUFACTURER: String = "Apple"
     @JvmField val MODEL: String = "Mac"
     @JvmField val DEVICE: String = "mac"
     @JvmField val PRODUCT: String = "macOS"
+    @JvmField val BOARD: String = "mac"
+    @JvmField val HARDWARE: String = "mac"
+    @JvmField val ID: String = "REL"
+    @JvmField val DISPLAY: String = ID
+    @JvmField val TYPE: String = "user"
+    @JvmField val TAGS: String = "release-keys"
+    /** Android's form: brand/product/device:release/id/incremental:type/tags. */
+    @JvmField val FINGERPRINT: String = "$BRAND/$PRODUCT/$DEVICE:15/$ID/0:$TYPE/$TAGS"
+    @JvmField val BOOTLOADER: String = UNKNOWN
+    @JvmField val HOST: String = UNKNOWN
+    @JvmField val USER: String = UNKNOWN
+    @JvmField val TIME: Long = 0
+    @JvmField val SOC_MANUFACTURER: String = "Apple"
+    @JvmField val SOC_MODEL: String = UNKNOWN
+    @JvmField val SKU: String = UNKNOWN
+    @JvmField val ODM_SKU: String = UNKNOWN
+    @Deprecated("Android deprecated the field") @JvmField val RADIO: String = UNKNOWN
+    @Deprecated("Android deprecated the field") @JvmField val SERIAL: String = UNKNOWN
+
+    /** This engine's processor, under Android's names. */
+    @JvmField val SUPPORTED_64_BIT_ABIS: Array<String> =
+        arrayOf(if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "arm64-v8a" else "x86_64")
+    @JvmField val SUPPORTED_32_BIT_ABIS: Array<String> = emptyArray()
+    @JvmField val SUPPORTED_ABIS: Array<String> = SUPPORTED_64_BIT_ABIS.clone()
+    @Deprecated("Android deprecated the field") @JvmField val CPU_ABI: String = SUPPORTED_ABIS[0]
+    @Deprecated("Android deprecated the field") @JvmField val CPU_ABI2: String = ""
+
+    /** Never this Mac's serial number: Android gives it to system apps only. */
+    @JvmStatic fun getSerial(): String = UNKNOWN
+    @JvmStatic fun getRadioVersion(): String? = null
 
     /**
      * The Android version whose API the host types follow (API 35), not the

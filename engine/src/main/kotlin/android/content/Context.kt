@@ -30,6 +30,8 @@ open class Context(
         private val activityManager by lazy { android.app.ActivityManager() }
         const val CONNECTIVITY_SERVICE: String = "connectivity"
         private val connectivityManager by lazy { android.net.ConnectivityManager() }
+        const val UI_MODE_SERVICE: String = "uimode"
+        private val uiModeManager by lazy { android.app.UiModeManager() }
         private val reportedServices = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
         /** Android returns null for a service the device lacks; extensions handle that. Name it once in diagnostics. */
@@ -69,6 +71,7 @@ open class Context(
     open fun getSystemService(name: String): Any? = when (name) {
         ACTIVITY_SERVICE -> activityManager
         CONNECTIVITY_SERVICE -> connectivityManager
+        UI_MODE_SERVICE -> uiModeManager
         else -> null.also { unavailableService(name) }
     }
     /** Knows only this host package; other apps are absent, as on a device without them. */
