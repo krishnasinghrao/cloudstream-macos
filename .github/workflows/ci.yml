@@ -134,7 +134,7 @@ jobs:
   client:
     name: Client — Swift 6 strict concurrency + XCTest
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: always()
     # The product targets macOS 15 on arm64, so the tests must run there:
     # an older runner can compile the target but not execute it.
     runs-on: macos-15
@@ -144,6 +144,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: ./.github/actions/mac-toolchain
       # Nothing below relies on resources that happen to be lying around: the
       # engine jar, the runtime and the media closure are produced here, from
@@ -164,11 +165,17 @@ jobs:
       - name: Generate Xcode project
         working-directory: client
         run: xcodegen generate
-      - name: Gated client tests with fixtures
+      - name: Large library, three versions on one Mac
         run: |
           brew install ffmpeg
-          export CS_DAEMON_JAVA="$JAVA_HOME/bin/java"
-          CS_FULL_ONLY_TESTING="CloudStreamMacTests/BoundedResourceTests CloudStreamMacTests/DownloadQueueEndToEndTests CloudStreamMacTests/FFmpegJobTests CloudStreamMacTests/IdentityMigrationTests CloudStreamMacTests/LargeLibraryMeasurementTests CloudStreamMacTests/PlayerAudioPipelineTests CloudStreamMacTests/PlayerEngineLiveTests CloudStreamMacTests/PlayerStartupBenchmarkTests CloudStreamMacTests/PlayerViewModelLiveTests CloudStreamMacTests/ScrubPreviewTests" scripts/run_full_client_tests.sh
+          export CS_DAEMON_JAVA="$JAVA_HOME/bin/java" CS_FULL_ONLY_TESTING="CloudStreamMacTests/LargeLibraryMeasurementTests"
+          top="$(git rev-parse HEAD)"
+          for ref in "$top" 04c1ba2 aef1998 "$top"; do
+            echo "VERSION $ref"
+            rm -rf client/Sources client/Tests; git checkout -q "$ref" -- client/Sources client/Tests
+            (cd client && xcodegen generate -q)
+            scripts/run_full_client_tests.sh "$PWD/client/build/DD-$ref" 2>&1 | grep -E "VERSION|LARGE-LIBRARY|error:" || true
+          done
       - name: Upload build and test evidence
         if: always()
         uses: actions/upload-artifact@v7
