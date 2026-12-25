@@ -1,0 +1,48 @@
+name: playback-probe
+# Throwaway: runs the live player tests of the slow start on a Mac. Never merge.
+on:
+  push:
+    branches: [claude/playback-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mac-toolchain
+      - name: Prepare engine jar, runtime and media closure
+        run: |
+          set -euo pipefail
+          target="$(awk -F'"' '/MACOSX_DEPLOYMENT_TARGET:/ {print $2; exit}' client/project.yml)"
+          ./gradlew :engine:jar :engine:sbom --console=plain -q
+          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
+          CS_MEDIA_MIN_OS="$target" scripts/bundle_media.sh
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+      - working-directory: client
+        run: xcodegen generate
+      - name: Live tests
+        run: |
+          set -uo pipefail
+          repo="$PWD"; ffmpeg="$(command -v ffmpeg)"; dir=/tmp/cs-bench
+          scripts/make_player_fixtures.sh
+          source scripts/lib_bench_media.sh
+          trap bench_cleanup EXIT
+          TEST_RUNNER_CS_MPV_ENGINE_TESTS=1 TEST_RUNNER_CS_IN_MEMORY_DB=1 TEST_RUNNER_CS_MPV_BENCH=1 \
+          TEST_RUNNER_CS_BENCH_BASE="$base" TEST_RUNNER_CS_BENCH_BASE_NORANGE="$norange" TEST_RUNNER_CS_BENCH_BASE_SLOW="$slow" TEST_RUNNER_CS_YT_DIR="$dir" \
+          xcodebuild -project client/CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS' test \
+            -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests/testResumeIsExactUnlessTheSourceIsTooSlow \
+            -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests/testMuxedFreshAndResume \
+            -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests/testHLSFreshAndResume \
+            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testStartOptionOpensAtResumePoint \
+            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testSetupOptionsAreAllAccepted \
+            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testHlsStreamPlaysSeeksAndSendsHeadersOnSegments \
+            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testScreenshotAndSeekRepliesReportRealOutcomes \
+            -only-testing:CloudStreamMacTests/PlayerViewModelLiveTests \
+            -only-testing:CloudStreamMacTests/ScrubPreviewTests \
+            2>&1 | tee /tmp/live.log | grep -E "BENCH|Test Case|error:|Executed|\*\* TEST" ; exit "${PIPESTATUS[0]}"
