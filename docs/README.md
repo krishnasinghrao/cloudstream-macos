@@ -32,7 +32,7 @@ here; those written until December 2026 are under `docs/archive/` at the tag
 ## Decisions
 
 Architecture decision records live in [adr/](adr/), numbered in the order they
-were taken (0001 mpv render backend … 0027 on-device recommendations). Add a new
+were taken (0001 mpv render backend … 0029 stand-ins). Add a new
 record rather than editing an accepted one.
 
 ## Open work

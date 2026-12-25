@@ -7,6 +7,24 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Changed
+
+- **Many more extensions work**: an extension could stop, or find no videos,
+  because it mentioned a part of Android that the Mac doesn't have, often only
+  for a settings screen the app never shows. Those parts are now filled in. Of
+  the extensions in the best-known list, a third had such a fault. Now it is
+  about one in a hundred. A site can still be down or refuse the app.
+- **Extensions keep up with the Android app**: the library that extensions are
+  built on now matches the Android app's newest version, 4.9.1.
+- **Extensions you already have are converted again** the first time they start
+  after this update. That first start can take a few seconds longer.
+
+### Fixed
+
+- **An extension that needs a missing part stops less often**: only the step
+  that needs the part fails, the rest carries on, and the exported log names
+  what is missing.
+
 ## 1.6.2
 
 ### Fixed

@@ -57,6 +57,15 @@ also call them. Use the descriptor, fixture and worker tests before removing
 or changing a shim. Preserve legacy durable keys and backup readers for the
 same reason.
 
+`library/` is the Android app's extension library at the release named by
+`HOST_VERSION_NAME` in `PackageManager.kt`, plus this port's own changes.
+`python3 scripts/upstream_drift.py` lists what a newer release changed; the
+prepare-release workflow shows the same as a notice. To follow it, carry those
+changes over, keep `:library:checkKotlinAbi` green and raise
+`HOST_VERSION_NAME`. What Android itself offers and the Mac doesn't is filled
+in when an extension is converted ([ADR 0029](adr/0029-stand-ins.md)); raise
+`TRANSLATION_PROFILE` and `RuntimeProfile.VERSION` when that changes.
+
 Engine dependencies are locked in `engine/gradle.lockfile`; media versions
 are pinned in `scripts/build_media_stack.sh`, which also applies the fixes in
 `scripts/media-patches/`; each file there names the release that makes it

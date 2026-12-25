@@ -8,11 +8,7 @@ import org.objectweb.asm.Handle
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 /**
  * Android DEX/dex2jar sanitizes Kotlin JVM member names such as constructor-impl.
@@ -29,13 +25,10 @@ import java.util.zip.ZipOutputStream
  */
 internal object HostAbiAdapter {
     private const val MAX_BYTES = 64 * 1024 * 1024
-    private data class Method(val name: String, val descriptor: String, val static: Boolean)
-    private data class Symbols(val methods: List<Method>, val parents: List<String>, val fields: Set<String>, val host: Boolean)
-    private val symbols = ConcurrentHashMap<String, Symbols>()
-    private val hostLoader = HostAbiAdapter::class.java.classLoader
     private const val COMPOSE_STABILITY = "\$stable"
 
-    fun adaptJar(input: ByteArray): ByteArray {
+    /** The JAR's entries, with every class adapted. */
+    fun adapt(input: ByteArray): MutableMap<String, ByteArray> {
         require(input.size <= MAX_BYTES) { "Translated archive exceeds byte limit" }
         val entries = linkedMapOf<String, ByteArray>()
         var expanded = 0
@@ -52,15 +45,8 @@ internal object HostAbiAdapter {
         // Resolve only symbols present in the trusted parent loader. A plugin's
         // duplicate host class cannot override parent-first resolution; purely
         // plugin-owned value classes have no host symbols and stay consistent.
-        val output = ByteArrayOutputStream(input.size)
-        ZipOutputStream(output).use { zip ->
-            entries.forEach { (name, body) ->
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(if (name.endsWith(".class")) adaptClass(body) else body)
-                zip.closeEntry()
-            }
-        }
-        return output.toByteArray()
+        entries.entries.forEach { if (it.key.endsWith(".class")) it.setValue(adaptClass(it.value)) }
+        return entries
     }
 
     internal fun adaptClass(input: ByteArray): ByteArray {
@@ -112,44 +98,20 @@ internal object HostAbiAdapter {
 
     /** True when [owner] is a host class and neither it nor a host supertype declares field [name]. */
     private fun missingHostField(owner: String, name: String): Boolean {
-        if (!symbols(owner).host) return false
+        if (HostTypes.provided(owner) == null) return false
         fun declares(type: String, visited: MutableSet<String>): Boolean {
             if (!visited.add(type)) return false
-            val info = symbols(type)
-            return name in info.fields || info.parents.any { declares(it, visited) }
+            val info = HostTypes.provided(type) ?: return false
+            return info.fields.any { it.name == name } || info.parents.any { declares(it, visited) }
         }
         return !declares(owner, hashSetOf())
     }
 
-    private fun methods(owner: String, visited: MutableSet<String>): List<Method> {
+    /** The public and protected methods of a host type and its supertypes. */
+    private fun methods(owner: String, visited: MutableSet<String>): List<HostTypes.Member> {
         if (!visited.add(owner)) return emptyList()
-        val info = symbols(owner)
-        return info.methods + info.parents.flatMap { methods(it, visited) }
-    }
-
-    private fun symbols(owner: String): Symbols = symbols.computeIfAbsent(owner) {
-        val methods = mutableListOf<Method>()
-        val parents = mutableListOf<String>()
-        val fields = hashSetOf<String>()
-        val stream = hostLoader.getResourceAsStream("$owner.class")
-        stream?.use { input ->
-            ClassReader(input).accept(object : ClassVisitor(Opcodes.ASM9) {
-                override fun visit(version: Int, access: Int, name: String, signature: String?, superName: String?, interfaces: Array<out String>?) {
-                    superName?.let(parents::add)
-                    interfaces?.let(parents::addAll)
-                }
-                override fun visitField(access: Int, name: String, descriptor: String, signature: String?, value: Any?): org.objectweb.asm.FieldVisitor? {
-                    fields.add(name)
-                    return null
-                }
-                override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?): MethodVisitor? {
-                    if (access and (Opcodes.ACC_PUBLIC or Opcodes.ACC_PROTECTED) != 0) {
-                        methods.add(Method(name, descriptor, access and Opcodes.ACC_STATIC != 0))
-                    }
-                    return null
-                }
-            }, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
-        }
-        Symbols(methods, parents, fields, host = stream != null)
+        val info = HostTypes.provided(owner) ?: return emptyList()
+        return info.methods.filter { it.access and (Opcodes.ACC_PUBLIC or Opcodes.ACC_PROTECTED) != 0 } +
+            info.parents.flatMap { methods(it, visited) }
     }
 }

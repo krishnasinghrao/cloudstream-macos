@@ -325,4 +325,77 @@ class AndroidStubConformanceTest {
         assertEquals("newer", prefs.getString("token", null))
         assertEquals("y", prefs.getString("other", null))
     }
+
+    @Test fun `the device id is random, kept, and another one for each extension`() {
+        fun id(extension: String) = android.provider.Settings.Secure.getString(
+            Context(File(CloudDirs.extensionDataDir, extension)).getContentResolver(), android.provider.Settings.Secure.ANDROID_ID)
+        val first = assertNotNull(id("one"))
+        assertTrue(first.matches(Regex("[0-9a-f]{16}")), first)
+        assertEquals(first, id("one"))
+        assertNotEquals(first, id("two"))
+        assertNull(android.provider.Settings.Secure.getString(Context().getContentResolver(), "bluetooth_name"))
+        assertEquals(3, android.provider.Settings.Global.getInt(null, "airplane_mode_on", 3))
+    }
+
+    @Test fun `a content resolver opens files and has no other content`() {
+        val context = Context(File(CloudDirs.extensionDataDir, "resolver"))
+        val file = File(context.getFilesDir(), "a b.txt")
+        val resolver = context.getContentResolver()
+        resolver.openOutputStream(Uri.parse("file://${file.path.replace(" ", "%20")}"))!!.use { it.write("hello".toByteArray()) }
+        assertEquals("hello", file.readText())
+        assertFailsWith<java.io.FileNotFoundException> { resolver.openInputStream(Uri.parse("content://media/external/video/1")) }
+    }
+
+    @Test fun `an LruCache drops what was used longest ago`() {
+        val dropped = mutableListOf<String>()
+        val cache = object : android.util.LruCache<String, String>(5) {
+            override fun sizeOf(key: String, value: String) = value.length
+            override fun entryRemoved(evicted: Boolean, key: String, oldValue: String, newValue: String?) { dropped += "$key:$evicted" }
+            override fun create(key: String) = if (key == "made") "m" else null
+        }
+        cache.put("a", "11"); cache.put("b", "22"); assertEquals("11", cache.get("a"))
+        cache.put("c", "33")
+        assertNull(cache.get("b"))
+        assertEquals(listOf("b:true"), dropped)
+        assertEquals("m", cache.get("made"))
+        assertEquals(5, cache.size())
+        cache.put("a", "1"); assertEquals("a:false", dropped.last())
+        cache.evictAll()
+        assertEquals(0, cache.size())
+        assertFailsWith<IllegalArgumentException> { android.util.LruCache<String, String>(0) }
+    }
+
+    @Test fun `an atomic file keeps the old content until a write is finished`() {
+        val file = File(CloudDirs.extensionDataDir, "atomic/state.json")
+        val atomic = android.util.AtomicFile(file)
+        atomic.finishWrite(atomic.startWrite().also { it.write("one".toByteArray()) })
+        atomic.failWrite(atomic.startWrite().also { it.write("two".toByteArray()) })
+        assertEquals("one", String(atomic.readFully()))
+    }
+
+    @Test fun `work given to a view or an activity runs on the main looper`() {
+        val main = android.os.Looper.getMainLooper()
+        val seen = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        val report = Runnable { seen += android.os.Looper.myLooper() === main }
+        android.view.View(null).postDelayed(report, 1)
+        android.app.Activity().runOnUiThread(report)
+        repeat(2) { assertEquals(true, seen.poll(5, java.util.concurrent.TimeUnit.SECONDS)) }
+        val page: android.view.View = android.webkit.WebView(null)
+        assertNull((page as android.webkit.WebView).getUrl())
+    }
+
+    @Test fun `the device is an ordinary one that is online and can play everything`() {
+        val context = Context()
+        assertTrue(context.getResources().getDisplayMetrics().density > 0f)
+        assertEquals(1, context.getResources().getConfiguration().uiMode)
+        val connections = assertNotNull(context.getSystemService(android.net.ConnectivityManager::class.java))
+        val network = assertNotNull(connections.getNetworkCapabilities(connections.getActiveNetwork()))
+        assertTrue(network.hasCapability(12) && network.hasTransport(1) && !network.hasTransport(4))
+        val types = android.media.MediaCodecList(0).getCodecInfos().flatMap { it.getSupportedTypes().toList() }
+        assertTrue("video/hevc" in types && "video/av01" in types)
+        assertNull(context.getPackageManager().getPackageArchiveInfo("/tmp/x.apk", 0))
+        assertEquals("CloudStream", context.getApplicationInfo().loadLabel(context.getPackageManager()))
+        assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, context.checkSelfPermission("android.permission.CAMERA"))
+        assertTrue(android.os.StatFs(CloudDirs.home.path).getAvailableBytes() > 0)
+    }
 }
