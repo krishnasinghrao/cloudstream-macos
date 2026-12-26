@@ -50,6 +50,11 @@ open class Context(
     open fun getCacheDir(): File = dir("cache")
     open fun getExternalFilesDir(type: String?): File = dir("external", type ?: "files")
     open fun getExternalCacheDir(): File = dir("external", "cache")
+    open fun getExternalFilesDirs(type: String?): Array<File> = arrayOf(getExternalFilesDir(type))
+    open fun getExternalCacheDirs(): Array<File> = arrayOf(getExternalCacheDir())
+    open fun getCodeCacheDir(): File = dir("code_cache")
+    open fun getNoBackupFilesDir(): File = dir("no_backup")
+    open fun getContentResolver(): ContentResolver = ContentResolver(this)
     open fun getDir(name: String, mode: Int): File {
         require(name.isNotBlank() && '/' !in name && name != "." && name != "..") { "Invalid directory name" }
         return dir("app_$name")
@@ -74,6 +79,18 @@ open class Context(
         UI_MODE_SERVICE -> uiModeManager
         else -> null.also { unavailableService(name) }
     }
+    @Suppress("UNCHECKED_CAST")
+    open fun <T> getSystemService(serviceClass: Class<T>): T? = when (serviceClass) {
+        android.app.ActivityManager::class.java -> activityManager
+        android.net.ConnectivityManager::class.java -> connectivityManager
+        android.app.UiModeManager::class.java -> uiModeManager
+        else -> null.also { unavailableService(serviceClass.name) }
+    } as T?
+    /** Only network access is there, as the Android app holds it; nothing else was ever granted. */
+    open fun checkSelfPermission(permission: String): Int =
+        if (permission == "android.permission.INTERNET" || permission == "android.permission.ACCESS_NETWORK_STATE") {
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else android.content.pm.PackageManager.PERMISSION_DENIED
     /** Knows only this host package; other apps are absent, as on a device without them. */
     open fun getPackageManager(): android.content.pm.PackageManager = android.content.pm.HostPackageManager(this)
     open fun getResources(): Resources = resources

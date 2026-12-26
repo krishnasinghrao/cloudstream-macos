@@ -1,0 +1,1946 @@
+# Kind (C class, I interface), parent and interfaces of Android and AndroidX types, for HostTypes.kt. A type that is not listed is a class directly under Object.
+I android/animation/AnimationHandler$AnimationFrameCallback
+I android/animation/AnimationHandler$AnimationFrameCallbackProvider
+I android/animation/Animator$AnimatorListener
+I android/animation/Animator$AnimatorPauseListener
+C android/animation/AnimatorListenerAdapter java/lang/Object android/animation/Animator$AnimatorListener android/animation/Animator$AnimatorPauseListener
+C android/animation/AnimatorSet android/animation/Animator android/animation/AnimationHandler$AnimationFrameCallback
+C android/animation/ArgbEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/animation/BidirectionalTypeConverter android/animation/TypeConverter
+C android/animation/FloatArrayEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/animation/FloatEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/animation/IntArrayEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/animation/IntEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/animation/KeyframeSet java/lang/Object android/animation/Keyframes
+I android/animation/Keyframes
+I android/animation/Keyframes$FloatKeyframes android/animation/Keyframes
+I android/animation/Keyframes$IntKeyframes android/animation/Keyframes
+I android/animation/LayoutTransition$TransitionListener
+C android/animation/ObjectAnimator android/animation/ValueAnimator
+C android/animation/PathKeyframes java/lang/Object android/animation/Keyframes
+C android/animation/PointFEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/animation/RectEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/animation/RevealAnimator android/view/RenderNodeAnimator
+C android/animation/TimeAnimator android/animation/ValueAnimator
+I android/animation/TimeAnimator$TimeListener
+I android/animation/TimeInterpolator
+I android/animation/TypeEvaluator
+C android/animation/ValueAnimator android/animation/Animator android/animation/AnimationHandler$AnimationFrameCallback
+I android/animation/ValueAnimator$AnimatorUpdateListener
+I android/animation/ValueAnimator$DurationScaleChangeListener
+C android/app/ActionBar$LayoutParams android/view/ViewGroup$MarginLayoutParams
+I android/app/ActionBar$OnMenuVisibilityListener
+I android/app/ActionBar$OnNavigationListener
+I android/app/ActionBar$TabListener
+C android/app/Activity android/view/ContextThemeWrapper android/view/LayoutInflater$Factory2 android/view/Window$Callback android/view/KeyEvent$Callback android/view/View$OnCreateContextMenuListener android/content/ComponentCallbacks2 android/view/Window$OnWindowDismissedCallback android/view/contentcapture/ContentCaptureManager$ContentCaptureClient
+I android/app/Activity$ScreenCaptureCallback
+I android/app/Activity$TranslucentConversionListener
+C android/app/ActivityGroup android/app/Activity
+I android/app/ActivityManager$OnUidImportanceListener
+C android/app/ActivityManager$RecentTaskInfo android/app/TaskInfo
+C android/app/ActivityManager$RunningTaskInfo android/app/TaskInfo
+I android/app/ActivityManager$UidFrozenStateChangedCallback
+I android/app/ActivityManagerInternal$AppBackgroundRestrictionListener
+I android/app/ActivityManagerInternal$BindServiceEventListener
+I android/app/ActivityManagerInternal$BroadcastEventListener
+I android/app/ActivityManagerInternal$ForegroundServiceStateListener
+I android/app/ActivityManagerInternal$FrozenProcessListener
+C android/app/ActivityManagerInternal$ServiceNotificationPolicy java/lang/Enum
+I android/app/ActivityManagerInternal$VoiceInteractionManagerProvider
+C android/app/ActivityOptions android/app/ComponentOptions
+I android/app/ActivityOptions$OnAnimationFinishedListener
+I android/app/ActivityOptions$OnAnimationStartedListener
+C android/app/ActivityTaskManager$RootTaskInfo android/app/TaskInfo
+C android/app/ActivityThread android/app/ClientTransactionHandler android/app/ActivityThreadInternal
+C android/app/ActivityThread$ReceiverData android/content/BroadcastReceiver$PendingResult
+C android/app/ActivityTransitionCoordinator$ContinueTransitionListener android/transition/TransitionListenerAdapter
+I android/app/AlarmManager$OnAlarmListener
+C android/app/AlertDialog android/app/Dialog android/content/DialogInterface
+C android/app/AliasActivity android/app/Activity
+I android/app/AnrController
+C android/app/AppCompatCallbacks java/lang/Object android/compat/Compatibility$BehaviorChangeDelegate
+C android/app/AppDetailsActivity android/app/Activity
+C android/app/AppInteractionContract java/lang/Object android/provider/BaseColumns
+I android/app/AppLockInternal
+I android/app/AppLockInternal$PackageLockedStateListener
+C android/app/AppOpsManager$AppOpsCollector android/app/AppOpsManager$OnOpNotedCallback
+I android/app/AppOpsManager$HistoricalOpsVisitor
+I android/app/AppOpsManager$OnOpActiveChangedInternalListener android/app/AppOpsManager$OnOpActiveChangedListener
+I android/app/AppOpsManager$OnOpActiveChangedListener
+C android/app/AppOpsManager$OnOpChangedInternalListener java/lang/Object android/app/AppOpsManager$OnOpChangedListener
+I android/app/AppOpsManager$OnOpChangedListener
+I android/app/AppOpsManager$OnOpNotedInternalListener android/app/AppOpsManager$OnOpNotedListener
+I android/app/AppOpsManager$OnOpNotedListener
+I android/app/AppOpsManager$OnOpStartedListener
+I android/app/AppOpsManagerInternal$CheckOpsDelegate
+C android/app/Application android/content/ContextWrapper android/content/ComponentCallbacks2
+I android/app/Application$ActivityLifecycleCallbacks
+I android/app/Application$OnProvideAssistDataListener
+C android/app/ApplicationErrorReport$ParcelableCrashInfo android/app/ApplicationErrorReport$CrashInfo
+C android/app/ApplicationPackageManager android/content/pm/PackageManager
+C android/app/AuthenticationRequiredException java/lang/SecurityException
+C android/app/BackgroundServiceStartNotAllowedException android/app/ServiceStartNotAllowedException
+C android/app/BroadcastOptions android/app/ComponentOptions
+C android/app/DatePickerDialog android/app/AlertDialog android/content/DialogInterface$OnClickListener android/widget/DatePicker$OnDateChangedListener
+I android/app/DatePickerDialog$OnDateSetListener
+C android/app/Dialog java/lang/Object android/content/DialogInterface android/view/Window$Callback android/view/KeyEvent$Callback android/view/View$OnCreateContextMenuListener android/view/Window$OnWindowDismissedCallback
+C android/app/DialogFragment android/app/Fragment android/content/DialogInterface$OnCancelListener android/content/DialogInterface$OnDismissListener
+I android/app/DreamManager$DreamListener
+C android/app/ExitTransitionCoordinator android/app/ActivityTransitionCoordinator
+C android/app/ExitTransitionCoordinator$ActivityExitTransitionCallbacks java/lang/Object android/app/ExitTransitionCoordinator$ExitTransitionCallbacks
+I android/app/ExitTransitionCoordinator$ExitTransitionCallbacks
+C android/app/ExpandableListActivity android/app/Activity android/view/View$OnCreateContextMenuListener android/widget/ExpandableListView$OnChildClickListener android/widget/ExpandableListView$OnGroupCollapseListener android/widget/ExpandableListView$OnGroupExpandListener
+C android/app/ForegroundServiceStartNotAllowedException android/app/ServiceStartNotAllowedException
+C android/app/ForegroundServiceTypeException android/app/ServiceStartNotAllowedException
+C android/app/ForegroundServiceTypePolicy$DefaultForegroundServiceTypePolicy android/app/ForegroundServiceTypePolicy
+C android/app/Fragment java/lang/Object android/content/ComponentCallbacks2 android/view/View$OnCreateContextMenuListener
+C android/app/Fragment$InstantiationException android/util/AndroidRuntimeException
+C android/app/FragmentBreadCrumbs android/view/ViewGroup android/app/FragmentManager$OnBackStackChangedListener
+I android/app/FragmentBreadCrumbs$OnBreadCrumbClickListener
+C android/app/FragmentHostCallback android/app/FragmentContainer
+I android/app/FragmentManager$BackStackEntry
+I android/app/FragmentManager$OnBackStackChangedListener
+C android/app/InfeasibleActivityOptionsException android/util/AndroidRuntimeException
+C android/app/InstantAppResolverService android/app/Service
+C android/app/IntentService android/app/Service
+C android/app/InvalidForegroundServiceTypeException android/app/ForegroundServiceTypeException
+C android/app/JobSchedulerImpl android/app/job/JobScheduler
+I android/app/KeyguardManager$DeviceLockedStateListener
+I android/app/KeyguardManager$KeyguardLockedStateListener
+I android/app/KeyguardManager$OnKeyguardExitResult
+I android/app/KeyguardManager$WeakEscrowTokenActivatedListener
+I android/app/KeyguardManager$WeakEscrowTokenRemovedListener
+C android/app/LauncherActivity android/app/ListActivity
+C android/app/ListActivity android/app/Activity
+C android/app/ListFragment android/app/Fragment
+I android/app/LoaderManager$LoaderCallbacks
+C android/app/MediaRouteActionProvider android/view/ActionProvider
+C android/app/MediaRouteButton android/view/View
+C android/app/MissingForegroundServiceTypeException android/app/ForegroundServiceTypeException
+C android/app/NativeActivity android/app/Activity android/view/SurfaceHolder$Callback2 android/view/InputQueue$Callback android/view/ViewTreeObserver$OnGlobalLayoutListener
+C android/app/Notification$BasicCompactContent android/app/Notification$CompactContent
+C android/app/Notification$BigPictureStyle android/app/Notification$Style
+C android/app/Notification$BigTextStyle android/app/Notification$Style
+C android/app/Notification$CallStyle android/app/Notification$Style
+C android/app/Notification$CarExtender java/lang/Object android/app/Notification$Extender
+C android/app/Notification$Colors java/lang/Object android/app/Notification$SemanticColors
+C android/app/Notification$DecoratedCustomViewStyle android/app/Notification$Style
+C android/app/Notification$DecoratedMediaCustomViewStyle android/app/Notification$MediaStyle
+I android/app/Notification$Extender
+C android/app/Notification$InboxStyle android/app/Notification$Style
+C android/app/Notification$MediaStyle android/app/Notification$Style
+C android/app/Notification$MessagingStyle android/app/Notification$Style
+C android/app/Notification$MetricStyle android/app/Notification$Style
+C android/app/Notification$ProgressStyle android/app/Notification$Style
+C android/app/Notification$ProjectedExtender java/lang/Object android/app/Notification$Extender
+C android/app/Notification$ResolvedBasicCompactContent android/app/Notification$ResolvedCompactContent
+I android/app/Notification$SemanticColors
+C android/app/Notification$TvExtender java/lang/Object android/app/Notification$Extender
+I android/app/Notification$UserProfileBadgeProvider
+C android/app/Notification$WearableExtender java/lang/Object android/app/Notification$Extender
+I android/app/NotificationManager$CallNotificationEventListener
+I android/app/OnActivityPausedListener
+I android/app/PendingIntent$CancelListener
+C android/app/PendingIntent$CanceledException android/util/AndroidException
+I android/app/PendingIntent$OnFinished
+I android/app/PendingIntent$OnMarshaledListener
+C android/app/Presentation android/app/Dialog
+C android/app/ProgressDialog android/app/AlertDialog
+C android/app/PropertyInvalidatedCache$Args java/lang/Record
+C android/app/PropertyInvalidatedCache$NonceWatcher java/lang/Object java/lang/AutoCloseable
+C android/app/RecoverableSecurityException java/lang/SecurityException
+C android/app/RecoverableSecurityException$LocalDialog android/app/DialogFragment
+C android/app/RemoteServiceException android/util/AndroidRuntimeException
+C android/app/RemoteServiceException$BadComputerControlNotificationException android/app/RemoteServiceException
+C android/app/RemoteServiceException$BadForegroundServiceNotificationException android/app/RemoteServiceException
+C android/app/RemoteServiceException$BadUserInitiatedJobNotificationException android/app/RemoteServiceException
+C android/app/RemoteServiceException$CannotPostForegroundServiceNotificationException android/app/RemoteServiceException
+C android/app/RemoteServiceException$CrashedByAdbException android/app/RemoteServiceException
+C android/app/RemoteServiceException$ExcessiveEnqueuedBroadcastsException android/app/RemoteServiceException
+C android/app/RemoteServiceException$ForegroundServiceDidNotStartInTimeException android/app/RemoteServiceException
+C android/app/RemoteServiceException$ForegroundServiceDidNotStopInTimeException android/app/RemoteServiceException
+C android/app/RemoteServiceException$MissingRequestPasswordComplexityPermissionException android/app/RemoteServiceException
+C android/app/SearchDialog android/app/Dialog
+C android/app/SearchDialog$SearchBar android/widget/LinearLayout
+C android/app/SearchManager java/lang/Object android/content/DialogInterface$OnDismissListener android/content/DialogInterface$OnCancelListener
+I android/app/SearchManager$OnCancelListener
+I android/app/SearchManager$OnDismissListener
+C android/app/Service android/content/ContextWrapper android/content/ComponentCallbacks2 android/view/contentcapture/ContentCaptureManager$ContentCaptureClient
+C android/app/ServiceStartNotAllowedException java/lang/IllegalStateException
+I android/app/SharedElementCallback$OnSharedElementsReadyListener
+C android/app/SharedPreferencesImpl$EditorImpl java/lang/Object android/content/SharedPreferences$Editor
+C android/app/StackTrace java/lang/Exception
+C android/app/StartForegroundCalledOnStoppedServiceException java/lang/IllegalStateException
+C android/app/StatsCursor android/database/AbstractCursor
+I android/app/StatsManager$StatsPullAtomCallback
+C android/app/StatsManager$StatsQueryException android/util/AndroidException
+C android/app/StatsManager$StatsUnavailableException android/util/AndroidException
+I android/app/SystemServiceRegistry$ContextAwareServiceProducerWithBinder
+I android/app/SystemServiceRegistry$ContextAwareServiceProducerWithoutBinder
+I android/app/SystemServiceRegistry$StaticServiceProducerWithBinder
+I android/app/SystemServiceRegistry$StaticServiceProducerWithoutBinder
+C android/app/TabActivity android/app/ActivityGroup
+C android/app/TimePickerDialog android/app/AlertDialog android/content/DialogInterface$OnClickListener android/widget/TimePicker$OnTimeChangedListener
+I android/app/TimePickerDialog$OnTimeSetListener
+I android/app/UiAutomation$AccessibilityEventFilter
+I android/app/UiAutomation$OnAccessibilityEventListener
+C android/app/UiAutomationConnection$Repeater java/lang/Object java/lang/Runnable
+I android/app/UiModeManager$ContrastChangeListener
+I android/app/UiModeManager$ForceInvertStateChangeListener
+I android/app/UiModeManager$OnProjectionStateChangedListener
+C android/app/VoiceInteractor$AbortVoiceRequest android/app/VoiceInteractor$Request
+C android/app/VoiceInteractor$CommandRequest android/app/VoiceInteractor$Request
+C android/app/VoiceInteractor$CompleteVoiceRequest android/app/VoiceInteractor$Request
+C android/app/VoiceInteractor$ConfirmationRequest android/app/VoiceInteractor$Request
+C android/app/VoiceInteractor$PickOptionRequest android/app/VoiceInteractor$Request
+I android/app/WallpaperManager$LocalWallpaperColorConsumer
+I android/app/WallpaperManager$OnColorsChangedListener
+C android/app/WindowConfiguration java/lang/Object java/lang/Comparable
+I android/app/ZygotePreload
+C android/app/contentrestriction/ContentRestrictionAppService android/app/Service
+C android/app/contentsafety/FeatureException java/lang/Exception
+I android/app/contentsuggestions/ContentSuggestionsManager$ClassificationsCallback
+I android/app/contentsuggestions/ContentSuggestionsManager$SelectionsCallback
+I android/app/modes/ContextualModeManager$ContextualModeListener
+C android/app/motioncues/MotionCuesService android/app/Service
+I android/app/permissionui/LocationButtonClient
+I android/app/permissionui/LocationButtonProvider
+I android/app/permissionui/LocationButtonSession java/lang/AutoCloseable
+I android/app/wallpapereffectsgeneration/WallpaperEffectsGenerationManager$CinematicEffectListener
+C android/appwidget/AppWidgetConfigActivityProxy android/app/Activity
+I android/appwidget/AppWidgetHost$AppWidgetHostListener
+C android/appwidget/AppWidgetHostView android/widget/FrameLayout android/appwidget/AppWidgetHost$AppWidgetHostListener
+C android/appwidget/AppWidgetHostView$AdapterChildHostView android/appwidget/AppWidgetHostView
+C android/appwidget/AppWidgetHostView$InteractionLogger java/lang/Object android/widget/RemoteViews$InteractionHandler
+C android/appwidget/AppWidgetProvider android/content/BroadcastReceiver
+C android/content/ActivityNotFoundException java/lang/RuntimeException
+C android/content/AsyncQueryHandler android/os/Handler
+C android/content/AsyncQueryHandler$WorkerHandler android/os/Handler
+C android/content/AsyncTaskLoader android/content/Loader
+I android/content/Attributable
+C android/content/AttributionSource$ScopedParcelState java/lang/Object java/lang/AutoCloseable
+C android/content/ClipboardManager android/text/ClipboardManager
+I android/content/ClipboardManager$OnPrimaryClipChangedListener
+I android/content/ComponentCallbacks
+I android/content/ComponentCallbacks2 android/content/ComponentCallbacks
+C android/content/ComponentName java/lang/Object java/lang/Comparable
+I android/content/ComponentName$WithComponentName
+I android/content/ContentInsertHandler org/xml/sax/ContentHandler
+I android/content/ContentInterface
+C android/content/ContentProvider java/lang/Object android/content/ContentInterface android/content/ComponentCallbacks2
+I android/content/ContentProvider$PipeDataWriter
+C android/content/ContentProviderClient java/lang/Object android/content/ContentInterface java/lang/AutoCloseable
+C android/content/ContentQueryMap java/util/Observable
+C android/content/ContentResolver java/lang/Object android/content/ContentInterface
+C android/content/ContextWrapper android/content/Context
+C android/content/CursorEntityIterator java/lang/Object android/content/EntityIterator
+C android/content/CursorLoader android/content/AsyncTaskLoader
+C android/content/DefaultDataHandler java/lang/Object android/content/ContentInsertHandler
+I android/content/DialogInterface
+I android/content/DialogInterface$OnCancelListener
+I android/content/DialogInterface$OnClickListener
+I android/content/DialogInterface$OnDismissListener
+I android/content/DialogInterface$OnKeyListener
+I android/content/DialogInterface$OnMultiChoiceClickListener
+I android/content/DialogInterface$OnShowListener
+I android/content/EntityIterator java/util/Iterator
+I android/content/Intent$CommandOptionHandler
+C android/content/IntentFilter$MalformedMimeTypeException android/util/AndroidException
+I android/content/IntentSender$OnFinished
+C android/content/IntentSender$SendIntentException android/util/AndroidException
+C android/content/Loader$ForceLoadContentObserver android/database/ContentObserver
+I android/content/Loader$OnLoadCanceledListener
+I android/content/Loader$OnLoadCompleteListener
+C android/content/LoggingContentInterface java/lang/Object android/content/ContentInterface
+C android/content/MutableContextWrapper android/content/ContextWrapper
+C android/content/OperationApplicationException java/lang/Exception
+C android/content/ReceiverCallNotAllowedException android/util/AndroidRuntimeException
+C android/content/SearchRecentSuggestionsProvider android/content/ContentProvider
+I android/content/ServiceConnection
+I android/content/SharedPreferences
+I android/content/SharedPreferences$Editor
+I android/content/SharedPreferences$OnSharedPreferenceChangeListener
+C android/content/SyncActivityTooManyDeletes android/app/Activity android/widget/AdapterView$OnItemClickListener
+C android/content/SyncAdaptersCache android/content/pm/RegisteredServicesCache
+I android/content/SyncStatusObserver
+C android/content/res/AssetFileDescriptor java/lang/Object java/io/Closeable
+C android/content/res/AssetFileDescriptor$AutoCloseInputStream android/os/ParcelFileDescriptor$AutoCloseInputStream
+C android/content/res/AssetFileDescriptor$AutoCloseOutputStream android/os/ParcelFileDescriptor$AutoCloseOutputStream
+C android/content/res/AssetManager java/lang/Object java/lang/AutoCloseable
+C android/content/res/AssetManager$AssetInputStream java/io/InputStream
+C android/content/res/ColorStateList android/content/res/ComplexColor
+C android/content/res/CompatResources android/content/res/Resources
+C android/content/res/Configuration java/lang/Object java/lang/Comparable
+C android/content/res/ConfigurationBoundResourceCache android/content/res/ThemedResourceCache
+I android/content/res/FontResourcesParser$FamilyResourceEntry
+C android/content/res/FontResourcesParser$FontFamilyFilesResourceEntry java/lang/Object android/content/res/FontResourcesParser$FamilyResourceEntry
+C android/content/res/FontResourcesParser$ProviderResourceEntry java/lang/Object android/content/res/FontResourcesParser$FamilyResourceEntry
+I android/content/res/FontScaleConverter
+C android/content/res/FontScaleConverterImpl java/lang/Object android/content/res/FontScaleConverter
+C android/content/res/GradientColor android/content/res/ComplexColor
+C android/content/res/Resources$AssetManagerUpdateHandler java/lang/Object android/content/res/Resources$UpdateCallbacks
+C android/content/res/Resources$NotFoundException java/lang/RuntimeException
+I android/content/res/Resources$UpdateCallbacks android/content/res/loader/ResourcesLoader$UpdateCallbacks
+C android/content/res/StringBlock java/lang/Object java/io/Closeable
+C android/content/res/TypedArray java/lang/Object java/lang/AutoCloseable
+C android/content/res/XmlBlock java/lang/Object java/lang/AutoCloseable
+C android/content/res/XmlBlock$Parser java/lang/Object android/content/res/XmlResourceParser
+I android/content/res/XmlResourceParser org/xmlpull/v1/XmlPullParser android/util/AttributeSet java/lang/AutoCloseable
+I android/content/res/loader/AssetsProvider
+I android/content/res/loader/ResourcesLoader$UpdateCallbacks
+C android/content/res/loader/ResourcesProvider java/lang/Object java/lang/AutoCloseable java/io/Closeable
+C android/database/AbstractCursor java/lang/Object android/database/CrossProcessCursor
+C android/database/AbstractCursor$SelfContentObserver android/database/ContentObserver
+C android/database/AbstractWindowedCursor android/database/AbstractCursor
+C android/database/BulkCursorToCursorAdaptor android/database/AbstractWindowedCursor
+C android/database/ContentObservable android/database/Observable
+I android/database/CrossProcessCursor android/database/Cursor
+C android/database/CrossProcessCursorWrapper android/database/CursorWrapper android/database/CrossProcessCursor
+I android/database/Cursor java/io/Closeable
+C android/database/CursorIndexOutOfBoundsException java/lang/IndexOutOfBoundsException
+C android/database/CursorJoiner java/lang/Object java/util/Iterator java/lang/Iterable
+C android/database/CursorJoiner$Result java/lang/Enum
+C android/database/CursorWindow android/database/sqlite/SQLiteClosable
+C android/database/CursorWindowAllocationException java/lang/RuntimeException
+C android/database/CursorWrapper java/lang/Object android/database/Cursor
+C android/database/DataSetObservable android/database/Observable
+I android/database/DatabaseErrorHandler
+C android/database/DefaultDatabaseErrorHandler java/lang/Object android/database/DatabaseErrorHandler
+C android/database/ExecutorContentObserver android/database/ContentObserver
+C android/database/MatrixCursor android/database/AbstractCursor
+C android/database/MergeCursor android/database/AbstractCursor
+C android/database/RedactingCursor android/database/CrossProcessCursorWrapper
+C android/database/SQLException java/lang/RuntimeException
+C android/database/StaleDataException java/lang/RuntimeException
+C android/database/TranslatingCursor android/database/CrossProcessCursorWrapper
+I android/database/TranslatingCursor$Translator
+C android/database/sqlite/DatabaseObjectNotClosedException java/lang/RuntimeException
+C android/database/sqlite/SQLiteAbortException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteAccessPermException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteBindOrColumnIndexOutOfRangeException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteBlobTooBigException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteCantOpenDatabaseException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteClosable java/lang/Object java/io/Closeable
+C android/database/sqlite/SQLiteConnection java/lang/Object android/os/CancellationSignal$OnCancelListener
+C android/database/sqlite/SQLiteConnectionPool java/lang/Object java/io/Closeable
+C android/database/sqlite/SQLiteConstraintException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteCursor android/database/AbstractWindowedCursor
+I android/database/sqlite/SQLiteCursorDriver
+C android/database/sqlite/SQLiteDatabase android/database/sqlite/SQLiteClosable
+I android/database/sqlite/SQLiteDatabase$CursorFactory
+I android/database/sqlite/SQLiteDatabase$CustomFunction
+C android/database/sqlite/SQLiteDatabaseCorruptException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteDatabaseLockedException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteDatatypeMismatchException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteDirectCursorDriver java/lang/Object android/database/sqlite/SQLiteCursorDriver
+C android/database/sqlite/SQLiteDiskIOException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteDoneException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteException android/database/SQLException
+C android/database/sqlite/SQLiteFullException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteMisuseException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteOpenHelper java/lang/Object java/lang/AutoCloseable
+C android/database/sqlite/SQLiteOutOfMemoryException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteProgram android/database/sqlite/SQLiteClosable
+C android/database/sqlite/SQLiteQuery android/database/sqlite/SQLiteProgram
+C android/database/sqlite/SQLiteRawStatement java/lang/Object java/io/Closeable
+C android/database/sqlite/SQLiteReadOnlyDatabaseException android/database/sqlite/SQLiteException
+C android/database/sqlite/SQLiteStatement android/database/sqlite/SQLiteProgram
+C android/database/sqlite/SQLiteTableLockedException android/database/sqlite/SQLiteException
+I android/database/sqlite/SQLiteTransactionListener
+C android/graphics/AvoidXfermode android/graphics/Xfermode
+C android/graphics/AvoidXfermode$Mode java/lang/Enum
+I android/graphics/BLASTBufferQueue$CornerRadiiCallback
+I android/graphics/BLASTBufferQueue$TransactionHangCallback
+I android/graphics/BLASTBufferQueue$WaitForBufferReleaseCallback
+C android/graphics/BaseRecordingCanvas android/graphics/Canvas
+C android/graphics/Bitmap$CompressFormat java/lang/Enum
+C android/graphics/Bitmap$Config java/lang/Enum
+C android/graphics/BitmapShader android/graphics/Shader
+C android/graphics/BlendMode java/lang/Enum
+C android/graphics/BlendModeColorFilter android/graphics/ColorFilter
+C android/graphics/BlurMaskFilter android/graphics/MaskFilter
+C android/graphics/BlurMaskFilter$Blur java/lang/Enum
+C android/graphics/Canvas android/graphics/BaseCanvas
+C android/graphics/Canvas$EdgeType java/lang/Enum
+C android/graphics/Canvas$VertexMode java/lang/Enum
+C android/graphics/ColorMatrixColorFilter android/graphics/ColorFilter
+C android/graphics/ColorSpace$Adaptation java/lang/Enum
+C android/graphics/ColorSpace$Model java/lang/Enum
+C android/graphics/ColorSpace$Named java/lang/Enum
+C android/graphics/ColorSpace$RenderIntent java/lang/Enum
+C android/graphics/ColorSpace$Rgb android/graphics/ColorSpace
+C android/graphics/ComposePathEffect android/graphics/PathEffect
+C android/graphics/ComposeShader android/graphics/Shader
+C android/graphics/CornerPathEffect android/graphics/PathEffect
+C android/graphics/DashPathEffect android/graphics/PathEffect
+C android/graphics/DiscretePathEffect android/graphics/PathEffect
+C android/graphics/EmbossMaskFilter android/graphics/MaskFilter
+C android/graphics/HardwareBufferRenderer java/lang/Object java/lang/AutoCloseable
+I android/graphics/HardwareRenderer$ASurfaceTransactionCallback
+I android/graphics/HardwareRenderer$CornerRadiiCallback
+I android/graphics/HardwareRenderer$FrameCommitCallback
+I android/graphics/HardwareRenderer$FrameCompleteCallback
+I android/graphics/HardwareRenderer$FrameDrawingCallback
+I android/graphics/HardwareRenderer$PictureCapturedCallback
+I android/graphics/HardwareRenderer$PrepareSurfaceControlForWebviewCallback
+I android/graphics/HardwareRenderer$WaitForBufferReleaseCallback
+I android/graphics/HardwareRendererObserver$OnFrameMetricsAvailableListener
+C android/graphics/ImageDecoder java/lang/Object java/lang/AutoCloseable
+C android/graphics/ImageDecoder$AssetInputStreamSource android/graphics/ImageDecoder$Source
+C android/graphics/ImageDecoder$DecodeException java/io/IOException
+I android/graphics/ImageDecoder$OnHeaderDecodedListener
+I android/graphics/ImageDecoder$OnPartialImageListener
+C android/graphics/Interpolator$Result java/lang/Enum
+C android/graphics/LayerRasterizer android/graphics/Rasterizer
+C android/graphics/LightingColorFilter android/graphics/ColorFilter
+C android/graphics/LinearGradient android/graphics/Shader
+C android/graphics/Matrix$ScaleToFit java/lang/Enum
+C android/graphics/Paint$Align java/lang/Enum
+C android/graphics/Paint$Cap java/lang/Enum
+C android/graphics/Paint$Join java/lang/Enum
+C android/graphics/Paint$Style java/lang/Enum
+C android/graphics/PaintFlagsDrawFilter android/graphics/DrawFilter
+C android/graphics/Path$Direction java/lang/Enum
+C android/graphics/Path$FillType java/lang/Enum
+C android/graphics/Path$Op java/lang/Enum
+C android/graphics/PathDashPathEffect android/graphics/PathEffect
+C android/graphics/PathDashPathEffect$Style java/lang/Enum
+C android/graphics/PathIterator java/lang/Object java/util/Iterator
+C android/graphics/PixelXorXfermode android/graphics/Xfermode
+C android/graphics/PorterDuff$Mode java/lang/Enum
+C android/graphics/PorterDuffColorFilter android/graphics/ColorFilter
+C android/graphics/PorterDuffXfermode android/graphics/Xfermode
+I android/graphics/PostProcessor
+C android/graphics/RadialGradient android/graphics/Shader
+C android/graphics/RecordingCanvas android/graphics/BaseRecordingCanvas
+C android/graphics/Region$Op java/lang/Enum
+I android/graphics/RenderNode$AnimationHost
+I android/graphics/RenderNode$PositionUpdateListener
+C android/graphics/RuntimeColorFilter android/graphics/ColorFilter
+C android/graphics/RuntimeShader android/graphics/Shader
+C android/graphics/RuntimeXfermode android/graphics/Xfermode
+C android/graphics/Shader$TileMode java/lang/Enum
+C android/graphics/SumPathEffect android/graphics/PathEffect
+I android/graphics/SurfaceTexture$OnFrameAvailableListener
+I android/graphics/SurfaceTexture$OnSetFrameRateListener
+C android/graphics/SurfaceTexture$OutOfResourcesException java/lang/Exception
+C android/graphics/SweepGradient android/graphics/Shader
+C android/graphics/TableMaskFilter android/graphics/MaskFilter
+C android/graphics/TextureLayer java/lang/Object java/lang/AutoCloseable
+C android/graphics/animation/FallbackLUTInterpolator java/lang/Object android/graphics/animation/NativeInterpolator android/animation/TimeInterpolator
+I android/graphics/animation/NativeInterpolator
+C android/graphics/animation/RenderNodeAnimator android/animation/Animator
+I android/graphics/animation/RenderNodeAnimator$ViewListener
+C android/graphics/drawable/AdaptiveIconDrawable android/graphics/drawable/Drawable android/graphics/drawable/Drawable$Callback
+I android/graphics/drawable/Animatable
+I android/graphics/drawable/Animatable2 android/graphics/drawable/Animatable
+C android/graphics/drawable/AnimatedImageDrawable android/graphics/drawable/Drawable android/graphics/drawable/Animatable2
+C android/graphics/drawable/AnimatedRotateDrawable android/graphics/drawable/DrawableWrapper android/graphics/drawable/Animatable
+C android/graphics/drawable/AnimatedStateListDrawable android/graphics/drawable/StateListDrawable
+C android/graphics/drawable/AnimatedVectorDrawable android/graphics/drawable/Drawable android/graphics/drawable/Animatable2
+C android/graphics/drawable/AnimatedVectorDrawable$VectorDrawableAnimatorRT java/lang/Object android/graphics/drawable/AnimatedVectorDrawable$VectorDrawableAnimator android/view/NativeVectorDrawableAnimator
+C android/graphics/drawable/AnimationDrawable android/graphics/drawable/DrawableContainer java/lang/Runnable android/graphics/drawable/Animatable
+C android/graphics/drawable/BitmapDrawable android/graphics/drawable/Drawable
+C android/graphics/drawable/ClipDrawable android/graphics/drawable/DrawableWrapper
+C android/graphics/drawable/ColorDrawable android/graphics/drawable/Drawable
+C android/graphics/drawable/ColorStateListDrawable android/graphics/drawable/Drawable android/graphics/drawable/Drawable$Callback
+I android/graphics/drawable/Drawable$Callback
+C android/graphics/drawable/DrawableContainer android/graphics/drawable/Drawable android/graphics/drawable/Drawable$Callback
+C android/graphics/drawable/DrawableContainer$DrawableContainerState android/graphics/drawable/Drawable$ConstantState
+C android/graphics/drawable/DrawableWrapper android/graphics/drawable/Drawable android/graphics/drawable/Drawable$Callback
+C android/graphics/drawable/GradientDrawable android/graphics/drawable/Drawable
+C android/graphics/drawable/GradientDrawable$Orientation java/lang/Enum
+I android/graphics/drawable/Icon$OnDrawableLoadedListener
+C android/graphics/drawable/InsetDrawable android/graphics/drawable/DrawableWrapper
+C android/graphics/drawable/LayerDrawable android/graphics/drawable/Drawable android/graphics/drawable/Drawable$Callback
+C android/graphics/drawable/LevelListDrawable android/graphics/drawable/DrawableContainer
+C android/graphics/drawable/NinePatchDrawable android/graphics/drawable/Drawable
+C android/graphics/drawable/PaintDrawable android/graphics/drawable/ShapeDrawable
+C android/graphics/drawable/PictureDrawable android/graphics/drawable/Drawable
+C android/graphics/drawable/RippleDrawable android/graphics/drawable/LayerDrawable
+C android/graphics/drawable/RotateDrawable android/graphics/drawable/DrawableWrapper
+C android/graphics/drawable/ScaleDrawable android/graphics/drawable/DrawableWrapper
+C android/graphics/drawable/ShapeDrawable android/graphics/drawable/Drawable
+C android/graphics/drawable/StateListDrawable android/graphics/drawable/DrawableContainer
+C android/graphics/drawable/TransitionDrawable android/graphics/drawable/LayerDrawable android/graphics/drawable/Drawable$Callback
+C android/graphics/drawable/VectorDrawable android/graphics/drawable/Drawable
+C android/graphics/drawable/shapes/ArcShape android/graphics/drawable/shapes/RectShape
+C android/graphics/drawable/shapes/OvalShape android/graphics/drawable/shapes/RectShape
+C android/graphics/drawable/shapes/PathShape android/graphics/drawable/shapes/Shape
+C android/graphics/drawable/shapes/RectShape android/graphics/drawable/shapes/Shape
+C android/graphics/drawable/shapes/RoundRectShape android/graphics/drawable/shapes/RectShape
+C android/graphics/pdf/PdfRenderer java/lang/Object java/lang/AutoCloseable
+C android/graphics/pdf/PdfRenderer$Page java/lang/Object java/lang/AutoCloseable
+C android/graphics/pdf/PdfRendererPreV java/lang/Object java/lang/AutoCloseable
+C android/graphics/pdf/PdfRendererPreV$Page java/lang/Object java/lang/AutoCloseable
+C android/graphics/pdf/component/FreeTextAnnotation android/graphics/pdf/component/PdfAnnotation
+C android/graphics/pdf/component/HighlightAnnotation android/graphics/pdf/component/PdfAnnotation
+C android/graphics/pdf/component/PdfPageImageObject android/graphics/pdf/component/PdfPageObject
+C android/graphics/pdf/component/PdfPagePathObject android/graphics/pdf/component/PdfPageObject
+C android/graphics/pdf/component/PdfPageTextObject android/graphics/pdf/component/PdfPageObject
+C android/graphics/pdf/component/StampAnnotation android/graphics/pdf/component/PdfAnnotation
+C android/graphics/pdf/flags/CustomFeatureFlags java/lang/Object android/graphics/pdf/flags/FeatureFlags
+C android/graphics/pdf/flags/FakeFeatureFlagsImpl android/graphics/pdf/flags/CustomFeatureFlags
+I android/graphics/pdf/flags/FeatureFlags
+C android/graphics/pdf/models/jni/LinkRects android/graphics/pdf/models/jni/ListOfList
+C android/graphics/pdf/models/jni/ListOfList java/util/AbstractList
+C android/graphics/pdf/models/jni/MatchRects android/graphics/pdf/models/jni/ListOfList
+C android/graphics/pdf/models/jni/PdfStatus java/lang/Enum
+C android/media/AmrInputStream java/io/InputStream
+C android/media/AudioDevicePort android/media/AudioPort
+C android/media/AudioDevicePortConfig android/media/AudioPortConfig
+I android/media/AudioDeviceVolumeManager$OnAudioDeviceVolumeChangedListener
+I android/media/AudioDeviceVolumeManager$OnDeviceVolumeBehaviorChangedListener
+C android/media/AudioHalVersionInfo java/lang/Object java/lang/Comparable
+I android/media/AudioManager$OnAudioFocusChangeListener
+I android/media/AudioManager$OnAudioPortUpdateListener
+I android/media/AudioManager$OnCommunicationDeviceChangedListener
+I android/media/AudioManager$OnDevicesForAttributesChangedListener
+I android/media/AudioManager$OnModeChangedListener
+I android/media/AudioManager$OnNonDefaultDevicesForStrategyChangedListener
+I android/media/AudioManager$OnPreferredDeviceForStrategyChangedListener
+I android/media/AudioManager$OnPreferredDevicesForCapturePresetChangedListener
+I android/media/AudioManager$OnPreferredDevicesForStrategyChangedListener
+I android/media/AudioManager$OnPreferredMixerAttributesChangedListener
+I android/media/AudioManagerInternal$RingerModeDelegate
+C android/media/AudioMetadata$BaseMap java/lang/Object android/media/AudioMetadataMap
+I android/media/AudioMetadata$Key
+I android/media/AudioMetadataMap android/media/AudioMetadataReadMap
+I android/media/AudioMetadataReadMap
+C android/media/AudioMixPort android/media/AudioPort
+C android/media/AudioMixPortConfig android/media/AudioPortConfig
+C android/media/AudioModeSession java/lang/Object java/lang/AutoCloseable
+I android/media/AudioModeSession$Callback
+I android/media/AudioPlaybackConfiguration$PlayerDeathMonitor
+C android/media/AudioRecord java/lang/Object android/media/AudioRouting android/media/MicrophoneDirection android/media/AudioRecordingMonitor android/media/AudioRecordingMonitorClient
+I android/media/AudioRecord$OnRecordPositionUpdateListener
+I android/media/AudioRecord$OnRoutingChangedListener android/media/AudioRouting$OnRoutingChangedListener
+I android/media/AudioRecordingMonitor
+I android/media/AudioRecordingMonitorClient
+C android/media/AudioRecordingMonitorImpl java/lang/Object android/media/AudioRecordingMonitor
+I android/media/AudioRouting
+I android/media/AudioRouting$OnRoutingChangedListener
+I android/media/AudioSystem$AudioRecordingCallback
+I android/media/AudioSystem$DynamicPolicyCallback
+I android/media/AudioSystem$ErrorCallback
+I android/media/AudioSystem$RoutingUpdateCallback
+I android/media/AudioSystem$VolumeRangeInitRequestCallback
+C android/media/AudioTrack android/media/PlayerBase android/media/AudioRouting android/media/VolumeAutomation
+I android/media/AudioTrack$OnCodecFormatChangedListener
+I android/media/AudioTrack$OnPlaybackPositionUpdateListener
+I android/media/AudioTrack$OnRoutingChangedListener android/media/AudioRouting$OnRoutingChangedListener
+C android/media/Cea608CCParser$MutableBackgroundColorSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance
+C android/media/Cea708CaptionRenderer android/media/SubtitleController$Renderer
+C android/media/ClosedCaptionRenderer android/media/SubtitleController$Renderer
+C android/media/DecoderCapabilities$AudioDecoder java/lang/Enum
+C android/media/DecoderCapabilities$VideoDecoder java/lang/Enum
+C android/media/DeniedByServerException android/media/MediaDrmException
+C android/media/ExternalRingtonesCursorWrapper android/database/CursorWrapper
+C android/media/HwAudioSource android/media/PlayerBase
+C android/media/Image java/lang/Object java/lang/AutoCloseable
+C android/media/ImageReader java/lang/Object java/lang/AutoCloseable
+C android/media/ImageReader$ImagePlane android/media/Image$Plane
+I android/media/ImageReader$OnImageAvailableListener
+C android/media/ImageWriter java/lang/Object java/lang/AutoCloseable
+I android/media/ImageWriter$OnImageReleasedListener
+I android/media/JetPlayer$OnJetEventListener
+C android/media/LoudnessCodecController java/lang/Object android/media/permission/SafeCloseable
+I android/media/LoudnessCodecController$OnLoudnessCodecUpdateListener
+C android/media/LoudnessCodecDispatcher java/lang/Object android/media/CallbackUtil$DispatcherStub
+C android/media/MediaCas java/lang/Object java/lang/AutoCloseable
+I android/media/MediaCas$EventListener
+C android/media/MediaCas$Session java/lang/Object java/lang/AutoCloseable
+C android/media/MediaCasException java/lang/Exception
+C android/media/MediaCasException$DeniedByServerException android/media/MediaCasException
+C android/media/MediaCasException$InsufficientResourceException android/media/MediaCasException
+C android/media/MediaCasException$NotProvisionedException android/media/MediaCasException
+C android/media/MediaCasException$ResourceBusyException android/media/MediaCasException
+C android/media/MediaCasException$UnsupportedCasException android/media/MediaCasException
+C android/media/MediaCasStateException java/lang/IllegalStateException
+C android/media/MediaCodec$CodecException java/lang/IllegalStateException
+C android/media/MediaCodec$CryptoException java/lang/RuntimeException android/media/MediaDrmThrowable
+C android/media/MediaCodec$IncompatibleWithBlockModelException java/lang/RuntimeException
+C android/media/MediaCodec$InvalidBufferFlagsException java/lang/RuntimeException
+C android/media/MediaCodec$MediaImage android/media/Image
+I android/media/MediaCodec$OnFirstTunnelFrameReadyListener
+I android/media/MediaCodec$OnFrameRenderedListener
+I android/media/MediaCommunicationManager$SessionCallback
+C android/media/MediaController2 java/lang/Object java/lang/AutoCloseable
+C android/media/MediaCryptoException java/lang/Exception android/media/MediaDrmThrowable
+C android/media/MediaDataSource java/lang/Object java/io/Closeable
+C android/media/MediaDescrambler java/lang/Object java/lang/AutoCloseable
+C android/media/MediaDrm java/lang/Object java/lang/AutoCloseable
+C android/media/MediaDrm$MediaDrmStateException java/lang/IllegalStateException android/media/MediaDrmThrowable
+I android/media/MediaDrm$OnEventListener
+I android/media/MediaDrm$OnExpirationUpdateListener
+I android/media/MediaDrm$OnKeyStatusChangeListener
+I android/media/MediaDrm$OnSessionLostStateListener
+C android/media/MediaDrm$SessionException java/lang/RuntimeException android/media/MediaDrmThrowable
+C android/media/MediaDrmException java/lang/Exception android/media/MediaDrmThrowable
+C android/media/MediaDrmResetException java/lang/IllegalStateException android/media/MediaDrmThrowable
+I android/media/MediaDrmThrowable
+C android/media/MediaMetadataRetriever java/lang/Object java/lang/AutoCloseable
+I android/media/MediaMetrics$Key
+C android/media/MediaParceledListSlice android/media/BaseMediaParceledListSlice
+I android/media/MediaParser$InputReader
+I android/media/MediaParser$OutputConsumer
+C android/media/MediaParser$ParsingException java/io/IOException
+I android/media/MediaParser$SeekableInputReader android/media/MediaParser$InputReader
+C android/media/MediaParser$UnrecognizedInputFormatException java/io/IOException
+C android/media/MediaPlayer android/media/PlayerBase android/media/SubtitleController$Listener android/media/VolumeAutomation android/media/AudioRouting
+C android/media/MediaPlayer$NoDrmSchemeException android/media/MediaDrmException
+I android/media/MediaPlayer$OnBufferingUpdateListener
+I android/media/MediaPlayer$OnCompletionListener
+I android/media/MediaPlayer$OnDrmConfigHelper
+I android/media/MediaPlayer$OnDrmInfoListener
+I android/media/MediaPlayer$OnDrmPreparedListener
+I android/media/MediaPlayer$OnErrorListener
+I android/media/MediaPlayer$OnInfoListener
+I android/media/MediaPlayer$OnMediaTimeDiscontinuityListener
+I android/media/MediaPlayer$OnPreparedListener
+I android/media/MediaPlayer$OnRtpRxNoticeListener
+I android/media/MediaPlayer$OnSeekCompleteListener
+I android/media/MediaPlayer$OnSubtitleDataListener
+I android/media/MediaPlayer$OnTimedMetaDataAvailableListener
+I android/media/MediaPlayer$OnTimedTextListener
+I android/media/MediaPlayer$OnVideoSizeChangedListener
+C android/media/MediaPlayer$ProvisioningNetworkErrorException android/media/MediaDrmException
+C android/media/MediaPlayer$ProvisioningServerErrorException android/media/MediaDrmException
+C android/media/MediaRecorder java/lang/Object android/media/AudioRouting android/media/AudioRecordingMonitor android/media/AudioRecordingMonitorClient android/media/MicrophoneDirection
+I android/media/MediaRecorder$OnErrorListener
+I android/media/MediaRecorder$OnInfoListener
+C android/media/MediaRoute2ProviderService android/app/Service
+C android/media/MediaRouter$RouteGroup android/media/MediaRouter$RouteInfo
+C android/media/MediaRouter$SimpleCallback android/media/MediaRouter$Callback
+C android/media/MediaRouter$UserRouteInfo android/media/MediaRouter$RouteInfo
+I android/media/MediaRouter2$DeviceSuggestionsUpdatesCallback
+I android/media/MediaRouter2$OnGetControllerHintsListener
+I android/media/MediaRouter2$SystemSessionOverridesListener
+I android/media/MediaRouter2Manager$Callback
+C android/media/MediaScanner java/lang/Object java/lang/AutoCloseable
+I android/media/MediaScannerClient
+C android/media/MediaScannerConnection java/lang/Object android/content/ServiceConnection
+I android/media/MediaScannerConnection$MediaScannerConnectionClient android/media/MediaScannerConnection$OnScanCompletedListener
+I android/media/MediaScannerConnection$OnScanCompletedListener
+C android/media/MediaSession2 java/lang/Object java/lang/AutoCloseable
+C android/media/MediaSession2Service android/app/Service
+I android/media/MediaSync$OnErrorListener
+I android/media/MediaTimeProvider
+I android/media/MediaTimeProvider$OnMediaTimeListener
+I android/media/MediaTranscodingManager$OnTranscodingFinishedListener
+C android/media/MediaTranscodingManager$VideoTranscodingRequest android/media/MediaTranscodingManager$TranscodingRequest
+I android/media/MicrophoneDirection
+I android/media/NearbyMediaDevicesProvider
+C android/media/NotProvisionedException android/media/MediaDrmException
+C android/media/RemoteControlClient$MetadataEditor android/media/MediaMetadataEditor
+I android/media/RemoteControlClient$OnGetPlaybackPositionListener
+I android/media/RemoteControlClient$OnMetadataUpdateListener
+I android/media/RemoteControlClient$OnPlaybackPositionUpdateListener
+C android/media/RemoteController$MetadataEditor android/media/MediaMetadataEditor
+I android/media/RemoteController$OnClientUpdateListener
+I android/media/RemoteDisplay$Listener
+C android/media/ResampleInputStream java/io/InputStream
+C android/media/ResourceBusyException android/media/MediaDrmException
+C android/media/SRTRenderer android/media/SubtitleController$Renderer
+C android/media/SoundPool android/media/PlayerBase
+I android/media/SoundPool$OnLoadCompleteListener
+I android/media/Spatializer$OnHeadToSoundstagePoseUpdatedListener
+I android/media/Spatializer$OnHeadTrackerAvailableListener
+I android/media/Spatializer$OnHeadTrackingModeChangedListener
+I android/media/Spatializer$OnSpatializerOutputChangedListener
+I android/media/Spatializer$OnSpatializerStateChangedListener
+I android/media/SubtitleController$Anchor
+I android/media/SubtitleController$Listener
+C android/media/SubtitleTrack java/lang/Object android/media/MediaTimeProvider$OnMediaTimeListener
+I android/media/SubtitleTrack$RenderingWidget
+C android/media/TtmlRenderer android/media/SubtitleController$Renderer
+C android/media/UnsupportedSchemeException android/media/MediaDrmException
+I android/media/VolumeAutomation
+C android/media/VolumeShaper java/lang/Object java/lang/AutoCloseable
+C android/media/WebVttRenderer android/media/SubtitleController$Renderer
+C android/media/audiofx/AcousticEchoCanceler android/media/audiofx/AudioEffect
+I android/media/audiofx/AudioEffect$OnControlStatusChangeListener
+I android/media/audiofx/AudioEffect$OnEnableStatusChangeListener
+I android/media/audiofx/AudioEffect$OnParameterChangeListener
+C android/media/audiofx/AutomaticGainControl android/media/audiofx/AudioEffect
+C android/media/audiofx/BassBoost android/media/audiofx/AudioEffect
+I android/media/audiofx/BassBoost$OnParameterChangeListener
+C android/media/audiofx/DynamicsProcessing android/media/audiofx/AudioEffect
+C android/media/audiofx/DynamicsProcessing$BandStage android/media/audiofx/DynamicsProcessing$Stage
+C android/media/audiofx/DynamicsProcessing$Eq android/media/audiofx/DynamicsProcessing$BandStage
+C android/media/audiofx/DynamicsProcessing$EqBand android/media/audiofx/DynamicsProcessing$BandBase
+C android/media/audiofx/DynamicsProcessing$Limiter android/media/audiofx/DynamicsProcessing$Stage
+C android/media/audiofx/DynamicsProcessing$Mbc android/media/audiofx/DynamicsProcessing$BandStage
+C android/media/audiofx/DynamicsProcessing$MbcBand android/media/audiofx/DynamicsProcessing$BandBase
+I android/media/audiofx/DynamicsProcessing$OnParameterChangeListener
+C android/media/audiofx/EnvironmentalReverb android/media/audiofx/AudioEffect
+I android/media/audiofx/EnvironmentalReverb$OnParameterChangeListener
+C android/media/audiofx/Equalizer android/media/audiofx/AudioEffect
+I android/media/audiofx/Equalizer$OnParameterChangeListener
+C android/media/audiofx/HapticGenerator android/media/audiofx/AudioEffect java/lang/AutoCloseable
+C android/media/audiofx/LoudnessEnhancer android/media/audiofx/AudioEffect
+I android/media/audiofx/LoudnessEnhancer$OnParameterChangeListener
+C android/media/audiofx/NoiseSuppressor android/media/audiofx/AudioEffect
+C android/media/audiofx/PresetReverb android/media/audiofx/AudioEffect
+I android/media/audiofx/PresetReverb$OnParameterChangeListener
+C android/media/audiofx/SourceDefaultEffect android/media/audiofx/DefaultEffect
+C android/media/audiofx/StreamDefaultEffect android/media/audiofx/DefaultEffect
+C android/media/audiofx/Virtualizer android/media/audiofx/AudioEffect
+I android/media/audiofx/Virtualizer$OnParameterChangeListener
+I android/media/audiofx/Visualizer$OnDataCaptureListener
+I android/media/audiofx/Visualizer$OnServerDiedListener
+I android/media/effect/EffectUpdateListener
+C android/media/effect/FilterEffect android/media/effect/Effect
+C android/media/effect/FilterGraphEffect android/media/effect/FilterEffect
+C android/media/effect/SingleFilterEffect android/media/effect/FilterEffect
+C android/media/effect/SizeChangeEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/AutoFixEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/BackDropperEffect android/media/effect/FilterGraphEffect
+C android/media/effect/effects/BitmapOverlayEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/BlackWhiteEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/BrightnessEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/ColorTemperatureEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/ContrastEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/CropEffect android/media/effect/SizeChangeEffect
+C android/media/effect/effects/CrossProcessEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/DocumentaryEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/DuotoneEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/FillLightEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/FisheyeEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/FlipEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/GrainEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/GrayscaleEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/IdentityEffect android/media/effect/FilterEffect
+C android/media/effect/effects/LomoishEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/NegativeEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/PosterizeEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/RedEyeEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/RotateEffect android/media/effect/SizeChangeEffect
+C android/media/effect/effects/SaturateEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/SepiaEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/SharpenEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/StraightenEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/TintEffect android/media/effect/SingleFilterEffect
+C android/media/effect/effects/VignetteEffect android/media/effect/SingleFilterEffect
+I android/media/session/MediaSessionManager$OnActiveSessionsChangedListener
+I android/media/session/MediaSessionManager$OnMediaKeyEventDispatchedListener
+I android/media/session/MediaSessionManager$OnMediaKeyEventSessionChangedListener
+I android/media/session/MediaSessionManager$OnMediaKeyListener
+I android/media/session/MediaSessionManager$OnSession2TokensChangedListener
+I android/media/session/MediaSessionManager$OnVolumeKeyLongPressListener
+I android/media/session/MediaSessionManager$RemoteSessionCallback
+C android/media/session/ParcelableListBinder android/os/Binder
+C android/net/ConnectivityCallListenerService android/telecom/InCallService
+I android/net/ConnectivityManager$Errors
+I android/net/ConnectivityManager$OnNetworkActiveListener
+I android/net/ConnectivityManager$OnTetheringEntitlementResultListener
+C android/net/ConnectivityManager$TooManyRequestsException java/lang/RuntimeException
+I android/net/ConnectivityModuleConnector$ConnectivityModuleHealthListener
+I android/net/ConnectivityModuleConnector$Dependencies
+I android/net/ConnectivityModuleConnector$ModuleServiceCallback
+C android/net/ConnectivityThread android/os/HandlerThread
+I android/net/DnsResolver$Callback
+C android/net/DnsResolver$DnsException java/lang/Exception
+I android/net/EthernetManager$InterfaceStateListener
+I android/net/EthernetManager$Listener android/net/EthernetManager$InterfaceStateListener
+I android/net/EthernetManager$TetheredInterfaceCallback
+C android/net/EthernetNetworkManagementException java/lang/RuntimeException
+C android/net/EthernetNetworkSpecifier android/net/NetworkSpecifier
+C android/net/Ikev2VpnProfile android/net/PlatformVpnProfile
+C android/net/InvalidPacketException java/lang/Exception
+C android/net/IpConfiguration$IpAssignment java/lang/Enum
+C android/net/IpConfiguration$ProxySettings java/lang/Enum
+C android/net/IpMemoryStore android/net/IpMemoryStoreClient
+C android/net/IpSecManager$IpSecTunnelInterface java/lang/Object java/lang/AutoCloseable
+C android/net/IpSecManager$ResourceUnavailableException android/util/AndroidException
+C android/net/IpSecManager$SecurityParameterIndex java/lang/Object java/lang/AutoCloseable
+C android/net/IpSecManager$SpiUnavailableException android/util/AndroidException
+I android/net/IpSecManager$Status
+C android/net/IpSecManager$UdpEncapsulationSocket java/lang/Object java/lang/AutoCloseable
+C android/net/IpSecTransform java/lang/Object java/lang/AutoCloseable
+C android/net/L2capNetworkSpecifier android/net/NetworkSpecifier
+C android/net/LinkProperties$ProvisioningChange java/lang/Enum
+C android/net/LocalServerSocket java/lang/Object java/io/Closeable
+C android/net/LocalSocket java/lang/Object java/io/Closeable
+C android/net/LocalSocketAddress$Namespace java/lang/Enum
+C android/net/MatchAllNetworkSpecifier android/net/NetworkSpecifier
+C android/net/MobileLinkQualityInfo android/net/LinkQualityInfo
+C android/net/NattKeepalivePacketData android/net/KeepalivePacketData
+C android/net/NetworkInfo$DetailedState java/lang/Enum
+C android/net/NetworkInfo$State java/lang/Enum
+C android/net/NetworkPolicy java/lang/Object java/lang/Comparable
+I android/net/NetworkPolicyManager$NetworkPolicyCallback
+I android/net/NetworkProvider$NetworkOfferCallback
+C android/net/NetworkReleasedException java/lang/Exception
+C android/net/NetworkRequest$Type java/lang/Enum
+I android/net/NetworkStackClient$Dependencies
+C android/net/NetworkStats java/lang/Object java/lang/Iterable
+I android/net/NetworkStats$NonMonotonicObserver
+C android/net/NetworkStatsCollection java/lang/Object android/net/connectivity/com/android/internal/util/FileRotator$Reader android/net/connectivity/com/android/internal/util/FileRotator$Writer
+I android/net/PacProxyManager$PacProxyInstalledListener
+C android/net/PacProxySelector java/net/ProxySelector
+C android/net/ParseException java/lang/RuntimeException
+C android/net/QosCallback$QosCallbackRegistrationException java/lang/RuntimeException
+C android/net/QosCallbackException java/lang/Exception
+I android/net/QosSessionAttributes
+C android/net/SSLCertificateSocketFactory javax/net/ssl/SSLSocketFactory
+C android/net/SocketKeepalive java/lang/Object java/lang/AutoCloseable
+C android/net/SocketKeepalive$ErrorCodeException java/lang/Exception
+C android/net/SocketKeepalive$InvalidSocketException android/net/SocketKeepalive$ErrorCodeException
+C android/net/SocketLocalAddressChangedException java/lang/Exception
+C android/net/SocketNotBoundException java/lang/Exception
+C android/net/SocketNotConnectedException java/lang/Exception
+C android/net/SocketRemoteAddressChangedException java/lang/Exception
+C android/net/StringNetworkSpecifier android/net/NetworkSpecifier
+C android/net/TcpKeepalivePacketData android/net/KeepalivePacketData
+C android/net/TelephonyNetworkSpecifier android/net/NetworkSpecifier
+C android/net/TestNetworkSpecifier android/net/NetworkSpecifier
+I android/net/TetheringManager$OnTetheringEntitlementResultListener
+I android/net/TetheringManager$StartTetheringCallback
+I android/net/TetheringManager$StopTetheringCallback
+I android/net/TetheringManager$TetheredInterfaceCallback
+I android/net/TetheringManager$TetheredInterfaceRequest
+I android/net/TetheringManager$TetheringEventCallback
+I android/net/TransportInfo
+C android/net/Uri java/lang/Object java/lang/Comparable
+C android/net/UrlQuerySanitizer$IllegalCharacterValueSanitizer java/lang/Object android/net/UrlQuerySanitizer$ValueSanitizer
+I android/net/UrlQuerySanitizer$ValueSanitizer
+C android/net/VpnService android/app/Service
+C android/net/VpnTransportInfo java/lang/Object android/net/TransportInfo
+C android/net/WifiLinkQualityInfo android/net/LinkQualityInfo
+I android/net/http/BidirectionalStream$Callback
+C android/net/http/CallbackException android/net/http/HttpException
+I android/net/http/CronetExceptionTranslationUtils$CronetRunnable
+C android/net/http/HttpException java/io/IOException
+C android/net/http/HttpResponseCache java/net/ResponseCache java/io/Closeable
+C android/net/http/InlineExecutionProhibitedException java/util/concurrent/RejectedExecutionException
+C android/net/http/NetworkException android/net/http/HttpException
+I android/net/http/Proxy$HttpConnectCallback
+C android/net/http/QuicException android/net/http/NetworkException
+C android/net/http/UploadDataProvider java/lang/Object java/io/Closeable
+I android/net/http/UrlRequest$Callback
+I android/net/http/UrlRequest$StatusListener
+I android/net/ipmemorystore/OnBlobRetrievedListener
+I android/net/ipmemorystore/OnDeleteStatusListener
+I android/net/ipmemorystore/OnL2KeyResponseListener
+I android/net/ipmemorystore/OnNetworkAttributesRetrievedListener
+I android/net/ipmemorystore/OnNetworkEventCountRetrievedListener
+I android/net/ipmemorystore/OnSameL3NetworkResponseListener
+I android/net/ipmemorystore/OnStatusListener
+C android/net/networkstack/ModuleNetworkStackClient android/net/networkstack/NetworkStackClientBase
+I android/net/nsd/NsdManager$DiscoveryListener
+I android/net/nsd/NsdManager$RegistrationListener
+I android/net/nsd/NsdManager$ResolveListener
+I android/net/nsd/NsdManager$ServiceInfoCallback
+I android/net/nsd/OffloadEngine
+I android/net/nsd/OffloadSession java/lang/AutoCloseable
+C android/net/ssl/EchConfigMismatchException javax/net/ssl/SSLException
+C android/net/ssl/InvalidEchDataException javax/net/ssl/SSLException
+C android/net/ssl/PakeClientKeyManagerParameters java/lang/Object javax/net/ssl/ManagerFactoryParameters
+C android/net/ssl/PakeServerKeyManagerParameters java/lang/Object javax/net/ssl/ManagerFactoryParameters
+C android/os/AggregateBatteryConsumer android/os/BatteryConsumer
+C android/os/AggregateBatteryConsumer$Builder android/os/BatteryConsumer$BaseBuilder
+I android/os/AnomalyProfilingClient
+C android/os/AnomalyProfilingManager java/lang/Object android/os/AnomalyProfilingClient
+C android/os/AsyncTask$Status java/lang/Enum
+C android/os/BadParcelableException android/util/AndroidRuntimeException
+C android/os/BaseBundle java/lang/Object android/os/Parcel$ClassLoaderProvider
+I android/os/BatteryManagerInternal$ChargingPolicyChangeListener
+I android/os/BatteryStats$BatteryStatsDumpHelper
+I android/os/BatteryStats$IntToString
+C android/os/BatteryUsageStats java/lang/Object java/io/Closeable
+C android/os/BestClock android/os/SimpleClock
+C android/os/Binder java/lang/Object android/os/IBinder
+C android/os/Binder$PropagateWorkSourceTransactListener java/lang/Object android/os/Binder$ProxyTransactListener
+I android/os/Binder$ProxyTransactListener
+C android/os/BinderProxy java/lang/Object android/os/IBinder
+C android/os/BluetoothServiceManager$ServiceNotFoundException android/os/ServiceManager$ServiceNotFoundException
+C android/os/Bundle android/os/BaseBundle
+I android/os/CancellationSignal$OnCancelListener
+C android/os/CancellationSignalBeamer$Receiver java/lang/Object android/os/IBinder$DeathRecipient
+C android/os/CombinedVibration$Mono android/os/CombinedVibration
+C android/os/CombinedVibration$Stereo android/os/CombinedVibration
+I android/os/CombinedVibration$VibratorAdapter
+C android/os/DdmSyncState$Stage java/lang/Enum
+C android/os/DeadObjectException android/os/RemoteException
+C android/os/DeadSystemException android/os/DeadObjectException
+C android/os/DeadSystemRuntimeException java/lang/RuntimeException
+C android/os/DropBoxManager$Entry java/lang/Object java/io/Closeable
+C android/os/FileBridge java/lang/Thread
+C android/os/FileBridge$FileBridgeOutputStream java/io/OutputStream
+C android/os/FileUriExposedException java/lang/RuntimeException
+C android/os/FileUtils$MemoryPipe java/lang/Thread java/lang/AutoCloseable
+I android/os/FileUtils$ProgressListener
+I android/os/Handler$Callback
+C android/os/HandlerExecutor java/lang/Object java/util/concurrent/Executor
+C android/os/HandlerThread java/lang/Thread
+C android/os/HidlMemory java/lang/Object java/io/Closeable
+C android/os/HwBinder java/lang/Object android/os/IHwBinder
+C android/os/HwRemoteBinder java/lang/Object android/os/IHwBinder
+I android/os/IBinder
+I android/os/IBinder$DeathRecipient
+I android/os/IBinder$FrozenStateChangeCallback
+I android/os/IBinderCallback
+I android/os/IHwBinder
+I android/os/IHwBinder$DeathRecipient
+I android/os/IHwInterface
+C android/os/IncidentManager$IncidentReport java/lang/Object java/io/Closeable
+C android/os/IpcDataCache android/app/PropertyInvalidatedCache
+I android/os/IpcDataCache$BypassCall
+C android/os/IpcDataCache$QueryHandler android/app/PropertyInvalidatedCache$QueryHandler
+I android/os/IpcDataCache$RemoteCall
+C android/os/LimitExceededException java/lang/IllegalStateException
+I android/os/Looper$Observer
+C android/os/Message$MatchAllMessages android/os/Message$MessageCompare
+C android/os/Message$MatchHandlerWhatAndObject android/os/Message$MessageCompare
+I android/os/MessageQueue$IdleHandler
+I android/os/MessageQueue$OnFileDescriptorEventListener
+C android/os/NativeHandle java/lang/Object java/io/Closeable
+C android/os/NativeZygoteProcess java/lang/Object android/os/IZygoteProcess
+C android/os/NetworkOnMainThreadException java/lang/RuntimeException
+C android/os/NullVibrator android/os/Vibrator
+C android/os/OperationCanceledException java/lang/RuntimeException
+I android/os/OutcomeReceiver
+I android/os/Parcel$ClassLoaderProvider
+I android/os/Parcel$SquashReadHelper
+C android/os/ParcelDedupHelper android/os/Parcel$ReadWriteHelper
+C android/os/ParcelFileDescriptor java/lang/Object java/io/Closeable
+C android/os/ParcelFileDescriptor$AutoCloseInputStream java/io/FileInputStream
+C android/os/ParcelFileDescriptor$AutoCloseOutputStream java/io/FileOutputStream
+C android/os/ParcelFileDescriptor$FileDescriptorDetachedException java/io/IOException
+I android/os/ParcelFileDescriptor$OnCloseListener
+C android/os/ParcelFormatException java/lang/RuntimeException
+I android/os/Parcelable
+I android/os/Parcelable$ClassLoaderCreator android/os/Parcelable$Creator
+I android/os/Parcelable$Creator
+C android/os/ParcelableException java/lang/RuntimeException
+I android/os/PerformanceCollector$PerformanceResultsWriter
+C android/os/PerformanceHintManager$Session java/lang/Object java/io/Closeable
+C android/os/PersistableBundle android/os/BaseBundle
+I android/os/PowerManager$OnThermalHeadroomChangedListener
+I android/os/PowerManager$OnThermalStatusChangedListener
+I android/os/PowerManager$ScreenTimeoutPolicyListener
+I android/os/PowerManager$WakeLockStateListener
+I android/os/PowerManagerInternal$LowPowerModeListener
+I android/os/PowerManagerInternal$UidChangesBatch
+I android/os/PowerManagerInternal$UserActivityListener
+I android/os/PowerManagerInternal$WakeUpDelegate
+C android/os/ProfilingServiceManager$ServiceNotFoundException android/os/ServiceManager$ServiceNotFoundException
+I android/os/RecoverySystem$ProgressListener
+I android/os/RemoteCallback$OnResultListener
+C android/os/RemoteException android/util/AndroidException
+C android/os/RemoteMailException java/lang/Exception
+C android/os/ServiceManager$ServiceNotFoundException java/lang/Exception
+C android/os/ServiceSpecificException java/lang/RuntimeException
+C android/os/SharedMemory java/lang/Object java/io/Closeable
+C android/os/SimpleClock java/time/Clock
+C android/os/StatsServiceManager$ServiceNotFoundException android/os/ServiceManager$ServiceNotFoundException
+I android/os/StrictMode$OnThreadViolationListener
+I android/os/StrictMode$OnVmViolationListener
+I android/os/StrictMode$ViolationLogger
+C android/os/SynchronousResultReceiver android/os/ResultReceiver
+C android/os/SystemService$State java/lang/Enum
+C android/os/SystemVibrator android/os/Vibrator
+C android/os/SystemVibratorManager android/os/VibratorManager
+C android/os/TelephonyServiceManager$ServiceNotFoundException android/os/ServiceManager$ServiceNotFoundException
+I android/os/TraceNameSupplier
+C android/os/TransactionTooLargeException android/os/RemoteException
+C android/os/UidBatteryConsumer android/os/BatteryConsumer
+C android/os/UidBatteryConsumer$Builder android/os/BatteryConsumer$BaseBuilder
+C android/os/UserBatteryConsumer android/os/BatteryConsumer
+C android/os/UserBatteryConsumer$Builder android/os/BatteryConsumer$BaseBuilder
+C android/os/UserManager$CheckedUserOperationException android/util/AndroidException
+C android/os/UserManager$UserOperationException java/lang/RuntimeException
+C android/os/VibrationEffect$Composed android/os/VibrationEffect
+I android/os/VibrationEffect$Transformation
+C android/os/VibrationEffect$VendorEffect android/os/VibrationEffect
+I android/os/Vibrator$OnVibratorStateChangedListener
+I android/os/WearModeManagerInternal
+C android/os/ZygoteProcess java/lang/Object android/os/IZygoteProcess
+C android/os/allowlist/AllowlistProviderService android/app/Service
+C android/os/flagging/AconfigStorageReadException java/lang/RuntimeException
+C android/os/flagging/AconfigStorageWriteException android/util/AndroidRuntimeException
+C android/os/profiling/anomaly/Rule android/os/profiling/anomaly/RuleInternal
+C android/os/profiling/anomaly/Rule$Builder android/os/profiling/anomaly/RuleInternal$Builder
+C android/os/vibrator/BasicPwleSegment android/os/vibrator/VibrationEffectSegment
+C android/os/vibrator/HapticGeneratorChannelStream java/lang/Object java/io/Closeable
+C android/os/vibrator/HapticGeneratorSession java/lang/Object java/lang/AutoCloseable
+C android/os/vibrator/MultiVibratorInfo android/os/VibratorInfo
+C android/os/vibrator/PrebakedSegment android/os/vibrator/VibrationEffectSegment
+C android/os/vibrator/PrimitiveSegment android/os/vibrator/VibrationEffectSegment
+C android/os/vibrator/PwleSegment android/os/vibrator/VibrationEffectSegment
+C android/os/vibrator/StepSegment android/os/vibrator/VibrationEffectSegment
+C android/os/vibrator/VendorVibrationSession java/lang/Object java/lang/AutoCloseable
+I android/os/vibrator/VendorVibrationSession$Callback
+C android/os/vibrator/persistence/VibrationXmlParser$ParseFailedException java/io/IOException
+C android/os/vibrator/persistence/VibrationXmlSerializer$SerializationFailedException java/io/IOException
+C android/preference/CheckBoxPreference android/preference/TwoStatePreference
+C android/preference/DialogPreference android/preference/Preference android/content/DialogInterface$OnClickListener android/content/DialogInterface$OnDismissListener android/preference/PreferenceManager$OnActivityDestroyListener
+C android/preference/EditTextPreference android/preference/DialogPreference
+I android/preference/GenericInflater$Factory
+I android/preference/GenericInflater$Parent
+C android/preference/ListPreference android/preference/DialogPreference
+C android/preference/MultiCheckPreference android/preference/DialogPreference
+C android/preference/MultiSelectListPreference android/preference/DialogPreference
+C android/preference/Preference java/lang/Object java/lang/Comparable
+C android/preference/Preference$BaseSavedState android/view/AbsSavedState
+I android/preference/Preference$OnPreferenceChangeListener
+I android/preference/Preference$OnPreferenceClickListener
+C android/preference/PreferenceActivity android/app/ListActivity android/preference/PreferenceManager$OnPreferenceTreeClickListener android/preference/PreferenceFragment$OnPreferenceStartFragmentCallback
+C android/preference/PreferenceCategory android/preference/PreferenceGroup
+I android/preference/PreferenceDataStore
+C android/preference/PreferenceFragment android/app/Fragment android/preference/PreferenceManager$OnPreferenceTreeClickListener
+I android/preference/PreferenceFragment$OnPreferenceStartFragmentCallback
+C android/preference/PreferenceFrameLayout android/widget/FrameLayout
+C android/preference/PreferenceFrameLayout$LayoutParams android/widget/FrameLayout$LayoutParams
+C android/preference/PreferenceGroup android/preference/Preference android/preference/GenericInflater$Parent
+C android/preference/PreferenceGroupAdapter android/widget/BaseAdapter android/preference/Preference$OnPreferenceChangeInternalListener
+I android/preference/PreferenceManager$OnActivityDestroyListener
+I android/preference/PreferenceManager$OnActivityResultListener
+I android/preference/PreferenceManager$OnActivityStopListener
+I android/preference/PreferenceManager$OnPreferenceTreeClickListener
+C android/preference/PreferenceScreen android/preference/PreferenceGroup android/widget/AdapterView$OnItemClickListener android/content/DialogInterface$OnDismissListener
+C android/preference/RingtonePreference android/preference/Preference android/preference/PreferenceManager$OnActivityResultListener
+C android/preference/SeekBarDialogPreference android/preference/DialogPreference
+C android/preference/SeekBarPreference android/preference/Preference android/widget/SeekBar$OnSeekBarChangeListener
+C android/preference/SeekBarVolumizer java/lang/Object android/widget/SeekBar$OnSeekBarChangeListener android/os/Handler$Callback
+I android/preference/SeekBarVolumizer$Callback
+C android/preference/SwitchPreference android/preference/TwoStatePreference
+C android/preference/TwoStatePreference android/preference/Preference
+C android/preference/VolumePreference android/preference/SeekBarDialogPreference android/preference/PreferenceManager$OnActivityStopListener android/view/View$OnKeyListener android/preference/SeekBarVolumizer$Callback
+C android/text/AlteredCharSequence java/lang/Object java/lang/CharSequence android/text/GetChars
+C android/text/Annotation java/lang/Object android/text/ParcelableSpan
+C android/text/BoringLayout android/text/Layout android/text/TextUtils$EllipsizeCallback
+C android/text/BoringLayout$Metrics android/graphics/Paint$FontMetricsInt
+C android/text/CharSequenceCharacterIterator java/lang/Object java/text/CharacterIterator
+C android/text/DynamicLayout android/text/Layout
+I android/text/Editable java/lang/CharSequence android/text/GetChars android/text/Spannable java/lang/Appendable
+I android/text/GetChars java/lang/CharSequence
+C android/text/GraphemeClusterSegmentFinder android/text/SegmentFinder
+I android/text/GraphicsOperations java/lang/CharSequence
+I android/text/Html$ImageGetter
+I android/text/Html$TagHandler
+I android/text/InputFilter
+C android/text/InputFilter$AllCaps java/lang/Object android/text/InputFilter
+C android/text/InputFilter$LengthFilter java/lang/Object android/text/InputFilter
+I android/text/InputType
+C android/text/Layout$Alignment java/lang/Enum
+I android/text/Layout$SelectionRectangleConsumer
+I android/text/Layout$TextInclusionStrategy
+C android/text/LoginFilter java/lang/Object android/text/InputFilter
+C android/text/LoginFilter$PasswordFilterGMail android/text/LoginFilter
+C android/text/LoginFilter$UsernameFilterGMail android/text/LoginFilter
+C android/text/LoginFilter$UsernameFilterGeneric android/text/LoginFilter
+I android/text/MeasuredParagraph$StyleRunCallback
+I android/text/NoCopySpan
+C android/text/NoCopySpan$Concrete java/lang/Object android/text/NoCopySpan
+I android/text/ParcelableSpan
+C android/text/PrecomputedText java/lang/Object android/text/Spannable
+C android/text/SegmentFinder$PrescribedSegmentFinder android/text/SegmentFinder
+C android/text/Selection$MemoryTextWatcher java/lang/Object android/text/TextWatcher
+I android/text/Selection$PositionIterator
+I android/text/SpanWatcher android/text/NoCopySpan
+I android/text/Spannable android/text/Spanned
+C android/text/SpannableString android/text/SpannableStringInternal java/lang/CharSequence android/text/GetChars android/text/Spannable
+C android/text/SpannableStringBuilder java/lang/Object java/lang/CharSequence android/text/GetChars android/text/Spannable android/text/Editable java/lang/Appendable android/text/GraphicsOperations
+I android/text/Spanned java/lang/CharSequence
+C android/text/SpannedString android/text/SpannableStringInternal java/lang/CharSequence android/text/GetChars android/text/Spanned
+C android/text/StaticLayout android/text/Layout
+I android/text/TextDirectionHeuristic
+C android/text/TextPaint android/graphics/Paint
+I android/text/TextShaper$GlyphsConsumer
+I android/text/TextUtils$EllipsizeCallback
+C android/text/TextUtils$SimpleStringSplitter java/lang/Object android/text/TextUtils$StringSplitter java/util/Iterator
+I android/text/TextUtils$StringSplitter java/lang/Iterable
+C android/text/TextUtils$TruncateAt java/lang/Enum
+I android/text/TextWatcher android/text/NoCopySpan
+C android/text/WordSegmentFinder android/text/SegmentFinder
+C android/text/method/AllCapsTransformationMethod java/lang/Object android/text/method/TransformationMethod2
+C android/text/method/ArrowKeyMovementMethod android/text/method/BaseMovementMethod android/text/method/MovementMethod
+C android/text/method/BaseKeyListener android/text/method/MetaKeyKeyListener android/text/method/KeyListener
+C android/text/method/BaseMovementMethod java/lang/Object android/text/method/MovementMethod
+C android/text/method/CharacterPickerDialog android/app/Dialog android/widget/AdapterView$OnItemClickListener android/view/View$OnClickListener
+C android/text/method/DateKeyListener android/text/method/NumberKeyListener
+C android/text/method/DateTimeKeyListener android/text/method/NumberKeyListener
+C android/text/method/DialerKeyListener android/text/method/NumberKeyListener
+C android/text/method/DigitsKeyListener android/text/method/NumberKeyListener
+C android/text/method/HideReturnsTransformationMethod android/text/method/ReplacementTransformationMethod
+C android/text/method/InsertModeTransformationMethod java/lang/Object android/text/method/TransformationMethod android/text/TextWatcher
+C android/text/method/InsertModeTransformationMethod$SingleLinePlaceholderSpan android/text/style/ReplacementSpan
+C android/text/method/InsertModeTransformationMethod$TransformedText java/lang/Object android/text/method/OffsetMapping android/text/Spanned
+I android/text/method/KeyListener
+C android/text/method/LinkMovementMethod android/text/method/ScrollingMovementMethod
+I android/text/method/MovementMethod
+C android/text/method/MultiTapKeyListener android/text/method/BaseKeyListener android/text/SpanWatcher
+C android/text/method/NumberKeyListener android/text/method/BaseKeyListener android/text/InputFilter
+I android/text/method/OffsetMapping
+C android/text/method/PasswordTransformationMethod java/lang/Object android/text/method/TransformationMethod android/text/TextWatcher
+C android/text/method/PasswordTransformationMethod$Visible android/os/Handler android/text/style/UpdateLayout java/lang/Runnable
+C android/text/method/QwertyKeyListener android/text/method/BaseKeyListener
+C android/text/method/ReplacementTransformationMethod java/lang/Object android/text/method/TransformationMethod
+C android/text/method/ScrollingMovementMethod android/text/method/BaseMovementMethod android/text/method/MovementMethod
+C android/text/method/SingleLineTransformationMethod android/text/method/ReplacementTransformationMethod
+C android/text/method/TextKeyListener android/text/method/BaseKeyListener android/text/SpanWatcher
+C android/text/method/TextKeyListener$Capitalize java/lang/Enum
+C android/text/method/TimeKeyListener android/text/method/NumberKeyListener
+I android/text/method/TransformationMethod
+I android/text/method/TransformationMethod2 android/text/method/TransformationMethod
+C android/text/method/TranslationTransformationMethod java/lang/Object android/text/method/TransformationMethod2
+C android/text/method/WordIterator java/lang/Object android/text/Selection$PositionIterator
+C android/text/style/AbsoluteSizeSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/AccessibilityClickableSpan android/text/style/ClickableSpan android/text/ParcelableSpan
+C android/text/style/AccessibilityReplacementSpan android/text/style/ReplacementSpan android/text/ParcelableSpan
+C android/text/style/AccessibilityURLSpan android/text/style/URLSpan
+I android/text/style/AlignmentSpan android/text/style/ParagraphStyle
+C android/text/style/AlignmentSpan$Standard java/lang/Object android/text/style/AlignmentSpan android/text/ParcelableSpan
+C android/text/style/BackgroundColorSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance android/text/ParcelableSpan
+C android/text/style/BulletSpan java/lang/Object android/text/style/LeadingMarginSpan android/text/ParcelableSpan
+C android/text/style/ClickableSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance
+C android/text/style/DrawableMarginSpan java/lang/Object android/text/style/LeadingMarginSpan android/text/style/LineHeightSpan
+C android/text/style/DynamicDrawableSpan android/text/style/ReplacementSpan
+C android/text/style/EasyEditSpan java/lang/Object android/text/ParcelableSpan
+C android/text/style/ForegroundColorSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance android/text/ParcelableSpan
+C android/text/style/IconMarginSpan java/lang/Object android/text/style/LeadingMarginSpan android/text/style/LineHeightSpan
+C android/text/style/ImageSpan android/text/style/DynamicDrawableSpan
+I android/text/style/LeadingMarginSpan android/text/style/ParagraphStyle
+I android/text/style/LeadingMarginSpan$LeadingMarginSpan2 android/text/style/LeadingMarginSpan android/text/style/WrapTogetherSpan
+C android/text/style/LeadingMarginSpan$Standard java/lang/Object android/text/style/LeadingMarginSpan android/text/ParcelableSpan
+I android/text/style/LineBackgroundSpan android/text/style/ParagraphStyle
+C android/text/style/LineBackgroundSpan$Standard java/lang/Object android/text/style/LineBackgroundSpan android/text/ParcelableSpan
+C android/text/style/LineBreakConfigSpan java/lang/Object android/text/ParcelableSpan
+I android/text/style/LineHeightSpan android/text/style/ParagraphStyle android/text/style/WrapTogetherSpan
+C android/text/style/LineHeightSpan$Standard java/lang/Object android/text/style/LineHeightSpan android/text/ParcelableSpan
+I android/text/style/LineHeightSpan$WithDensity android/text/style/LineHeightSpan
+C android/text/style/LocaleSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/MaskFilterSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance
+C android/text/style/MetricAffectingSpan android/text/style/CharacterStyle android/text/style/UpdateLayout
+C android/text/style/NoWritingToolsSpan java/lang/Object android/text/ParcelableSpan
+I android/text/style/ParagraphStyle
+C android/text/style/QuoteSpan java/lang/Object android/text/style/LeadingMarginSpan android/text/ParcelableSpan
+C android/text/style/RasterizerSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance
+C android/text/style/RelativeSizeSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/ReplacementSpan android/text/style/MetricAffectingSpan
+C android/text/style/ScaleXSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/SpellCheckSpan java/lang/Object android/text/ParcelableSpan
+C android/text/style/StrikethroughSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance android/text/ParcelableSpan
+C android/text/style/StyleSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/SubscriptSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/SuggestionRangeSpan android/text/style/CharacterStyle android/text/ParcelableSpan
+C android/text/style/SuggestionSpan android/text/style/CharacterStyle android/text/ParcelableSpan
+C android/text/style/SuperscriptSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+I android/text/style/TabStopSpan android/text/style/ParagraphStyle
+C android/text/style/TabStopSpan$Standard java/lang/Object android/text/style/TabStopSpan
+C android/text/style/TextAppearanceSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/TtsSpan java/lang/Object android/text/ParcelableSpan
+C android/text/style/TtsSpan$CardinalBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$DateBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$DecimalBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$DigitsBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$DurationBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$ElectronicBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$FractionBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$MeasureBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$MoneyBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$OrdinalBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$SemioticClassBuilder android/text/style/TtsSpan$Builder
+C android/text/style/TtsSpan$TelephoneBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$TextBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$TimeBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TtsSpan$VerbatimBuilder android/text/style/TtsSpan$SemioticClassBuilder
+C android/text/style/TypefaceSpan android/text/style/MetricAffectingSpan android/text/ParcelableSpan
+C android/text/style/URLSpan android/text/style/ClickableSpan android/text/ParcelableSpan
+C android/text/style/UnderlineSpan android/text/style/CharacterStyle android/text/style/UpdateAppearance android/text/ParcelableSpan
+I android/text/style/UpdateAppearance
+I android/text/style/UpdateLayout android/text/style/UpdateAppearance
+I android/text/style/WrapTogetherSpan android/text/style/ParagraphStyle
+I android/text/util/Linkify$MatchFilter
+I android/text/util/Linkify$TransformFilter
+C android/text/util/Rfc822Tokenizer java/lang/Object android/widget/MultiAutoCompleteTextView$Tokenizer
+C android/transition/ArcMotion android/transition/PathMotion
+C android/transition/AutoTransition android/transition/TransitionSet
+C android/transition/ChangeBounds android/transition/Transition
+C android/transition/ChangeClipBounds android/transition/Transition
+C android/transition/ChangeImageTransform android/transition/Transition
+C android/transition/ChangeScroll android/transition/Transition
+C android/transition/ChangeText android/transition/Transition
+C android/transition/ChangeTransform android/transition/Transition
+C android/transition/CircularPropagation android/transition/VisibilityPropagation
+C android/transition/Crossfade android/transition/Transition
+C android/transition/Explode android/transition/Visibility
+C android/transition/Fade android/transition/Visibility
+C android/transition/PatternPathMotion android/transition/PathMotion
+C android/transition/Recolor android/transition/Transition
+C android/transition/Rotate android/transition/Transition
+C android/transition/SidePropagation android/transition/VisibilityPropagation
+C android/transition/Slide android/transition/Visibility
+I android/transition/Transition$TransitionListener
+C android/transition/TransitionListenerAdapter java/lang/Object android/transition/Transition$TransitionListener
+C android/transition/TransitionSet android/transition/Transition
+C android/transition/TransitionUtils$MatrixEvaluator java/lang/Object android/animation/TypeEvaluator
+C android/transition/Visibility android/transition/Transition
+C android/transition/VisibilityPropagation android/transition/TransitionPropagation
+C android/util/AndroidException java/lang/Exception
+C android/util/AndroidRuntimeException java/lang/RuntimeException
+C android/util/ArrayMap java/lang/Object java/util/Map
+C android/util/ArraySet java/lang/Object java/util/Collection java/util/Set
+C android/util/AtomicFileBufferedOutputStream java/io/BufferedOutputStream java/lang/AutoCloseable
+C android/util/AtomicFileBufferedPrintWriter java/io/PrintWriter
+C android/util/AtomicFileOutputStream java/io/FileOutputStream java/lang/AutoCloseable
+C android/util/AtomicFilePrintWriter java/io/PrintWriter
+I android/util/AttributeSet
+C android/util/BackupUtils$BadVersionException java/lang/Exception
+C android/util/Base64DataException java/io/IOException
+C android/util/Base64InputStream java/io/FilterInputStream
+C android/util/Base64OutputStream java/io/FilterOutputStream
+C android/util/DataUnit java/lang/Enum
+C android/util/DayOfMonthCursor android/util/MonthDisplayHelper
+I android/util/Dumpable
+I android/util/DumpableContainer
+C android/util/FastImmutableArraySet java/util/AbstractSet
+C android/util/FloatProperty android/util/Property
+C android/util/Half java/lang/Number java/lang/Comparable
+C android/util/IndentingPrintWriter java/io/PrintWriter
+C android/util/IntProperty android/util/Property
+C android/util/JsonReader java/lang/Object java/io/Closeable
+C android/util/JsonToken java/lang/Enum
+C android/util/JsonWriter java/lang/Object java/io/Closeable
+C android/util/Log$TerribleFailure java/lang/Exception
+I android/util/Log$TerribleFailureHandler
+C android/util/LogPrinter java/lang/Object android/util/Printer
+C android/util/LogWriter java/io/Writer
+C android/util/MalformedJsonException java/io/IOException
+C android/util/MemoryIntArray java/lang/Object java/io/Closeable
+C android/util/NoSuchPropertyException java/lang/RuntimeException
+C android/util/NtpTrustedTime java/lang/Object android/util/TrustedTime
+I android/util/Pools$Pool
+C android/util/Pools$SimplePool java/lang/Object android/util/Pools$Pool
+C android/util/Pools$SynchronizedPool android/util/Pools$SimplePool
+C android/util/PrefixPrinter java/lang/Object android/util/Printer
+C android/util/PrintStreamPrinter java/lang/Object android/util/Printer
+C android/util/PrintWriterPrinter java/lang/Object android/util/Printer
+I android/util/Printer
+C android/util/Rational java/lang/Number java/lang/Comparable
+I android/util/SparseArrayMap$TriConsumer
+C android/util/Spline$LinearSpline android/util/Spline
+C android/util/Spline$MonotoneCubicSpline android/util/Spline
+C android/util/StringBuilderPrinter java/lang/Object android/util/Printer
+C android/util/SuperNotCalledException android/util/AndroidRuntimeException
+C android/util/TeeWriter java/io/Writer
+C android/util/TimeFormatException java/lang/RuntimeException
+I android/util/TrustedTime
+C android/util/Xml$Encoding java/lang/Enum
+C android/view/AccessibilityIterators$AbstractTextSegmentIterator java/lang/Object android/view/AccessibilityIterators$TextSegmentIterator
+I android/view/AccessibilityIterators$TextSegmentIterator
+I android/view/ActionMode$Callback
+C android/view/ActionMode$Callback2 java/lang/Object android/view/ActionMode$Callback
+I android/view/ActionProvider$SubUiVisibilityListener
+I android/view/ActionProvider$VisibilityListener
+I android/view/AttachedSurfaceControl
+I android/view/AttachedSurfaceControl$OnBufferTransformHintChangedListener
+C android/view/BatchedInputEventReceiver android/view/InputEventReceiver
+C android/view/BatchedInputEventReceiver$SimpleBatchedInputEventReceiver android/view/BatchedInputEventReceiver
+I android/view/Choreographer$FrameCallback
+I android/view/Choreographer$VsyncCallback
+I android/view/CollapsibleActionView
+I android/view/ContextMenu android/view/Menu
+I android/view/ContextMenu$ContextMenuInfo
+C android/view/ContextThemeWrapper android/content/ContextWrapper
+C android/view/DisplayAddress$Network android/view/DisplayAddress
+C android/view/DisplayAddress$Physical android/view/DisplayAddress
+C android/view/DisplayAddress$StablePhysical android/view/DisplayAddress
+C android/view/DisplayInfo$DisplayInfoChangeSource java/lang/Enum
+C android/view/DisplayInfo$DisplayInfoGroup java/lang/Enum
+I android/view/FallbackEventHandler
+C android/view/FrameMetricsObserver java/lang/Object android/graphics/HardwareRendererObserver$OnFrameMetricsAvailableListener
+I android/view/GestureDetector$OnContextClickListener
+I android/view/GestureDetector$OnDoubleTapListener
+I android/view/GestureDetector$OnGestureListener
+C android/view/GestureDetector$SimpleOnGestureListener java/lang/Object android/view/GestureDetector$OnGestureListener android/view/GestureDetector$OnDoubleTapListener android/view/GestureDetector$OnContextClickListener
+C android/view/GhostView android/view/View
+C android/view/HapticScrollFeedbackProvider java/lang/Object android/view/ScrollFeedbackProvider
+C android/view/ImeBackAnimationController java/lang/Object android/window/OnBackAnimationCallback
+I android/view/ImeFocusController$InputMethodManagerDelegate
+C android/view/InflateException java/lang/RuntimeException
+C android/view/InputChannel$UninitializedException java/lang/IllegalStateException
+I android/view/InputQueue$Callback
+I android/view/InputQueue$FinishedInputEventCallback
+I android/view/InsetsAnimationControlCallbacks
+C android/view/InsetsAnimationControlImpl java/lang/Object android/view/InternalInsetsAnimationController android/view/InsetsAnimationControlRunner
+I android/view/InsetsAnimationControlRunner
+I android/view/InsetsAnimationControlRunner$SurfaceParamsApplier
+I android/view/InsetsAnimationSpec
+C android/view/InsetsAnimationThread android/os/HandlerThread
+C android/view/InsetsAnimationThreadControlRunner java/lang/Object android/view/InsetsAnimationControlRunner
+C android/view/InsetsController java/lang/Object android/view/WindowInsetsController android/view/InsetsAnimationControlCallbacks android/view/InsetsAnimationControlRunner$SurfaceParamsApplier
+I android/view/InsetsController$Host
+C android/view/InsetsController$InternalAnimationControlListener java/lang/Object android/view/WindowInsetsAnimationControlListener android/view/InsetsAnimationSpec
+C android/view/InsetsResizeAnimationRunner java/lang/Object android/view/InsetsAnimationControlRunner android/view/InternalInsetsAnimationController android/view/WindowInsetsAnimationControlListener
+I android/view/InsetsState$OnTraverseCallbacks
+I android/view/InternalInsetsAnimationController android/view/WindowInsetsAnimationController
+C android/view/KeyCharacterMap$UnavailableException android/util/AndroidRuntimeException
+C android/view/KeyEvent android/view/InputEvent
+I android/view/KeyEvent$Callback
+I android/view/LayoutInflater$Factory
+I android/view/LayoutInflater$Factory2 android/view/LayoutInflater$Factory
+I android/view/LayoutInflater$Filter
+I android/view/Menu
+I android/view/MenuItem
+I android/view/MenuItem$OnActionExpandListener
+I android/view/MenuItem$OnMenuItemClickListener
+C android/view/MotionEvent android/view/InputEvent
+I android/view/NativeVectorDrawableAnimator
+C android/view/NotificationHeaderView android/widget/RelativeLayout
+C android/view/NotificationHeaderView$HeaderTouchListener java/lang/Object android/view/View$OnTouchListener
+C android/view/NotificationTopLineView android/view/ViewGroup
+I android/view/OnReceiveContentListener
+C android/view/OrientationListener java/lang/Object android/hardware/SensorListener
+C android/view/PendingInsetsController java/lang/Object android/view/WindowInsetsController
+I android/view/PixelCopy$OnPixelCopyFinishedListener
+C android/view/RenderNodeAnimator android/graphics/animation/RenderNodeAnimator android/graphics/animation/RenderNodeAnimator$ViewListener
+C android/view/RoundedRectBlurRegion android/view/BlurRegion
+I android/view/ScaleGestureDetector$OnScaleGestureListener
+C android/view/ScaleGestureDetector$SimpleOnScaleGestureListener java/lang/Object android/view/ScaleGestureDetector$OnScaleGestureListener
+I android/view/ScrollCaptureCallback
+I android/view/ScrollFeedbackProvider
+I android/view/SubMenu android/view/Menu
+C android/view/Surface$OutOfResourcesException java/lang/RuntimeException
+C android/view/SurfaceControl$LockDebuggingTransaction android/view/SurfaceControl$Transaction
+I android/view/SurfaceControl$OnJankDataListener
+I android/view/SurfaceControl$OnReparentListener
+C android/view/SurfaceControl$Transaction java/lang/Object java/io/Closeable
+I android/view/SurfaceControl$TransactionCommittedListener
+I android/view/SurfaceControlInputReceiver
+I android/view/SurfaceControlRegistry$Reporter
+I android/view/SurfaceHolder
+C android/view/SurfaceHolder$BadSurfaceTypeException java/lang/RuntimeException
+I android/view/SurfaceHolder$Callback
+I android/view/SurfaceHolder$Callback2 android/view/SurfaceHolder$Callback
+C android/view/SurfaceView android/view/View android/view/ViewRootImpl$SurfaceChangedCallback
+C android/view/TextureView android/view/View
+I android/view/TextureView$SurfaceTextureListener
+C android/view/ThreadedRenderer android/graphics/HardwareRenderer
+C android/view/ThreadedRenderer$SimpleRenderer android/graphics/HardwareRenderer
+C android/view/VerifiedKeyEvent android/view/VerifiedInputEvent
+C android/view/VerifiedMotionEvent android/view/VerifiedInputEvent
+C android/view/View java/lang/Object android/graphics/drawable/Drawable$Callback android/view/KeyEvent$Callback android/view/accessibility/AccessibilityEventSource
+C android/view/View$BaseSavedState android/view/AbsSavedState
+I android/view/View$CalledFromWrongThreadListener
+C android/view/View$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/view/View$OnApplyWindowInsetsListener
+I android/view/View$OnAttachStateChangeListener
+I android/view/View$OnCapturedPointerListener
+I android/view/View$OnClickListener
+I android/view/View$OnContextClickListener
+I android/view/View$OnCreateContextMenuListener
+I android/view/View$OnDragListener
+I android/view/View$OnFocusChangeListener
+I android/view/View$OnGenericMotionListener
+I android/view/View$OnHoverListener
+I android/view/View$OnKeyListener
+I android/view/View$OnLayoutChangeListener
+I android/view/View$OnLongClickListener
+I android/view/View$OnScrollChangeListener
+I android/view/View$OnSystemUiVisibilityChangeListener
+I android/view/View$OnTouchListener
+I android/view/View$OnUnhandledKeyEventListener
+C android/view/ViewAnimationHostBridge android/animation/AnimatorListenerAdapter android/graphics/RenderNode$AnimationHost
+I android/view/ViewDebug$CanvasProvider
+C android/view/ViewDebug$HardwareCanvasProvider java/lang/Object android/view/ViewDebug$CanvasProvider
+I android/view/ViewDebug$HierarchyHandler
+C android/view/ViewDebug$HierarchyTraceType java/lang/Enum
+C android/view/ViewDebug$RecyclerTraceType java/lang/Enum
+C android/view/ViewDebug$SoftwareCanvasProvider java/lang/Object android/view/ViewDebug$CanvasProvider
+C android/view/ViewDebug$ViewMethodInvocationSerializationException java/lang/Exception
+C android/view/ViewGroup android/view/View android/view/ViewParent android/view/ViewManager
+C android/view/ViewGroup$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/view/ViewGroup$MarginLayoutParams android/view/ViewGroup$LayoutParams
+I android/view/ViewGroup$OnHierarchyChangeListener
+C android/view/ViewGroupOverlay android/view/ViewOverlay
+I android/view/ViewManager
+I android/view/ViewParent
+C android/view/ViewRootImpl java/lang/Object android/view/ViewParent android/view/View$AttachInfo$Callbacks android/view/ThreadedRenderer$DrawCallbacks android/view/AttachedSurfaceControl
+I android/view/ViewRootImpl$ActivityConfigCallback
+C android/view/ViewRootImpl$CalledFromWrongThreadException android/util/AndroidRuntimeException
+I android/view/ViewRootImpl$ConfigChangedCallback
+I android/view/ViewRootImpl$SurfaceChangedCallback
+C android/view/ViewRootInsetsControllerHost java/lang/Object android/view/InsetsController$Host
+C android/view/ViewStub android/view/View
+I android/view/ViewStub$OnInflateListener
+C android/view/ViewStub$ViewReplaceRunnable java/lang/Object java/lang/Runnable
+I android/view/ViewTreeObserver$OnComputeInternalInsetsListener
+I android/view/ViewTreeObserver$OnDrawListener
+I android/view/ViewTreeObserver$OnEnterAnimationCompleteListener
+I android/view/ViewTreeObserver$OnGlobalFocusChangeListener
+I android/view/ViewTreeObserver$OnGlobalLayoutListener
+I android/view/ViewTreeObserver$OnPreDrawListener
+I android/view/ViewTreeObserver$OnScrollChangedListener
+I android/view/ViewTreeObserver$OnTouchModeChangeListener
+I android/view/ViewTreeObserver$OnWindowAttachListener
+I android/view/ViewTreeObserver$OnWindowFocusChangeListener
+I android/view/ViewTreeObserver$OnWindowVisibilityChangeListener
+I android/view/Window$Callback
+I android/view/Window$DecorCallback
+I android/view/Window$OnContentApplyWindowInsetsListener
+I android/view/Window$OnFrameMetricsAvailableListener
+I android/view/Window$OnRestrictedCaptionAreaChangedListener
+I android/view/Window$OnWindowDismissedCallback
+I android/view/Window$OnWindowSwipeDismissedCallback
+I android/view/Window$WindowControllerCallback
+C android/view/WindowAnimationFrameStats android/view/FrameStats
+C android/view/WindowCallbackWrapper java/lang/Object android/view/Window$Callback
+I android/view/WindowCallbacks
+C android/view/WindowContentFrameStats android/view/FrameStats
+I android/view/WindowInsetsAnimationControlListener
+I android/view/WindowInsetsAnimationController
+I android/view/WindowInsetsController
+I android/view/WindowInsetsController$OnControllableInsetsChangedListener
+I android/view/WindowManager android/view/ViewManager
+C android/view/WindowManager$BadTokenException java/lang/RuntimeException
+C android/view/WindowManager$InvalidDisplayException java/lang/RuntimeException
+I android/view/WindowManager$KeyboardShortcutsReceiver
+C android/view/WindowManager$LayoutParams android/view/ViewGroup$LayoutParams
+C android/view/WindowManagerImpl java/lang/Object android/view/WindowManager
+I android/view/WindowManagerPolicyConstants
+I android/view/WindowManagerPolicyConstants$PointerEventListener
+C android/view/WindowManagerWrapper java/lang/Object android/view/WindowManager
+C android/view/WindowlessWindowLayout android/view/WindowLayout
+I android/view/WindowlessWindowManager$ResizeCompleteCallback
+I android/view/accessibility/AccessibilityCache$OnNodeAddedListener
+C android/view/accessibility/AccessibilityEvent android/view/accessibility/AccessibilityRecord
+I android/view/accessibility/AccessibilityEventSource
+I android/view/accessibility/AccessibilityManager$AccessibilityPolicy
+I android/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener
+I android/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener
+I android/view/accessibility/AccessibilityManager$AudioDescriptionRequestedChangeListener
+I android/view/accessibility/AccessibilityManager$HighContrastTextStateChangeListener
+I android/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener
+C android/view/accessibility/AccessibilityNodeInfo$MathInfo android/view/accessibility/AccessibilityNodeInfo$StructuredDataInfo
+C android/view/accessibility/AccessibilityWindowInfo$WindowListSparseArray android/util/SparseArray
+I android/view/accessibility/CaptioningManager$SystemAudioCaptioningAccessing
+I android/view/accessibility/MagnificationAnimationCallback
+C android/view/animation/AccelerateDecelerateInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/AccelerateInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/AlphaAnimation android/view/animation/Animation
+I android/view/animation/Animation$AnimationListener
+C android/view/animation/AnimationSet android/view/animation/Animation
+C android/view/animation/AnticipateInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/AnticipateOvershootInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/BackGestureInterpolator android/view/animation/PathInterpolator
+C android/view/animation/BaseInterpolator java/lang/Object android/view/animation/Interpolator
+C android/view/animation/BounceInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/ClipRectAnimation android/view/animation/Animation
+C android/view/animation/CycleInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/DecelerateInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/ExtendAnimation android/view/animation/Animation
+C android/view/animation/GridLayoutAnimationController android/view/animation/LayoutAnimationController
+C android/view/animation/GridLayoutAnimationController$AnimationParameters android/view/animation/LayoutAnimationController$AnimationParameters
+I android/view/animation/Interpolator android/animation/TimeInterpolator
+C android/view/animation/LinearInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/OvershootInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/PathInterpolator android/view/animation/BaseInterpolator android/graphics/animation/NativeInterpolator
+C android/view/animation/RotateAnimation android/view/animation/Animation
+C android/view/animation/ScaleAnimation android/view/animation/Animation
+C android/view/animation/TranslateAnimation android/view/animation/Animation
+C android/view/animation/TranslateXAnimation android/view/animation/TranslateAnimation
+C android/view/animation/TranslateYAnimation android/view/animation/TranslateAnimation
+C android/view/input/LetterboxScrollProcessor android/view/InputEventCompatProcessor
+C android/view/input/MouseToTouchProcessor android/view/InputEventCompatProcessor
+C android/view/input/StylusButtonCompatibility android/view/InputEventCompatProcessor
+C android/view/inputmethod/BaseInputConnection java/lang/Object android/view/inputmethod/InputConnection
+C android/view/inputmethod/CancellableHandwritingGesture android/view/inputmethod/HandwritingGesture
+I android/view/inputmethod/ConnectionlessHandwritingCallback
+C android/view/inputmethod/DeleteGesture android/view/inputmethod/PreviewableHandwritingGesture
+C android/view/inputmethod/DeleteRangeGesture android/view/inputmethod/PreviewableHandwritingGesture
+I android/view/inputmethod/DumpableInputConnection
+C android/view/inputmethod/EditorInfo java/lang/Object android/text/InputType
+I android/view/inputmethod/ImeTracker
+I android/view/inputmethod/ImeTracker$InputMethodJankContext
+I android/view/inputmethod/ImeTracker$InputMethodLatencyContext
+C android/view/inputmethod/InlineSuggestionsRequest$Builder android/view/inputmethod/InlineSuggestionsRequest$BaseBuilder
+I android/view/inputmethod/InputConnection
+C android/view/inputmethod/InputConnectionWrapper java/lang/Object android/view/inputmethod/InputConnection
+I android/view/inputmethod/InputMethod
+I android/view/inputmethod/InputMethod$SessionCallback
+C android/view/inputmethod/InputMethodInfo$TypedArrayWrapper java/lang/Object java/lang/AutoCloseable
+I android/view/inputmethod/InputMethodManager$FinishedInputEventCallback
+I android/view/inputmethod/InputMethodSession
+I android/view/inputmethod/InputMethodSession$EventCallback
+C android/view/inputmethod/InsertGesture android/view/inputmethod/HandwritingGesture
+C android/view/inputmethod/InsertModeGesture android/view/inputmethod/CancellableHandwritingGesture
+C android/view/inputmethod/JoinOrSplitGesture android/view/inputmethod/HandwritingGesture
+C android/view/inputmethod/PreviewableHandwritingGesture android/view/inputmethod/HandwritingGesture
+C android/view/inputmethod/RemoveSpaceGesture android/view/inputmethod/HandwritingGesture
+C android/view/inputmethod/SelectGesture android/view/inputmethod/PreviewableHandwritingGesture
+C android/view/inputmethod/SelectRangeGesture android/view/inputmethod/PreviewableHandwritingGesture
+C android/view/textclassifier/SystemTextClassifier java/lang/Object android/view/textclassifier/TextClassifier
+I android/view/textclassifier/TextClassificationSessionFactory
+I android/view/textclassifier/TextClassifier
+C android/view/textclassifier/TextClassifierEvent$ConversationActionsEvent android/view/textclassifier/TextClassifierEvent
+C android/view/textclassifier/TextClassifierEvent$LanguageDetectionEvent android/view/textclassifier/TextClassifierEvent
+C android/view/textclassifier/TextClassifierEvent$TextLinkifyEvent android/view/textclassifier/TextClassifierEvent
+C android/view/textclassifier/TextClassifierEvent$TextSelectionEvent android/view/textclassifier/TextClassifierEvent
+C android/view/textclassifier/TextLinks$TextLinkSpan android/text/style/ClickableSpan
+C android/webkit/ConsoleMessage$MessageLevel java/lang/Enum
+C android/webkit/CookieSyncManager android/webkit/WebSyncManager
+I android/webkit/DownloadListener
+C android/webkit/FindActionModeCallback java/lang/Object android/view/ActionMode$Callback android/text/TextWatcher android/view/View$OnClickListener android/webkit/WebView$FindListener
+C android/webkit/FindActionModeCallback$NoAction java/lang/Object android/view/ActionMode$Callback
+I android/webkit/GeolocationPermissions$Callback
+C android/webkit/HttpAuthHandler android/os/Handler
+C android/webkit/JsPromptResult android/webkit/JsResult
+I android/webkit/JsResult$ResultReceiver
+I android/webkit/PacProcessor
+I android/webkit/Plugin$PreferencesClickHandler
+I android/webkit/PluginStub
+C android/webkit/SslErrorHandler android/os/Handler
+I android/webkit/UrlInterceptHandler
+I android/webkit/ValueCallback
+I android/webkit/WebChromeClient$CustomViewCallback
+I android/webkit/WebIconDatabase$IconListener
+I android/webkit/WebResourceRequest
+C android/webkit/WebSettings$LayoutAlgorithm java/lang/Enum
+C android/webkit/WebSettings$PluginState java/lang/Enum
+C android/webkit/WebSettings$RenderPriority java/lang/Enum
+C android/webkit/WebSettings$TextSize java/lang/Enum
+C android/webkit/WebSettings$ZoomDensity java/lang/Enum
+I android/webkit/WebStorage$QuotaUpdater
+C android/webkit/WebView android/widget/AbsoluteLayout android/view/ViewTreeObserver$OnGlobalFocusChangeListener android/view/ViewGroup$OnHierarchyChangeListener android/view/ViewDebug$HierarchyHandler
+I android/webkit/WebView$FindListener
+C android/webkit/WebView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/webkit/WebView$PictureListener
+I android/webkit/WebViewDelegate$OnTraceEnabledChangeListener
+I android/webkit/WebViewFactoryProvider
+I android/webkit/WebViewFactoryProvider$Statics
+C android/webkit/WebViewFragment android/app/Fragment
+I android/webkit/WebViewProvider
+I android/webkit/WebViewProvider$ScrollDelegate
+I android/webkit/WebViewProvider$ViewDelegate
+C android/widget/AbsListView android/widget/AdapterView android/text/TextWatcher android/view/ViewTreeObserver$OnGlobalLayoutListener android/widget/Filter$FilterListener android/view/ViewTreeObserver$OnTouchModeChangeListener android/widget/RemoteViewsAdapter$RemoteAdapterConnectionCallback
+C android/widget/AbsListView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/AbsListView$LayoutParams android/view/ViewGroup$LayoutParams
+I android/widget/AbsListView$MultiChoiceModeListener android/view/ActionMode$Callback
+I android/widget/AbsListView$OnScrollListener
+I android/widget/AbsListView$RecyclerListener
+I android/widget/AbsListView$SelectionBoundsAdjuster
+C android/widget/AbsSeekBar android/widget/ProgressBar
+C android/widget/AbsSeekBar$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/AbsSpinner android/widget/AdapterView
+C android/widget/AbsoluteLayout android/view/ViewGroup
+C android/widget/AbsoluteLayout$LayoutParams android/view/ViewGroup$LayoutParams
+C android/widget/ActionMenuPresenter java/lang/Object android/view/ActionProvider$SubUiVisibilityListener
+C android/widget/ActionMenuView android/widget/LinearLayout
+I android/widget/ActionMenuView$ActionMenuChildView
+C android/widget/ActionMenuView$LayoutParams android/widget/LinearLayout$LayoutParams
+I android/widget/ActionMenuView$OnMenuItemClickListener
+C android/widget/ActivityChooserModel android/database/DataSetObservable
+I android/widget/ActivityChooserModel$ActivityChooserModelClient
+C android/widget/ActivityChooserModel$ActivityResolveInfo java/lang/Object java/lang/Comparable
+I android/widget/ActivityChooserModel$ActivitySorter
+I android/widget/ActivityChooserModel$OnChooseActivityListener
+C android/widget/ActivityChooserView android/view/ViewGroup android/widget/ActivityChooserModel$ActivityChooserModelClient
+I android/widget/Adapter
+C android/widget/AdapterView android/view/ViewGroup
+C android/widget/AdapterView$AdapterContextMenuInfo java/lang/Object android/view/ContextMenu$ContextMenuInfo
+I android/widget/AdapterView$OnItemClickListener
+I android/widget/AdapterView$OnItemLongClickListener
+I android/widget/AdapterView$OnItemSelectedListener
+C android/widget/AdapterViewAnimator android/widget/AdapterView android/widget/RemoteViewsAdapter$RemoteAdapterConnectionCallback android/widget/Advanceable
+C android/widget/AdapterViewFlipper android/widget/AdapterViewAnimator
+I android/widget/Advanceable
+C android/widget/AlphabetIndexer android/database/DataSetObserver android/widget/SectionIndexer
+C android/widget/AnalogClock android/view/View
+C android/widget/AnalogClock$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/ArrayAdapter android/widget/BaseAdapter android/widget/Filterable android/widget/ThemedSpinnerAdapter
+C android/widget/AutoCompleteTextView android/widget/EditText android/widget/Filter$FilterListener
+C android/widget/AutoCompleteTextView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/AutoCompleteTextView$OnDismissListener
+I android/widget/AutoCompleteTextView$Validator
+C android/widget/BaseAdapter java/lang/Object android/widget/ListAdapter android/widget/SpinnerAdapter
+C android/widget/BaseExpandableListAdapter java/lang/Object android/widget/ExpandableListAdapter android/widget/HeterogeneousExpandableList
+C android/widget/Button android/widget/TextView
+C android/widget/CalendarView android/widget/FrameLayout
+C android/widget/CalendarView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/CalendarView$OnDateChangeListener
+C android/widget/CheckBox android/widget/CompoundButton
+I android/widget/Checkable
+C android/widget/CheckedTextView android/widget/TextView android/widget/Checkable
+C android/widget/CheckedTextView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/Chronometer android/widget/TextView
+C android/widget/Chronometer$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/Chronometer$OnChronometerTickListener
+C android/widget/CompoundButton android/widget/Button android/widget/Checkable
+C android/widget/CompoundButton$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/CompoundButton$OnCheckedChangeListener
+C android/widget/CursorAdapter android/widget/BaseAdapter android/widget/Filterable android/widget/CursorFilter$CursorFilterClient android/widget/ThemedSpinnerAdapter
+C android/widget/CursorTreeAdapter android/widget/BaseExpandableListAdapter android/widget/Filterable android/widget/CursorFilter$CursorFilterClient
+C android/widget/DatePicker android/widget/FrameLayout
+C android/widget/DatePicker$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/DatePicker$OnDateChangedListener
+I android/widget/DatePicker$ValidationCallback
+C android/widget/DateTimeView android/widget/TextView
+C android/widget/DateTimeView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/DayPickerPagerAdapter$OnDaySelectedListener
+I android/widget/DayPickerView$OnDaySelectedListener
+C android/widget/DialerFilter android/widget/RelativeLayout
+I android/widget/DifferentialMotionFlingHelper$DifferentialMotionFlingTarget
+I android/widget/DifferentialMotionFlingHelper$DifferentialVelocityProvider
+I android/widget/DifferentialMotionFlingHelper$FlingVelocityThresholdCalculator
+C android/widget/DigitalClock android/widget/TextView
+C android/widget/DropDownListView android/widget/ListView
+C android/widget/EditText android/widget/TextView
+C android/widget/Editor$EditOperation android/content/UndoOperation
+C android/widget/Editor$HandleView android/view/View android/widget/Editor$TextViewPositionListener
+C android/widget/Editor$InsertionPointCursorController java/lang/Object android/widget/Editor$CursorController
+C android/widget/Editor$SelectionHandleView android/widget/Editor$HandleView
+C android/widget/Editor$SelectionModifierCursorController java/lang/Object android/widget/Editor$CursorController
+C android/widget/Editor$UndoInputFilter java/lang/Object android/text/InputFilter
+I android/widget/ExpandableListAdapter
+C android/widget/ExpandableListConnector$MyDataSetObserver android/database/DataSetObserver
+C android/widget/ExpandableListView android/widget/ListView
+C android/widget/ExpandableListView$ExpandableListContextMenuInfo java/lang/Object android/view/ContextMenu$ContextMenuInfo
+I android/widget/ExpandableListView$OnChildClickListener
+I android/widget/ExpandableListView$OnGroupClickListener
+I android/widget/ExpandableListView$OnGroupCollapseListener
+I android/widget/ExpandableListView$OnGroupExpandListener
+I android/widget/Filter$Delayer
+I android/widget/Filter$FilterListener
+I android/widget/FilterQueryProvider
+I android/widget/Filterable
+C android/widget/ForwardingListener java/lang/Object android/view/View$OnTouchListener android/view/View$OnAttachStateChangeListener
+C android/widget/FrameLayout android/view/ViewGroup
+C android/widget/FrameLayout$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/FrameLayout$LayoutParams android/view/ViewGroup$MarginLayoutParams
+C android/widget/Gallery android/widget/AbsSpinner android/view/GestureDetector$OnGestureListener
+C android/widget/Gallery$LayoutParams android/view/ViewGroup$LayoutParams
+C android/widget/GridLayout android/view/ViewGroup
+C android/widget/GridLayout$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/GridLayout$LayoutParams android/view/ViewGroup$MarginLayoutParams
+C android/widget/GridView android/widget/AbsListView
+C android/widget/GridView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/HeaderViewListAdapter java/lang/Object android/widget/WrapperListAdapter android/widget/Filterable
+I android/widget/HeterogeneousExpandableList
+C android/widget/HorizontalScrollView android/widget/FrameLayout
+C android/widget/HorizontalScrollView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/ImageButton android/widget/ImageView
+C android/widget/ImageSwitcher android/widget/ViewSwitcher
+C android/widget/ImageView android/view/View
+C android/widget/ImageView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/ImageView$ScaleType java/lang/Enum
+C android/widget/ImeAwareEditText android/widget/EditText
+C android/widget/LinearLayout android/view/ViewGroup
+C android/widget/LinearLayout$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/LinearLayout$LayoutParams android/view/ViewGroup$MarginLayoutParams
+I android/widget/ListAdapter android/widget/Adapter
+C android/widget/ListView android/widget/AbsListView
+C android/widget/ListView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/Magnifier$Callback
+C android/widget/MediaController android/widget/FrameLayout
+I android/widget/MediaController$MediaPlayerControl
+I android/widget/MenuItemHoverListener
+C android/widget/MenuPopupWindow android/widget/ListPopupWindow android/widget/MenuItemHoverListener
+C android/widget/MenuPopupWindow$MenuDropDownListView android/widget/DropDownListView
+C android/widget/MultiAutoCompleteTextView android/widget/AutoCompleteTextView
+C android/widget/MultiAutoCompleteTextView$CommaTokenizer java/lang/Object android/widget/MultiAutoCompleteTextView$Tokenizer
+I android/widget/MultiAutoCompleteTextView$Tokenizer
+C android/widget/NumberPicker android/widget/LinearLayout
+C android/widget/NumberPicker$CustomEditText android/widget/EditText
+I android/widget/NumberPicker$Formatter
+I android/widget/NumberPicker$OnScrollListener
+I android/widget/NumberPicker$OnValueChangeListener
+I android/widget/PopupMenu$OnDismissListener
+I android/widget/PopupMenu$OnMenuItemClickListener
+I android/widget/PopupWindow$OnDismissListener
+C android/widget/ProgressBar android/view/View
+C android/widget/ProgressBar$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/QuickContactBadge android/widget/ImageView android/view/View$OnClickListener
+C android/widget/RadialTimePickerView android/view/View
+C android/widget/RadioButton android/widget/CompoundButton
+C android/widget/RadioGroup android/widget/LinearLayout
+C android/widget/RadioGroup$LayoutParams android/widget/LinearLayout$LayoutParams
+I android/widget/RadioGroup$OnCheckedChangeListener
+C android/widget/RatingBar android/widget/AbsSeekBar
+C android/widget/RatingBar$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/RatingBar$OnRatingBarChangeListener
+C android/widget/RelativeLayout android/view/ViewGroup
+C android/widget/RelativeLayout$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/RelativeLayout$LayoutParams android/view/ViewGroup$MarginLayoutParams
+C android/widget/RemoteViews java/lang/Object android/view/LayoutInflater$Filter
+C android/widget/RemoteViews$ActionException java/lang/RuntimeException
+I android/widget/RemoteViews$InteractionHandler
+I android/widget/RemoteViews$OnViewAppliedListener
+C android/widget/RemoteViews$RemoteViewOutlineProvider android/view/ViewOutlineProvider
+C android/widget/RemoteViewsAdapter android/widget/BaseAdapter android/os/Handler$Callback
+C android/widget/RemoteViewsAdapter$AsyncRemoteAdapterAction java/lang/Object java/lang/Runnable
+I android/widget/RemoteViewsAdapter$RemoteAdapterConnectionCallback
+C android/widget/RemoteViewsService android/app/Service
+I android/widget/RemoteViewsService$RemoteViewsFactory
+C android/widget/ResourceCursorAdapter android/widget/CursorAdapter
+C android/widget/ResourceCursorTreeAdapter android/widget/CursorTreeAdapter
+C android/widget/ScrollBarDrawable android/graphics/drawable/Drawable android/graphics/drawable/Drawable$Callback
+C android/widget/ScrollView android/widget/FrameLayout
+C android/widget/ScrollView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/SearchView android/widget/LinearLayout android/view/CollapsibleActionView
+C android/widget/SearchView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/SearchView$OnCloseListener
+I android/widget/SearchView$OnQueryTextListener
+I android/widget/SearchView$OnSuggestionListener
+C android/widget/SearchView$SearchAutoComplete android/widget/AutoCompleteTextView
+I android/widget/SectionIndexer
+C android/widget/SeekBar android/widget/AbsSeekBar
+I android/widget/SeekBar$OnSeekBarChangeListener
+C android/widget/ShareActionProvider android/view/ActionProvider
+I android/widget/ShareActionProvider$OnShareTargetSelectedListener
+C android/widget/SimpleAdapter android/widget/BaseAdapter android/widget/Filterable android/widget/ThemedSpinnerAdapter
+I android/widget/SimpleAdapter$ViewBinder
+C android/widget/SimpleCursorAdapter android/widget/ResourceCursorAdapter
+I android/widget/SimpleCursorAdapter$CursorToStringConverter
+I android/widget/SimpleCursorAdapter$ViewBinder
+C android/widget/SimpleCursorTreeAdapter android/widget/ResourceCursorTreeAdapter
+I android/widget/SimpleCursorTreeAdapter$ViewBinder
+C android/widget/SimpleExpandableListAdapter android/widget/BaseExpandableListAdapter
+I android/widget/SimpleMonthView$OnDayClickListener
+C android/widget/SlidingDrawer android/view/ViewGroup
+I android/widget/SlidingDrawer$OnDrawerCloseListener
+I android/widget/SlidingDrawer$OnDrawerOpenListener
+I android/widget/SlidingDrawer$OnDrawerScrollListener
+C android/widget/Space android/view/View
+C android/widget/SpellChecker java/lang/Object android/view/textservice/SpellCheckerSession$SpellCheckerSessionListener
+C android/widget/Spinner android/widget/AbsSpinner android/content/DialogInterface$OnClickListener
+C android/widget/Spinner$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/SpinnerAdapter android/widget/Adapter
+C android/widget/StackView android/widget/AdapterViewAnimator
+C android/widget/Switch android/widget/CompoundButton
+C android/widget/Switch$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/TabHost android/widget/FrameLayout android/view/ViewTreeObserver$OnTouchModeChangeListener
+I android/widget/TabHost$OnTabChangeListener
+I android/widget/TabHost$TabContentFactory
+C android/widget/TabWidget android/widget/LinearLayout android/view/View$OnFocusChangeListener
+C android/widget/TableLayout android/widget/LinearLayout
+C android/widget/TableLayout$LayoutParams android/widget/LinearLayout$LayoutParams
+C android/widget/TableRow android/widget/LinearLayout
+C android/widget/TableRow$LayoutParams android/widget/LinearLayout$LayoutParams
+C android/widget/TextClock android/widget/TextView
+C android/widget/TextClock$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/TextInputTimePickerView android/widget/RelativeLayout
+C android/widget/TextSwitcher android/widget/ViewSwitcher
+C android/widget/TextView android/view/View android/view/ViewTreeObserver$OnPreDrawListener
+C android/widget/TextView$BufferType java/lang/Enum
+C android/widget/TextView$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/TextView$OnEditorActionListener
+C android/widget/TextView$SavedState android/view/View$BaseSavedState
+C android/widget/TextViewOnReceiveContentListener java/lang/Object android/view/OnReceiveContentListener
+C android/widget/TextViewTranslationCallback java/lang/Object android/view/translation/ViewTranslationCallback
+I android/widget/ThemedSpinnerAdapter android/widget/SpinnerAdapter
+C android/widget/TimePicker android/widget/FrameLayout
+C android/widget/TimePicker$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+I android/widget/TimePicker$OnTimeChangedListener
+C android/widget/ToggleButton android/widget/CompoundButton
+C android/widget/ToggleButton$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/Toolbar android/view/ViewGroup
+C android/widget/Toolbar$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/Toolbar$LayoutParams android/app/ActionBar$LayoutParams
+I android/widget/Toolbar$OnMenuItemClickListener
+C android/widget/TwoLineListItem android/widget/RelativeLayout
+C android/widget/VideoView android/view/SurfaceView android/widget/MediaController$MediaPlayerControl android/media/SubtitleController$Anchor
+C android/widget/ViewAnimator android/widget/FrameLayout
+C android/widget/ViewAnimator$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/ViewFlipper android/widget/ViewAnimator
+C android/widget/ViewFlipper$InspectionCompanion java/lang/Object android/view/inspector/InspectionCompanion
+C android/widget/ViewSwitcher android/widget/ViewAnimator
+I android/widget/ViewSwitcher$ViewFactory
+I android/widget/WrapperListAdapter android/widget/ListAdapter
+I android/widget/YearPickerView$OnYearSelectedListener
+C android/widget/ZoomButton android/widget/ImageButton android/view/View$OnLongClickListener
+C android/widget/ZoomButtonsController java/lang/Object android/view/View$OnTouchListener
+I android/widget/ZoomButtonsController$OnZoomListener
+C android/widget/ZoomControls android/widget/LinearLayout
+C android/widget/inline/InlineContentView android/view/ViewGroup
+I android/widget/inline/InlineContentView$SurfaceControlCallback
+I android/widget/inline/InlineContentView$SurfacePackageUpdater
+C android/widget/inline/InlinePresentationSpec$Builder android/widget/inline/InlinePresentationSpec$BaseBuilder
+I android/widget/photopicker/EmbeddedPhotoPickerClient
+I android/widget/photopicker/EmbeddedPhotoPickerProvider
+I android/widget/photopicker/EmbeddedPhotoPickerSession
+C android/widget/photopicker/ParcelableException java/lang/RuntimeException
+C androidx/activity/ComponentActivity android/app/Activity androidx/lifecycle/LifecycleOwner androidx/lifecycle/ViewModelStoreOwner androidx/activity/OnBackPressedDispatcherOwner androidx/activity/result/ActivityResultCaller androidx/activity/result/ActivityResultRegistryOwner
+C androidx/activity/ComponentDialog android/app/Dialog androidx/lifecycle/LifecycleOwner androidx/activity/OnBackPressedDispatcherOwner
+I androidx/activity/OnBackPressedDispatcherOwner androidx/lifecycle/LifecycleOwner
+I androidx/activity/result/ActivityResultCallback
+I androidx/activity/result/ActivityResultCaller
+I androidx/activity/result/ActivityResultRegistryOwner
+C androidx/activity/result/contract/ActivityResultContracts$CreateDocument androidx/activity/result/contract/ActivityResultContract
+C androidx/activity/result/contract/ActivityResultContracts$GetContent androidx/activity/result/contract/ActivityResultContract
+C androidx/activity/result/contract/ActivityResultContracts$GetMultipleContents androidx/activity/result/contract/ActivityResultContract
+C androidx/activity/result/contract/ActivityResultContracts$OpenDocument androidx/activity/result/contract/ActivityResultContract
+C androidx/activity/result/contract/ActivityResultContracts$OpenDocumentTree androidx/activity/result/contract/ActivityResultContract
+C androidx/activity/result/contract/ActivityResultContracts$RequestMultiplePermissions androidx/activity/result/contract/ActivityResultContract
+C androidx/activity/result/contract/ActivityResultContracts$RequestPermission androidx/activity/result/contract/ActivityResultContract
+C androidx/activity/result/contract/ActivityResultContracts$StartActivityForResult androidx/activity/result/contract/ActivityResultContract
+C androidx/appcompat/app/AlertDialog androidx/appcompat/app/AppCompatDialog android/content/DialogInterface
+C androidx/appcompat/app/AppCompatActivity androidx/fragment/app/FragmentActivity
+C androidx/appcompat/app/AppCompatDialog androidx/activity/ComponentDialog
+C androidx/appcompat/app/AppCompatDialogFragment androidx/fragment/app/DialogFragment
+C androidx/appcompat/view/menu/MenuBuilder java/lang/Object android/view/Menu
+C androidx/appcompat/widget/AlertDialogLayout androidx/appcompat/widget/LinearLayoutCompat
+C androidx/appcompat/widget/AppCompatAutoCompleteTextView android/widget/AutoCompleteTextView
+C androidx/appcompat/widget/AppCompatButton android/widget/Button
+C androidx/appcompat/widget/AppCompatCheckBox android/widget/CheckBox
+C androidx/appcompat/widget/AppCompatEditText android/widget/EditText
+C androidx/appcompat/widget/AppCompatImageButton android/widget/ImageButton
+C androidx/appcompat/widget/AppCompatImageView android/widget/ImageView
+C androidx/appcompat/widget/AppCompatRadioButton android/widget/RadioButton
+C androidx/appcompat/widget/AppCompatSeekBar android/widget/SeekBar
+C androidx/appcompat/widget/AppCompatSpinner android/widget/Spinner
+C androidx/appcompat/widget/AppCompatTextView android/widget/TextView
+C androidx/appcompat/widget/ButtonBarLayout android/widget/LinearLayout
+C androidx/appcompat/widget/LinearLayoutCompat android/view/ViewGroup
+C androidx/appcompat/widget/LinearLayoutCompat$LayoutParams android/widget/LinearLayout$LayoutParams
+I androidx/appcompat/widget/PopupMenu$OnMenuItemClickListener
+C androidx/appcompat/widget/SearchView androidx/appcompat/widget/LinearLayoutCompat
+I androidx/appcompat/widget/SearchView$OnQueryTextListener
+C androidx/appcompat/widget/SearchView$SearchAutoComplete androidx/appcompat/widget/AppCompatAutoCompleteTextView
+C androidx/appcompat/widget/SwitchCompat android/widget/CompoundButton
+C androidx/appcompat/widget/Toolbar android/view/ViewGroup
+C androidx/appcompat/widget/Toolbar$LayoutParams android/view/ViewGroup$MarginLayoutParams
+I androidx/appcompat/widget/Toolbar$OnMenuItemClickListener
+C androidx/cardview/widget/CardView android/widget/FrameLayout
+I androidx/concurrent/futures/CallbackToFutureAdapter$Resolver
+C androidx/constraintlayout/widget/ConstraintLayout android/view/ViewGroup
+C androidx/constraintlayout/widget/ConstraintLayout$LayoutParams android/view/ViewGroup$MarginLayoutParams
+C androidx/coordinatorlayout/widget/CoordinatorLayout android/view/ViewGroup
+C androidx/coordinatorlayout/widget/CoordinatorLayout$LayoutParams android/view/ViewGroup$MarginLayoutParams
+C androidx/core/app/NotificationCompat$BigTextStyle androidx/core/app/NotificationCompat$Style
+C androidx/core/content/ContextCompat java/lang/Object
+C androidx/core/content/FileProvider android/content/ContentProvider
+C androidx/core/graphics/drawable/RoundedBitmapDrawable android/graphics/drawable/Drawable
+I androidx/core/util/Consumer
+C androidx/core/view/AccessibilityDelegateCompat java/lang/Object
+I androidx/core/view/OnApplyWindowInsetsListener
+C androidx/core/view/OneShotPreDrawListener java/lang/Object android/view/ViewTreeObserver$OnPreDrawListener android/view/View$OnAttachStateChangeListener
+I androidx/core/view/accessibility/AccessibilityViewCommand
+C androidx/core/widget/NestedScrollView android/widget/FrameLayout
+I androidx/core/widget/NestedScrollView$OnScrollChangeListener
+C androidx/drawerlayout/widget/DrawerLayout android/view/ViewGroup
+I androidx/drawerlayout/widget/DrawerLayout$DrawerListener
+C androidx/drawerlayout/widget/DrawerLayout$SimpleDrawerListener java/lang/Object androidx/drawerlayout/widget/DrawerLayout$DrawerListener
+C androidx/fragment/app/DialogFragment androidx/fragment/app/Fragment android/content/DialogInterface$OnCancelListener android/content/DialogInterface$OnDismissListener
+C androidx/fragment/app/FragmentActivity androidx/activity/ComponentActivity
+C androidx/fragment/app/FragmentContainerView android/widget/FrameLayout
+I androidx/fragment/app/FragmentManager$BackStackEntry
+I androidx/fragment/app/FragmentManager$OnBackStackChangedListener
+I androidx/javascriptengine/JavaScriptConsoleCallback
+C androidx/lifecycle/AndroidViewModel androidx/lifecycle/ViewModel
+I androidx/lifecycle/DefaultLifecycleObserver androidx/lifecycle/LifecycleObserver
+C androidx/lifecycle/Lifecycle$Event java/lang/Enum
+C androidx/lifecycle/Lifecycle$State java/lang/Enum
+I androidx/lifecycle/LifecycleEventObserver androidx/lifecycle/LifecycleObserver
+I androidx/lifecycle/LifecycleObserver
+I androidx/lifecycle/LifecycleOwner
+C androidx/lifecycle/LifecycleRegistry androidx/lifecycle/Lifecycle
+C androidx/lifecycle/MediatorLiveData androidx/lifecycle/MutableLiveData
+C androidx/lifecycle/MutableLiveData androidx/lifecycle/LiveData
+I androidx/lifecycle/Observer
+I androidx/lifecycle/ViewModelProvider$Factory
+C androidx/lifecycle/ViewModelProvider$NewInstanceFactory java/lang/Object androidx/lifecycle/ViewModelProvider$Factory
+I androidx/lifecycle/ViewModelStoreOwner
+C androidx/mediarouter/app/MediaRouteChooserDialog androidx/appcompat/app/AppCompatDialog
+C androidx/navigation/NavBackStackEntry java/lang/Object androidx/lifecycle/LifecycleOwner androidx/lifecycle/ViewModelStoreOwner
+I androidx/navigation/NavController$OnDestinationChangedListener
+C androidx/navigation/NavGraph androidx/navigation/NavDestination
+C androidx/navigation/fragment/FragmentNavigator$Destination androidx/navigation/NavDestination
+C androidx/navigation/fragment/NavHostFragment androidx/fragment/app/Fragment
+C androidx/preference/CheckBoxPreference androidx/preference/TwoStatePreference
+C androidx/preference/DialogPreference androidx/preference/Preference
+C androidx/preference/DropDownPreference androidx/preference/ListPreference
+C androidx/preference/EditTextPreference androidx/preference/DialogPreference
+I androidx/preference/EditTextPreference$OnBindEditTextListener
+C androidx/preference/EditTextPreference$SimpleSummaryProvider java/lang/Object androidx/preference/Preference$SummaryProvider
+C androidx/preference/ListPreference androidx/preference/DialogPreference
+C androidx/preference/ListPreference$SimpleSummaryProvider java/lang/Object androidx/preference/Preference$SummaryProvider
+C androidx/preference/MultiSelectListPreference androidx/preference/DialogPreference
+I androidx/preference/Preference$OnPreferenceChangeListener
+I androidx/preference/Preference$OnPreferenceClickListener
+I androidx/preference/Preference$SummaryProvider
+C androidx/preference/PreferenceCategory androidx/preference/PreferenceGroup
+C androidx/preference/PreferenceFragmentCompat androidx/fragment/app/Fragment
+C androidx/preference/PreferenceGroup androidx/preference/Preference
+C androidx/preference/PreferenceScreen androidx/preference/PreferenceGroup
+C androidx/preference/PreferenceViewHolder androidx/recyclerview/widget/RecyclerView$ViewHolder
+C androidx/preference/SeekBarPreference androidx/preference/Preference
+C androidx/preference/SwitchPreference androidx/preference/TwoStatePreference
+C androidx/preference/SwitchPreferenceCompat androidx/preference/TwoStatePreference
+C androidx/preference/TwoStatePreference androidx/preference/Preference
+C androidx/recyclerview/widget/DefaultItemAnimator androidx/recyclerview/widget/SimpleItemAnimator
+C androidx/recyclerview/widget/DividerItemDecoration androidx/recyclerview/widget/RecyclerView$ItemDecoration
+C androidx/recyclerview/widget/GridLayoutManager androidx/recyclerview/widget/LinearLayoutManager
+C androidx/recyclerview/widget/GridLayoutManager$LayoutParams androidx/recyclerview/widget/RecyclerView$LayoutParams
+C androidx/recyclerview/widget/ItemTouchHelper androidx/recyclerview/widget/RecyclerView$ItemDecoration
+C androidx/recyclerview/widget/ItemTouchHelper$SimpleCallback androidx/recyclerview/widget/ItemTouchHelper$Callback
+C androidx/recyclerview/widget/LinearLayoutManager androidx/recyclerview/widget/RecyclerView$LayoutManager
+C androidx/recyclerview/widget/LinearSnapHelper androidx/recyclerview/widget/SnapHelper
+C androidx/recyclerview/widget/ListAdapter androidx/recyclerview/widget/RecyclerView$Adapter
+C androidx/recyclerview/widget/PagerSnapHelper androidx/recyclerview/widget/SnapHelper
+C androidx/recyclerview/widget/RecyclerView android/view/ViewGroup
+C androidx/recyclerview/widget/RecyclerView$LayoutParams android/view/ViewGroup$MarginLayoutParams
+I androidx/recyclerview/widget/RecyclerView$OnChildAttachStateChangeListener
+I androidx/recyclerview/widget/RecyclerView$OnItemTouchListener
+C androidx/recyclerview/widget/RecyclerView$SimpleOnItemTouchListener java/lang/Object androidx/recyclerview/widget/RecyclerView$OnItemTouchListener
+C androidx/recyclerview/widget/SimpleItemAnimator androidx/recyclerview/widget/RecyclerView$ItemAnimator
+C androidx/recyclerview/widget/SnapHelper androidx/recyclerview/widget/RecyclerView$OnFlingListener
+C androidx/recyclerview/widget/StaggeredGridLayoutManager androidx/recyclerview/widget/RecyclerView$LayoutManager
+I androidx/savedstate/SavedStateRegistry$SavedStateProvider
+C androidx/swiperefreshlayout/widget/SwipeRefreshLayout android/view/ViewGroup
+I androidx/swiperefreshlayout/widget/SwipeRefreshLayout$OnRefreshListener
+C androidx/vectordrawable/graphics/drawable/VectorDrawableCompat android/graphics/drawable/Drawable
+I androidx/viewbinding/ViewBinding
+C androidx/viewpager/widget/ViewPager android/view/ViewGroup
+C androidx/viewpager2/widget/ViewPager2 android/view/ViewGroup
+I androidx/viewpager2/widget/ViewPager2$PageTransformer
+C com/google/android/material/appbar/AppBarLayout android/widget/LinearLayout
+C com/google/android/material/appbar/AppBarLayout$Behavior androidx/coordinatorlayout/widget/CoordinatorLayout$Behavior
+C com/google/android/material/appbar/AppBarLayout$LayoutParams android/widget/LinearLayout$LayoutParams
+I com/google/android/material/appbar/AppBarLayout$OnOffsetChangedListener
+C com/google/android/material/appbar/AppBarLayout$ScrollingViewBehavior androidx/coordinatorlayout/widget/CoordinatorLayout$Behavior
+C com/google/android/material/appbar/CollapsingToolbarLayout android/widget/FrameLayout
+C com/google/android/material/appbar/MaterialToolbar androidx/appcompat/widget/Toolbar
+C com/google/android/material/bottomnavigation/BottomNavigationView com/google/android/material/navigation/NavigationBarView
+C com/google/android/material/bottomsheet/BottomSheetBehavior androidx/coordinatorlayout/widget/CoordinatorLayout$Behavior
+C com/google/android/material/bottomsheet/BottomSheetDialog androidx/appcompat/app/AppCompatDialog
+C com/google/android/material/bottomsheet/BottomSheetDialogFragment androidx/appcompat/app/AppCompatDialogFragment
+C com/google/android/material/button/MaterialButton androidx/appcompat/widget/AppCompatButton
+C com/google/android/material/button/MaterialButtonToggleGroup android/widget/LinearLayout
+C com/google/android/material/card/MaterialCardView androidx/cardview/widget/CardView
+C com/google/android/material/checkbox/MaterialCheckBox androidx/appcompat/widget/AppCompatCheckBox
+C com/google/android/material/chip/Chip androidx/appcompat/widget/AppCompatCheckBox
+C com/google/android/material/chip/ChipDrawable android/graphics/drawable/Drawable
+C com/google/android/material/chip/ChipGroup android/view/ViewGroup
+C com/google/android/material/dialog/MaterialAlertDialogBuilder androidx/appcompat/app/AlertDialog$Builder
+C com/google/android/material/divider/MaterialDivider android/view/View
+C com/google/android/material/floatingactionbutton/ExtendedFloatingActionButton com/google/android/material/button/MaterialButton
+C com/google/android/material/floatingactionbutton/FloatingActionButton android/widget/ImageButton
+C com/google/android/material/imageview/ShapeableImageView androidx/appcompat/widget/AppCompatImageView
+C com/google/android/material/materialswitch/MaterialSwitch androidx/appcompat/widget/SwitchCompat
+C com/google/android/material/navigation/NavigationBarView android/widget/FrameLayout
+C com/google/android/material/navigation/NavigationView android/widget/FrameLayout
+C com/google/android/material/navigationrail/NavigationRailView com/google/android/material/navigation/NavigationBarView
+C com/google/android/material/progressindicator/CircularProgressIndicator android/widget/ProgressBar
+C com/google/android/material/progressindicator/LinearProgressIndicator android/widget/ProgressBar
+C com/google/android/material/radiobutton/MaterialRadioButton androidx/appcompat/widget/AppCompatRadioButton
+C com/google/android/material/shape/MaterialShapeDrawable android/graphics/drawable/Drawable
+I com/google/android/material/slider/BaseOnChangeListener
+C com/google/android/material/slider/Slider android/view/View
+I com/google/android/material/slider/Slider$OnChangeListener com/google/android/material/slider/BaseOnChangeListener
+C com/google/android/material/switchmaterial/SwitchMaterial androidx/appcompat/widget/SwitchCompat
+C com/google/android/material/tabs/TabLayout android/widget/HorizontalScrollView
+I com/google/android/material/tabs/TabLayout$OnTabSelectedListener
+C com/google/android/material/textfield/MaterialAutoCompleteTextView androidx/appcompat/widget/AppCompatAutoCompleteTextView
+C com/google/android/material/textfield/TextInputEditText androidx/appcompat/widget/AppCompatEditText
+C com/google/android/material/textfield/TextInputLayout android/widget/LinearLayout
+C com/google/android/material/textview/MaterialTextView androidx/appcompat/widget/AppCompatTextView
+C com/lagradost/cloudstream3/ui/AutofitRecyclerView androidx/recyclerview/widget/RecyclerView
+C com/lagradost/cloudstream3/ui/home/HomeViewModel androidx/lifecycle/ViewModel
+C com/lagradost/cloudstream3/ui/result/ResultViewModel2 androidx/lifecycle/ViewModel
+C com/lagradost/cloudstream3/ui/search/SearchViewModel androidx/lifecycle/ViewModel
+I org/xmlpull/v1/XmlPullParser
+C org/xmlpull/v1/XmlPullParserException java/lang/Exception
+I org/xmlpull/v1/XmlSerializer

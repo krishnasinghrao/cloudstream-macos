@@ -5,7 +5,7 @@ package android.util
  * community extractors.
  */
 /** Android exposes `first`/`second` as public final fields; bytecode uses GETFIELD. */
-class Pair<F, S>(@JvmField val first: F?, @JvmField val second: S?) {
+open class Pair<F, S>(@JvmField val first: F?, @JvmField val second: S?) {
     override fun hashCode(): Int = (first?.hashCode() ?: 0) * 31 + (second?.hashCode() ?: 0)
 
     override fun equals(other: Any?): Boolean =

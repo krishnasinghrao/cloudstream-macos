@@ -229,7 +229,7 @@ repository. All routes are parsed by `DeepLinkRouter` and executed by
 The backend is a lightweight Kotlin JVM daemon that embeds the CloudStream extension API, built here as the Kotlin/JVM [`:library`](../library) module.
 
 ### 3.1 Responsibilities
-* **Android API Mock Layer:** Provides pure Java stub implementations of `android.content.Context`, `android.util.Base64`, `android.util.Log`, and `android.net.Uri` so that community `.cs3` plugins run seamlessly on OpenJDK without Android runtime dependencies.
+* **Android API Mock Layer:** Provides pure Java stub implementations of `android.content.Context`, `android.util.Base64`, `android.util.Log`, and `android.net.Uri` so that community `.cs3` plugins run seamlessly on OpenJDK without Android runtime dependencies. Any other Android part an extension names is filled in when it is translated ([ADR 0029](adr/0029-stand-ins.md)).
 * **Extension Lifecycle:** `InstallationManager` is the only authority for installing, updating, rolling back, enabling and removing extensions. Committed installation receipts (repository + internal name → installation ID, artifact SHA-256, content-addressed catalog evidence, trust tier) are the only execution authority; see [`repository-signing.md`](repository-signing.md) for the Verified and Community tiers.
 * **Search & Extractor Execution:** Executes searches across multiple providers in parallel using Kotlin Coroutines (`Dispatchers.IO`), returning structured metadata.
 * **Stream Resolution:** Executes `loadLinks()` for selected media items, resolving direct video URLs, HLS streams, required HTTP request headers, and subtitle tracks.

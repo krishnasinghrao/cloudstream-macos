@@ -232,7 +232,7 @@ data class CompatibilityDto(
     /** Missing host types referenced from the entry class or provider classes. They fail
      * only if that code runs (e.g. a settings branch), so a working extension may list some. */
     val coreCode: List<String> = emptyList(),
-    /** Missing host types elsewhere (usually Android UI that never runs on macOS). */
+    /** Missing host types elsewhere (usually Android UI that never runs on macOS), and those that do nothing here because they only draw. */
     val otherCode: List<String> = emptyList(),
     val truncated: Boolean = false,
 )
@@ -326,6 +326,8 @@ data class PreflightMissingTypeDto(
     val role: String,
     val isMember: Boolean = false,
     val referencedBy: List<String> = emptyList(),
+    /** `inert` when it only draws and does nothing here, `named_error` when using it fails with its name, null when it isn't filled in. */
+    val filledIn: String? = null,
 )
 
 /** Static `.cs3` compatibility report (never loads or executes extension code). */

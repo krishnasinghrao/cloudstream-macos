@@ -58,6 +58,21 @@ open class Intent() {
     open fun getLongExtra(name: String?, defaultValue: Long): Long = extras[name] as? Long ?: defaultValue
     open fun getBooleanExtra(name: String?, defaultValue: Boolean): Boolean = extras[name] as? Boolean ?: defaultValue
 
+    open fun getExtras(): android.os.Bundle? = if (extras.isEmpty()) null else android.os.Bundle().also { bundle ->
+        extras.forEach { (name, value) ->
+            when (value) {
+                is Boolean -> bundle.putBoolean(name, value)
+                is Int -> bundle.putInt(name, value)
+                is Long -> bundle.putLong(name, value)
+                is Float -> bundle.putFloat(name, value)
+                is Double -> bundle.putDouble(name, value)
+                is java.io.Serializable -> bundle.putSerializable(name, value)
+            }
+        }
+    }
+    /** No app on the Mac takes Android intents. */
+    open fun resolveActivity(@Suppress("UNUSED_PARAMETER") pm: android.content.pm.PackageManager?): ComponentName? = null
+
     private fun put(name: String?, value: Any?): Intent = apply { if (name != null) extras[name] = value }
 
     companion object {
