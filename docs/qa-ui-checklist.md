@@ -58,6 +58,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Settings ▸ Library ▸ Suggest titles from my library off: no hero, no suggestion rows, and More Like This is the provider's list alone.
 - [ ] More Like This on a title whose provider lists nothing shows the user's own similar titles, or no row at all.
 - [ ] Open the app several times, also right after deleting its window settings: the sidebar never changes its width or cuts its names, and the hero appears once, with its picture.
+- [ ] On macOS 27 every sidebar row keeps its icon, also in Mission Control: blue, white on a blue selection, grey when another app is in front.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
 - [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).
