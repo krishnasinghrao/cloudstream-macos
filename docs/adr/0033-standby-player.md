@@ -34,6 +34,8 @@ It is used four times:
   Its successor gets ready earlier, and takes over before those limits only when
   it has loaded faster than the video plays while the first still stands still.
 - *A source that is running dry* gets a successor before the picture stops.
+  mpv goes on reporting the last speed while its reader waits for a dead host,
+  so three seconds without a new packet count as no speed at all.
 - *Another quality of the same stream.*
 
 A host that failed to deliver goes to the end of the order for five minutes. A
@@ -58,5 +60,7 @@ up again, since its place in the stream is not the same in two players.
   little, and nothing starts one while the first still delivers well.
 - Two decoders and two pools of pictures exist for that time, about 100 MB more
   at 1080p.
+- On a line hardly twice as fast as the lowest quality the picture may stop once
+  just after it began. Holding every such start back cost more than it gained.
 - A source or quality change can be tested without a screen: `PlayerStage` is a
   protocol, and the player test set measures the gap in the picture.
