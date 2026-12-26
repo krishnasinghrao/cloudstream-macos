@@ -662,8 +662,10 @@ final class MetalVideoView: NSView {
         if !fileOptions.isEmpty { args += ["-1", fileOptions.joined(separator: ",")] }
         let loadArgs = args
         // A line hardly faster than the quality: a second more in hand first.
-        let isTight = quality.map { quality in (loading.hls?.rate).map { $0 * 8 < Double(quality.bandwidth) * 2.5 } ?? false } ?? false
-        startsCarefully = isTight && !standsBy
+        if let quality, let rate = loading.hls?.rate, !standsBy {
+            let needed = Double(quality.bandwidth) * 2.5
+            startsCarefully = rate * 8 < needed
+        }
         let careful = startsCarefully
         let httpOptions = Self.httpStreamOptions(for: resource.url)
         // Credential headers never get here: such streams play through the
