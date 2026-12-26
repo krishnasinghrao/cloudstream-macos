@@ -341,10 +341,11 @@ final class PlayerStandbyTests: XCTestCase {
         vm.handleBitrate("video-bitrate", 4_000_000)
         vm.handleCacheSpeed(3_000_000)
         vm.handleSeekableRanges([PlaybackRange(start: 290, end: 308)])
+        vm.handleCacheEnd(309.4)
         vm.handleProgress(elapsed: 300.5, duration: 1440)
         XCTAssertTrue(stage.requests.isEmpty, "it loads faster than it plays")
         try? await Task.sleep(for: .seconds(3.1))
-        vm.handleSeekableRanges([PlaybackRange(start: 290, end: 308)])
+        vm.handleCacheEnd(309.4)
         vm.handleProgress(elapsed: 303.5, duration: 1440)
         XCTAssertEqual(stage.requests.count, 1)
         XCTAssertEqual(stage.requests.first?.startAt, 308, "where the first one will stop")
@@ -354,6 +355,26 @@ final class PlayerStandbyTests: XCTestCase {
         vm.handleProgress(elapsed: 307.9, duration: 1440)
         vm.handleBuffering(true)
         XCTAssertEqual(vm.activeLink?.name, "b", "at once")
+    }
+
+    /// The part a jump can reach ends at a keyframe and may stand still for
+    /// ten seconds while the video loads well.
+    func testAHostThatSendsIsNotTakenForADeadOne() {
+        let start = ContinuousClock.now
+        var pace = DownloadPace()
+        pace.noteIdle(false, now: start)
+        pace.noteSpeed(1_000_000, now: start)
+        for second in 0..<8 { pace.noteCacheEnd(300 + Double(second), now: start + .seconds(second)) }
+        XCTAssertEqual(pace.averageRate(now: start + .seconds(9)) ?? 0, 1_000_000, accuracy: 1)
+        XCTAssertEqual(pace.averageRate(now: start + .seconds(11)), 0)
+        // After a jump, and after a rest, the wait starts over.
+        pace.noteJump(now: start + .seconds(11))
+        XCTAssertNotEqual(pace.averageRate(now: start + .seconds(13)), 0)
+        pace.noteIdle(true, now: start + .seconds(12))
+        XCTAssertNotEqual(pace.averageRate(now: start + .seconds(60)), 0, "a full buffer rests")
+        pace.noteIdle(false, now: start + .seconds(60))
+        XCTAssertNotEqual(pace.averageRate(now: start + .seconds(62)), 0)
+        XCTAssertEqual(pace.averageRate(now: start + .seconds(64)), 0)
     }
 
     func testDoNothingChosenMeanwhileKeepsTheSource() async {

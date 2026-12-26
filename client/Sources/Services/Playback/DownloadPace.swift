@@ -28,8 +28,8 @@ struct DownloadPace {
     private var audioBitrate: Double = 0
     /// Size over length (bits/s), known as the file opens.
     private var fileBitrate: Double = 0
-    /// Where the video in hand ends, and when that last moved.
-    private var bufferEnd: (seconds: Double, since: ContinuousClock.Instant)?
+    /// The newest data in hand (seconds), and when something last arrived.
+    private var arrival: (end: Double, at: ContinuousClock.Instant)?
 
     mutating func reset() { self = DownloadPace(sampling: sampling) }
 
@@ -62,9 +62,12 @@ struct DownloadPace {
         if let audio { audioBitrate = smoothed(audioBitrate, audio) }
     }
 
-    mutating func noteBuffered(until end: Double, now: ContinuousClock.Instant = .now) {
-        if bufferEnd?.seconds != end { bufferEnd = (end, now) }
+    mutating func noteCacheEnd(_ end: Double, now: ContinuousClock.Instant = .now) {
+        if arrival?.end != end { arrival = (end, now) }
     }
+
+    /// A jump: the wait for data starts over.
+    mutating func noteJump(now: ContinuousClock.Instant = .now) { arrival?.at = now }
 
     mutating func noteFileBitrate(_ bitsPerSecond: Double) { fileBitrate = bitsPerSecond }
 
@@ -95,8 +98,8 @@ struct DownloadPace {
     /// While its reader waits for a host that sends nothing, mpv goes on
     /// saying the last speed it saw.
     private func isSilent(now: ContinuousClock.Instant) -> Bool {
-        guard isIdle != true, let bufferEnd else { return false }
-        return now - bufferEnd.since >= Self.silence
+        guard isIdle != true, let arrival else { return false }
+        return now - max(arrival.at, busySince ?? arrival.at) >= Self.silence
     }
 
     /// The source's sustained rate (bytes/s): the mean of the samples read

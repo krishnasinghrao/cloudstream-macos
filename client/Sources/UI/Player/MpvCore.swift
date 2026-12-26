@@ -166,9 +166,17 @@ enum MpvNodeReader {
         }
     }
 
-    /// The `seekable-ranges` of a `demuxer-cache-state` node, in file time.
-    static func seekableRanges(from node: mpv_node) -> [PlaybackRange] {
-        guard case .map(let state) = read(node), case .array(let entries) = state["seekable-ranges"] else { return [] }
+    /// What a `demuxer-cache-state` node says, in file time.
+    struct CacheState {
+        /// `seekable-ranges`. They end at a keyframe, so on a file with ten
+        /// seconds between two they stand still that long.
+        var ranges: [PlaybackRange] = []
+        /// `cache-end`: the newest data, which moves with each packet.
+        var end: Double?
+    }
+
+    static func cacheState(from node: mpv_node) -> CacheState {
+        guard case .map(let state) = read(node) else { return CacheState() }
         func number(_ value: NodeValue?) -> Double? {
             switch value {
             case .double(let number): return number
@@ -176,10 +184,12 @@ enum MpvNodeReader {
             default: return nil
             }
         }
-        return entries.compactMap { entry in
+        var entries: [NodeValue] = []
+        if case .array(let found) = state["seekable-ranges"] { entries = found }
+        return CacheState(ranges: entries.compactMap { entry in
             guard case .map(let range) = entry, let start = number(range["start"]), let end = number(range["end"]) else { return nil }
             return PlaybackRange(start: start, end: end)
-        }
+        }, end: number(state["cache-end"]))
     }
 
     /// Builds `MpvTrack`s from the `track-list` node tree.
@@ -249,9 +259,9 @@ final class MpvCore: @unchecked Sendable {
     /// before it still describes the outgoing file.
     private var awaitingStartFile = false
     private var lastForwardedRangesAt: ContinuousClock.Instant?
-    /// The newest ranges, told once half a second has passed since the last
+    /// The newest cache state, told once half a second has passed since the last
     /// ones: a buffer that is full, or a host that stopped, changes no more.
-    private var heldRanges: [PlaybackRange]?
+    private var heldCacheState: MpvNodeReader.CacheState?
     /// The last HTTP error status ffmpeg logged for the current file, for
     /// `player.mirror_failed` (OBS-01).
     private var lastHTTPStatus: Int?
@@ -289,6 +299,7 @@ final class MpvCore: @unchecked Sendable {
             guard !isStopped, sink.isCurrentLoad(generation) else { return }
             loadGeneration = generation
             awaitingStartFile = true
+            heldCacheState = nil
             operation(handle)
         }
     }
@@ -339,21 +350,25 @@ final class MpvCore: @unchecked Sendable {
         return httpStatus.map { "\(reason)/http_\($0)" } ?? reason
     }
 
-    private func forward(_ ranges: [PlaybackRange]) {
+    private func forward(_ state: MpvNodeReader.CacheState) {
         let now = ContinuousClock.now, pause = Duration.milliseconds(500)
         if let last = lastForwardedRangesAt, now - last < pause {
-            if heldRanges == nil {
+            if heldCacheState == nil {
                 queue.asyncAfter(deadline: .now() + (pause - (now - last)) / .seconds(1)) { [weak self] in
-                    guard let self, !isStopped, let held = heldRanges else { return }
-                    heldRanges = nil
+                    guard let self, !isStopped, let held = heldCacheState else { return }
+                    heldCacheState = nil
                     forward(held)
                 }
             }
-            heldRanges = ranges
+            heldCacheState = state
             return
         }
         lastForwardedRangesAt = now
-        deliver { $0.onProperty?("demuxer-cache-state", .ranges(ranges)) }
+        let (ranges, end) = (state.ranges, state.end)
+        deliver { sink in
+            if let end { sink.onProperty?("demuxer-cache-end", .double(end)) }
+            sink.onProperty?("demuxer-cache-state", .ranges(ranges))
+        }
     }
 
     func drainEvents() {
@@ -387,7 +402,7 @@ final class MpvCore: @unchecked Sendable {
                 awaitingStartFile = false
                 lastHTTPStatus = nil
                 lastForwardedRangesAt = nil
-                heldRanges = nil
+                heldCacheState = nil
                 if let data = event.pointee.data {
                     currentEntryId = data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id
                 }
@@ -447,13 +462,13 @@ final class MpvCore: @unchecked Sendable {
 
                 if name == "demuxer-cache-state" {
                     // Changes with every packet read; the timeline needs it a few times a second.
-                    let ranges: [PlaybackRange]
+                    let state: MpvNodeReader.CacheState
                     if property.pointee.format == MPV_FORMAT_NODE, let propData = property.pointee.data {
-                        ranges = MpvNodeReader.seekableRanges(from: propData.assumingMemoryBound(to: mpv_node.self).pointee)
+                        state = MpvNodeReader.cacheState(from: propData.assumingMemoryBound(to: mpv_node.self).pointee)
                     } else {
-                        ranges = []
+                        state = .init()
                     }
-                    forward(ranges)
+                    forward(state)
                     continue
                 }
 

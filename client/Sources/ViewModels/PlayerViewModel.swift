@@ -1351,6 +1351,7 @@ final class PlayerViewModel {
         skipSegments = []
         activeSkip = nil
         trackPrefsAppliedForLoad = nil
+        carriedSound = nil
         carriedSubtitle = nil
         pendingLocalSubtitleSelection = SubtitleFinder.shared.chosenFile(for: session, pending: pendingLocalSubtitleSelection)
         loadRequest = request
@@ -2629,6 +2630,7 @@ final class PlayerViewModel {
             updatePreviewPace()
         }
         seekTarget = nil
+        pace.noteJump()
         noteDisruption()
     }
 
@@ -2662,7 +2664,6 @@ final class PlayerViewModel {
         let position = seekTarget ?? elapsed
         let current = ranges.first { $0.start.isFinite && $0.end.isFinite && $0.start - 1 <= position && position <= $0.end }
         bufferedUntil = current?.end
-        if let bufferedUntil { pace.noteBuffered(until: bufferedUntil) }
         // The source recovered: the one that got ready isn't needed.
         if let standby, standby.purpose == .rescue, !standby.isDue, bufferedAhead >= 10 { dropStandby() }
         // A better quality takes too long, and the video in hand is needed after all.
@@ -2821,6 +2822,9 @@ final class PlayerViewModel {
         updateBufferPlan()
         considerQuality()
     }
+
+    /// The newest data the player has, in file time.
+    func handleCacheEnd(_ end: Double) { pace.noteCacheEnd(end) }
 
     func handleCacheIdle(_ idle: Bool) {
         pace.noteIdle(idle)
@@ -3152,8 +3156,8 @@ final class PlayerViewModel {
         let issuedAt: ContinuousClock.Instant
         /// Picked by the user, also when it had to load again since.
         let manual: Bool
-        /// This load is that pick, not one after it.
-        let isPick: Bool
+        /// Which pick, to count it once however often it loads.
+        let pick: Int?
         /// False for a reload of the same link (after waking, a stream that
         /// broke off): its start time says nothing new.
         let countsStart: Bool
@@ -3162,6 +3166,9 @@ final class PlayerViewModel {
 
     @ObservationIgnored private var learningLoad: LearningLoad?
     @ObservationIgnored private var manualPickPending = false
+    /// How many sources were picked by hand, and the last one that counted.
+    @ObservationIgnored private var picks = 0
+    @ObservationIgnored private var learnedPick = 0
     @ObservationIgnored private var pendingFailures: [StreamLinkDto] = []
     @ObservationIgnored private var nearEndLoad: Int?
 
@@ -3192,8 +3199,9 @@ final class PlayerViewModel {
             learn(.switchedAway, previous.link)
         }
         let isAgain = previous?.link.url == link.url
+        if manualPickPending { picks += 1 }
         learningLoad = LearningLoad(load: loadRequestCounter, link: link, issuedAt: issuedAt ?? now,
-                                    manual: manualPickPending || isAgain && previous?.manual == true, isPick: manualPickPending,
+                                    manual: manualPickPending || isAgain && previous?.manual == true, pick: manualPickPending ? picks : isAgain ? previous?.pick : nil,
                                     countsStart: countsStart && !isAgain, firstFrameAt: isNewQuality ? previous?.firstFrameAt : nil)
     }
 
@@ -3209,12 +3217,13 @@ final class PlayerViewModel {
             let took = now - current.issuedAt
             if took < fastStartLimit { learn(.fastStart, current.link) } else if took >= slowStartLimit { learn(.slowStart, current.link) }
         }
-        guard current.isPick else { return }
-        let (generation, hold, link) = (playGeneration, manualPickHold, current.link)
+        guard let pick = current.pick, pick != learnedPick else { return }
+        let (hold, link) = (manualPickHold, current.link)
         Task { [weak self] in
             try? await Task.sleep(for: hold)
             // Another quality of it is still the pick.
-            guard let self, self.playGeneration == generation, self.learningLoad?.link.url == link.url, self.phase == .ready else { return }
+            guard let self, self.learningLoad?.pick == pick, self.learnedPick != pick, self.phase == .ready else { return }
+            self.learnedPick = pick
             self.learn(.pickedByHand, link)
         }
     }
@@ -3412,6 +3421,7 @@ final class PlayerViewModel {
         if let point = creditsFinishedAt, seconds < point - 1 { creditsFinishedAt = nil }
         seekTarget = seconds
         intendedStart = seconds
+        pace.noteJump()
         clock.elapsed = seconds
         noteDisruption()
         // How much is buffered there is not known yet.
@@ -3488,6 +3498,7 @@ final class PlayerViewModel {
         trackPrefsAppliedForLoad = loadRequest?.id
         activeAudioTrackId = id
         videoView?.selectAudioTrack(id)
+        carriedSound = nil
         if let standby, !standby.purpose.isForStart { matchSound(standby.tracks, in: standby, again: true) }
         // mpv reloads the stream at the current position to switch tracks: the
         // buffering that follows is a seek's, not a starving source's.
@@ -3565,14 +3576,21 @@ final class PlayerViewModel {
         SubtitleFinder.shared.tracksChanged(in: self)
     }
 
-    /// Subtitles that were shown when another source took over that hasn't got them yet.
+    /// What was heard and shown when another source took over that hasn't got it yet.
+    @ObservationIgnored private var carriedSound: MpvTrack?
     @ObservationIgnored private var carriedSubtitle: MpvTrack?
 
     /// Selects the remembered (or globally preferred) audio/subtitle
     /// language once per load, as soon as matching tracks exist. Late
     /// subtitles keep getting a chance until one matches.
     private func applyRememberedTracks() {
-        // The subtitles that were on when this source took over, and came late.
+        if let carried = carriedSound, let match = Self.track(like: carried, in: audioTracks) {
+            carriedSound = nil
+            if match.id != activeAudioTrackId {
+                activeAudioTrackId = match.id
+                videoView?.selectAudioTrack(match.id)
+            }
+        }
         if let carried = carriedSubtitle, let match = Self.track(like: carried, in: subtitleTracks) {
             carriedSubtitle = nil
             activeSubtitleTrackId = match.id
@@ -4518,7 +4536,13 @@ extension PlayerViewModel {
         case .failed(let reason):
             standbyFailed(reason)
         case .engineFailed:
+            // No second player on this Mac now: when its time has come, it loads in place of the first one.
+            let index = session?.links.firstIndex(of: standby.link)
             giveUpStandby()
+            if standby.isDue, phase == .ready, let index {
+                standby.onTakeover?()
+                failover(to: index)
+            }
         case .endOfFile:
             standbyFailed("premature_eof")
         case .property("seekable", let value) where value.boolValue == false && standby.position > 1:
@@ -4635,7 +4659,7 @@ extension PlayerViewModel {
             if videoView?.hasAnswered == false { setAside.add(slow) }
         }
         // What the user hears and sees goes on, or follows when it is there.
-        let (hadSubtitles, wantedStart) = (next.purpose.isForStart ? nil : shownSubtitle, intendedStart)
+        let (hadSound, hadSubtitles, wantedStart) = (playingSound, shownSubtitle, intendedStart)
         next.onTakeover?()
         standby = nil
         next.stop()
@@ -4659,7 +4683,8 @@ extension PlayerViewModel {
         begin(next.request, link: next.link, isNewQuality: isNewQuality, after: ContinuousClock.now - next.since)
         if !isNewQuality { ownVerifier(for: current.persistsProgress ? next.link : nil) }
         if !next.purpose.isForStart {
-            if next.hasSound { trackPrefsAppliedForLoad = next.request.id }
+            trackPrefsAppliedForLoad = next.request.id
+            if !next.hasSound { carriedSound = hadSound }
             if !next.hasSubtitles { carriedSubtitle = hadSubtitles }
         }
         stage.bringStandbyForward(for: next.request, telling: next.log.replay)

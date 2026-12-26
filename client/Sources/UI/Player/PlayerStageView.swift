@@ -207,6 +207,8 @@ final class PlayerStageView: NSView, PlayerStage {
         switch name {
         case "demuxer-cache-state":
             if case .ranges(let ranges) = value { player.handleSeekableRanges(ranges) }
+        case "demuxer-cache-end":
+            if let end = value.doubleValue { player.handleCacheEnd(end) }
         case "time-pos":
             // Coarse clock updates only (4 Hz), discontinuities immediately.
             if view.shouldForwardTimePos(now: view.currentElapsed) {
