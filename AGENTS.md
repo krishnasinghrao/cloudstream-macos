@@ -111,7 +111,7 @@ push.
 - Send anything about the user to any service, or add analytics. The engine
   listens on `127.0.0.1` only and every request needs its token.
 - Change or drop an entry point of `library/`, or of the engine's `android.*`
-  classes, that nothing here calls: downloaded extensions may.
+  and `me.xdrop.*` classes, that nothing here calls: downloaded extensions may.
 - Put a key, password or token in the repository. Local keys live in
   `client/LocalSecrets.xcconfig`, which Git ignores.
 
