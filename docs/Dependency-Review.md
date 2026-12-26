@@ -1,7 +1,7 @@
 # Dependency review of the engine (plan B02)
 
 Reviewed 2 October 2026 against the inventory the build itself writes
-(`./gradlew :engine:sbom` → `engine/build/sbom/daemon.cdx.json`, 98
+(`./gradlew :engine:sbom` → `engine/build/sbom/daemon.cdx.json`, 97
 components, locked by `engine/gradle.lockfile`). Rerun with:
 
 ```
@@ -88,7 +88,7 @@ Under the SEC-09 architectural audit, these advisories are triaged as
 
 ## Licences
 
-The product is GPL-3.0. Of 98 components, 91 declare a permissive licence, 3
+The product is GPL-3.0. Of 97 components, 90 declare a permissive licence, 3
 a weak-copyleft one (Rhino: MPL-2.0; juniversalchardet: MPL-1.1 / GPL-3.0 /
 LGPL-3.0), and 3 are GPL-3.0 and compatible (the in-repository engine library,
 NewPipeExtractor, NiceHttp).
