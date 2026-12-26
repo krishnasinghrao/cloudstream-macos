@@ -1,4 +1,4 @@
-# ADR-0034: sound and quality are read from a link's name, and chosen apart
+# ADR-0035: sound and quality are read from a link's name, and chosen apart
 
 **Status:** Accepted. 2026-12-26.
 

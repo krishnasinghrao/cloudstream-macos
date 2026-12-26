@@ -8,12 +8,6 @@ it is in the commit history and the [changelog](../CHANGELOG.md).
 - macOS 14 and Intel support.
 - The larger library updates (jsoup, Gson, Ktor).
 
-## Licences
-
-- **`fuzzywuzzy`** is under GPL 2 without "or later", which doesn't fit the app's
-  GPL-3.0. Only extensions call it. The maintainer decides whether to write its
-  classes anew: see [Dependency-Review.md](Dependency-Review.md#licences).
-
 ## Needs the maintainer's Mac or network
 
 - **Live channels.** Play two or three real live channels for at least an hour

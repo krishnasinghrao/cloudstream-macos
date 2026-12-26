@@ -50,8 +50,8 @@
 
 ## Compatibility constraints
 
-The engine's `android.*`, `androidx.*` and `com.lagradost.cloudstream3.*` shims
-are an extension ABI. An entry point can be necessary even when repository
+The engine's `android.*`, `androidx.*`, `me.xdrop.*` and
+`com.lagradost.cloudstream3.*` shims are an extension ABI. An entry point can be necessary even when repository
 source has no caller: downloaded bytecode, service discovery and reflection
 also call them. Use the descriptor, fixture and worker tests before removing
 or changing a shim. Preserve legacy durable keys and backup readers for the
