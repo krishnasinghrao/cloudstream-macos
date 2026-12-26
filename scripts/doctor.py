@@ -95,18 +95,22 @@ def app_checks():
         return
     yield platform.machine() == "arm64", "Apple silicon", "the app is built for Apple silicon only"
     yield version(platform.mac_ver()[0]) >= (15,), f"macOS {platform.mac_ver()[0]}", "update to macOS 15 or newer"
-    selected = output("xcodebuild", "-version")
-    found = selected or output("env", f"DEVELOPER_DIR={XCODE}", "xcodebuild", "-version")
+    # Tests start tools through the selected Xcode, whatever DEVELOPER_DIR says.
+    selected = output("env", "-u", "DEVELOPER_DIR", "xcodebuild", "-version")
+    found = selected if version(selected) >= (26,) else output("env", f"DEVELOPER_DIR={XCODE}", "xcodebuild", "-version")
     yield version(found) >= (26,), found.splitlines()[0] if found else "Xcode", \
-        "install Xcode 26 or newer from the App Store and open it once"
-    if found and not selected:
-        yield False, "Xcode is selected", "sudo xcode-select -s /Applications/Xcode.app"
+        "install Xcode 26 or newer and open it once; if you have it, select it: sudo xcode-select -s /Applications/<its name>.app"
+    if version(found) >= (26,) and found != selected:
+        yield False, "Xcode is selected", f"sudo xcode-select -s {XCODE.parents[1]}"
     yield bool(shutil.which("xcodegen")), "xcodegen", "brew install xcodegen"
-    stack = ROOT / "client/build/media-stack"
+    own = (ROOT / "client/build/media-stack/lib/libmpv.2.dylib").exists()
     brewed = Path("/opt/homebrew/bin/ffmpeg").exists() and Path("/opt/homebrew/opt/mpv/lib/libmpv.2.dylib").exists()
-    staged = (ROOT / "client/Resources/Binaries/libmpv.dylib").exists()
-    yield (stack / "lib/libmpv.2.dylib").exists() or staged or brewed, "mpv and FFmpeg", \
-        "brew install mpv ffmpeg (enough to develop), or scripts/build_media_stack.sh (what releases use)"
+    if brewed and not own:
+        yield None, "mpv and FFmpeg from Homebrew: they build and run the app, but about 45 unit tests fail with them", \
+            "make media (once, about 20 minutes) builds the ones the app ships"
+    else:
+        yield own, "the app's mpv and FFmpeg", \
+            "make media (once, about 20 minutes; needs cmake). Only to build and run, brew install mpv ffmpeg is enough"
 
 
 def commit_checks():

@@ -53,12 +53,16 @@ AI_CREDIT = re.compile(
     r"|\N{ROBOT FACE}|\bclaude\.(ai|com)/|\bchatgpt\.com/", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
 
-HOW_TO_FIX = """\
+FIX_PUBLISHED = """\
 How to fix it: run `make setup` once in your clone, so that commits carry the
 project's identity and a hook checks each message. Published commits are never
 rewritten here, so commit the same work again on a new branch and open a new
 pull request from it. A title or description can be edited on GitHub; then
 re-run the failed job. The rules are in AGENTS.md."""
+FIX_LOCAL = """\
+Nothing was published. Correct it and try again; `make setup` sets the identity,
+and `git commit --amend --reset-author` corrects the last commit. The rules are
+in AGENTS.md."""
 
 
 class Git:
@@ -210,10 +214,11 @@ def main(argv=None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 2
     if problems:
-        prefix = "::error::" if os.environ.get("GITHUB_ACTIONS") else "error: "
+        in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
+        prefix = "::error::" if in_ci else "error: "
         for problem in problems:
             print(prefix + problem.replace("\n", " "), file=sys.stderr)
-        print("\n" + HOW_TO_FIX, file=sys.stderr)
+        print("\n" + (FIX_PUBLISHED if in_ci else FIX_LOCAL), file=sys.stderr)
         return 1
     if passed:
         print(passed)

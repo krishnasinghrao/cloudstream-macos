@@ -33,7 +33,9 @@ make setup     # once per clone: the anonymous commit identity, and hooks that c
 make doctor    # what this machine can build and test, what is missing and how to get it
 ```
 
-Both work on a Mac and on Linux, and `make doctor` installs nothing.
+Both work on a Mac and on Linux, and `make doctor` installs nothing. On a Mac it
+asks for `make media` once, which builds the mpv and FFmpeg the app ships.
+Homebrew's are enough to build and run the app, but some tests fail with them.
 
 ## Build and test
 

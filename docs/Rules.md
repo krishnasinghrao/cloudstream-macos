@@ -63,7 +63,7 @@ Decoded artwork counts against the idle RAM budget only after macOS reports memo
 * **Rendering:** per [ADR-0019](adr/0019-gpu-render-bridge.md), video renders through `CAMetalLayer` + `mpv_render_context`. The default OpenGL context draws into IOSurfaces shared with Metal; the software context is the fallback. VideoToolbox keeps hardware decoding. OpenGL usage stays confined to the C bridge required by libmpv's render API.
 
 ### 4.2 Kotlin JVM Daemon Standards
-* **Pure JVM Runtime:** The daemon runs on standard OpenJDK 17+, using this repository's `:library` module (CloudStream's extension API, built for Kotlin/JVM).
+* **Pure JVM Runtime:** The daemon runs on standard OpenJDK 17, using this repository's `:library` module (CloudStream's extension API, built for Kotlin/JVM).
 * **Coroutines & Non-Blocking I/O:** Every search, scrape, and link extraction call must run on `Dispatchers.IO` using structured concurrency.
 * **Reflection & Classloader Isolation:** Plugin loading via `URLClassLoader` must be wrapped in strong exception barriers (`safeAsync`, `try-catch`) so that a malformed or broken plugin never crashes the daemon.
 * **Bytecode Cache:** Pre-transpiled `.jar` files from `.cs3` must be cached by SHA-256 hash to eliminate redundant conversions.

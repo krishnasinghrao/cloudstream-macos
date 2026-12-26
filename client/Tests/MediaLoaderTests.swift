@@ -146,6 +146,26 @@ private final class FakeHost: MediaTransport, @unchecked Sendable {
 /// Written once, on the loader's side.
 private final class Reported: @unchecked Sendable { var reason: String? }
 
+/// Closing a video while its playlist or file is still being asked for.
+final class MediaTransportTests: XCTestCase {
+    func testClosingWhileRequestsOpenIsHarmless() {
+        // Before, a request that came between closing and its session's end
+        // raised "Task created in a session that has been invalidated".
+        let events = MediaTransferEvents(response: { _, _ in false }, data: { _, _ in }, end: { _, _ in })
+        for _ in 0..<150 {
+            let transport = URLSessionMediaTransport(redirect: { _ in nil })
+            DispatchQueue.concurrentPerform(iterations: 8) { index in
+                if index == 4 { return transport.close() }
+                for lane in 0..<4 {
+                    let url = URL(string: "http://127.0.0.1:9/video.mp4")!
+                    transport.open(MediaRequest(url: url, headers: [:], from: 0, through: nil, lane: lane), events: events).cancel()
+                }
+            }
+            transport.close()
+        }
+    }
+}
+
 @MainActor
 final class MediaLoaderTests: XCTestCase {
     private let address = URL(string: "https://media.example/film.mkv")!

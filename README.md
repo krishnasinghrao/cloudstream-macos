@@ -171,9 +171,9 @@ For detailed specifications, see [docs/Architecture.md](docs/Architecture.md) an
   ```bash
   brew install xcodegen
   ```
-* mpv and FFmpeg: `brew install mpv ffmpeg` is enough to develop.
+* mpv and FFmpeg: `make media` builds the ones the app ships from pinned sources, once (needs `brew install cmake`). To only build and run the app, `brew install mpv ffmpeg` is enough.
 * Java: nothing to install. The build fetches Eclipse Temurin 17 once into `client/build/vendor-jdk` (checksum-pinned, `scripts/fetch_vendor_jdk.sh`) and links the app's own runtime from it, so the app runs on every supported Mac.
-* For a disk image: the media stack built from pinned sources (`scripts/build_media_stack.sh`, once; needs `pip install -r scripts/media-build-requirements.txt` in a virtualenv). `make package` refuses to make a DMG that would only run on the build Mac.
+* For a disk image: the ones from `make media`. `make package` refuses to make a DMG that would only run on the build Mac.
 
 `make doctor` says which of these are missing and how to get them, on a Mac or on Linux.
 

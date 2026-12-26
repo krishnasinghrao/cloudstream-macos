@@ -17,6 +17,8 @@ LAUNCH="${1:-}"
 # --- 0. Locate Xcode ---------------------------------------------------------
 if [[ -n "${DEVELOPER_DIR:-}" ]]; then
     export DEVELOPER_DIR # the Xcode the shell asked for
+elif [[ "$(xcodebuild -version 2>/dev/null | awk 'NR == 1 { print int($2) }')" -ge 26 ]]; then
+    : # the selected Xcode
 elif [[ -d "/Applications/Xcode.app" ]]; then
     export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 elif xcodebuild -version > /dev/null 2>&1; then

@@ -48,7 +48,7 @@ the extension library, and let CI build and test the app. For the app you need:
   brew install xcodegen
   ```
 * **Java:** on a Mac nothing; the build fetches its own JDK 17. On Linux, JDK 17.
-* **mpv and FFmpeg:** `brew install mpv ffmpeg` is enough to develop. Releases use the ones `scripts/build_media_stack.sh` builds from source.
+* **mpv and FFmpeg:** `make media` builds the ones the app ships, once, from pinned sources (about 20 minutes; needs `brew install cmake`). `brew install mpv ffmpeg` is enough to build and run the app, but Homebrew's lack the project's fixes and bring parts the app leaves out, so about 45 unit tests fail with them.
 
 ---
 
@@ -86,10 +86,10 @@ make clean
   (`client/build/vendor-jdk`), whatever `JAVA_HOME` the shell has; set
   `CS_KEEP_JAVA_HOME=1` to use the shell's. Running `./gradlew` directly
   still uses the shell's `JAVA_HOME`.
-* **Xcode is installed but not selected:** if `xcode-select -p` shows the
-  Command Line Tools, run builds with
-  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, or select
-  Xcode once with `sudo xcode-select -s /Applications/Xcode.app`.
+* **Xcode is installed but not selected:** select it once with
+  `sudo xcode-select -s /Applications/Xcode.app`. `DEVELOPER_DIR` alone is
+  enough to build, but tests start tools such as `python3` through the selected
+  Xcode and fail when that is an older one.
 * **A checkout in Desktop or Documents:** the test host can't read files
   there, so tests that launch the engine stage the jar and a JDK in a
   temporary folder; `make test-client-full` does this for you. When running

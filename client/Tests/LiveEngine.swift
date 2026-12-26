@@ -37,7 +37,7 @@ final class LiveEngine: @unchecked Sendable {
         }
         let lookup = Process()
         lookup.executableURL = URL(fileURLWithPath: "/usr/libexec/java_home")
-        lookup.arguments = ["-v", "17+"]
+        lookup.arguments = ["-v", "17"] // not newer: the engine's foreign-function module is in 17 alone
         let output = Pipe()
         lookup.standardOutput = output
         lookup.standardError = FileHandle.nullDevice
@@ -47,7 +47,7 @@ final class LiveEngine: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let java = home + "/bin/java"
         guard lookup.terminationStatus == 0, FileManager.default.isExecutableFile(atPath: java) else {
-            throw Unavailable(reason: "A JDK 17+ is required (set CS_DAEMON_JAVA)")
+            throw Unavailable(reason: "JDK 17 is required (set CS_DAEMON_JAVA)")
         }
         return java
     }

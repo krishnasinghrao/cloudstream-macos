@@ -96,22 +96,24 @@ final class URLSessionMediaTransport: NSObject, MediaTransport, URLSessionDataDe
     }
 
     func open(_ request: MediaRequest, events: MediaTransferEvents) -> MediaTransfer {
-        let session = state.withLock { state -> URLSession? in
-            guard !state.closed else { return nil }
-            if let session = state.sessions[request.lane] { return session }
-            let session = URLSession(configuration: configuration(), delegate: self, delegateQueue: queue)
-            state.sessions[request.lane] = session
-            return session
-        }
-        guard let session else { return Transfer(events: events) }
+        let transfer = Transfer(events: events)
         var wanted = URLRequest(url: request.url)
         for (name, value) in request.headers { wanted.setValue(value, forHTTPHeaderField: name) }
-        wanted.setValue("bytes=\(request.from)-\(request.through.map(String.init) ?? "")", forHTTPHeaderField: "Range")
-        let task = session.dataTask(with: wanted)
-        let transfer = Transfer(events: events)
-        transfer.start(task, range: wanted.value(forHTTPHeaderField: "Range"))
-        state.withLock { $0.transfers[Key(session: ObjectIdentifier(session), task: task.taskIdentifier)] = transfer }
-        task.resume()
+        let range = "bytes=\(request.from)-\(request.through.map(String.init) ?? "")"
+        wanted.setValue(range, forHTTPHeaderField: "Range")
+        // The task is made under the lock that `close` takes first: a session
+        // that was just invalidated answers with an exception, which ends the
+        // app. Resuming a task that `close` cancelled meanwhile does nothing.
+        let task = state.withLock { [wanted] state -> URLSessionDataTask? in
+            guard !state.closed else { return nil }
+            let session = state.sessions[request.lane] ?? URLSession(configuration: configuration(), delegate: self, delegateQueue: queue)
+            state.sessions[request.lane] = session
+            let task = session.dataTask(with: wanted)
+            transfer.start(task, range: range)
+            state.transfers[Key(session: ObjectIdentifier(session), task: task.taskIdentifier)] = transfer
+            return task
+        }
+        task?.resume()
         return transfer
     }
 

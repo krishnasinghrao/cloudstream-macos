@@ -95,7 +95,7 @@ graph TD
         Auth["Bearer Token Auth (In-Memory Cryptographic Secret)"]
     end
 
-    subgraph "Headless Scraper Daemon (Kotlin JVM 17+)"
+    subgraph "Headless Scraper Daemon (Kotlin JVM 17)"
         Ktor["Ktor Embedded Server (Netty Engine)"]
         CSCore["CloudStream :library Engine"]
         AndroidStubs["Android API Mock Layer (Context, Base64, Log, Uri)"]

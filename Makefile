@@ -7,10 +7,11 @@
 #   make package  - Packages the DMG installer into dist/CloudStream.dmg
 #   make clean    - Purges build outputs, DerivedData and dist/
 #   make doctor   - Says what this machine can build and what is missing
+#   make media    - Builds the mpv and FFmpeg the app ships (once)
 #   make setup    - Sets the project's commit identity and hooks in this clone
 #   make info     - Displays the current build manifest in dist/
 
-.PHONY: all help doctor setup build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-player-set test-scripts package clean info
+.PHONY: all help doctor setup media build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-player-set test-scripts package clean info
 
 SHELL := /bin/bash
 .SHELLFLAGS := -e -o pipefail -c
@@ -20,7 +21,7 @@ SHELL := /bin/bash
 # its own; CS_KEEP_JAVA_HOME=1 keeps the shell's. That JDK is a Mac's: on
 # Linux the engine and library build with the shell's JDK 17.
 ifeq ($(CI)$(CS_KEEP_JAVA_HOME)$(filter-out Darwin,$(shell uname -s)),)
-ifneq ($(filter-out help doctor setup test-scripts clean info,$(or $(MAKECMDGOALS),all)),)
+ifneq ($(filter-out help doctor setup media test-scripts clean info,$(or $(MAKECMDGOALS),all)),)
 export JAVA_HOME := $(shell ./scripts/fetch_vendor_jdk.sh >&2 && head -1 client/build/vendor-jdk/java-home.txt)
 endif
 endif
@@ -33,6 +34,7 @@ help:
 	@echo "======================================================================"
 	@echo "  make doctor        Say what this machine can build and what is missing"
 	@echo "  make setup         Set the project's commit identity and hooks in this clone"
+	@echo "  make media         Build the mpv and FFmpeg the app ships (once; about 20 minutes)"
 	@echo "  make build         Build full release stack -> dist/CloudStream.app"
 	@echo "  make run           Launch current release in dist/CloudStream.app"
 	@echo "  make test          Run tooling, library, engine and the full client suite"
@@ -61,6 +63,14 @@ setup:
 	@git config --local core.hooksPath .githooks
 	@python3 scripts/doctor.py --need commits
 
+# The mpv and FFmpeg that the app ships, from pinned sources with the fixes in
+# scripts/media-patches. `make clean` keeps them.
+media:
+	@command -v cmake >/dev/null || { echo "error: cmake not found (brew install cmake)" >&2; exit 1; }
+	@python3 -m venv client/build/media-venv
+	@client/build/media-venv/bin/pip install --quiet -r scripts/media-build-requirements.txt
+	@PATH="$(CURDIR)/client/build/media-venv/bin:$$PATH" ./scripts/build_media_stack.sh
+
 build:
 	@./scripts/build_dev.sh
 
@@ -86,6 +96,7 @@ test-client:
 	@echo "==> Running Swift client test suite..."
 	@mkdir -p client/build/test-results
 	@result_dir=$$(mktemp -d client/build/test-results/run.XXXXXX); \
+	$(if $(JAVA_HOME),TEST_RUNNER_CS_DAEMON_JAVA="$(JAVA_HOME)/bin/java") \
 	./scripts/run_logged.sh "$$result_dir/xcodebuild.log" \
 	xcodebuild -project client/CloudStreamMac.xcodeproj \
 		-scheme CloudStreamMac \
