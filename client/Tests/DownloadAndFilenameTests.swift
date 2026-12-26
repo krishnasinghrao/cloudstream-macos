@@ -235,13 +235,24 @@ final class DownloadQueueAndCancellationTests: XCTestCase {
         XCTAssertEqual(args.last, "/tmp/movie.mp4")
     }
 
-    func testEncryptedStreamsAreNeverDownloadCandidates() {
+    func testEncryptedStreamsComeAfterAllOthersUnlessPicked() {
         let key = ClearKeyDto(kid: nil, key: "166634c675823c235a4a9446fad52e4d")
         let locked = StreamLinkDto(url: "https://cdn.example.com/locked.mpd", name: "a", source: "s", quality: 1080, type: "DASH", drm: key)
         let plain = StreamLinkDto(url: "https://cdn.example.com/plain.mp4", name: "b", source: "s", quality: 480, type: "VIDEO")
         let torrent = StreamLinkDto(url: "https://cdn.example.com/t", name: "c", source: "s", quality: 1080, type: "TORRENT")
-        XCTAssertEqual(DownloadPolicy.orderedCandidates([locked, plain], preferredQuality: 0).map(\.name), ["b"])
-        XCTAssertTrue(DownloadPolicy.isEncryptedOnly([locked, torrent]))
+        XCTAssertEqual(DownloadPolicy.orderedCandidates([locked, plain], preferredQuality: 0).map(\.name), ["b", "a"])
+        XCTAssertEqual(DownloadPolicy.orderedCandidates([locked, plain], preferredQuality: 0, choice: .init(locked)).map(\.name), ["a", "b"])
+        // One source can offer the same video both ways.
+        let twin = StreamLinkDto(url: locked.url, name: "a", source: "s", quality: 1080, type: "DASH")
+        XCTAssertEqual(DownloadPolicy.orderedCandidates([locked, twin], preferredQuality: 0, choice: .init(locked)).map(\.drm), [nil, key])
+        XCTAssertEqual(Set(DownloadPolicy.mirrorKeys(for: [twin, locked])).count, 2)
+        XCTAssertEqual(DownloadPolicy.mirrorKeys(for: [locked]), DownloadPolicy.mirrorKeys(for: [twin, locked]).suffix(1))
+        // Never the plain file downloader: it can't check the key.
+        XCTAssertFalse(DownloadPolicy.isDirectFile(StreamLinkDto(url: "https://cdn.example.com/locked.mp4", name: "a", source: "s",
+                                                                 quality: 1080, type: "VIDEO", drm: key)))
+        XCTAssertFalse(DownloadPolicy.isEncryptedOnly([locked, torrent]))
+        let playlist = StreamLinkDto(url: locked.url, name: "a", source: "s", quality: 1080, type: "DASH", isPlaylist: true, playlist: [locked.url], drm: key)
+        XCTAssertTrue(DownloadPolicy.isEncryptedOnly([playlist, torrent]))
         XCTAssertFalse(DownloadPolicy.isEncryptedOnly([locked, plain]))
         XCTAssertFalse(DownloadPolicy.isEncryptedOnly([torrent]), "nothing here is encrypted")
         XCTAssertFalse(DownloadPolicy.isEncryptedOnly([]))

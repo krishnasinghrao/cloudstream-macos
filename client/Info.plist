@@ -52,6 +52,8 @@
 	</dict>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>OpenSubtitlesApiKey</key>
+	<string>$(OPENSUBTITLES_API_KEY)</string>
 	<key>TMDbApiKey</key>
 	<string>$(TMDB_API_KEY)</string>
 </dict>

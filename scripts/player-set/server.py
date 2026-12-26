@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
+import socketserver
 import ssl
 import sys
 import threading
@@ -214,6 +215,12 @@ def make_handler(root, hosts):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
+
+    def server_bind(self):
+        # Not HTTPServer's, which also asks the network for this address's
+        # name: nothing here uses it, and on a Mac the answer can take seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):
         pass  # a player that hangs up, or refuses the certificate

@@ -64,7 +64,7 @@ struct PlayerReportLog {
 }
 
 /// A source that gets ready in a second player behind the first one, and takes
-/// over once it has a picture (docs/adr/0032-standby-player.md).
+/// over once it has a picture (docs/adr/0033-standby-player.md).
 @MainActor
 final class StandbySource {
     enum Purpose: Equatable {

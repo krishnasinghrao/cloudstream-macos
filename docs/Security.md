@@ -110,6 +110,33 @@ applies. Another local process
 would have to guess an id to read a resource the user is already playing; it
 gains no way to make the engine fetch anything else.
 
+## Keys of encrypted downloads
+
+Some sources send a stream encrypted (ClearKey) and hand its key to the player.
+The app uses only such a key: it fetches none from a licence server and refuses
+every other kind of protection (`LinkIntake.clearKey`). A download stays
+encrypted with that key ([ADR-0031](adr/0031-keyed-downloads.md)), and nothing
+unscrambled is written, not even for a moment.
+
+- **On disk:** `~/Library/Application Support/CloudStream/DownloadKeys.noindex/<download id>/key`,
+  owner-only (0600 in a 0700 folder). An extension's sandbox can't read it.
+  It is removed with the download and with a cancelled or failed one. A launch
+  removes what a crash left, once the downloads list has an entry again.
+- **Never in an argument,** which any program of the user can read: ffmpeg gets
+  the name of the file (`-/decryption_key <file>`, a small patch in
+  `scripts/media-patches`). ffmpeg's own output, which could quote a key, is
+  only read for the kind of error and never logged.
+- **Nowhere else:** not in the downloads list, logs, the diagnostics export,
+  or backups (`KeyedDownloadTests`). Nothing passes it to Spotlight or to an AI
+  client.
+- **No part left open:** ffmpeg marks a track as encrypted even where its MP4
+  writer doesn't encrypt it, as with AC-3 sound. A second patch closes that and
+  refuses the formats that have the same gap.
+
+This keeps the file from being copied and watched elsewhere by accident. It is
+no protection from the user or from programs running as the user, which can read
+the key file.
+
 ## Entitlements
 
 | File | Entitlement | Why it is there |
@@ -147,6 +174,15 @@ Challenges are detected by an OkHttp interceptor (`SolveInterceptor`), the reque
 
 Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirects, public-address DNS validation, no proxy or cookie jar, bounded concurrency and byte limits (manifest 2 MiB, lists 8 MiB, artifacts 32 MiB), strict JSON validation.
 
+## OpenSubtitles
+
+[ADR-0032](adr/0032-opensubtitles.md). Nothing is sent before the user opens Find Subtitles…, signs in, or turns on the automatic search.
+
+- **What is sent**, to `opensubtitles.com` and its subdomains over HTTPS only: a title's IMDb or TMDB number, or its name and a film's year; season and episode; the wanted languages; the picked file's number; the app's key and version. Never the source, its address, the extension, or anything from the library. The service sees the Mac's IP address, by which it counts downloads.
+- **The account is optional.** Name, password and token are one Keychain item; the name alone also stands in the preferences. The password goes to the sign-in address only, the token to the API only, the file's own address gets neither, nor the key. Signing out deletes the item and ends the token there. A password that is refused later is deleted and never tried again.
+- **The way there** is the engine's web-content proxy, or macOS's own networking when that isn't up. Redirects and file addresses outside their domain are refused, and an answer is cut off at 4 MiB, a file at 5 MiB, while it arrives.
+- **A file is a stranger's.** It is asked for as SRT and kept only if it is text with timed lines; then it is opened like a file the user added. The files for streamed titles are kept in `Application Support/CloudStream/Subtitles`, named after their release.
+
 ## Residual risks
 
 1. **Extensions are arbitrary code.** Workers confine them to their own directory and to public internet hosts reached through the engine's egress proxy; a signature gives key continuity only (trust on first use), so every repository whose key no policy pins needs the user's consent.
@@ -166,6 +202,7 @@ Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirec
 Noted by the October 2026 audit and kept on purpose:
 
 - **TMDB API key in `Info.plist`.** A client key for public metadata (search suggestions, release dates, posters and title logos), so anyone can extract it. Abuse costs only request quota; proxy it through a server if that ever matters. Release builds take it from the `TMDB_API_KEY` repository secret (`package.yml`); requests carry only a title's name or its IMDb/TMDB ID, never anything about the user, and the answers are not cached on disk.
+- **OpenSubtitles API key in `Info.plist`.** Their terms want one key for the app, inside the app, so anyone can extract it. Without a user's own account it only opens the public search and the few downloads a day each address gets. Release builds take it from the `OPENSUBTITLES_API_KEY` repository secret.
 - **`NSAllowsArbitraryLoads`.** Provider artwork and direct downloads are often plain HTTP, so App Transport Security is relaxed app-wide. That content is untrusted anyway: images go through the bounded decoder, downloads through the protocol whitelist, and anything carrying credentials through the relay. Engine IPC is loopback only and authenticated.
 - **Development builds are ad-hoc signed.** They carry the Hardened Runtime like a release, but no Developer ID or notarization, and library validation is disabled (see Entitlements). Never distribute a development DMG.
 

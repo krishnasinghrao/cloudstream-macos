@@ -471,7 +471,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
 
     /// Title-level playback memory loaded at session start.
-    @ObservationIgnored private var titlePrefs: TitlePlaybackSnapshot?
+    @ObservationIgnored private(set) var titlePrefs: TitlePlaybackSnapshot?
     /// Load request whose tracks already received the remembered languages.
     @ObservationIgnored private var trackPrefsAppliedForLoad: Int?
 
@@ -638,7 +638,8 @@ final class PlayerViewModel {
             let resource: PlaybackResource
             do { resource = try .authorizedLocal(localMediaURL) }
             catch { fail(error.localizedDescription); return }
-            let link = StreamLinkDto(url: resource.url, name: "Local File", source: "local", quality: 0, type: "video")
+            let link = StreamLinkDto(url: resource.url, name: "Local File", source: "local", quality: 0, type: "video",
+                                     drm: DownloadService.shared.savedKey(for: localMediaURL))
             startSession(
                 generation: generation,
                 details: details,
@@ -1170,6 +1171,7 @@ final class PlayerViewModel {
             persistsProgress: persistsProgress,
             localResource: localResource,
         )
+        if let started = session { session?.subtitles += SubtitleFinder.shared.savedSubtitles(for: started) }
         pendingTitle = nil
         awaitsSession = false
         transitionTargetEpisode = nil
@@ -1350,6 +1352,7 @@ final class PlayerViewModel {
         activeSkip = nil
         trackPrefsAppliedForLoad = nil
         carriedSubtitle = nil
+        pendingLocalSubtitleSelection = SubtitleFinder.shared.chosenFile(for: session, pending: pendingLocalSubtitleSelection)
         loadRequest = request
         forgetQualities(unless: link)
         appliedBufferPlan = .standard
@@ -3500,6 +3503,7 @@ final class PlayerViewModel {
         carriedSubtitle = nil
         if let standby, !standby.purpose.isForStart { matchSubtitles(standby.tracks, in: standby, again: true) }
         noteDisruption()
+        SubtitleFinder.shared.trackChosen(subtitleTracks.first { $0.id == id }?.title, in: session)
         if id <= 0 {
             rememberForTitle { $0.subtitlesOff = true }
         } else if let track = subtitleTracks.first(where: { $0.id == id }) {
@@ -3557,6 +3561,7 @@ final class PlayerViewModel {
         }
         applyRememberedTracks()
         selectPendingLocalSubtitleIfListed()
+        SubtitleFinder.shared.tracksChanged(in: self)
     }
 
     /// Subtitles that were shown when another source took over that hasn't got them yet.
@@ -4220,6 +4225,7 @@ final class PlayerViewModel {
         sleepTimer = nil
         titlePrefs = nil
         updateDisplaySleepAssertion()
+        FindSubtitlesWindow.dismiss()
         if !fromWindow {
             windowController?.closeWindow()
         }
@@ -4423,7 +4429,7 @@ final class PlayerViewModel {
 
 extension MetalVideoView: PlayerTransport {}
 
-// MARK: - A source that gets ready behind the playing one (docs/adr/0032-standby-player.md)
+// MARK: - A source that gets ready behind the playing one (docs/adr/0033-standby-player.md)
 
 extension PlayerViewModel {
     /// Loads a link in a second player behind this one. False when there is

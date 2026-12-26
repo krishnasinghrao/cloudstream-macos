@@ -26,6 +26,8 @@ final class FFmpegJob: @unchecked Sendable {
         var missingSegments = 0
         /// The input has no end, so the job stopped itself.
         var isLiveInput = false
+        /// Tracks that ffmpeg set out to copy.
+        var mappedStreams = 0
     }
 
     private let process = Process()
@@ -44,6 +46,7 @@ final class FFmpegJob: @unchecked Sendable {
     private var gaps = DownloadPolicy.SegmentGapCounter()
     private var sawInputDuration = false
     private var liveInput = false
+    private var mappedStreams = 0
 
     private let stopsOnUnknownDuration: Bool
     private let onProgress: @Sendable ([String: String]) -> Void
@@ -243,6 +246,8 @@ final class FFmpegJob: @unchecked Sendable {
             stderrTail.append(line + "\n")
             lock.lock()
             gaps.consume(line)
+            // "  Stream #1:0 -> #0:1 (copy)"
+            if line.contains(" -> #0:"), line.hasSuffix("(copy)") { mappedStreams += 1 }
             let needsDuration = inputDurationSeconds == nil
             var isLive = false
             if !sawInputDuration, line.trimmingCharacters(in: .whitespaces).hasPrefix("Duration:") {
@@ -273,6 +278,7 @@ final class FFmpegJob: @unchecked Sendable {
             launchError: launchError,
             missingSegments: gaps.missing,
             isLiveInput: liveInput,
+            mappedStreams: mappedStreams,
         )
     }
 }

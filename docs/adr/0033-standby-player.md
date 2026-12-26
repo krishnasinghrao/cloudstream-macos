@@ -1,4 +1,4 @@
-# ADR-0032: a second player gets the next source or quality ready
+# ADR-0033: a second player gets the next source or quality ready
 
 **Status:** Accepted. 2026-12-26.
 

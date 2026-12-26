@@ -5725,6 +5725,23 @@ extension LibraryStore {
         return TMDbTitleQuery(title: details.name, mediaType: details.type, year: year, tmdbID: tmdbID, imdbID: imdbID)
     }
 
+    /// What subtitles are searched by (ADR-0032). A downloaded video keeps only
+    /// its name and provider, so the library's title of that name helps out.
+    func subtitleFacts(for details: DetailsDto) -> SubtitleTarget.Facts {
+        if details.type == "Download" {
+            let (title, provider) = (details.name, details.provider)
+            let item = context.flatMap { context in
+                try? context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
+                    $0.title == title && $0.providerName == provider && $0.mediaType != "Download"
+                })).first
+            }
+            return .init(mediaType: item?.mediaType ?? details.type, year: item?.releaseYear, tmdbID: item?.tmdbID, imdbID: item?.imdbID)
+        }
+        let ids = TitleMetadata.externalIDs(from: details.syncIds)
+        let known = posterQuery(for: details)
+        return .init(mediaType: details.type, year: known?.year ?? details.year, tmdbID: known?.tmdbID ?? ids.tmdb, imdbID: known?.imdbID ?? ids.imdb)
+    }
+
     /// The default posters of a title's other sources (ADR-0020), for the
     /// poster picker: each source's poster and backdrop, once each.
     func sourceArtwork(for details: DetailsDto) -> [String] {

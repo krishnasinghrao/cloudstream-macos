@@ -453,6 +453,10 @@ struct SubtitleSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if SubtitleFinder.shared.isAvailable {
+                OpenSubtitlesSettingsSection(preferences: preferences)
+            }
+
             Section("Appearance") {
                 LabeledContent("Font Size") {
                     HStack {

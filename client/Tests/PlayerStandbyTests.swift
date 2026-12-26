@@ -56,7 +56,7 @@ final class FakeStage: PlayerStage {
 }
 
 /// Sources that change without a gap: a second one gets ready behind the
-/// first and takes over (docs/adr/0032-standby-player.md).
+/// first and takes over (docs/adr/0033-standby-player.md).
 @MainActor
 final class PlayerStandbyTests: XCTestCase {
     private var savedAction = StallAction.switchAutomatically

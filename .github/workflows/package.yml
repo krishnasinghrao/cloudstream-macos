@@ -22,7 +22,15 @@ on:
       TMDB_API_KEY:
         description: TMDB API key (v3) for release dates and search suggestions
         required: false
+      OPENSUBTITLES_API_KEY:
+        description: The app's OpenSubtitles.com API key, for the subtitle search
+        required: false
   workflow_dispatch:
+    inputs:
+      check_opensubtitles:
+        description: Also search OpenSubtitles.com and download one file with the saved key
+        type: boolean
+        default: false
   pull_request:
     branches: [Development, main]
     paths:
@@ -91,7 +99,20 @@ jobs:
             exit 0
           fi
           [[ "$TMDB_API_KEY" =~ ^[A-Za-z0-9]+$ ]] || { echo "::error::TMDB_API_KEY should be the v3 API key (letters and digits only)"; exit 1; }
-          printf 'TMDB_API_KEY = %s\n' "$TMDB_API_KEY" > client/LocalSecrets.xcconfig
+          printf 'TMDB_API_KEY = %s\n' "$TMDB_API_KEY" >> client/LocalSecrets.xcconfig
+      # The same for the subtitle search. Their terms: one key per app, inside
+      # the app, never asked of a user (ADR-0032).
+      - name: Add the OpenSubtitles key
+        env:
+          OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OPENSUBTITLES_API_KEY:-}" ]]; then
+            echo "::notice::No OPENSUBTITLES_API_KEY secret: the subtitle search isn't shown in this build."
+            exit 0
+          fi
+          [[ "$OPENSUBTITLES_API_KEY" =~ ^[A-Za-z0-9]+$ ]] || { echo "::error::OPENSUBTITLES_API_KEY should be the API key alone (letters and digits only)"; exit 1; }
+          printf 'OPENSUBTITLES_API_KEY = %s\n' "$OPENSUBTITLES_API_KEY" >> client/LocalSecrets.xcconfig
       - name: Package (ad-hoc sign, build the DMG, verify)
         id: package
         run: |
@@ -102,6 +123,24 @@ jobs:
           [[ -f "$dmg" ]] || { echo "::error::Packaging did not report a DMG"; exit 1; }
           echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
           echo "generation=$generation" >> "$GITHUB_OUTPUT"
+      # By hand only: the app's own code asks the real service, once, with the
+      # key this build carries. Uses up one of the runner's downloads a day.
+      - name: Search OpenSubtitles and download one file
+        if: inputs.check_opensubtitles
+        working-directory: client
+        env:
+          TEST_RUNNER_CS_LIVE_OPENSUBTITLES: "1"
+        run: |
+          set -euo pipefail
+          ../scripts/run_logged.sh build/logs/opensubtitles.log \
+          xcodebuild -project CloudStreamMac.xcodeproj \
+            -scheme CloudStreamMac \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/DerivedDataCheck \
+            -only-testing:CloudStreamMacTests/OpenSubtitlesLiveTests \
+            test CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1
+          grep -E "^LIVE |Executed [0-9]+ test" build/logs/opensubtitles.log
+          ! grep -qE "with [1-9][0-9]* tests? skipped|Executed 0 tests" build/logs/opensubtitles.log
       # What users get is the app inside the DMG, so both checks below use a
       # copy taken out of the DMG, as dragging it to Applications would.
       - name: Copy the app out of the DMG

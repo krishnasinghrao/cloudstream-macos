@@ -29,6 +29,7 @@
     {"file": "flash.flv"},
     {"file": "split-video.mp4", "sound": "split-sound.m4a"},
     {"file": "keyed.mp4", "kid": "ffeeddccbbaa99887766554433221100", "key": "00112233445566778899aabbccddeeff"},
+    {"file": "keyed-saved.mp4", "key": "00112233445566778899aabbccddeeff", "saved": true},
     {"file": "hls/index.m3u8"},
     {"file": "hls-mp4/index.m3u8"},
     {"file": "hls-aes/index.m3u8"},

@@ -74,6 +74,9 @@ ff -i base.mkv -vn -c copy -movflags +faststart split-sound.m4a
 # The key belongs to this clip alone; clips.json names it for the player.
 ff -i base.mkv -c copy -encryption_scheme cenc-aes-ctr -encryption_key 00112233445566778899aabbccddeeff \
     -encryption_kid ffeeddccbbaa99887766554433221100 -movflags +faststart keyed.mp4
+# As a download is kept: the same key, its index at the end.
+ff -i base.mkv -c copy -encryption_scheme cenc-aes-ctr -encryption_key 00112233445566778899aabbccddeeff \
+    -encryption_kid ffeeddccbbaa99887766554433221100 keyed-saved.mp4
 
 mkdir -p hls hls-mp4 dash hls-aes hls-pictures hls-gap hls-languages hls-qualities hls-long
 hls() { local out="$1"; shift; ff "$@" -f hls -hls_time 2 -hls_playlist_type vod "$out"; }

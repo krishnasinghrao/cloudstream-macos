@@ -189,6 +189,8 @@ final class DownloadService {
     /// also use `.part` in shared folders like ~/Movies.
     private func removeOrphanedPartials() {
         guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return }
+        // An empty list proves nothing: the store may have been replaced.
+        if !records.isEmpty { DownloadKeys.standard.removeAll(except: Set(records.map(\.id))) }
         let directories = Set([UserPreferences.shared.downloadDirectory] + records.map { $0.destinationURL.deletingLastPathComponent() })
         // An ffmpeg that outlived a crash of the app still writes one of the
         // queue's files; it is stopped before those files are looked at.
@@ -287,6 +289,14 @@ final class DownloadService {
         guard let record = completedIndex[Self.key(provider: provider, episodeData: episodeData)],
               record.existsOnDisk else { return nil }
         return record
+    }
+
+    /// The key of a downloaded file whose source sends it encrypted, for the
+    /// player alone; nil for every other file.
+    func savedKey(for file: URL) -> ClearKeyDto? {
+        guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return nil }
+        return records.first { $0.status == .completed && $0.destinationURL.path == file.path }
+            .flatMap { DownloadKeys.standard.key($0.id) }
     }
 
     private static func key(provider: String, episodeData: String) -> String {
@@ -588,9 +598,23 @@ final class DownloadService {
         return .enqueued
     }
 
+    /// A video that has its final name, but whose completion could not be
+    /// saved, is a finished download: it is recorded now, before its row would
+    /// take its key along. True when that still fails and the row has to stay.
+    private func isUnrecordedVideo(_ item: QueueItem) -> Bool {
+        func holdsVideo() -> Bool {
+            guard item.state == .failed, case .finalizeFailed = item.failureReason else { return false }
+            return FileManager.default.fileExists(atPath: item.destinationURL.path) && !FileManager.default.fileExists(atPath: item.partURL.path)
+        }
+        guard holdsVideo() else { return false }
+        reconcileFinalizing(item)
+        return holdsVideo()
+    }
+
     /// Takes a finished item off the list. A completed download keeps its
     /// record and file; anything else loses its record and partial files.
     private func dropFinished(_ item: QueueItem) -> Bool {
+        if isUnrecordedVideo(item) { return false }
         if item.state != .completed {
             guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecord(id: item.id) }) else { return false }
             discardPartialFiles(for: item)
@@ -813,6 +837,7 @@ final class DownloadService {
         if item.state.isActive {
             cancel(item)
         }
+        if isUnrecordedVideo(item) { return }
         if item.state != .completed {
             guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecord(id: item.id) }) else { return }
             if teardowns[item.id] == nil { discardPartialFiles(for: item) }
@@ -907,6 +932,7 @@ final class DownloadService {
             try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID, inProfileStore: store)
         }
         try LibraryStore.shared.deleteDownloadRecord(id: recordID)
+        DownloadKeys.standard.remove(recordID)
         // Its subtitles may still be arriving.
         runs[recordID]?.task.cancel()
         queue.removeAll { $0.id == recordID }
@@ -956,13 +982,14 @@ final class DownloadService {
     }
 
     func clearFinished() {
-        let finished = queue.filter { $0.state.isFinished }
+        let unrecorded = Set(queue.filter { isUnrecordedVideo($0) }.map(\.id))
+        let finished = queue.filter { $0.state.isFinished && !unrecorded.contains($0.id) }
         let nonCompleted = finished.filter { $0.state != .completed }
         guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecords(ids: nonCompleted.map(\.id)) }) else { return }
         for item in nonCompleted where teardowns[item.id] == nil {
             discardPartialFiles(for: item)
         }
-        queue.removeAll { $0.state.isFinished }
+        queue.removeAll { $0.state.isFinished && !unrecorded.contains($0.id) }
         activityTrigger += 1
         drainQueue()
     }
@@ -1003,6 +1030,7 @@ final class DownloadService {
     }
 
     private func discardPartialFiles(for item: QueueItem) {
+        DownloadKeys.standard.remove(item.id)
         try? FileManager.default.removeItem(at: item.partURL)
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: item.partURL))
     }
@@ -1546,6 +1574,8 @@ final class DownloadService {
         }
         // Paused or cancelled meanwhile: nothing starts and no file is touched.
         guard isCurrent(item, token), item.state == .downloading else { return .stopped }
+        // Of an earlier attempt, from another source.
+        DownloadKeys.standard.remove(item.id)
 
         if DownloadPolicy.isDirectFile(link) {
             let direct = await attemptDirect(item, link: link, mirrorKey: mirrorKey, token: token)
@@ -1619,7 +1649,8 @@ final class DownloadService {
             return .failed(.unknown("bundled ffmpeg missing"))
         }
         let partURL = item.partURL
-        let format = item.useMatroska ? "matroska" : "mp4"
+        // Only MP4 can be written encrypted.
+        let format = item.useMatroska && link.drm == nil ? "matroska" : "mp4"
         try? FileManager.default.removeItem(at: partURL)
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: partURL))
 
@@ -1627,6 +1658,19 @@ final class DownloadService {
         let videoIsHLS = manifest == .hls || DownloadPolicy.isHLS(url: link.url, type: link.type)
         let hlsInputs = [videoIsHLS]
             + link.audioTracks.map { DownloadPolicy.isHLS(url: $0.url, type: nil) }
+        let videoInput: KeyedDownload.Input = switch manifest {
+        case .hls?: .hls
+        case .dash?: .dash
+        case nil: KeyedDownload.Input(url: link.url, type: link.type)
+        }
+        let keyed = link.drm.map { key in
+            KeyedDownload(id: item.id, key: key,
+                          inputs: [videoInput] + link.audioTracks.map { KeyedDownload.Input(url: $0.url, type: nil) })
+        }
+        // Set only while this run's own files are there: until then a paused
+        // item can already have a newer run, whose files these would be.
+        var ownsKeyFiles = false, keepsKey = false
+        defer { if ownsKeyFiles { keyed?.finish(keepsKey: keepsKey) } }
         var activeLink = link
         var relaySessionID: String? = nil
         // Credentials never travel in ffmpeg's argv, where any same-user process
@@ -1655,7 +1699,7 @@ final class DownloadService {
             }
             activeLink = StreamLinkDto(url: primary, name: link.name, source: link.source, quality: link.quality,
                                        type: link.type, headers: [:], isPlaylist: link.isPlaylist,
-                                       playlist: link.playlist, audioTracks: relayedAudio)
+                                       playlist: link.playlist, audioTracks: relayedAudio, drm: link.drm)
         }
         defer {
             if let relaySessionID {
@@ -1664,11 +1708,15 @@ final class DownloadService {
             }
         }
 
+        ownsKeyFiles = keyed != nil
+        do { try keyed?.prepare() } catch {
+            return .failed(error is MediaResourcePolicy.Rejection ? .wrongKey : .keyNotStored)
+        }
         let itemID = item.id
         let arguments: [String]
         do {
             arguments = try Self.ffmpegArguments(link: activeLink, outputPath: partURL.path, format: format,
-                                                 hlsInputs: hlsInputs, forceHLS: manifest == .hls)
+                                                 hlsInputs: hlsInputs, forceHLS: manifest == .hls, keyed: keyed)
         }
         catch { return .failed(.invalidMedia) }
         let job = FFmpegJob(
@@ -1704,7 +1752,14 @@ final class DownloadService {
             return .stopped
         }
         if outcome.exitStatus != 0 {
-            return .failed(DownloadPolicy.classifyFFmpegFailure(exitStatus: outcome.exitStatus, stderrTail: outcome.stderrTail))
+            if let served = keyed?.nextGuess(stderrTail: outcome.stderrTail) {
+                guard isCurrent(item, token), item.state == .downloading else { return .stopped }
+                keyed?.finish(keepsKey: false)
+                ownsKeyFiles = false
+                return await attemptFFmpeg(item, link: link, token: token, manifest: served)
+            }
+            let reason = DownloadPolicy.classifyFFmpegFailure(exitStatus: outcome.exitStatus, stderrTail: outcome.stderrTail)
+            return .failed(keyed != nil && reason == .incompatibleContainer ? .encryptedFormat : reason)
         }
 
         // ffmpeg exits 0 on a playlist that died mid-way; verify.
@@ -1723,9 +1778,42 @@ final class DownloadService {
             guard isCurrent(item, token), item.state == .downloading else { return .stopped }
             missing = max(missing, inFile)
         }
-        item.destinationURL = item.baseURL.appendingPathExtension(item.useMatroska ? "mkv" : "mp4")
+        if let keyed {
+            if runs[item.id]?.token == token { runs[item.id]?.isCheckingFile = true }
+            let failure = await Self.checkEncrypted(partURL, keyed: keyed, ffmpegPath: ffmpegPath, tracks: outcome.mappedStreams,
+                                                    duration: outcome.inputDurationSeconds ?? outcome.lastOutTimeSeconds)
+            if runs[item.id]?.token == token { runs[item.id]?.isCheckingFile = false }
+            untrackFinishedChildren()
+            guard isCurrent(item, token), item.state == .downloading else { return .stopped }
+            if let failure { return .failed(failure) }
+            keepsKey = true
+        }
+        item.destinationURL = item.baseURL.appendingPathExtension(format == "matroska" ? "mkv" : "mp4")
         item.bytesWritten = size
         return missing > 0 ? .incomplete(partURL, missing: missing) : .completed(partURL)
+    }
+
+    /// What is wrong with a finished encrypted file: a track that isn't
+    /// encrypted, one of the [tracks] that ffmpeg set out to copy missing (its
+    /// key is another one), or no place where picture and sound open with the
+    /// key. nil when it is good.
+    nonisolated static func checkEncrypted(_ file: URL, keyed: KeyedDownload, ffmpegPath: String, tracks: Int, duration: Double?) async -> FailureReason? {
+        guard let written = await Task.detached(priority: .utility, operation: { DownloadPolicy.encryptedTracks(inMP4: file) }).value else {
+            return .encryptedFormat
+        }
+        guard written >= tracks else { return .wrongKey }
+        let positions = KeyedDownload.checkPositions(duration: duration)
+        for (position, keyPictureOnly) in positions.map({ ($0, false) }) + positions.map({ ($0, true) }) {
+            guard !Task.isCancelled else { return .wrongKey }
+            let job = FFmpegJob(executableURL: URL(fileURLWithPath: ffmpegPath),
+                                arguments: keyed.checkArguments(file: file, at: position, keyPictureOnly: keyPictureOnly),
+                                onProgress: { _ in }, onInputDuration: { _ in })
+            let outcome = await job.run { process in
+                Task { @MainActor in DaemonSupervisor.shared.track(child: process) }
+            }
+            if outcome.exitStatus == 0, !outcome.wasTerminated, outcome.launchError == nil { return nil }
+        }
+        return .wrongKey
     }
 
     /// Header names that are credentials: such a link is only downloaded through the relay.
@@ -1868,7 +1956,12 @@ final class DownloadService {
         item.failureReason = nil
         item.statusDetail = DownloadPolicy.missingPartsNote(item.missingParts)
         activityTrigger += 1
-        guard upsertRecord(for: item) else { return false }
+        guard upsertRecord(for: item) else {
+            // The file has its final name already: Retry records it, and never
+            // downloads it again over a key that belongs to it.
+            item.failureReason = .finalizeFailed(item.failureReason?.label ?? "Couldn’t save download state")
+            return false
+        }
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: part))
         autoAddToLibraryIfEnabled(item)
         return true
@@ -1939,6 +2032,7 @@ final class DownloadService {
         // resume it (its sidecar metadata proves which file it belongs to).
         // A finished part whose rename failed is never deleted.
         let finishedPart: Bool = { if case .finalizeFailed = reason { true } else { false } }()
+        if !finishedPart { DownloadKeys.standard.remove(item.id) }
         if !finishedPart, !FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: item.partURL).path) {
             try? FileManager.default.removeItem(at: item.partURL)
         }
@@ -2207,10 +2301,16 @@ final class DownloadService {
     /// [hlsInputs]: whether each input (video, then audio) is HLS, taken from
     /// the original addresses when the inputs are relay URLs. [forceHLS]:
     /// name the video's format, for a playlist that neither its address nor
-    /// its content type gives away; ffmpeg refuses to guess it.
+    /// its content type gives away; ffmpeg refuses to guess it. [keyed]: how
+    /// an encrypted stream is read and written encrypted again; without it, or
+    /// into anything but MP4, such a stream is refused.
     nonisolated static func ffmpegArguments(link: StreamLinkDto, outputPath: String, format: String,
-                                            hlsInputs: [Bool]? = nil, forceHLS: Bool = false) throws -> [String] {
+                                            hlsInputs: [Bool]? = nil, forceHLS: Bool = false,
+                                            keyed: KeyedDownload? = nil) throws -> [String] {
         try MediaResourcePolicy.validate(link)
+        guard link.drm == keyed?.key, keyed.map({ format == "mp4" && $0.inputs.count == link.audioTracks.count + 1 }) ?? true else {
+            throw MediaResourcePolicy.Rejection.invalidDecryptionKey
+        }
         if needsRelay(link) { throw MediaResourcePolicy.Rejection.unsupportedURL }
         var arguments = [
             "-hide_banner",
@@ -2258,6 +2358,7 @@ final class DownloadService {
             return DownloadPolicy.isHLS(url: url, type: type)
         }
         arguments.append(contentsOf: try inputOptions(headers: link.headers, hls: isHLS(0, url: link.url, type: link.type)))
+        arguments += keyed?.inputArguments(0) ?? []
         if forceHLS { arguments.append(contentsOf: ["-f", "hls"]) }
         arguments.append(contentsOf: ["-i", link.url])
 
@@ -2269,6 +2370,7 @@ final class DownloadService {
             for (index, track) in audioTracks.enumerated() {
                 arguments.append(contentsOf: try inputOptions(headers: track.headers.isEmpty ? link.headers : track.headers,
                                                               hls: isHLS(index + 1, url: track.url, type: nil)))
+                arguments += keyed?.inputArguments(index + 1) ?? []
                 arguments.append(contentsOf: ["-i", track.url])
             }
             // Separate tracks map first so output audio stream N is track N
@@ -2290,6 +2392,7 @@ final class DownloadService {
             "-sn",
             "-dn",
         ])
+        arguments += keyed?.outputArguments ?? []
         // No +faststart for MP4: it helps only a file streamed from the web,
         // and rewrites the whole file at the end, silently, which on a slow
         // disk outlasts the stall watchdog.

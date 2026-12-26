@@ -406,6 +406,9 @@ struct PlayerTrackMenuContent: View {
         Button("Add Subtitle File…") {
             Self.chooseSubtitleFile(for: player)
         }
+        if SubtitleFinder.shared.isAvailable, !player.isLive {
+            Button("Find Subtitles…") { FindSubtitlesWindow.present(for: player) }
+        }
 
         Section("Subtitle Delay: \(PlayerTrackMenuContent.delayLabel(player.subtitleDelay))") {
             Button("Earlier by 0.1 s (Z)") { player.adjustSubtitleDelay(by: -0.1) }

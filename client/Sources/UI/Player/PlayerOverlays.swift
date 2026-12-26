@@ -136,7 +136,9 @@ struct PlayerToolsMenuContent: View {
             let installed = ExternalPlayer.installed
             let players = installed.filter { $0.supports(link) }
             Menu("Open In") {
-                if installed.isEmpty {
+                if link.drm != nil {
+                    Text("This video is encrypted and plays only in CloudStream")
+                } else if installed.isEmpty {
                     Text("Install IINA, VLC or mpv to open streams externally")
                 } else if players.isEmpty {
                     Text("This stream only plays in CloudStream")

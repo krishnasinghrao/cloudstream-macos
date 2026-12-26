@@ -438,6 +438,12 @@ struct DownloadedRow: View {
                 .font(.caption)
                 .foregroundStyle(.tertiary)
 
+                if DownloadKeys.standard.hasKey(record.id) {
+                    Label("Plays only in CloudStream", systemImage: "lock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("This video is encrypted. CloudStream keeps its key, so other players can’t open the file.")
+                }
                 if availability == .volumeUnavailable {
                     Label("Disk not connected", systemImage: "externaldrive.badge.exclamationmark")
                         .font(.caption.weight(.medium))
@@ -502,6 +508,9 @@ struct DownloadedRow: View {
                 }
             }
             if availability == .present {
+                if SubtitleFinder.shared.isAvailable {
+                    Button("Find Subtitles…") { FindSubtitlesWindow.present(for: record) }
+                }
                 Button("Add to Library") { DownloadService.shared.addCompletedToCurrentLibrary(record) }
             }
             Divider()

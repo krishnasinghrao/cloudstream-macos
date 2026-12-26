@@ -17,7 +17,7 @@ enum BackupPreferencePolicy {
     private static let schema: [String: Kind] = {
         var result: [String: Kind] = [:]
         for key in ["continuousPlayback", "videoFillsScreen", "autoAddDownloadsToLibrary",
-                    "autoUpdateLibraryStatus", "rememberPlaybackPerTitle", "learnSourceRanking", "usesMoreConnections", "showScrubPreviews", "autoSelectSubtitles",
+                    "autoUpdateLibraryStatus", "rememberPlaybackPerTitle", "learnSourceRanking", "usesMoreConnections", "showScrubPreviews", "autoSelectSubtitles", "findSubtitlesAutomatically",
                     "subtitleBold", "showDiscoverOnHome", "showSuggestions", "showPostersOnly", "checkForNewEpisodes", "notifyNewEpisodes",
                     "autoBackupEnabled", "indexInSpotlight", "showMenuBarExtra", "showDockBadge"] {
             result[key] = .bool
