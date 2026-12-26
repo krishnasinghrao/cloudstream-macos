@@ -21,9 +21,23 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Newer video libraries**: videos play with mpv 0.42 and FFmpeg 9.1, which
   bring a year of fixes for unusual and damaged files. Pictures, sound and
   formats stay as they were.
+- **Searches run steadier with many extensions**: on a Mac with 8 or 16 GB,
+  each letter you typed could stop extensions and start the same ones again a
+  moment later. They now stay running while a search still needs them, within
+  the same amount of memory as before.
+
+### Added
+
+- **Answer a site's check yourself**: some sites want to know that a person is
+  there, and their videos were simply missing. CloudStream now tells you and
+  opens the site's own check when you press Answer. If you'd rather not, it
+  stops asking about that site.
 
 ### Fixed
 
+- **Site checks waste less time**: extensions that ask the same site share one
+  check, a check under way is no longer started over with each letter you type,
+  and a page that turns out to have no check ends the wait early.
 - **An extension that needs a missing part stops less often**: only the step
   that needs the part fails, the rest carries on, and the exported log names
   what is missing.

@@ -92,7 +92,7 @@ def summary(values: list[float]) -> dict:
 
 
 def collect(client: list[Path], daemon: list[Path], since: datetime | None) -> dict:
-    shown, ended, solves, workers = [], [], [], []
+    shown, ended, solves, workers, searches = [], [], [], [], []
     for record in read_lines(client):
         stamp = when(record)
         if since and (stamp is None or stamp < since):
@@ -110,10 +110,12 @@ def collect(client: list[Path], daemon: list[Path], since: datetime | None) -> d
             continue
         if record.get("event") == "worker.started":
             workers.append(fields_of(record))
-    return report(shown, ended, solves, workers)
+        elif record.get("event") == "search.finished":
+            searches.append(fields_of(record))
+    return report(shown, ended, solves, workers, searches)
 
 
-def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: list[dict]) -> dict:
+def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: list[dict], searches: list[dict]) -> dict:
     def frame(f):
         return number(f.get("frame_ms"))
 
@@ -144,6 +146,12 @@ def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: li
     for f in solves:
         key = str(f.get("outcome", f.get("result", "?")))
         solve_outcomes[key] = solve_outcomes.get(key, 0) + 1
+    # What the site showed when an attempt ran out of time (1.7.0 and later).
+    timeout_pages: dict[str, int] = {}
+    for f in solves:
+        if f.get("outcome") == "timeout" and "page" in f:
+            timeout_pages[str(f["page"])] = timeout_pages.get(str(f["page"]), 0) + 1
+    since_stop = [v for v in (number(f.get("sinceStopMs")) for f in workers) if v is not None]
 
     return {
         "starts": total,
@@ -157,6 +165,10 @@ def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: li
         "ended_without_frame": {name: summary(values) for name, values in sorted(outcomes.items())},
         "ended_share": round(len(ended) / total, 3) if total else 0.0,
         "challenges": solve_outcomes,
+        "timeout_pages": timeout_pages,
+        "worker_restarts_within_30s": sum(1 for v in since_stop if v < 30_000),
+        "searches": len(searches),
+        "starts_per_search": round(sum(number(f.get("started")) or 0 for f in searches) / len(searches), 2) if searches else None,
         "worker_start": summary([v for v in (number(f.get("ms")) for f in workers) if v is not None]),
         "worker_wait": summary([v for v in (number(f.get("waitMs")) for f in workers) if v is not None]),
     }
@@ -186,12 +198,17 @@ def render(r: dict) -> str:
     out.append(line("starts without one", r["without_challenge"]))
     if r["challenges"]:
         out.append("  solve outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(r["challenges"].items())))
+    if r["timeout_pages"]:
+        out.append("  what the site showed at a timeout: " + ", ".join(f"{k} {v}" for k, v in sorted(r["timeout_pages"].items())))
     out.append(f"Played from a later mirror: {r['later_mirror']}; framed after Try Again: {r['retried']}")
     out.append("Ended without a frame:")
     out += [line(name, s) for name, s in r["ended_without_frame"].items()] or ["  none"]
     out.append("Extension workers:")
     out.append(line("start", r["worker_start"]))
     out.append(line("wait for a slot", r["worker_wait"]))
+    out.append(f"  started again within 30 s of their stop: {r['worker_restarts_within_30s']}")
+    if r["searches"]:
+        out.append(f"  searches: {r['searches']}, {r['starts_per_search']} extensions started for each")
     return "\n".join(out)
 
 

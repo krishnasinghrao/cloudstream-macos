@@ -143,7 +143,7 @@ Organizations deploy a configuration profile for the app's preference domain. On
 
 ## Anti-bot bridge
 
-Challenges are detected by an OkHttp interceptor (`SolveInterceptor`), the request parks in `SolveBridge` (bounded 90 s), the client solves it in an offscreen WKWebView with a fresh nonpersistent store and returns only root-scoped `cf_clearance` cookies. Daemon clearance cookies are scoped to HTTPS origin, held in memory for at most five minutes and capped at 128 origins. A challenge a worker asked for is answered to that worker only; its cookies never enter the engine's shared cache.
+Challenges are detected by an OkHttp interceptor (`SolveInterceptor`), the request parks in `SolveBridge` (bounded 90 s), the client solves it in an offscreen WKWebView with a fresh nonpersistent store and returns only root-scoped `cf_clearance` cookies. A check that needs a person is shown to them on request, in a page with the same store, proxy and navigation rules, where links can't be followed; the banner and the sheet name the site it belongs to. Daemon clearance cookies are scoped to HTTPS origin, held in memory for at most five minutes and capped at 128 origins. A challenge a worker asked for is answered to that worker only; its cookies never enter the engine's shared cache.
 
 Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirects, public-address DNS validation, no proxy or cookie jar, bounded concurrency and byte limits (manifest 2 MiB, lists 8 MiB, artifacts 32 MiB), strict JSON validation.
 
