@@ -169,6 +169,7 @@ jobs:
         if: always()
         with:
           name: engine-jar
+          retention-days: 14
           path: |
             engine/build/libs/daemon.jar
             engine/build/sbom/
@@ -245,6 +246,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: client-build-log
+          retention-days: 14
           path: |
             client/build/logs/**
             client/build/results/**

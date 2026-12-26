@@ -91,10 +91,11 @@ push.
    prepare-release workflow raises `MARKETING_VERSION` and
    `CURRENT_PROJECT_VERSION`.
 5. **Never name an extension, its provider or a video host**: not in code, tests,
-   documents, commits, pull requests or issues. Say what the change does instead.
-   The one exception is `library/`, whose classes carry the Android app's names
-   because extensions call them by those. No program checks this rule, so read
-   your change for it.
+   documents, pictures, commits, pull requests or issues. Say what the change
+   does instead. The one exception is `library/` and the engine's
+   `com.lagradost.cloudstream3` package, whose classes carry the Android app's
+   names because extensions call them by those. No program checks this rule, so
+   read your change for it.
 6. **A change that a user would notice gets a line** under `## Unreleased` at the top
    of `CHANGELOG.md`, in plain words, like the entries below it. Release notes are
    made from that section alone.

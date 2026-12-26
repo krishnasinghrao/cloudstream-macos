@@ -8,7 +8,7 @@ CloudStream for macOS is an open-source native media workstation designed for Ap
 
 ## 1. Rules
 
-Treat everyone here with respect. The rules for every change, for people and AI
+Treat everyone here with respect: see the [code of conduct](CODE_OF_CONDUCT.md). The rules for every change, for people and AI
 tools alike, are in [AGENTS.md](AGENTS.md): branches, commits, what is never
 named, tests and the changelog. This page explains the setup in more words.
 
