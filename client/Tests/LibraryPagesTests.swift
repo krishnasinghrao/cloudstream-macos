@@ -187,6 +187,7 @@ final class LibraryPagesTests: XCTestCase {
         try store.setPageMembership(pageID: page, details: show("Alpha"), isMember: true)
         try store.setPageMembership(pageID: page, details: show("Beta"), episode: episode(2), isMember: true)
         var snapshot = try store.exportSnapshot()
+        XCTAssertEqual(Set(snapshot.items.map(\.title)), ["Alpha", "Beta"], "a backup keeps what is known about them")
         snapshot.items = []
         let restored = LibraryStore(inMemory: true)
         _ = try restored.importSnapshot(snapshot, mode: .replace)

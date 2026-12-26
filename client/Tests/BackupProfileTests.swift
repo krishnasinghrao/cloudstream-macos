@@ -332,8 +332,8 @@ final class BackupProfileTests: XCTestCase {
             _ = try? shared.importSnapshot(empty, mode: .replace)
         }
         try shared.importSnapshot(empty, mode: .replace)
-        let page = try shared.createPage(named: "Someday")
-        try shared.setPageMembership(pageID: page, details: series("u/on-page"), isMember: true)
+        // No title on it: one would be among the backup's titles as well.
+        _ = try shared.createPage(named: "Someday")
         XCTAssertTrue(try shared.exportSnapshot().items.isEmpty)
 
         service.backupsDirectoryOverride = folder
