@@ -16,6 +16,7 @@ struct SubtitleTarget: Equatable, Sendable {
 
 extension SubtitleTarget {
     /// The same for a title whatever source plays it.
+    @MainActor
     static func key(_ session: PlayerViewModel.Session) -> String {
         LibraryStore.itemID(for: session.details) + "|" + session.episodeLabel
     }
