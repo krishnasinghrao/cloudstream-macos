@@ -154,7 +154,7 @@ def expected_problems(plan, results):
                 problems.append(f"{name}: {field} is {got.get(field)}, not {clip[field]}")
         if clip.get("seeks", True) and got.get("seekMs") is None:
             problems.append(f"{name}: a jump didn't arrive")
-    for kind, wanted in (("connection", plan["connections"]), ("start", plan["starts"])):
+    for kind, wanted in (("connection", plan["connections"]), ("change", plan["changes"]), ("start", plan["starts"])):
         found = by_name(results, kind)
         for entry in wanted:
             got = found.get(entry["name"])
@@ -175,6 +175,9 @@ LIMITS = [
     ("connection", "firstMs", 1.3, 1500, "first picture later"),
     ("connection", "waitedSeconds", 1.2, 4, "waits longer"),
     ("connection", "playedSeconds", -0.8, 3, "plays less"),
+    ("change", "firstMs", 1.3, 1500, "first picture later"),
+    ("change", "waitedSeconds", 1.2, 2, "stands still longer"),
+    ("change", "gapMs", 1.3, 700, "a longer gap in the picture"),
     ("start", "firstMs", 1.5, 500, "first picture later"),
     ("start", "longestGapMs", 1.5, 100, "longer gap in the picture"),
     ("start", "skipped", 1.0, 6, "more pictures skipped"),
@@ -193,7 +196,7 @@ SAME = ("channels", "sounds", "subtitles", "height")
 def regressions(after, before):
     """What the older run did better, by more than two Macs differ."""
     problems = []
-    for kind in ("clip", "connection", "ahead", "preview", "start", "closing", "encryption"):
+    for kind in ("clip", "connection", "change", "ahead", "preview", "start", "closing", "encryption"):
         old, new = by_name(before, kind), by_name(after, kind)
         for name in old.keys() & new.keys():
             was, now = old[name], new[name]
@@ -254,6 +257,9 @@ def compare(plan, after, before=None):
     text += ("**Worse or wrong:**\n\n" + "".join(f"- {problem}\n" for problem in problems) + "\n") if problems else "Nothing is missing or clearly worse.\n\n"
     text += table("Bad connections, 45 s each", after, before, "connection",
                   [("firstMs", "First picture, ms"), ("playedSeconds", "Played, s"), ("waitedSeconds", "Waited, s"), ("waits", "Stops"), ("height", "Lines")])
+    text += table("Changes of source and quality, 45 s each", after, before, "change",
+                  [("firstMs", "First picture, ms"), ("playedSeconds", "Played, s"), ("waitedSeconds", "Stood still, s"), ("gapMs", "Longest gap, ms"),
+                   ("source", "Source"), ("height", "Lines")])
     text += table("Video held ahead", after, before, "ahead",
                   [("heldSeconds", "Held ahead, s"), ("keptMB", "Memory for it, MB"), ("memoryMB", "With the player, MB"), ("seekMs", "Jump inside it, ms"), ("files", "Files left")])
     text += table("Timeline previews while the video loads", after, before, "preview",

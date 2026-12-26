@@ -532,6 +532,19 @@ struct PlayerMirrorPicker: View {
             }
         }
         .pickerStyle(.inline)
+        if player.streamQualities.count > 1 {
+            Divider()
+            Picker("Quality of This Source", selection: Binding(
+                get: { player.pickedQuality },
+                set: { player.selectQuality($0) },
+            )) {
+                let playing = player.streamQualities.first { $0.bandwidth == player.playingQuality }
+                Text(playing.map { "Automatic (\($0.label))" } ?? "Automatic").tag(Int?.none)
+                ForEach(player.streamQualities) { quality in
+                    Text(player.label(of: quality)).tag(Int?.some(quality.bandwidth))
+                }
+            }
+        }
         if player.hasLearnedSources {
             Divider()
             Button("Reset Learned Sources for This Title") { player.resetLearnedSources() }

@@ -20,6 +20,14 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   you watch, and nothing stays when the video closes.
 - **How long to wait**: when a source is a little too slow for a video, the
   player says how long to pause so that the rest plays without stops.
+- **A silent source gives way sooner**: when the first source hasn't opened
+  after four seconds, a second one loads beside it, in the same quality where
+  there is one, and whichever shows a picture first plays. A source you picked
+  yourself is left alone.
+- **Streams that come in several qualities fit your line**: such a stream now
+  starts in the best quality your connection carries with room to spare, goes up
+  when the line proves faster and down before the video would stop, without a
+  reload you can see. Pick one yourself under Quality of This Source and it stays.
 - **Answer a site's check yourself**: some sites want to know that a person is
   there, and their videos were simply missing. CloudStream now tells you and
   opens the site's own check when you press Answer. If you'd rather not, it
@@ -41,6 +49,10 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Newer video libraries**: videos play with mpv 0.42 and FFmpeg 9.1, which
   bring a year of fixes for unusual and damaged files. Pictures, sound and
   formats stay as they were.
+- **Changing the source no longer interrupts the video**: the next source gets
+  ready behind the one that plays and takes over at the same place. When a
+  source may be changed is still up to "When a source keeps buffering" in
+  Settings ▸ Playback. A server that just failed is tried last for five minutes.
 - **Searches run steadier with many extensions**: on a Mac with 8 or 16 GB,
   each letter you typed could stop extensions and start the same ones again a
   moment later. They now stay running while a search still needs them, within
@@ -48,6 +60,10 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **Busy servers and expired links cost less time**: when a server asks to wait,
+  CloudStream waits as long as it asks and tries again before it moves on. A
+  link that expired since you opened the title is asked for again at once,
+  without a full search for sources first.
 - **Site checks waste less time**: extensions that ask the same site share one
   check, a check under way is no longer started over with each letter you type,
   and a page that turns out to have no check ends the wait early.

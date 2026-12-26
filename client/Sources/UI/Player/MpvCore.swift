@@ -313,7 +313,8 @@ final class MpvCore: @unchecked Sendable {
     static func logLine(level: String, prefix: String, text: String) -> String {
         // Without its own scheme, each address inside an edl:// list counts as one.
         let plain = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "edl://", with: "edl:")
-        let message = LogRedactor.redact(plain)
+        // A playlist handed over as an address: every address in it is encoded there.
+        let message = LogRedactor.redact(plain.replacingOccurrences(of: #"(data:[a-z./-]*;base64),[A-Za-z0-9+/=]*"#, with: "$1", options: .regularExpression))
             .replacingOccurrences(of: #"(://[^\s?"']*)\?[^\s"']+"#, with: "$1", options: .regularExpression)
         return "[mpv:\(level)] [\(prefix)] \(message)"
     }

@@ -13,6 +13,10 @@ behaves, so one process stands for every kind of host the tests need:
     /flaky/…            answers 503 to the first request for every third piece
     /narrow/…           gives all connections together 750 KB/s (6 Mbit/s)
     /slow/…             gives each connection 450 KB/s
+    /silent/…           takes the request and never answers
+    /stops/…            3 MB/s, and nothing more 12 s after its first request
+    /rising/…           all connections together 750 KB/s for 5 s, then 8 MB/s
+    /falling/…          all connections together 4 MB/s for 15 s, then 750 KB/s
     /stats/<name>       what a host was asked for, as JSON
 
 With --tls it also listens for HTTPS: `tls12` and `tls13` speak only that
@@ -37,9 +41,12 @@ PIECE = re.compile(r"(\d+)\.(?:ts|m4s|png)$")
 class Host:
     """How one kind of server behaves, and what it was asked for."""
 
-    def __init__(self, connection=0, line=0, requests=0, cut=0, flaky=0):
+    def __init__(self, connection=0, line=0, requests=0, cut=0, flaky=0, silent=False, change=None):
+        """`change`: (seconds after the first request, what the line gives from then on)."""
         self.connection, self.line, self.requests = connection, line, requests
         self.cut, self.flaky = cut, flaky
+        self.silent, self.change = silent, change
+        self.began = None
         self.lock = threading.Lock()
         self.stats = collections.Counter()
         self.recent = collections.deque()
@@ -49,6 +56,7 @@ class Host:
     def admit(self, now):
         """False when this request is one too many."""
         with self.lock:
+            self.began = self.began or now
             self.stats["requests"] += 1
             while self.recent and now - self.recent[0] > 30:
                 self.recent.popleft()
@@ -72,10 +80,14 @@ class Host:
             return True
 
     def line_wait(self, size):
-        """Seconds until the shared line has carried `size` more bytes."""
+        """Seconds until the shared line has carried `size` more bytes; None once it carries nothing."""
         with self.lock:
             now = time.monotonic()
-            self.line_free_at = max(self.line_free_at, now - 0.05) + size / self.line
+            changed = self.change and self.began and now - self.began >= self.change[0]
+            line = self.change[1] if changed else self.line
+            if not line:
+                return None
+            self.line_free_at = max(self.line_free_at, now - 0.05) + size / line
             return max(0.0, self.line_free_at - now)
 
 
@@ -89,6 +101,10 @@ def make_hosts():
         "flaky": Host(flaky=3),
         "narrow": Host(line=750_000),
         "slow": Host(connection=450_000),
+        "silent": Host(silent=True),
+        "stops": Host(line=3_000_000, change=(12, 0)),
+        "rising": Host(line=750_000, change=(5, 8_000_000)),
+        "falling": Host(line=4_000_000, change=(15, 750_000)),
     }
 
 
@@ -127,6 +143,8 @@ def make_handler(root, hosts):
             if not host.admit(time.monotonic()):
                 return self.plain_status(429)
             try:
+                if host.silent:
+                    return self.wait_for_the_end()
                 if host.fails_now(path):
                     return self.plain_status(503)
                 self.send_file(host, full, head)
@@ -135,6 +153,12 @@ def make_handler(root, hosts):
             finally:
                 with host.lock:
                     host.stats["open"] -= 1
+
+        def wait_for_the_end(self):
+            """Until the player hangs up, or two minutes."""
+            self.close_connection = True
+            self.connection.settimeout(120)
+            self.connection.recv(1)
 
         def send_file(self, host, full, head):
             size = os.path.getsize(full)
@@ -173,7 +197,10 @@ def make_handler(root, hosts):
                         due = max(due, time.monotonic() - 0.2) + len(chunk) / host.connection
                         time.sleep(max(0.0, due - time.monotonic()))
                     if host.line:
-                        time.sleep(host.line_wait(len(chunk)))
+                        wait = host.line_wait(len(chunk))
+                        if wait is None:
+                            return self.wait_for_the_end()
+                        time.sleep(wait)
                     if host.cut and sent >= host.cut and left > 0:
                         with host.lock:
                             host.stats["cut"] += 1
