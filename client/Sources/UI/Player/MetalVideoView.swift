@@ -420,6 +420,7 @@ final class MetalVideoView: NSView {
         // pauses.
         setOption(mpv, "cache-pause-wait", String(standard.resumeSeconds))
         setOption(mpv, "network-timeout", "20")
+        for (name, value) in Self.keptBehaviour { setOption(mpv, name, value) }
         // One open request per file, as other players make; `loadStream`
         // asks for pieces where a host needs it (`httpStreamOptions(for:)`).
         // Keep-alive + reconnect make transient network errors invisible
@@ -1685,6 +1686,14 @@ final class MetalVideoView: NSView {
         url.range(of: #"//[^/?#]*\.googlevideo\.com[:/]"#, options: [.regularExpression, .caseInsensitive]) != nil
             ? splitHTTPStreamOptions : httpStreamOptions
     }
+
+    /// Defaults that mpv 0.42 changed and the app keeps as they were
+    /// (docs/adr/0028-player-base.md). Some video hosts have certificates that
+    /// don't check out, and nothing private goes to a host directly: a stream
+    /// with credentials plays through the engine's relay, which checks. And the
+    /// sound and subtitle menus list what every quality of a stream offers, not
+    /// only what the chosen one does.
+    nonisolated static let keptBehaviour = [("tls-verify", "no"), ("flatten-editions", "yes")]
 
     nonisolated static let remoteProtocolOptions = "protocol_whitelist=%\(DownloadPolicy.ffmpegProtocolWhitelist.utf8.count)%\(DownloadPolicy.ffmpegProtocolWhitelist)"
 

@@ -192,3 +192,33 @@ media into `/tmp/cs-bench`, serves it from two local CDN simulators (with and
 without range support, `scripts/bench_cdn.py`) and runs
 `PlayerStartupBenchmarkTests` against them, including the split-track
 YouTube-style inputs. The servers are stopped on exit.
+
+## Player test set
+
+The same videos through the player as it was and as it is now, so a change to
+the player or to mpv and FFmpeg shows what it does. CI runs it on every pull
+request that changes one of the files in `PLAYER` (`scripts/ci_changes.py`):
+one of GitHub's Macs plays the set with the app from before the change, another
+with the app from the change, and the job summary shows both numbers
+(`.github/workflows/player-tests.yml`). `ci-ok` fails when something that
+should play doesn't, or when the change is clearly worse.
+
+| Part | What it measures |
+|---|---|
+| 46 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
+| 6 bad connections | A 15 Mbit/s video for 45 s from servers that are slow, refuse, hang up or fail: how much played, how long it waited |
+| 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |
+| Closing | Ten videos opened and closed: memory each leaves taken, players never let go |
+| Encryption | TLS 1.2, TLS 1.3 alone, and a certificate that no Mac trusts; reported, never a failure by itself |
+
+`scripts/player-set/` holds it: `clips.json` says what is played and what must
+come of it, `make_clips.sh` generates every clip, `server.py` is the bad
+servers, `report.py` the comparison. To try a change to a player option without
+changing the app, set `CS_PLAYER_SET_OPTIONS="name=value"`. `make
+test-player-set` runs it on your own Mac (a quarter of an hour, about 800 MB in
+`/tmp/cs-player-set`), without the sound and the encryption: those need a
+loopback device and a certificate that the Mac is told to trust.
+
+GitHub's Macs have no graphics chip for the app's drawing, so the numbers for
+4K are those of the software renderer, and two runs of the same player differ:
+the limits in `report.py` leave room for that.
