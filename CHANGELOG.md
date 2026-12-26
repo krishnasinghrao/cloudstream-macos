@@ -74,6 +74,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **The sidebar keeps its icons**: they sometimes disappeared until you opened
+  CloudStream again, while the names beside them stayed. macOS mixed them with
+  what is behind the sidebar. They are now drawn in a colour of their own.
 - **Busy servers and expired links cost less time**: when a server asks to wait,
   CloudStream waits as long as it asks and tries again before it moves on. A
   link that expired since you opened the title is asked for again at once,
