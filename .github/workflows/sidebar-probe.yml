@@ -28,5 +28,5 @@ jobs:
           curl -fsSL -o app.dmg https://github.com/krishnasinghrao/cloudstream-macos/releases/download/v1.6.2/CloudStream.dmg || gh release download v1.6.2 -p CloudStream.dmg -O app.dmg
           python3 -m venv v && v/bin/pip -q install pillow; export PATH="$PWD/v/bin:$PATH"
           mkdir mnt app; hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" app.dmg > /dev/null; ditto mnt/CloudStream.app app/CloudStream.app; hdiutil detach mnt > /dev/null
-          xattr -dr com.apple.quarantine app 2>/dev/null; probe/app.sh "$PWD/app/CloudStream.app"
+          xattr -dr com.apple.quarantine app 2>/dev/null || true; probe/app.sh "$PWD/app/CloudStream.app"
         env: {GH_TOKEN: "${{ github.token }}"}
