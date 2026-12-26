@@ -156,6 +156,11 @@ def without_code(text: str) -> str:
     return re.sub(r"`[^`\n]*`", "", text)
 
 
+def bare_names(text: str) -> list:
+    """Every `@name` in text whose code was taken out."""
+    return re.findall(r"(?<![\w.@/`-])@[A-Za-z0-9][A-Za-z0-9-]*", text)
+
+
 def check_anonymous(text: str, repo: str = "") -> None:
     """Refuses notes that name a person: a bare @handle, GitHub's generated
     notes, or the repository owner's login (a github.com/<owner>/... link
@@ -164,8 +169,8 @@ def check_anonymous(text: str, repo: str = "") -> None:
     owner = repo.split("/", 1)[0] if "/" in repo else ""
     if owner and re.search(rf"(?<![\w-]){re.escape(owner)}(?![\w-])", text, flags=re.I):
         problems.append(f"the repository owner's login '{owner}' (a link or mention names them)")
-    for match in re.finditer(r"(?<![\w.@/`-])@[A-Za-z0-9][A-Za-z0-9-]*", without_code(text)):
-        problems.append(f"bare {match.group(0)} (GitHub links it to that account; put it in backticks)")
+    for name in bare_names(without_code(text)):
+        problems.append(f"bare {name} (GitHub links it to that account; put it in backticks)")
     for phrase in GENERATED_NOTES:
         if phrase.lower() in text.lower():
             problems.append(f"'{phrase}' (GitHub's generated notes, which name contributors)")

@@ -1,8 +1,11 @@
-# AI Policy
+# AI policy
 
-AI is a powerful tool. However, all contributions to CloudStream for macOS must adhere to these rules in order to guarantee the safety, quality, and architectural integrity of the codebase:
+You may use any AI tool on CloudStream for macOS. The work is held to the same
+standard as anyone's, and these rules keep it safe:
 
-1. **Disclose AI Usage:** Always state if and how AI tools were used in pull requests and issues. Commit messages carry no AI attribution.
-2. **Empirical Verification Required:** Always build (`make build`) and test (`make test`) code before submitting. We do not test unverified or hallucinatory AI-generated code.
-3. **Listen to Humans Over Models:** Maintainers and domain contributors understand this codebase and macOS system APIs better than language models.
-4. **Defend Your Changes:** You must be able to explain, debug, and justify every architectural pattern, line of code, and configuration parameter you submit. Low-effort or unreviewed submissions will be rejected.
+1. **Say so.** State in the pull request or issue whether and how an AI helped. Commit messages carry no AI attribution.
+2. **Prove it.** What you changed was built and tested, by you (`make build`, `make test`) or, without a Mac, by CI on your pull request. Say which, and say what isn't proven. Nothing merges before `ci-ok` is green.
+3. **People decide.** The maintainers' word counts over a model's.
+4. **Know your change.** You can explain and debug every line, setting and pattern you submit. Work nobody has read is turned down.
+
+The rules of the project itself, for people and tools alike, are in [AGENTS.md](AGENTS.md).

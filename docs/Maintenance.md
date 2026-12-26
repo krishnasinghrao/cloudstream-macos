@@ -138,6 +138,31 @@ generated from `Icons/Cloudstream MacOS icon.png`; after changing the artwork,
 run `swift scripts/generate-app-icon.swift` from the repository root and commit
 the regenerated images.
 
+## The rules CI checks
+
+[AGENTS.md](../AGENTS.md) is the one source of rules, and every AI tool reads it.
+Claude Code reads `CLAUDE.md` where there is one, so that file only imports it.
+Keep it under 24,000 bytes, where Antigravity cuts a rules file, and make no
+copy for another tool; `scripts/tests/test_documents.py` checks both, and that
+the commands and paths it names exist.
+
+`scripts/check_contribution.py` refuses what a program can recognise: another
+author or committer, a credit line, a bare `@name`, a raised version. The `rules`
+job of `ci.yml` runs it on the commits a pull request adds, on its title and on
+its description, and `ci-ok` needs that job. `make setup` installs the same
+checks as Git hooks. History before a pull request is never judged: old commits
+keep some names and are not rewritten. Dependabot's own pull requests, the
+release workflows' branches and GitHub's merge commits pass as they are. An edit
+made on github.com doesn't, because GitHub puts the account's name on it.
+
+After a refused commit, commit the same work again on a new branch and open a new
+pull request, since a published branch is never force-pushed. After an edited
+title or description, re-run the failed job.
+
+The **fresh-clone** workflow follows AGENTS.md on a new Mac and a new Linux
+machine once a month and whenever a setup step changes. When it fails, a step
+that nobody wrote down has crept in.
+
 ## Local checks
 
 From the repository root:
@@ -146,6 +171,7 @@ From the repository root:
 make test-scripts    # build, staging, publication and smoke tooling
 make test-library    # extension library tests and ABI check (api/library.api)
 make test-engine     # engine, ABI, worker and repository tests
+make doctor          # what this machine can build and test, and what is missing
 make test-client     # app-hosted XCTest and GUI tests (builds the engine jar its end-to-end tests launch)
 make test-live-player # live libmpv rendering tests; generates /tmp fixtures (scripts/make_player_fixtures.sh)
 shellcheck -S warning *.sh scripts/*.sh scripts/tests/*.sh

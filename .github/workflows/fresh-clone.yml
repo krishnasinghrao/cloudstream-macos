@@ -1,0 +1,71 @@
+name: fresh-clone
+
+# Does what AGENTS.md tells a new person or tool to do, on machines that know
+# nothing about this project: a clone, `make setup`, `make doctor`, what the
+# doctor says is missing, then the documented commands. ci.yml prepares its
+# machines in its own way and so wouldn't notice a step that nobody wrote
+# down. Runs when one of those steps changes, once a month (a tool may have
+# changed under us), and by hand. `ci-ok` doesn't wait for it.
+on:
+  pull_request:
+    branches: [Development]
+    paths:
+      - Makefile
+      - run.sh
+      - scripts/build_dev.sh
+      - scripts/doctor.py
+      - scripts/fetch_vendor_jdk.sh
+      - .github/workflows/fresh-clone.yml
+  schedule:
+    - cron: "17 4 1 * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # As on a person's machine: the Makefile leaves the JDK to CI's own setup.
+  CI: ""
+
+jobs:
+  linux:
+    name: Linux — scripts, library and engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make setup
+      - run: make doctor
+      # What the doctor asks for on Linux.
+      - name: JDK 17
+        run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - run: make doctor NEED=scripts && make doctor NEED=engine
+      - run: make test-scripts
+      - run: make test-library test-engine
+
+  mac:
+    name: Mac — build the app and run its unit tests
+    runs-on: macos-15
+    env:
+      # This machine selects an older Xcode by itself; the doctor says so.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make setup
+      - run: make doctor
+      # What the doctor asks for on a Mac.
+      - run: brew install xcodegen mpv ffmpeg
+      - run: make doctor NEED=app
+      - run: make build
+      - run: make test-client ONLY=CloudStreamMacTests

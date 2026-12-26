@@ -15,9 +15,11 @@ CLIENT_DIR="$REPO_ROOT/client"
 LAUNCH="${1:-}"
 
 # --- 0. Locate Xcode ---------------------------------------------------------
-if [[ -d "/Applications/Xcode.app" ]]; then
+if [[ -n "${DEVELOPER_DIR:-}" ]]; then
+    export DEVELOPER_DIR # the Xcode the shell asked for
+elif [[ -d "/Applications/Xcode.app" ]]; then
     export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-elif [[ -n "${DEVELOPER_DIR:-}" ]] || xcodebuild -version > /dev/null 2>&1; then
+elif xcodebuild -version > /dev/null 2>&1; then
     : # xcode-select already points at a full Xcode
 else
     echo "error: full Xcode not found at /Applications/Xcode.app and xcode-select points at CLT." >&2

@@ -1,5 +1,10 @@
 # Design Specification: CloudStream macOS (Apple TV macOS Native Integration)
 
+> This began as the plan for the first version. The drawings show the idea of a
+> screen, not its exact controls, sizes or colours. Where they differ from the
+> app, the app and the decisions in [adr/](adr/) hold; colours follow
+> [ADR-0010](adr/0010-semantic-colors.md).
+
 ## 1. Design Vision & Philosophy
 
 **CloudStream macOS** is an end-to-end integration of **CloudStream’s aggregation engine** into the **Apple TV macOS native application design system**. 
@@ -58,7 +63,7 @@ Built as a native SwiftUI `NavigationSplitView` sidebar (`List(selection:)` + `.
 1. **Top Navigation Group:**
    - **`Search` (`magnifyingglass`):** Instant search destination with keyboard shortcut `Cmd+F` / `Cmd+K`.
    - **`Home` (`house.fill`):** The primary media hub featuring Continue Watching and active provider feeds.
-2. **Library Group Header (`LIBRARY`):** `11pt` Bold uppercase, tracking `+0.4pt`, tint `tvTextTertiary`.
+2. **Library Group Header (`LIBRARY`):** `11pt` Bold uppercase, tracking `+0.4pt`, tint `textTertiary`.
 3. **Library Navigation Items (Apple TV Standard):**
    - **`Recently Added` (`clock.arrow.circlepath`):** Chronological feed of newly bookmarked and tracked titles.
    - **`Movies` (`film.fill`):** Filtered library view for films.
@@ -123,7 +128,7 @@ Directly mirroring the Apple TV Search experience (Screenshot 1):
    - Header with trailing blue `"Clear"` button.
    - Horizontal capsule cards (`220pt × 56pt`):
      - Left: 16:9 preview thumbnail (`cornerRadius: 6pt`).
-     - Right: Title (`13pt Bold`) and media type (`11pt Regular tvTextSecondary`).
+     - Right: Title (`13pt Bold`) and media type (`11pt Regular secondary`).
 3. **"Browse Categories" Grid (Screenshot 1):**
    - 2:3 vertical cards with rich, dual-tone blurred ambient gradients.
    - White category title positioned at bottom-left in `16pt Bold` (e.g. *Action*, *Anime*, *Bollywood*, *Sci-Fi*, *Documentaries*).
@@ -236,109 +241,19 @@ Organizes the user's saved titles with CloudStream's `WatchType` filter tabs:
 
 ---
 
-## 5. Color Tokens & Materials (Apple TV Design System)
+## 5. Colours & Materials
 
-```swift
-extension Color {
-    // Canvas & Dark Obsidian Surfaces
-    static let tvCanvas = Color(red: 0.067, green: 0.071, blue: 0.078)      // #111214
-    static let tvSurfaceDark = Color(red: 0.094, green: 0.102, blue: 0.110)  // #181A1C
-    static let tvCardSurface = Color(red: 0.133, green: 0.141, blue: 0.153)  // #222427
-    
-    // Apple Blue & Primary Action
-    static let tvAccentBlue = Color(red: 0.039, green: 0.518, blue: 1.000)   // #0A84FF
-    static let tvActionWhite = Color.white                                   // #FFFFFF
-    static let tvActionBlack = Color.black                                   // #000000
-    
-    // Text Hierarchy
-    static let tvTextPrimary = Color.white                                   // #FFFFFF
-    static let tvTextSecondary = Color(red: 0.627, green: 0.627, blue: 0.647) // #A0A0A5
-    static let tvTextTertiary = Color(red: 0.447, green: 0.447, blue: 0.471)  // #727278
-    
-    // Glass & Specular Overlays
-    static let tvGlassPill = Color.white.opacity(0.12)
-    static let tvGlassBorder = Color.white.opacity(0.14)
-    static let tvSpecularGlow = Color.white.opacity(0.16)
-}
-```
+The app follows the system's light and dark appearance and the user's accent
+colour ([ADR-0010](adr/0010-semantic-colors.md)). Shared colours are in
+`UI/Components/DesignSystem.swift`: `canvas` (the window's background),
+`cardSurface`, `hoverFill`, `cardBorder` and `textTertiary`. Use those or the
+system's own; don't write a colour as numbers in a view. Player controls and
+artwork heroes are the exception: they are white on shaded pictures in both
+appearances.
 
 ---
 
-## 6. Keyboard Shortcuts Matrix
+## 6. Keyboard Shortcuts
 
-| Action | Primary Shortcut | Secondary Shortcut |
-| :--- | :--- | :--- |
-| **Play / Pause** | `Space` | `K` |
-| **Seek -10s / +10s** | `Left Arrow` / `Right Arrow` | `J` / `L` |
-| **Next Episode** | `Shift + N` | — |
-| **Toggle Fullscreen** | `F` | `Cmd + Ctrl + F` |
-| **Mute / Unmute** | `M` | `Cmd + Down Arrow` |
-| **Subtitles Menu** | `S` | — |
-| **Audio Track Menu** | `A` | — |
-| **Focus Search** | `Cmd + F` | `Cmd + K` |
-| **Bookmark / Watch Status** | `Cmd + B` | — |
-| **Close / Back** | `Esc` | `Cmd + W` |
-
----
-
-## 7. Modern SwiftUI 6 Primitives (macOS 15+ Sequoia)
-
-This project leverages Apple’s latest SwiftUI capabilities to achieve flawless desktop ergonomics:
-
-### 7.1 Unclipped Fluid Shelves (`.scrollClipDisabled`)
-To ensure that card hover scaling (`1.04x`) never clips against the top or bottom of the horizontal scroll viewport:
-```swift
-ScrollView(.horizontal, showsIndicators: false) {
-    LazyHStack(spacing: 16) {
-        ForEach(continueWatchingItems) { item in
-            ContinueWatchingCard(item: item)
-        }
-    }
-    .padding(.horizontal, 24)
-}
-.scrollTargetBehavior(.viewAligned)
-.scrollClipDisabled() // Allows squircle cards to pop gracefully on hover
-```
-
-### 7.2 Ambient Atmosphere with `MeshGradient`
-The "Browse Categories" grid tiles utilize Apple's native `MeshGradient` for ultra-smooth multi-point ambient backdrops:
-```swift
-struct AmbientCategoryCard: View {
-    let title: String
-    
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            MeshGradient(
-                width: 3, height: 3,
-                points: [
-                    [0.0, 0.0], [0.5, 0.0], [1.0, 0.0],
-                    [0.0, 0.5], [0.5, 0.5], [1.0, 0.5],
-                    [0.0, 1.0], [0.5, 1.0], [1.0, 1.0]
-                ],
-                colors: [
-                    .purple, .indigo, .blue,
-                    .blue.opacity(0.8), .indigo, .purple.opacity(0.6),
-                    .black, .indigo.opacity(0.4), .blue
-                ]
-            )
-            .clipShape(.rect(cornerRadius: 14, style: .continuous))
-            
-            Text(title)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(14)
-        }
-        .frame(width: 160, height: 240)
-    }
-}
-```
-
-### 7.3 Native Micro-Interactions (`.symbolEffect`)
-Interactive buttons use SF Symbols animation effects:
-```swift
-Button(action: togglePlay) {
-    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-        .symbolEffect(.bounce, value: isPlaying)
-}
-.buttonStyle(.plain)
-```
+The app lists them itself (`⌘/`); `KeyboardShortcutsView` in
+`UI/Navigation/SystemIntegration.swift` is that list. A new shortcut goes there too.
