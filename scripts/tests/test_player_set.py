@@ -86,6 +86,20 @@ class ServerTests(unittest.TestCase):
         base = self.serve({"flaky": server.Host(flaky=3)})
         self.assertEqual([self.get(base + "/flaky/" + name)[0] for name in ("2.ts", "2.ts", "3.ts")], [503, 200, 200])
 
+    def test_a_silent_host_never_answers(self):
+        base = self.serve({"silent": server.Host(silent=True)})
+        with self.assertRaises(TimeoutError):
+            urllib.request.urlopen(base + "/silent/clip.mkv", timeout=0.5)
+
+    def test_a_line_that_changes(self):
+        base = self.serve({"rising": server.Host(line=300_000, change=(0.5, 30_000_000)), "stops": server.Host(line=300_000, change=(0.5, 0))})
+        start = time.monotonic()
+        self.assertEqual(self.get(base + "/rising/clip.mkv")[1], self.data)
+        self.assertTrue(0.4 < time.monotonic() - start < 0.95)
+        with urllib.request.urlopen(base + "/stops/clip.mkv", timeout=1) as reply:
+            with self.assertRaises(TimeoutError):
+                reply.read()
+
     @unittest.skipUnless(shutil.which("openssl"), "openssl is not installed")
     def test_speaks_only_the_encryption_it_is_asked_to(self):
         with tempfile.TemporaryDirectory() as work:
@@ -125,6 +139,9 @@ def good_run():
         results.append(result)
     results += [{"kind": "connection", "name": entry["name"], "played": True, "firstMs": 500, "playedSeconds": 40.0, "waitedSeconds": 2.0}
                 for entry in PLAN["connections"]]
+    results += [{"kind": "change", "name": entry["name"], "played": True, "firstMs": 500, "playedSeconds": 44.0, "waitedSeconds": 0.0, "gapMs": 300,
+                 "source": len(entry["links"]), "height": 1080}
+                for entry in PLAN["changes"]]
     results += [{"kind": "start", "name": entry["name"], "played": True, "firstMs": 300, "aheadMs": 5, "longestGapMs": 50, "skipped": 0}
                 for entry in PLAN["starts"]]
     results.append({"kind": "closing", "name": "The app's window", "played": True, "keptMB": 1.0, "alive": 0})
@@ -159,11 +176,12 @@ class ReportTests(unittest.TestCase):
 
     def test_what_got_worse(self):
         good = good_run()
-        slow, line = PLAN["connections"][0]["name"], PLAN["starts"][0]["name"]
+        slow, change, line = (PLAN[kind][0]["name"] for kind in ("connections", "changes", "starts"))
         for name, fields, worse in (
             ("base", {}, False), ("h264-4k.mp4", {"firstMs": 600}, False), ("h264-4k.mp4", {"firstMs": 900}, True),
             ("h264-4k.mp4", {"fps": 20.0}, False), ("h264-4k.mp4", {"fps": 8.0}, True), ("mpeg2.ts", {"subtitles": 1}, True),
             (slow, {"waitedSeconds": 5.0}, False), (slow, {"waitedSeconds": 9.0}, True), (slow, {"playedSeconds": 20.0}, True),
+            (change, {"gapMs": 900}, False), (change, {"gapMs": 1500}, True), (change, {"waitedSeconds": 3.0}, True),
             (line, {"aheadMs": -25}, False), (line, {"aheadMs": -45}, True), (line, {"skipped": 20}, True),
             ("The app's window", {"keptMB": 4.0}, False), ("The app's window", {"keptMB": 20.0}, True), ("The app's window", {"alive": 1}, True),
         ):
@@ -234,6 +252,8 @@ class PlanTests(unittest.TestCase):
         hosts = server.make_hosts()
         for entry in PLAN["connections"] + PLAN["starts"]:
             self.assertIn(entry["path"].split("/", 1)[0], hosts)
+        for entry in PLAN["changes"]:
+            self.assertLessEqual({link.split("/", 1)[0] for link in entry["links"]}, hosts.keys())
         self.assertEqual({entry["server"] for entry in PLAN["encryption"]}, {"tls12", "tls13", "untrusted"})
 
 

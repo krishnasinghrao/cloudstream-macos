@@ -55,6 +55,8 @@ final class MediaLoader: @unchecked Sendable {
         var parking: TimeInterval = 6
         /// Tries and time before a file that never opened has failed.
         var openingTries = 4
+        /// The longest a busy host is waited for before the file opened.
+        var openingWait: TimeInterval = 4
         /// Once the player has run dry, a source that keeps failing gets this long.
         var starving: TimeInterval = 15
         /// The start and the index of the file, kept for the timeline previews.
@@ -140,6 +142,8 @@ final class MediaLoader: @unchecked Sendable {
     private var lastFailure = "connection"
     private var final: String?
     private var retriedSource = false
+    /// A busy host said to come back after this long, which is more than the opening waits.
+    private var asked: TimeInterval?
     private var starvingSince: Date?
     private var troubleSince: Date?
     /// The player jumped and has had nothing from there yet.
@@ -175,6 +179,8 @@ final class MediaLoader: @unchecked Sendable {
     var outcome: Outcome { withLock { ending } }
     var log: Summary { withLock { summary } }
     var fileSize: Int64? { withLock { size } }
+    /// How long a busy host asked to be left alone; nil when it didn't.
+    var askedToWait: TimeInterval? { withLock { asked } }
     var isServing: Bool { withLock { ending == .open && !closed && size != nil && loaded } }
 
     /// The player knows how long the video is: with the file's size, that
@@ -718,7 +724,13 @@ final class MediaLoader: @unchecked Sendable {
             }
             return
         }
-        delay(reason, wait: wait.map { min($0, 4) }, now: now)
+        if let wait, wait > limits.openingWait {
+            // Asking sooner only makes it longer. The player knows other sources.
+            asked = wait
+            ending = .failed(reason)
+            return
+        }
+        delay(reason, wait: wait, now: now)
         if failures >= limits.openingTries { ending = .failed(reason) }
     }
 

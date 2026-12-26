@@ -19,9 +19,20 @@ struct GiveUpPolicy: Sendable {
     /// After a start, a higher-ranked link that arrives within this time,
     /// before the first frame, replaces the one loading.
     var startSwitchWindow: Duration = .seconds(3)
+    /// A link whose stream has not opened by now gets company: another source
+    /// loads beside it, and whichever shows a picture first plays.
+    var companionAfter: Duration = .seconds(4)
+    /// The first source sends data, only the stream isn't open yet: loading a
+    /// second one would take from the same line. It gets this long.
+    var companionAfterData: Duration = .seconds(8)
+    /// A host that has not answered at all by now gives way to a companion of
+    /// another quality too.
+    var unansweredSource: Duration = .seconds(6)
     /// A link whose stream has not opened by now gives way to the next one
     /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
+    /// How many sources one start may try beside the first.
+    var companions = 3
     /// How long one load may stay without a first frame before it counts as
     /// failed. Longer than the engine's own 20 s network timeout, so that
     /// timeout normally reports first. Extended once while buffering.
@@ -35,7 +46,9 @@ struct GiveUpPolicy: Sendable {
     var wakeRetryDelay: Duration = .seconds(3)
     /// A site that answered "too many requests" is left alone this long
     /// before the same link is tried once more.
+    /// A site that says how long is left alone that long, up to `longestBusyWait`.
     var rateLimitRetryDelay: Duration = .seconds(3)
+    var longestBusyWait: Duration = .seconds(30)
     /// The first pause before a live stream reconnects; it doubles twice.
     var liveRecoveryDelay: Duration = .seconds(1)
     /// Paused this long, a stream's links are fetched again, since they may
@@ -66,6 +79,16 @@ struct GiveUpPolicy: Sendable {
         var starvedTotal: Duration = .seconds(30)
         var window: Duration = .seconds(120)
         var long: Duration = .seconds(25)
+        /// From here on the next source gets ready behind this one. It takes
+        /// over at the limits above, or sooner when it has proven faster than
+        /// the video plays while this one still stands still.
+        var prepareTotal: Duration = .seconds(8)
+        var prepareLong: Duration = .seconds(5)
+    }
+
+    /// How long to leave a busy site alone, which may have asked for a time.
+    func busyWait(asked: Duration?) -> Duration {
+        max(rateLimitRetryDelay, min(asked ?? .zero, longestBusyWait))
     }
 
     // MARK: A failed link
@@ -175,15 +198,5 @@ struct GiveUpPolicy: Sendable {
         // source usually does.
         let counts = facts.kind != .rateLimited && !facts.kind.isRefusal && !facts.handPicked
         return .moveOn(countsAgainstSource: counts)
-    }
-
-    /// The link to move on to after `current`: the next one in rank order
-    /// that has not failed. After a busy site, another site comes first.
-    /// Links before `current` were tried already, after a return to an
-    /// earlier source, and each would cost a load deadline to fail again.
-    static func nextLink(after current: Int, in links: [StreamLinkDto], failed: Set<String>, busyHost: String?) -> Int? {
-        let untried = links.indices.filter { $0 > current && !failed.contains(links[$0].url) }
-        guard let busyHost else { return untried.first }
-        return untried.first { SourceLearning.host(of: links[$0]) != busyHost } ?? untried.first
     }
 }

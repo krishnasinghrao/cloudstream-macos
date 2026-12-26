@@ -28,6 +28,8 @@ struct DownloadPace {
     private var audioBitrate: Double = 0
     /// Size over length (bits/s), known as the file opens.
     private var fileBitrate: Double = 0
+    /// The newest data in hand (seconds), and when something last arrived.
+    private var arrival: (end: Double, at: ContinuousClock.Instant)?
 
     mutating func reset() { self = DownloadPace(sampling: sampling) }
 
@@ -60,6 +62,13 @@ struct DownloadPace {
         if let audio { audioBitrate = smoothed(audioBitrate, audio) }
     }
 
+    mutating func noteCacheEnd(_ end: Double, now: ContinuousClock.Instant = .now) {
+        if arrival?.end != end { arrival = (end, now) }
+    }
+
+    /// A jump: the wait for data starts over.
+    mutating func noteJump(now: ContinuousClock.Instant = .now) { arrival?.at = now }
+
     mutating func noteFileBitrate(_ bitsPerSecond: Double) { fileBitrate = bitsPerSecond }
 
     // MARK: What follows
@@ -83,6 +92,16 @@ struct DownloadPace {
         return now - busySince >= sampling.busyFor
     }
 
+    /// Nothing more has arrived for this long, though the reader asks for it.
+    static let silence: Duration = .seconds(3)
+
+    /// While its reader waits for a host that sends nothing, mpv goes on
+    /// saying the last speed it saw.
+    private func isSilent(now: ContinuousClock.Instant) -> Bool {
+        guard isIdle != true, let arrival else { return false }
+        return now - max(arrival.at, busySince ?? arrival.at) >= Self.silence
+    }
+
     /// The source's sustained rate (bytes/s): the mean of the samples read
     /// flat out, over at least 5 s. A resting reader measures playback, not the line.
     func sustainedRate(now: ContinuousClock.Instant = .now) -> Double? {
@@ -97,6 +116,7 @@ struct DownloadPace {
     /// same (a stalled download stays at zero) still counts until now.
     func averageRate(now: ContinuousClock.Instant = .now) -> Double? {
         guard let last = rates.last else { return nil }
+        if isSilent(now: now) { return 0 }
         let start = now - Self.window
         var weighted = 0.0
         var span = Duration.zero

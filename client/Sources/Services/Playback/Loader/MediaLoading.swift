@@ -10,6 +10,27 @@ struct MediaLoading: Equatable, Sendable {
     /// The video may be kept on disk, minutes ahead. Single files only: a
     /// playlist can name a key of its own, and what mpv keeps is unscrambled.
     var aheadOnDisk = true
+    /// For a stream in pieces: its qualities are read before one starts. Nil
+    /// leaves the stream to the player as it is.
+    var hls: HLSPlan? = HLSPlan()
+    /// Loaded in a second player behind the first: paused, and with less in hand.
+    var standsBy = false
+    /// The first picture has to be the one asked for, however long that takes.
+    var startsExactly = false
+}
+
+/// What is known about a stream in pieces before it loads.
+struct HLSPlan: Equatable, Sendable {
+    /// It is one, whatever its address looks like.
+    var isCertain = false
+    /// What its host delivered lately (bytes/s).
+    var rate: Double?
+    /// No quality that needs more than this (bits/s).
+    var ceiling: Int?
+    /// The quality to play, by its bandwidth, if it is there.
+    var wanted: Int?
+    /// Read already: nothing is asked again.
+    var ladder: HLSLadder?
 }
 
 extension MediaLoader {
@@ -31,21 +52,40 @@ extension MediaLoader {
         guard (try? MediaResourcePolicy.remoteURL(url.absoluteString)) != nil else { return false }
         #if DEBUG
         // The player test set's servers are on this Mac.
-        if url.host == "127.0.0.1", ProcessInfo.processInfo.environment["CS_PLAYER_SET_PLAN"] != nil { return true }
+        if ["127.0.0.1", "localhost"].contains(url.host), ProcessInfo.processInfo.environment["CS_PLAYER_SET_PLAN"] != nil { return true }
         #endif
         return !LocalDestination.isLocal(url)
     }
 
     static func make(for resource: PlaybackResource, headers: [String: String], userAgent: String, moreConnections: Bool) -> MediaLoader? {
         guard canRead(resource), let url = URL(string: resource.url) else { return nil }
+        let source = Source(url: url, player: headers, userAgent: userAgent)
+        return MediaLoader(source: source, allowsMoreConnections: moreConnections, transport: source.transport())
+    }
+}
+
+extension MediaLoader.Source {
+    /// The headers as the player would send them (`MetalVideoView.splitHeaders`).
+    init(url: URL, player headers: [String: String], userAgent: String) {
         var sent: [String: String] = [:]
         for (name, value) in headers where !["user-agent", "referrer"].contains(name.lowercased()) { sent[name] = value }
-        // Same meaning as `MetalVideoView.splitHeaders`.
         if let referrer = headers.first(where: { $0.key.lowercased() == "referrer" })?.value { sent["Referer"] = referrer }
         if !userAgent.isEmpty { sent["User-Agent"] = userAgent }
-        let source = Source(url: url, headers: sent)
-        return MediaLoader(source: source, allowsMoreConnections: moreConnections,
-                           transport: URLSessionMediaTransport(redirect: { allows($0) ? MediaLoader.headers(source, for: $0) : nil }))
+        self.init(url: url, headers: sent)
+    }
+
+    func transport() -> URLSessionMediaTransport {
+        URLSessionMediaTransport(redirect: { MediaLoader.allows($0) ? MediaLoader.headers(self, for: $0) : nil })
+    }
+}
+
+extension HLSScout {
+    /// Nil for what isn't a playlist from the internet.
+    static func make(for resource: PlaybackResource, headers: [String: String], userAgent: String, isCertain: Bool) -> HLSScout? {
+        guard resource.origin == .providerRemote, let url = URL(string: resource.url), MediaLoader.allows(url),
+              isCertain || ["m3u8", "m3u"].contains(url.pathExtension.lowercased()) else { return nil }
+        let source = MediaLoader.Source(url: url, player: headers, userAgent: userAgent)
+        return HLSScout(source: source, transport: source.transport())
     }
 }
 

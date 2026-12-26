@@ -187,6 +187,12 @@ final class PlayerRemediationTests: XCTestCase {
         let plainList = MpvCore.logLine(level: "warn", prefix: "edl",
                                         text: "edl://%24%https://one.example/1.ts;%24%https://two.example/2.ts")
         for leaked in ["one.example", "two.example"] { XCTAssertFalse(plainList.contains(leaked), "\(leaked) in \(plainList)") }
+        // A playlist handed over as an address holds the stream's own addresses.
+        let encoded = Data("https://one.example/1.m3u8?sig=aaa".utf8).base64EncodedString()
+        let playlist = MpvCore.logLine(level: "error", prefix: "cplayer",
+                                       text: "Failed to open lavf://data:application/vnd.apple.mpegurl;base64,\(encoded).")
+        XCTAssertFalse(playlist.contains(encoded.prefix(12)), playlist)
+        XCTAssertTrue(playlist.contains("Failed to open"), playlist)
     }
 
     func testIdleViewModelIsInactive() {

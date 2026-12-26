@@ -216,6 +216,7 @@ should play doesn't, or when the change is clearly worse.
 |---|---|
 | 46 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
 | 6 bad connections | A 15 Mbit/s video for 45 s from servers that are slow, refuse, hang up or fail: how much played, how long it waited |
+| 5 changes | In the app's own window: a first source that never answers, a source that stops while it plays, and a stream with two qualities on a line that is slow, gets faster or gets slower: first picture, how long the picture stood still, the longest gap |
 | Ahead | Five minutes of 4K from a fast server: how much is held ready, the memory that takes, files left once it closes |
 | Previews | Timeline previews while a video loads, from a fast and from a slow server |
 | 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |

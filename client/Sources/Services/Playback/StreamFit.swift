@@ -104,6 +104,10 @@ struct StreamFit: Equatable {
 
         /// Before the stream's bitrate is known.
         static let standard = BufferPlan(maxBytes: 128 << 20, resumeSeconds: 4)
+        /// For a source that gets ready behind another one.
+        static let standby = BufferPlan(maxBytes: 64 << 20, resumeSeconds: 4, aheadSeconds: 60)
+        /// Loads nothing more: the line belongs to the source that gets ready.
+        static let resting = BufferPlan(maxBytes: 1 << 20, resumeSeconds: 4, aheadSeconds: 1)
     }
 
     /// Never above this, whatever the memory.

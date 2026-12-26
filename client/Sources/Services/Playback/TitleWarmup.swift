@@ -39,7 +39,7 @@ final class TitleWarmup {
         let remembered = UserPreferences.shared.rememberPlaybackPerTitle
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.playbackPrefs(details: details) })?.rememberedSource
             : nil
-        return PlayerViewModel.isPreferredSource(link, remembered: remembered, preferences: UserPreferences.shared.sourcePreferences)
+        return SourceChoice.isPreferredSource(link, remembered: remembered, preferences: UserPreferences.shared.sourcePreferences)
     }
 
     // MARK: Worker
