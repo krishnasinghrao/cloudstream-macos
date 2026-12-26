@@ -293,6 +293,134 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertEqual(reported, [])
     }
 
+    /// Requests to one site share one attempt, whichever extensions they come from.
+    @MainActor
+    func testTasksForOneSiteShareOneAttempt() async throws {
+        let solver = WebViewSolverService.shared
+        let (original, limit) = (solver.reportFailure, solver.maxConcurrent)
+        defer { solver.reportFailure = original; solver.maxConcurrent = limit; solver.reset() }
+        var reported: [String] = []
+        solver.reportFailure = { reported.append($0) }
+        solver.maxConcurrent = 1
+        let started = solver.startedCount
+        let tasks = (0..<3).map { _ in UUID().uuidString }
+        for (index, task) in tasks.enumerated() {
+            XCTAssertTrue(solver.solve(taskId: task, targetUrl: "https://shared.example/\(index)", timeout: 0.5), "joining needs no free place")
+        }
+        XCTAssertFalse(solver.solve(taskId: UUID().uuidString, targetUrl: "https://elsewhere.example/", timeout: 0.5))
+        XCTAssertEqual(solver.startedCount, started + 1)
+        XCTAssertTrue(tasks.allSatisfy(solver.isSolving(taskId:)))
+        try await waitUntil(10) { !solver.isSolving }
+        XCTAssertEqual(Set(reported), Set(tasks), "each of them hears that it failed")
+    }
+
+    /// Typing withdraws a search's requests and the next search asks the same
+    /// site: it joins the attempt under way. One nobody waits for gives way to
+    /// another site.
+    @MainActor
+    func testAnAttemptOutlivesAReplacedSearchAndGivesWayToAnotherSite() async throws {
+        let solver = WebViewSolverService.shared
+        let (original, limit) = (solver.reportFailure, solver.maxConcurrent)
+        defer { solver.reportFailure = original; solver.maxConcurrent = limit; solver.reset() }
+        solver.reportFailure = { _ in }
+        solver.maxConcurrent = 1
+        let started = solver.startedCount
+        let (first, second, other) = (UUID().uuidString, UUID().uuidString, UUID().uuidString)
+        XCTAssertTrue(solver.solve(taskId: first, targetUrl: "https://typed.example/a", timeout: 30))
+        solver.withdraw(notListedIn: [], askedAt: Date())
+        XCTAssertFalse(solver.isSolving(taskId: first))
+        if solver.isSolving { // without an engine the page may already have been refused
+            XCTAssertTrue(solver.solve(taskId: second, targetUrl: "https://typed.example/b", timeout: 30))
+            XCTAssertEqual(solver.startedCount, started + 1, "joined, not started again")
+            solver.withdraw(notListedIn: [], askedAt: Date())
+        }
+        XCTAssertTrue(solver.canStartAnother)
+        XCTAssertTrue(solver.solve(taskId: other, targetUrl: "https://other.example/", timeout: 30))
+        XCTAssertTrue(solver.isSolving(taskId: other))
+    }
+
+    func testOnlyAPageThatSaysSoIsACheck() {
+        typealias Page = WebViewSolverService.Page
+        XCTAssertEqual(Page(status: 403, headers: ["Cf-Mitigated": "challenge"]), .check)
+        XCTAssertEqual(Page(status: 403, headers: ["Server": "cloudflare"]), .refused)
+        XCTAssertEqual(Page(status: 503, headers: [:]), .refused)
+        XCTAssertEqual(Page(status: 200, headers: ["Server": "cloudflare"]), .ordinary)
+        XCTAssertEqual(Page(status: 404, headers: [:]), .ordinary)
+    }
+
+    /// A check that needs a person is offered once for a site, and not again after a no.
+    @MainActor
+    func testACheckIsOfferedOnceForASiteAndNotAgainOnceDeclined() async throws {
+        let solver = WebViewSolverService.shared
+        let lifetime = solver.offerLifetime
+        defer { solver.offerLifetime = lifetime; solver.reset() }
+        solver.reset()
+        let host = "\(UUID().uuidString.lowercased()).example"
+        solver.offer(host: host, targetUrl: "https://\(host)/", agent: nil)
+        solver.offer(host: host, targetUrl: "https://\(host)/other", agent: nil)
+        XCTAssertEqual(solver.offers.map(\.host), [host])
+        solver.decline(try XCTUnwrap(solver.offers.first))
+        solver.offer(host: host, targetUrl: "https://\(host)/", agent: nil)
+        XCTAssertTrue(solver.offers.isEmpty, "they said no")
+
+        solver.offerLifetime = 0.2
+        let ignored = "\(UUID().uuidString.lowercased()).example"
+        solver.offer(host: ignored, targetUrl: "https://\(ignored)/", agent: nil)
+        XCTAssertEqual(solver.offers.count, 1)
+        try await waitUntil(5) { solver.offers.isEmpty }
+    }
+
+    /// Once the person passed, what waited for the site is not a failure, the
+    /// engine hears it, and the next request uses the same clearance.
+    @MainActor
+    func testAPassedCheckIsUsedForTheNextRequestToTheSite() async throws {
+        let solver = WebViewSolverService.shared
+        let (failure, passed) = (solver.reportFailure, solver.reportPassed)
+        defer { solver.reportFailure = failure; solver.reportPassed = passed; solver.reset() }
+        solver.reset()
+        var (failed, told) = ([String](), [String]())
+        solver.reportFailure = { failed.append($0) }
+        solver.reportPassed = { told.append($0) }
+        let host = "\(UUID().uuidString.lowercased()).example"
+        let target = "https://\(host)/"
+        solver.offer(host: host, targetUrl: target, agent: nil)
+        let check = try XCTUnwrap(solver.offers.first)
+        solver.open(check)
+        XCTAssertEqual(solver.openCheck?.id, check.id)
+        XCTAssertTrue(solver.offers.isEmpty)
+        let waiting = UUID().uuidString
+        XCTAssertTrue(solver.solve(taskId: waiting, targetUrl: target), "waits for the person too")
+        XCTAssertTrue(solver.isSolving(taskId: waiting))
+        solver.pass(check, cookies: ("cf_clearance=fixture", nil))
+        XCTAssertNil(solver.openCheck)
+        XCTAssertTrue(check.passed)
+        XCTAssertEqual(told, [target])
+        XCTAssertEqual(failed, [])
+        let started = solver.startedCount
+        XCTAssertTrue(solver.solve(taskId: UUID().uuidString, targetUrl: target))
+        XCTAssertEqual(solver.startedCount, started, "no new attempt")
+    }
+
+    @MainActor
+    func testAClosedCheckEndsWhatWaitedForIt() throws {
+        let solver = WebViewSolverService.shared
+        let failure = solver.reportFailure
+        defer { solver.reportFailure = failure; solver.reset() }
+        solver.reset()
+        var failed: [String] = []
+        solver.reportFailure = { failed.append($0) }
+        let host = "\(UUID().uuidString.lowercased()).example"
+        solver.offer(host: host, targetUrl: "https://\(host)/", agent: nil)
+        let check = try XCTUnwrap(solver.offers.first)
+        solver.open(check)
+        let waiting = UUID().uuidString
+        XCTAssertTrue(solver.solve(taskId: waiting, targetUrl: "https://\(host)/"))
+        solver.close(check)
+        XCTAssertEqual(failed, [waiting])
+        solver.offer(host: host, targetUrl: "https://\(host)/", agent: nil)
+        XCTAssertTrue(solver.offers.isEmpty, "just closed: not asked again at once")
+    }
+
     private func waitUntil(_ timeout: TimeInterval = 10, _ condition: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         while ContinuousClock.now < deadline {

@@ -239,7 +239,8 @@ private struct ProblemBanners: View {
     }
 }
 
-/// Top centre: no connection, and short confirmations with their Undo.
+/// Top centre: no connection, short confirmations with their Undo, and a
+/// site's check that needs a person.
 private struct NoticeBanners: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -269,6 +270,7 @@ private struct NoticeBanners: View {
                 .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
                 .transition(bannerTransition(reduceMotion: reduceMotion))
             }
+            SiteCheckBanner()
         }
         .animation(.easeInOut(duration: 0.22), value: appState.transientNotice)
         .animation(.easeInOut(duration: 0.22), value: ConnectivityMonitor.shared.isOnline)

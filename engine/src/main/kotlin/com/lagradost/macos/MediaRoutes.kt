@@ -27,6 +27,7 @@ import com.lagradost.macos.models.WorkerUnpinRequestDto
 import com.lagradost.macos.models.SearchStreamEventDto
 import com.lagradost.macos.models.SolveCallbackRequestDto
 import com.lagradost.macos.models.SolveFailedRequestDto
+import com.lagradost.macos.models.SolvePassedRequestDto
 import com.lagradost.macos.models.SolvePendingDto
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -525,6 +526,12 @@ internal fun Route.mediaRoutes() {
                 ErrorResponseDto(error = "unknown task", detail = "no pending solve task '${request.taskId}'"),
             )
         }
+    }
+
+    post("/solve-passed") {
+        Metrics.recordRequest("solve-passed")
+        if (SolveBridge.passedByPerson(call.receive<SolvePassedRequestDto>().targetUrl)) call.respond(mapOf("status" to "ok"))
+        else call.respond(HttpStatusCode.BadRequest, ErrorResponseDto(error = "invalid request", detail = "targetUrl must be an HTTPS URL"))
     }
 
     // ---- Native JavaScript media resolution: the app runs pages in WebKit for WebViewResolver.

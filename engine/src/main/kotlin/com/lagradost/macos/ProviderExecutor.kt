@@ -131,6 +131,36 @@ object ProviderExecutor {
     /** One per fan-out (a search across providers); see [FAN_OUT_WORKER_STARTS]. */
     fun fanOutStarts() = kotlinx.coroutines.sync.Semaphore(FAN_OUT_WORKER_STARTS)
 
+    /** One fan-out's start slots, and how many of its searches took one. */
+    class FanOutStarts(val slots: kotlinx.coroutines.sync.Semaphore) {
+        val taken = java.util.concurrent.atomic.AtomicInteger()
+
+        /**
+         * Waits for a start slot for [handle]'s search, or for its worker to
+         * run or start on its own (an earlier search began it), which needs
+         * none. Returns whether a slot was taken.
+         */
+        internal suspend fun acquire(handle: com.lagradost.macos.worker.WorkerHandle): Boolean {
+            val pool = com.lagradost.macos.worker.WorkerPool
+            if (pool.isActive(handle)) return false
+            if (slots.tryAcquire()) { taken.incrementAndGet(); return true }
+            var acquired = false
+            try {
+                coroutineScope {
+                    val turn = launch { slots.acquire(); acquired = true }
+                    val active = launch { pool.awaitActive(handle); turn.cancel() }
+                    turn.join()
+                    active.cancel()
+                }
+            } catch (cancelled: Throwable) {
+                if (acquired) slots.release()
+                throw cancelled
+            }
+            if (acquired) taken.incrementAndGet()
+            return acquired
+        }
+    }
+
     /**
      * The order a fan-out asks providers in, as indices into
      * [providers]: those whose worker is running first, then the most
@@ -155,13 +185,27 @@ object ProviderExecutor {
     suspend fun searchAll(query: String, providers: List<MainAPI>, onResult: (ProviderSearchResult) -> Unit = {}): List<SearchResultDto> =
         coroutineScope {
             val listed = usable(providers)
-            val starts = fanOutStarts()
-            // Asked in fan-out order; results keep the listed order.
-            val searches = arrayOfNulls<Deferred<ProviderSearchResult>>(listed.size)
-            for (index in fanOutOrder(listed)) {
-                searches[index] = async(Dispatchers.IO) { searchOne(listed[index], query, starts).also(onResult) }
+            val starts = FanOutStarts(fanOutStarts())
+            // Said before any of them runs, so that starting one never stops
+            // another whose turn in this search is still to come.
+            val expected = listed.map { (it as? RemoteProvider)?.handle?.expectCall() }
+            val begun = System.nanoTime()
+            var complete = false
+            try {
+                // Asked in fan-out order; results keep the listed order.
+                val searches = arrayOfNulls<Deferred<ProviderSearchResult>>(listed.size)
+                for (index in fanOutOrder(listed)) {
+                    searches[index] = async(Dispatchers.IO) {
+                        try { searchOne(listed[index], query, starts, expected = expected[index]).also(onResult) } finally { expected[index]?.close() }
+                    }
+                }
+                searches.map { it!!.await() }.flatMap { it.results }.also { complete = true }
+            } finally {
+                expected.forEach { it?.close() } // those a cancelled search never got to
+                // How many extensions a search had to start; a replaced one (typing) says so.
+                DaemonLog.info("search.finished", mapOf("extensions" to expected.count { it != null }, "started" to starts.taken.get(),
+                    "outcome" to if (complete) "complete" else "replaced", "ms" to (System.nanoTime() - begun) / 1_000_000))
             }
-            searches.map { it!!.await() }.flatMap { it.results }
         }
 
     /** Outcome of one provider's search for the streaming endpoint. */
@@ -181,26 +225,31 @@ object ProviderExecutor {
      *   or the same search is running (the extension test must measure the
      *   site, not this memory). Its answer is remembered as usual.
      */
-    suspend fun searchOne(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore? = null,
-        fresh: Boolean = false): ProviderSearchResult {
+    internal suspend fun searchOne(provider: MainAPI, query: String, starts: FanOutStarts? = null,
+        fresh: Boolean = false, expected: AutoCloseable? = null): ProviderSearchResult {
         val key = searchCacheKey(provider, query)
-        if (fresh) return runSearch(provider, query, starts, key)
+        if (fresh) return runSearch(provider, query, starts, key, expected)
         cachedSearch(key)?.let { return it }
-        return joinSearchFlight(key) { runSearch(provider, query, starts, key) }
+        return joinSearchFlight(key) { runSearch(provider, query, starts, key, expected) }
     }
 
-    private suspend fun runSearch(provider: MainAPI, query: String, starts: kotlinx.coroutines.sync.Semaphore?,
-        key: String): ProviderSearchResult {
+    private suspend fun runSearch(provider: MainAPI, query: String, starts: FanOutStarts?,
+        key: String, expected: AutoCloseable?): ProviderSearchResult {
         val generation = cacheGeneration.get()
         // A search whose worker must start first takes one of its
         // fan-out's start slots, for the whole search, before a search permit.
-        val start = starts?.takeIf { provider is RemoteProvider && !provider.handle.running }
-        start?.acquire()
+        val start = starts?.takeIf { provider is RemoteProvider && it.acquire(provider.handle) }
         try {
             searchPermits.acquire()
-            try { return executeSearch(provider, query).also { storeSearch(key, it, generation) } } finally { searchPermits.release() }
+            try {
+                return executeSearch(provider, query).also { storeSearch(key, it, generation) }
+            } finally {
+                // Answered: before the slots go on, so that the next start may take this worker's place.
+                expected?.close()
+                searchPermits.release()
+            }
         } finally {
-            start?.release()
+            start?.slots?.release()
         }
     }
 

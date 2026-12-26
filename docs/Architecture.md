@@ -335,6 +335,8 @@ When a scraper encounters a Cloudflare Turnstile or anti-bot challenge (which th
 3. Once the page successfully executes its scripts and receives the clearance cookie (`cf_clearance`), Swift extracts `WKHTTPCookieStore` cookies.
 4. Swift calls `/solve-callback` on the daemon, which injects the cookies into `OkHttp` and completes the scrape seamlessly.
 
+Requests to one site share one attempt, whichever extensions they come from. An attempt whose requests were withdrawn (each letter typed replaces the search) goes on until it is 10 s old, so the next search joins it. An ordinary page without a check ends the attempt after 5 s. A page that still says it is a check (`cf-mitigated: challenge`) after 12 s needs a person: the window offers it (`SiteCheckBanner`), and Answer opens the site's page in a sheet. The app never answers a check for them. Once they pass, `/solve-passed` ends the site's back-off and the clearance is reused for up to 30 minutes. `solve.finished` records what the page was (`check`, `refused`, `ordinary`, `none`).
+
 
 Provider reassignment for unresolved library entries is an explicit Library card or History row action.
 The user selects an installed stable provider ID; display names are presentation
