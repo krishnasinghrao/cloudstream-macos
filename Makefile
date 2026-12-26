@@ -8,7 +8,7 @@
 #   make clean    - Purges build outputs, DerivedData and dist/
 #   make info     - Displays the current build manifest in dist/
 
-.PHONY: all help build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-scripts package clean info
+.PHONY: all help build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-player-set test-scripts package clean info
 
 SHELL := /bin/bash
 .SHELLFLAGS := -e -o pipefail -c
@@ -38,6 +38,7 @@ help:
 	@echo "  make test-client-full  Every client and UI test, all gated tiers provisioned (no skips)"
 	@echo "  make test-live-player  Run the live libmpv player tests (fixtures in /tmp)"
 	@echo "  make test-player-bench Run player startup benchmarks against local CDNs"
+	@echo "  make test-player-set   Play the player test set and print its results"
 	@echo "  make package       Package DMG installer -> dist/CloudStream.dmg"
 	@echo "  make clean         Purge build outputs, DerivedData and dist/"
 	@echo "  make info          Show current build info in dist/"
@@ -101,6 +102,10 @@ test-live-player:
 # Player startup benchmarks against local CDN simulators (media in /tmp/cs-bench).
 test-player-bench:
 	@./scripts/run_player_benchmarks.sh
+
+# The player test set (docs/Maintenance.md). CI compares it with the player before a change.
+test-player-set:
+	@./scripts/run_player_set.sh
 
 package:
 	@./scripts/package_app.sh

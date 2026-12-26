@@ -276,7 +276,7 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
         ("cache", "no"), ("demuxer-max-bytes", "8MiB"), ("demuxer-max-back-bytes", "0"),
         ("demuxer-readahead-secs", "0"), ("network-timeout", "10"),
         ("input-default-bindings", "no"), ("media-controls", "no"),
-    ]
+    ] + MetalVideoView.keptBehaviour
 
     /// A NULL-terminated C argument vector, valid for the closure only.
     private static func withArgv<T>(_ args: [String], _ body: (inout [UnsafePointer<CChar>?]) -> T) -> T {

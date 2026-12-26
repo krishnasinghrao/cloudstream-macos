@@ -47,6 +47,11 @@ first full lookup of this set.
 | softprops/action-gh-release | 3.0.4 | 3.0.5 | Bug fixes; still pinned by commit |
 | gradle/actions/setup-gradle | 6.4.1 | 6.5.0 | The action's own vulnerable npm dependencies; still pinned by commit |
 
+25 December 2026: mpv 0.41.0 → 0.42.0, FFmpeg 9.0.3 → 9.1 and libplacebo
+7.360.1 → 7.387.0 (which mpv 0.42 needs), compared with the player test set
+([ADR-0028](adr/0028-player-base.md)). libcurl, which mpv 0.42 can use, is not
+linked.
+
 Left as they are, on purpose:
 
 - **Ktor 3.6.x:** adds server auth, sessions, OpenAPI, HTTP/3 with a native

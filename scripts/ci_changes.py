@@ -7,6 +7,9 @@ documentation only. CI uses it to skip the engine and Mac jobs for docs-only
 pull requests; the ci-ok gate still reports, so nothing waits on a skipped
 job.
 
+With `--player` it prints `true` when the change can affect how videos play,
+which is when CI runs the player test set (docs/Maintenance.md).
+
 An empty list prints `true`: when the change set is unknown, test it all.
 """
 import fnmatch
@@ -22,6 +25,25 @@ DOCS_ONLY = (
     ".github/FUNDING.yml",
 )
 
+# What the player test set plays through: the native player's view, the media
+# stack it is built on, and the set itself. The controls around the picture
+# and the player's model aren't part of it; the unit tests cover those.
+PLAYER = (
+    "client/Sources/UI/Player/MetalVideoView.swift",
+    "client/Sources/UI/Player/Mpv*.swift",
+    "client/Sources/PlayerSupport/*",
+    "client/Sources/Services/Playback/*",
+    "client/Sources/Services/Downloads/DownloadPolicy.swift",
+    "client/Tests/PlayerSetTests.swift",
+    "scripts/build_media_stack.sh",
+    "scripts/media-patches/*",
+    "scripts/media-build-requirements.txt",
+    "scripts/bundle_media.sh",
+    "scripts/player-set/*",
+    "scripts/run_player_set.sh",
+    ".github/workflows/player-tests.yml",
+)
+
 
 def is_docs_only(path: str) -> bool:
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in DOCS_ONLY)
@@ -34,8 +56,16 @@ def needs_tests(paths) -> bool:
     return not all(is_docs_only(p) for p in paths)
 
 
+def needs_player_set(paths) -> bool:
+    paths = [p.strip() for p in paths if p.strip()]
+    if not paths:
+        return True
+    return any(fnmatch.fnmatchcase(p, pattern) for p in paths for pattern in PLAYER)
+
+
 def main() -> int:
-    print("true" if needs_tests(sys.stdin.read().splitlines()) else "false")
+    decide = needs_player_set if sys.argv[1:] == ["--player"] else needs_tests
+    print("true" if decide(sys.stdin.read().splitlines()) else "false")
     return 0
 
 

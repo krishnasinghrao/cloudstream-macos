@@ -18,6 +18,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   built on now matches the Android app's newest version, 4.9.1.
 - **Extensions you already have are converted again** the first time they start
   after this update. That first start can take a few seconds longer.
+- **Newer video libraries**: videos play with mpv 0.42 and FFmpeg 9.1, which
+  bring a year of fixes for unusual and damaged files. Pictures, sound and
+  formats stay as they were.
 
 ### Fixed
 

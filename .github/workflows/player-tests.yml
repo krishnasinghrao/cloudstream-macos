@@ -1,0 +1,145 @@
+name: player-tests
+
+# The player test set (docs/Maintenance.md, "Player test set"): plays the same
+# clips, bad connections and starts through the app's player as it is in this
+# change and as it was before it, on two of GitHub's Macs, and puts both in the
+# job summary. ci.yml calls it when the player or the media stack changes.
+on:
+  workflow_call:
+    inputs:
+      before:
+        description: Commit of the older player; empty to measure this one alone
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Made once, so both players get the same bytes.
+  clips:
+    name: Clips
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Clips made earlier
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: player-clips
+          key: player-clips-${{ hashFiles('scripts/player-set/make_clips.sh') }}
+      - name: Make the clips
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg >/dev/null
+          scripts/player-set/make_clips.sh player-clips
+      - uses: actions/upload-artifact@v7
+        with:
+          name: player-clips
+          path: player-clips
+          compression-level: 0
+          retention-days: 3
+
+  play:
+    name: Play (${{ matrix.player }})
+    needs: clips
+    strategy:
+      fail-fast: false
+      matrix:
+        player: ${{ fromJSON(inputs.before == '' && '["now"]' || '["now", "before"]') }}
+    runs-on: macos-15
+    timeout-minutes: 75
+    # Without the older run the report says so and still checks this one.
+    continue-on-error: ${{ matrix.player == 'before' }}
+    env:
+      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The older app with this change's test set, so both are asked the same.
+      - name: Go back to the older player
+        if: matrix.player == 'before'
+        env:
+          BEFORE: ${{ inputs.before }}
+        run: |
+          set -euo pipefail
+          set_files=(scripts/player-set scripts/run_player_set.sh client/Tests/PlayerSetTests.swift)
+          now="$(git rev-parse HEAD)"
+          git checkout --quiet --detach "$BEFORE"
+          git checkout "$now" -- "${set_files[@]}"
+      - uses: ./.github/actions/mac-toolchain
+      - uses: actions/download-artifact@v8
+        with:
+          name: player-clips
+          path: ${{ runner.temp }}/player-clips
+      - name: Prepare engine jar, runtime and media closure
+        run: |
+          set -euo pipefail
+          target="$(awk -F'"' '/MACOSX_DEPLOYMENT_TARGET:/ {print $2; exit}' client/project.yml)"
+          ./gradlew :engine:jar :engine:sbom --console=plain -q
+          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
+          CS_MEDIA_MIN_OS="$target" scripts/bundle_media.sh
+          du -ck client/Resources/Frameworks/*.dylib client/Resources/Binaries/* | tail -1 | sed 's/total/KB of player libraries/'
+          (cd client && xcodegen generate)
+      # A sound device that hands back what is played into it. When it can't
+      # be installed the rest is still measured and the report shows no
+      # numbers for the sound.
+      - name: Sound loopback
+        run: |
+          set -uo pipefail
+          brew install --cask blackhole-2ch && sudo killall coreaudiod; sleep 3
+          swiftc -O scripts/player-set/record_sound.swift -o "$RUNNER_TEMP/record_sound" || exit 1
+          if "$RUNNER_TEMP/record_sound" use BlackHole; then
+            echo "CS_PLAYER_SET_SOUND=BlackHole" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No sound loopback on this Mac; sound against picture isn't measured"
+          fi
+      - name: Certificates for the HTTPS servers
+        run: |
+          set -euo pipefail
+          scripts/player-set/make_certificates.sh "$RUNNER_TEMP/player-tls"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/player-tls/authority.pem"
+          echo "CS_PLAYER_SET_TLS=$RUNNER_TEMP/player-tls" >> "$GITHUB_ENV"
+      - name: Play the set
+        env:
+          CS_PLAYER_SET_DIR: ${{ runner.temp }}/player-clips
+          CS_PLAYER_SET_BUILD: CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1
+        run: scripts/run_player_set.sh "player-set/${{ matrix.player }}.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: player-set-${{ matrix.player }}
+          path: player-set/
+
+  report:
+    name: Report
+    needs: play
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: player-set-*
+          merge-multiple: true
+          path: results
+      - name: Compare
+        run: |
+          set -euo pipefail
+          status=0
+          python3 scripts/player-set/report.py compare results/now.json results/before.json > report.md || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < report.md
+          exit "$status"
