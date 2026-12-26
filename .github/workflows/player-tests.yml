@@ -120,6 +120,7 @@ jobs:
         if: always()
         with:
           name: player-set-${{ matrix.player }}
+          retention-days: 14
           path: player-set/
 
   report:
