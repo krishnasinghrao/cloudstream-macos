@@ -136,16 +136,11 @@ internal object ExtensionPreflight {
             "Incomplete DEX set."
         }
 
-        val oversized = mutableListOf<TranslationGuard.Oversized>()
-        val jars = mutableListOf<ByteArray>()
-        for (dex in dexEntries.values) {
-            val translated = TranslationGuard.translate(dex)
-            oversized.addAll(translated.untranslated)
-            jars.add(HostAbiAdapter.adaptJar(translated.jar))
-        }
+        val converted = PluginBridge.convert(dexEntries.values)
+        val oversized = converted.flatMap { it.oversized }
 
         return inspectTranslated(
-            jars = jars,
+            jars = converted.map { it.jar },
             manifest = manifest,
             sha256 = sha256,
             fileSizeBytes = source.size.toLong(),
@@ -217,13 +212,15 @@ internal object ExtensionPreflight {
                 isMember = item.type.contains('.'),
                 // Class names are the extension's own text; a few are enough to find the code.
                 referencedBy = item.referencedBy.take(8).map(::bounded),
+                filledIn = item.filledIn,
             )
         }
         val missingHostClassCount = missingDtos.count { !it.isMember }
         val missingHostMemberCount = missingDtos.count { it.isMember }
-        val missingStartupCount = missingDtos.count { it.role == "startup" }
-        val missingProviderCount = missingDtos.count { it.role == "provider" }
-        val missingOtherCount = missingDtos.count { it.role == "other" }
+        // What only draws does nothing on the Mac, wherever it is used.
+        val missingStartupCount = report.missing.count { it.mayFail && it.role == "startup" }
+        val missingProviderCount = report.missing.count { it.mayFail && it.role == "provider" }
+        val missingOtherCount = report.missing.count { !it.mayFail }
 
         val warnings = buildList {
             if (impossibleReason != null) add(impossibleReason)

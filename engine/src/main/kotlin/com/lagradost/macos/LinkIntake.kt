@@ -159,7 +159,6 @@ internal class LinkIntake {
          * fetched from a licence server needs a platform CDM: null.
          */
         // The host reads what any build of an extension may set; the opt-in guards extension authors.
-        @OptIn(com.lagradost.cloudstream3.Prerelease::class)
         internal fun clearKey(link: DrmExtractorLink): ClearKeyDto? {
             if (link.uuid != CLEARKEY_DRM_UUID || !link.licenseUrl.isNullOrBlank()) return null
             val key = link.key?.let(::keyHex) ?: return null

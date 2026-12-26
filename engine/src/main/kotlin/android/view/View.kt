@@ -19,6 +19,20 @@ open class View(private val context: Context?) {
     private val padding = IntArray(4)
 
     open fun getContext(): Context? = context
+    open fun getResources(): android.content.res.Resources? = context?.getResources()
+
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private var tag: Any? = null
+    private val tags = HashMap<Int, Any?>()
+    /** Work a view is given runs on the main looper, as on Android, although the view is on no screen. */
+    open fun post(action: Runnable): Boolean = main.post(action)
+    open fun postDelayed(action: Runnable, delayMillis: Long): Boolean = main.postDelayed(action, delayMillis)
+    open fun removeCallbacks(action: Runnable?): Boolean = true.also { if (action != null) main.removeCallbacks(action) }
+    open fun getHandler(): android.os.Handler? = main
+    open fun getTag(): Any? = tag
+    open fun setTag(tag: Any?) { this.tag = tag }
+    open fun getTag(key: Int): Any? = tags[key]
+    open fun setTag(key: Int, tag: Any?) { tags[key] = tag }
     open fun getVisibility(): Int = visibility
     open fun setVisibility(visibility: Int) { this.visibility = visibility }
     open fun isEnabled(): Boolean = enabled

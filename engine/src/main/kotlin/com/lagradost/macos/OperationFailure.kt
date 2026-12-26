@@ -30,10 +30,12 @@ internal object OperationFailures {
         if (thrown is VirtualMachineError && thrown !is StackOverflowError) throw thrown
         val causes = generateSequence(thrown) { it.cause }.take(12).toList()
         val linkage = causes.filterIsInstance<LinkageError>().firstOrNull(::isHostLinkage)
+        val missingPart = causes.firstNotNullOfOrNull { it as? MissingPartException }
         val remote = causes.filterIsInstance<RemoteHttpException>().firstOrNull()
         val code = when {
             causes.any { it is RejectedMediaResourceException } -> "rejected_media_resource"
             linkage != null -> linkageCode(linkage)
+            missingPart != null -> "missing_host_member"
             causes.any { it is PluginBridge.UnsupportedExtensionException || it is NotImplementedError || TranslationGuard.isUntranslated(it) } -> "unsupported_capability"
             thrown is TimeoutCancellationException || (thrown is WorkerFailure && thrown.kind == WorkerFailure.Kind.TIMEOUT) -> "timeout"
             thrown is WorkerFailure && thrown.kind == WorkerFailure.Kind.CRASHED ->
@@ -77,7 +79,7 @@ internal object OperationFailures {
             "worker_storage_error" -> "The extension's files on this Mac were missing or could not be read. Try again."
             else -> "The extension failed during $stage."
         }
-        val symbol = linkage?.let(::missingSymbol)
+        val symbol = linkage?.let(::missingSymbol) ?: missingPart?.part?.take(240)
         val providerId = provider?.let(PluginBridge::providerId)
         return OperationException(OperationFailureDto(code, stage, UUID.randomUUID().toString(), message,
             retryable = code in RETRYABLE || remote?.status?.let { it == 429 || it >= 500 } == true,

@@ -77,7 +77,6 @@ class LinkPipelineTest {
         assertEquals("failure", response.outcome)
     }
 
-    @OptIn(com.lagradost.cloudstream3.Prerelease::class)
     @Test fun `clear key links carry hex keys and other DRM systems are skipped`() = runBlocking<Unit> {
         // W3C ClearKey JSON values: base64url without padding, as Android hands them to ExoPlayer.
         val kid = "nrQFDeRLSAKTLifXUIPiZg"

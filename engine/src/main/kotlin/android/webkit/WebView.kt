@@ -74,7 +74,7 @@ interface WebResourceRequest {
     fun getRequestHeaders(): Map<String, String>
 }
 
-open class WebView(context: Context?) {
+open class WebView(context: Context?) : android.view.ViewGroup(context) {
     private val settings = WebSettings()
     private val session = java.util.UUID.randomUUID().toString()
     private val interfaces = java.util.concurrent.ConcurrentHashMap<String, Any>()
@@ -97,7 +97,24 @@ open class WebView(context: Context?) {
         }
     }
 
+    /** The address asked for last; Android gives the page's own, which can differ after a redirect. */
+    @Volatile private var address: String? = null
+    @Volatile private var loading = false
+    private var lastLoad: (() -> Unit)? = null
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {}
     open fun getSettings(): WebSettings = settings
+    open fun getUrl(): String? = address
+    open fun getOriginalUrl(): String? = address
+    /** The page's title isn't known here; Android too returns null until the page has given one. */
+    open fun getTitle(): String? = null
+    open fun getProgress(): Int = if (loading) 10 else 100
+    open fun reload() { lastLoad?.invoke() }
+    /** Only one page is kept, so there is none to go back or forward to. */
+    open fun canGoBack(): Boolean = false
+    open fun canGoForward(): Boolean = false
+    open fun goBack() {}
+    open fun goForward() {}
     open fun setWebViewClient(client: WebViewClient) { this.client = client }
     open fun setWebChromeClient(client: WebChromeClient?) {}
     open fun addJavascriptInterface(obj: Any, name: String) { interfaces[name] = obj }
@@ -125,6 +142,9 @@ open class WebView(context: Context?) {
 
     private fun load(url: String? = null, html: String? = null, baseUrl: String? = null) {
         if (destroyed) return
+        address = url ?: baseUrl ?: "about:blank"
+        loading = true
+        lastLoad = { load(url, html, baseUrl) }
         operations.trySend { transport ->
             transport(com.lagradost.macos.WebViewRequest(session, "load", url = url, html = html, baseUrl = baseUrl,
                 userAgent = settings.getUserAgentString(), interfaces = interfaces.keys.toList()))
@@ -157,7 +177,11 @@ open class WebView(context: Context?) {
                 catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                 catch (_: Exception) { kotlinx.coroutines.delay(2_000); continue }
             for (event in response.events) when (event.kind) {
-                "finished" -> client?.let { c -> main.post { c.onPageFinished(this, event.url) } }
+                "finished" -> {
+                    loading = false
+                    event.url?.let { address = it }
+                    client?.let { c -> main.post { c.onPageFinished(this, event.url) } }
+                }
                 "call" -> invoke(event)
             }
             if (!response.alive) { polling.set(false); return }
@@ -197,6 +221,9 @@ open class CookieManager private constructor() {
     open fun setAcceptThirdPartyCookies(webview: WebView?, accept: Boolean) {}
     open fun getCookie(url: String?): String? = null
     open fun setCookie(url: String?, value: String?) {}
+    open fun setCookie(url: String?, value: String?, callback: ValueCallback<Boolean>?) { callback?.onReceiveValue(false) }
+    open fun acceptCookie(): Boolean = false
+    open fun removeSessionCookies(callback: ValueCallback<Boolean>?) { callback?.onReceiveValue(false) }
     open fun removeAllCookies(callback: ValueCallback<Boolean>?) { callback?.onReceiveValue(false) }
     open fun flush() {}
 
@@ -208,6 +235,7 @@ open class CookieManager private constructor() {
 
 open class WebStorage private constructor() {
     open fun deleteAllData() {}
+    open fun deleteOrigin(origin: String?) {}
 
     companion object {
         private val instance = WebStorage()

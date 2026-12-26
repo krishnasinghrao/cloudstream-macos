@@ -759,8 +759,8 @@ object RepositoryService {
                 com.lagradost.macos.models.CompatibilityDto(
                     profile = report.profile,
                     current = report.profile == RuntimeProfile.VERSION,
-                    coreCode = report.missing.filter { it.role != "other" }.map { readableHostSymbol(it.type) },
-                    otherCode = report.missing.filter { it.role == "other" }.map { readableHostSymbol(it.type) },
+                    coreCode = report.missing.filter(MissingHostType::mayFail).map { readableHostSymbol(it.type) },
+                    otherCode = report.missing.filterNot(MissingHostType::mayFail).map { readableHostSymbol(it.type) },
                     truncated = report.truncated,
                 )
             },
