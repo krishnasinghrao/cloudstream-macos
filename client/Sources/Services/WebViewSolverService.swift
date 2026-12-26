@@ -438,8 +438,11 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
                              decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         MainActor.assumeIsolated {
             let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
-            // A shown check is there to be answered, not to browse from.
-            if navigationAction.navigationType == .linkActivated, webView === self.openCheck?.webView {
+            // A shown check is there to be answered, not to browse from, and
+            // the page says whose it is: a redirect can't put another site there.
+            if let check = self.openCheck, webView === check.webView,
+               navigationAction.navigationType == .linkActivated
+                || navigationAction.targetFrame?.isMainFrame != false && !Self.belongs(navigationAction.request.url, to: check.host) {
                 decisionHandler(.cancel)
                 return
             }
@@ -448,6 +451,14 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
             decisionHandler(["https", "about"].contains(scheme) &&
                 WebContentNetworkPolicy.shared.allowsNavigation(to: navigationAction.request.url) ? .allow : .cancel)
         }
+    }
+
+    /// The site itself, or with or without its "www": a clearance is good for no other.
+    nonisolated static func belongs(_ url: URL?, to host: String) -> Bool {
+        guard let url else { return false }
+        if url.scheme?.lowercased() == "about" { return true }
+        guard let other = url.host?.lowercased(), !other.isEmpty else { return false }
+        return other == host || other.hasSuffix("." + host) || host.hasSuffix("." + other)
     }
 
     /// What the site shows decides how the attempt goes on.
@@ -472,7 +483,10 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         Task { @MainActor [weak self, weak webView] in
-            guard let self, let webView, let id = self.attemptID(for: webView) else { return }
+            guard let self, let webView else { return }
+            // Without a first page the sheet would stay empty.
+            if let check = self.openCheck, webView === check.webView, webView.backForwardList.currentItem == nil { check.unavailable = true }
+            guard let id = self.attemptID(for: webView) else { return }
             self.finish(id, outcome: "navigation_failed")
         }
     }

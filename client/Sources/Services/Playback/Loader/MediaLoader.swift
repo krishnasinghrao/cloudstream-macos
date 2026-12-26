@@ -577,13 +577,17 @@ final class MediaLoader: @unchecked Sendable {
         return false
     }
 
+    /// No file is larger. A server that says so is wrong, and numbers worked
+    /// out from its size would not fit an `Int`.
+    static let largestFile: Int64 = 1 << 50
+
     /// `bytes 0-99/1234`; the total is nil for `*`.
     static func contentRange(_ value: String?) -> (start: Int64, total: Int64?)? {
         guard let value, value.lowercased().hasPrefix("bytes ") else { return nil }
         let parts = value.dropFirst(6).split(separator: "/", maxSplits: 1)
         guard parts.count == 2, let start = parts[0].split(separator: "-").first.flatMap({ Int64($0.trimmingCharacters(in: .whitespaces)) }) else { return nil }
         let total = Int64(parts[1].trimmingCharacters(in: .whitespaces))
-        guard start >= 0, total.map({ $0 > start }) ?? true else { return nil }
+        guard start >= 0, total.map({ $0 > start && $0 <= largestFile }) ?? true else { return nil }
         return (start, total)
     }
 

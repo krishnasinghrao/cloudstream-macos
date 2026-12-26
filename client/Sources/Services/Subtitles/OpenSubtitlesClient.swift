@@ -309,7 +309,8 @@ struct OpenSubtitlesClient: Sendable {
         try await pace.wait()
         let response = try await send(request, maxBytes)
         guard response.status == 429 else { return response }
-        try await Task.sleep(for: .seconds(min(max(response.retryAfter ?? 1, 0), 5)))
+        let asked = response.retryAfter.flatMap { $0.isFinite ? $0 : nil } ?? 1
+        try await Task.sleep(for: .seconds(min(max(asked, 0), 5)))
         try await pace.wait()
         let second = try await send(request, maxBytes)
         guard second.status != 429 else { throw OpenSubtitlesError.busy }
