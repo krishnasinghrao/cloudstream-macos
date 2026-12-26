@@ -203,8 +203,16 @@ final class UserPreferences {
         didSet { defaults.set(subtitlePosition, forKey: "subtitlePosition") }
     }
 
+    /// Wanted sound, most wanted first: `SourcePreferences.originalAudio` or
+    /// a language code.
+    var preferredAudioLanguages: [String] {
+        didSet { defaults.set(preferredAudioLanguages, forKey: "preferredAudioLanguages") }
+    }
+
+    static let defaultAudioLanguages = [SourcePreferences.originalAudio, "en"]
+
     var sourcePreferences: SourcePreferences {
-        SourcePreferences(priority: sourcePriority, avoided: Set(avoidedSources), maxQuality: playbackMaxQuality)
+        SourcePreferences(priority: sourcePriority, avoided: Set(avoidedSources), maxQuality: playbackMaxQuality, audio: preferredAudioLanguages)
     }
 
     static let knownSourcesLimit = 200
@@ -225,10 +233,14 @@ final class UserPreferences {
     /// The name a link is ranked by, or nil when it is not worth listing: a
     /// link without a source is ranked by its name, which is often a file
     /// name or a title, so only a short name that reads like a server counts.
+    /// A source that names the language in its links is listed once, not once
+    /// for each.
     static func sourceName(of link: StreamLinkDto) -> String? {
         if !link.source.isEmpty {
             let source = link.source.trimmingCharacters(in: .whitespacesAndNewlines)
-            return source.isEmpty ? nil : source
+            guard !source.isEmpty else { return nil }
+            let facts = LinkFacts(sourceName: source)
+            return facts.audio == .unknown ? source : facts.family
         }
         let name = link.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 24, !looksLikeFileName(name) else { return nil }
@@ -478,6 +490,7 @@ final class UserPreferences {
         self.findSubtitlesAutomatically = defaults.bool(forKey: "findSubtitlesAutomatically")
         let legacyLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
         self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages") ?? [legacyLanguage]
+        self.preferredAudioLanguages = defaults.stringArray(forKey: "preferredAudioLanguages") ?? Self.defaultAudioLanguages
         self.subtitleFont = defaults.string(forKey: "subtitleFont")
         self.subtitleBold = defaults.bool(forKey: "subtitleBold")
         self.subtitleShadowOffset = defaults.object(forKey: "subtitleShadowOffset") as? Double ?? 0
@@ -602,6 +615,7 @@ final class UserPreferences {
         if let v = bool("autoSelectSubtitles") { autoSelectSubtitles = v }
         if let v = bool("findSubtitlesAutomatically") { findSubtitlesAutomatically = v }
         if let v = strings("preferredSubtitleLanguages") { preferredSubtitleLanguages = v }
+        if let v = strings("preferredAudioLanguages") { preferredAudioLanguages = v }
         if let v = string("subtitleFont") { subtitleFont = v }
         if let v = bool("subtitleBold") { subtitleBold = v }
         if let v = double("subtitleShadowOffset"), (0...10).contains(v) { subtitleShadowOffset = v }

@@ -16,9 +16,9 @@ struct GiveUpPolicy: Sendable {
     /// A first link that should not start at once (an avoided source, above
     /// the quality cap) waits this long for better links.
     var betterFirstLinkWait: Duration = .milliseconds(1500)
-    /// After a start, a higher-ranked link that arrives within this time,
-    /// before the first frame, replaces the one loading.
-    var startSwitchWindow: Duration = .seconds(3)
+    /// When a better link replaces the one that starts, and how long the
+    /// picture of a poor one is held back.
+    var startGate = StartGate.Limits()
     /// A link whose stream has not opened by now gets company: another source
     /// loads beside it, and whichever shows a picture first plays.
     var companionAfter: Duration = .seconds(4)

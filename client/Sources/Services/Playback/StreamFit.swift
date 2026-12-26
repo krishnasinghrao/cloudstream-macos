@@ -219,13 +219,15 @@ struct StreamFit: Equatable {
     /// quarter of the data); what it really needs is measured once it plays,
     /// and the step repeats if it is still too much. Ties go to the same
     /// source, then the better ranked link. Nil when no lower quality is left.
+    /// - Parameter keepsAudio: whether a link's sound is as good to the user.
+    ///   Speed alone never changes the language.
     static func lowerQualityIndex(in links: [StreamLinkDto], current: Int, excluding failed: Set<String>,
-                                  bitrate: Double?, networkRate: Double?) -> Int? {
+                                  bitrate: Double?, networkRate: Double?, keepsAudio: (StreamLinkDto) -> Bool = { _ in true }) -> Int? {
         guard links.indices.contains(current) else { return nil }
         let quality = links[current].quality
         guard isKnownQuality(quality) else { return nil }
         let lower = links.indices.filter {
-            isKnownQuality(links[$0].quality) && links[$0].quality < quality && !failed.contains(links[$0].url)
+            isKnownQuality(links[$0].quality) && links[$0].quality < quality && !failed.contains(links[$0].url) && keepsAudio(links[$0])
         }
         // Among equal qualities the same source comes first (it already
         // played), then the better ranked link.

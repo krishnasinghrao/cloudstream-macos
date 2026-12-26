@@ -281,6 +281,9 @@ enum LanguageMatcher {
         return englishNames.first { text.hasPrefix($0.key) }?.value
     }
 
+    /// The language a word names in English, and only a whole name.
+    static func codeOfName(_ name: String) -> String? { englishNames[name] }
+
     static func matches(_ trackLanguage: String?, _ wanted: String?) -> Bool {
         guard let lhs = code(trackLanguage), let rhs = code(wanted) else { return false }
         return lhs == rhs
@@ -334,6 +337,7 @@ enum TrackSelectionPolicy {
         remembered: TitlePlaybackSnapshot?,
         preferredSubtitleLanguages: [String],
         autoSelectSubtitles: Bool,
+        preferredAudio: [String] = [],
     ) -> Plan {
         var plan = Plan(audioTrack: nil, subtitleTrack: nil, isComplete: true)
 
@@ -355,6 +359,8 @@ enum TrackSelectionPolicy {
                 // Keep looking: external audio tracks arrive after the file opens.
                 plan.isComplete = false
             }
+        } else if let track = preferredTrack(in: audio, preferredAudio) {
+            plan.audioTrack = track.id
         } else if let selected = audio.first(where: { $0.isSelected && ($0.isCommentary || $0.isAudioDescription) }),
                   let main = audio.filter({ !$0.isCommentary && !$0.isAudioDescription }).sorted(by: { lhs, rhs in
                       let lhsLanguage = LanguageMatcher.matches(lhs.lang, selected.lang)
@@ -383,6 +389,23 @@ enum TrackSelectionPolicy {
         return plan
     }
 
+    /// The main track in the first wanted language that the file has. "Original"
+    /// is only known by name: without one, the file's own choice is as good a
+    /// guess as any, and stays.
+    private static func preferredTrack(in audio: [MpvTrack], _ wishes: [String]) -> MpvTrack? {
+        let main = audio.filter { !$0.isCommentary && !$0.isAudioDescription }
+        guard main.count > 1 else { return nil }
+        for wish in wishes {
+            let isOriginal = wish == SourcePreferences.originalAudio
+            let matching = main.filter {
+                isOriginal ? $0.title?.localizedCaseInsensitiveContains("original") == true : LanguageMatcher.matches($0.lang, wish)
+            }
+            if let track = matching.first(where: \.isDefault) ?? matching.first { return track }
+            if isOriginal { return nil }
+        }
+        return nil
+    }
+
     private static func subtitleWishes(remembered: TitlePlaybackSnapshot?, preferred: [String], automatic: Bool) -> [String] {
         if let language = remembered?.subtitleLanguage { return [language] }
         return automatic ? preferred : []
@@ -391,10 +414,12 @@ enum TrackSelectionPolicy {
     /// The same wishes as `plan`, for the player to open the file with. A
     /// track picked only once the file is open makes it throw away what it
     /// has read and ask the source again, twice.
-    static func languages(remembered: TitlePlaybackSnapshot?, preferredSubtitleLanguages: [String], autoSelectSubtitles: Bool) -> Languages {
+    static func languages(remembered: TitlePlaybackSnapshot?, preferredSubtitleLanguages: [String], autoSelectSubtitles: Bool,
+                          preferredAudio: [String] = []) -> Languages {
         let subtitles = remembered?.subtitlesOff == true
             ? [] : subtitleWishes(remembered: remembered, preferred: preferredSubtitleLanguages, automatic: autoSelectSubtitles)
-        return Languages(audio: [remembered?.audioLanguage].compactMap(LanguageMatcher.code), subtitles: subtitles.compactMap(LanguageMatcher.code))
+        let named = remembered?.audioLanguage.map { [$0] } ?? Array(preferredAudio.prefix { $0 != SourcePreferences.originalAudio })
+        return Languages(audio: named.compactMap(LanguageMatcher.code), subtitles: subtitles.compactMap(LanguageMatcher.code))
     }
 
     /// Language codes, the most wanted first.

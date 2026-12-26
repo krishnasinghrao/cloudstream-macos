@@ -444,7 +444,7 @@ private struct PlaybackCommands: View {
 
         if let session = player.session, session.links.count > 1 {
             Menu("Quality & Sources") {
-                PlayerMirrorPicker(session: session, player: player)
+                PlayerSourcePicker(player: player)
             }
         } else {
             Menu("Quality & Sources") {}

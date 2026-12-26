@@ -18,27 +18,41 @@ enum SourceChoice {
     static func startsImmediately(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences,
                                   learnedScore: Double? = nil) -> Bool {
         guard !LinkRanker.isDolbyVisionOnly(link) else { return false }
-        let key = LinkRanker.sourceKey(link)
-        if let remembered, key == remembered.key, remembered.quality == nil || remembered.quality == link.quality { return true }
+        if let remembered, LinkRanker.isRemembered(link, remembered, title: preferences.title),
+           remembered.quality == nil || remembered.quality == link.quality { return true }
         if let learnedScore, learnedScore <= SourceLearning.failsScore { return false }
-        if key == preferences.priority.first { return true }
-        return !preferences.avoided.contains(key) && (preferences.maxQuality == 0 || link.quality <= preferences.maxQuality)
+        let tier = LinkRanker.sourceTier(link, preferences)
+        if tier == (0, 0) { return true }
+        return tier.0 != 2 && (preferences.maxQuality == 0 || link.quality <= preferences.maxQuality)
     }
 
     /// The title's remembered source or the user's first-priority source:
     /// the link a start is really waiting for.
     static func isPreferredSource(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences) -> Bool {
-        let key = LinkRanker.sourceKey(link)
-        return key == remembered?.key || key == preferences.priority.first
+        if let remembered, LinkRanker.isRemembered(link, remembered, title: preferences.title) { return true }
+        return !preferences.priority.isEmpty && LinkRanker.sourceTier(link, preferences) == (0, 0)
+    }
+
+    /// How a link does as the one to start with. The title's remembered source
+    /// is what the user chose, whatever it is; of a link that doesn't say its
+    /// quality nothing better is known.
+    static func standing(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences,
+                         goodQuality: Int) -> StartGate.Standing {
+        if let remembered, LinkRanker.isRemembered(link, remembered, title: preferences.title) { return .good }
+        let facts = LinkFacts(link, title: preferences.title)
+        // Nothing is known against a name that doesn't say its language.
+        if facts.audio != .unknown, LinkRanker.audioGroup(facts, preferences.audio) > 0 { return .wrongAudio }
+        let enough = preferences.maxQuality > 0 ? min(preferences.maxQuality, goodQuality) : goodQuality
+        return facts.quality > 0 && facts.quality < enough ? .lowQuality : .good
     }
 
     /// The link to load beside one that stays silent at the start: a source on
-    /// another host, at the same quality when there is one, and one not set
-    /// aside before one that is. Only links after `current` are asked, the
-    /// others had their turn.
+    /// another host, with a sound that fits as well, at the same quality when
+    /// there is one, and one not set aside before one that is. Only links after
+    /// `current` are asked, the others had their turn.
     /// - Parameter canStandBy: whether a second player can load it.
     static func companion(of current: Int, in links: [StreamLinkDto], failed: Set<String>, setAside: SetAsideHosts,
-                          canStandBy: (StreamLinkDto) -> Bool) -> Int? {
+                          preferences: SourcePreferences = .none, canStandBy: (StreamLinkDto) -> Bool) -> Int? {
         guard links.indices.contains(current) else { return nil }
         let silent = links[current], silentHost = SourceLearning.host(of: silent)
         let candidates = links.indices.filter {
@@ -47,7 +61,7 @@ enum SourceChoice {
         }
         // Rank order decides among equals.
         func cost(_ index: Int) -> Int {
-            (setAside.contains(links[index]) ? 2 : 0) + (links[index].quality == silent.quality ? 0 : 1)
+            (LinkRanker.keepsAudio(from: silent, to: links[index], preferences) ? 0 : 4) + (setAside.contains(links[index]) ? 2 : 0) + (links[index].quality == silent.quality ? 0 : 1)
         }
         return candidates.min { (cost($0), $0) < (cost($1), $1) }
     }
@@ -55,15 +69,24 @@ enum SourceChoice {
     // MARK: After a failure
 
     /// The link to move on to after `current`: the next one in rank order
-    /// that has not failed and whose host is not set aside. After a busy site,
-    /// another site comes first. Links before `current` were tried already,
+    /// that has not failed. The host that just let the user down comes last,
+    /// then the sound counts before anything else: the same audio in a lower
+    /// quality, or on a host set aside earlier, before another language. Links before `current` were tried already,
     /// after a return to an earlier source, and each would cost a load
     /// deadline to fail again.
     static func nextLink(after current: Int, in links: [StreamLinkDto], failed: Set<String>, busyHost: String?,
-                         setAside: SetAsideHosts = SetAsideHosts()) -> Int? {
-        let untried = links.indices.filter { $0 > current && !failed.contains(links[$0].url) }
-        let elsewhere = busyHost.map { busy in untried.filter { SourceLearning.host(of: links[$0]) != busy } } ?? untried
-        return elsewhere.first { !setAside.contains(links[$0]) } ?? elsewhere.first ?? untried.first
+                         setAside: SetAsideHosts = SetAsideHosts(), preferences: SourcePreferences = .none) -> Int? {
+        let failing = links.indices.contains(current) ? links[current] : nil
+        let failingHost = failing.flatMap { setAside.contains($0) ? SourceLearning.host(of: $0) : nil }
+        func cost(_ index: Int) -> (Int, Int, Int) {
+            let host = SourceLearning.host(of: links[index])
+            let isSameHost = host != nil && (host == busyHost || host == failingHost)
+            let losesAudio = failing.map { !LinkRanker.keepsAudio(from: $0, to: links[index], preferences) } ?? false
+            return (isSameHost ? 1 : 0, losesAudio ? 1 : 0, setAside.contains(links[index]) ? 1 : 0)
+        }
+        return links.indices.filter { $0 > current && !failed.contains(links[$0].url) }
+            .map { (cost: cost($0), index: $0) }
+            .min { $0.cost != $1.cost ? $0.cost < $1.cost : $0.index < $1.index }?.index
     }
 
     /// Another link of `link`'s source that has not failed, at its quality
@@ -79,8 +102,9 @@ enum SourceChoice {
     }
 
     private static func sameSource(as link: StreamLinkDto, in links: [StreamLinkDto], where wanted: (Int) -> Bool) -> Int? {
-        let key = LinkRanker.sourceKey(link)
-        let same = links.indices.filter { wanted($0) && LinkRanker.sourceKey(links[$0]) == key }
+        // Under another spelling too, when it names the same sound.
+        let source = RememberedSource(key: LinkRanker.sourceKey(link))
+        let same = links.indices.filter { wanted($0) && LinkRanker.isRemembered(links[$0], source) }
         return same.first { links[$0].quality == link.quality } ?? same.first
     }
 
@@ -95,11 +119,13 @@ enum SourceChoice {
 
     /// The mirror to leave a starved source for: the first later one on
     /// another host (the same host is likely as slow) that is not set aside,
-    /// else the next one.
+    /// else the next one. A slow source is no reason to hear another language.
     static func afterStarving(in links: [StreamLinkDto], current: Int, failed: Set<String> = [],
-                              setAside: SetAsideHosts = SetAsideHosts()) -> Int? {
+                              setAside: SetAsideHosts = SetAsideHosts(), preferences: SourcePreferences = .none) -> Int? {
         guard links.indices.contains(current) else { return nil }
-        let untried = links.indices.filter { $0 > current && !failed.contains(links[$0].url) }
+        let untried = links.indices.filter {
+            $0 > current && !failed.contains(links[$0].url) && LinkRanker.keepsAudio(from: links[current], to: links[$0], preferences)
+        }
         let starved = SourceLearning.host(of: links[current])
         let elsewhere = untried.filter { SourceLearning.host(of: links[$0]) != starved }
         return elsewhere.first { !setAside.contains(links[$0]) } ?? elsewhere.first ?? untried.first
