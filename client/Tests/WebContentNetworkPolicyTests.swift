@@ -348,6 +348,17 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         XCTAssertEqual(Page(status: 404, headers: [:]), .ordinary)
     }
 
+    func testAShownCheckStaysOnItsSite() {
+        func belongs(_ address: String) -> Bool { WebViewSolverService.belongs(URL(string: address), to: "site.example") }
+        XCTAssertTrue(belongs("https://site.example/a"))
+        XCTAssertTrue(belongs("https://www.site.example/"))
+        XCTAssertTrue(belongs("about:blank"))
+        XCTAssertTrue(WebViewSolverService.belongs(URL(string: "https://site.example/"), to: "www.site.example"))
+        XCTAssertFalse(belongs("https://othersite.example/"))
+        XCTAssertFalse(belongs("https://site.example.evil.test/"))
+        XCTAssertFalse(WebViewSolverService.belongs(nil, to: "site.example"))
+    }
+
     /// A check that needs a person is offered once for a site, and not again after a no.
     @MainActor
     func testACheckIsOfferedOnceForASiteAndNotAgainOnceDeclined() async throws {

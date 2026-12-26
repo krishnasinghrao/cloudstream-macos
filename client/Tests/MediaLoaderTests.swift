@@ -485,6 +485,7 @@ final class MediaLoaderTests: XCTestCase {
         XCTAssertEqual(MediaLoader.contentRange("bytes 0-99/1234")?.total, 1234)
         XCTAssertEqual(MediaLoader.contentRange("bytes 100-1233/1234")?.start, 100)
         XCTAssertNil(MediaLoader.contentRange("bytes 5-9/*")?.total)
+        XCTAssertNil(MediaLoader.contentRange("bytes 0-99/9223372036854775807"), "no file is that large")
         for wrong in [nil, "", "bytes */1234", "items 0-9/10", "bytes 0-9", "bytes 10-19/10", "bytes x-9/10"] {
             XCTAssertNil(MediaLoader.contentRange(wrong), wrong ?? "nil")
         }

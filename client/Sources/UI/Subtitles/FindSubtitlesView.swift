@@ -26,6 +26,8 @@ enum FindSubtitlesWindow {
         let window = NSWindow(contentViewController: NSHostingController(rootView: FindSubtitlesView(model: model, onClose: { dismiss() })))
         window.styleMask = [.titled]
         window.title = "Find Subtitles"
+        // Quitting, logging out and an update's restart don't wait for it.
+        window.preventsApplicationTerminationWhenModal = false
         sheet = window
         parent.beginSheet(window) { _ in
             model.stop()
