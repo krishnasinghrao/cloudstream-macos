@@ -1,0 +1,20 @@
+name: sidebar-probe
+on:
+  push:
+    branches: [claude/sidebar-icons-probe]
+permissions:
+  contents: read
+jobs:
+  mini:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26]
+        sdk: ["26.2", native]
+        exclude: [{os: macos-26, sdk: native}]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - run: probe/mini.sh ${{ matrix.sdk }}
