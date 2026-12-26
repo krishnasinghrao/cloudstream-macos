@@ -35,6 +35,10 @@ local network, a host that wants small requests.
 - *It steps aside.* A server without ranges, a playlist behind a file's
   address, an encryption that fails, a 403 at the start: the same load goes to
   FFmpeg, so nothing that played stops playing.
+- *A slow source starts with a second more in hand.* Only when it needs more
+  connections; every other video starts as soon as it can. Without it the
+  sound output takes all there is at once, and the picture stops again right
+  after it began.
 - *Trouble stays hidden while there is video in hand.* A broken connection is
   made again; a link that expired is asked for once more. The file fails only
   when the player has run dry.

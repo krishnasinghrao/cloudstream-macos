@@ -115,7 +115,13 @@ final class MediaLoader: @unchecked Sendable {
 
     // Speed
     private var needed: Double?
-    private var connections = 1
+    private var connections = 1 {
+        didSet {
+            guard (connections > 1) != (oldValue > 1), let severalHandler else { return }
+            let several = connections > 1
+            DispatchQueue.main.async { severalHandler(several) }
+        }
+    }
     private var sampleStart: Date?
     private var sampleBytes: Int64 = 0
     private var sampleRested = false
@@ -220,6 +226,14 @@ final class MediaLoader: @unchecked Sendable {
         set { withLock { failureHandler = newValue } }
     }
     private var failureHandler: (@Sendable (String) -> Void)?
+
+    /// Called on the main thread when the source turned out too slow for one
+    /// connection and gets more, and when it is back at one.
+    var onSeveralConnections: (@Sendable (Bool) -> Void)? {
+        get { withLock { severalHandler } }
+        set { withLock { severalHandler = newValue } }
+    }
+    private var severalHandler: (@Sendable (Bool) -> Void)?
 
     private func withLock<T>(_ body: () -> T) -> T {
         condition.lock()

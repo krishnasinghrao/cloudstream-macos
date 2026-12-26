@@ -494,6 +494,7 @@ final class MetalVideoView: NSView {
                     self?.onStartFile?()
                 },
                 onPlaybackRestart: { [weak self] in
+                    self?.showedPicture = true
                     self?.cancelNearStart()
                     self?.watchStartPace()
                     self?.onPlaybackRestart?()
@@ -566,6 +567,7 @@ final class MetalVideoView: NSView {
         pendingSubtitles = subtitles
         addedSubtitleURLs = []
         fileLoaded = false
+        showedPicture = false
         eofReported = false
         cancelNearStart()
         startPaceTask?.cancel()
@@ -608,6 +610,7 @@ final class MetalVideoView: NSView {
                 Self.setStringListAsync(mpv, "http-header-fields", split.fields)
                 Self.setStringAsync(mpv, "user-agent", userAgent)
                 Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
+                Self.setStringAsync(mpv, "cache-pause-initial", "no")
                 Self.commandAsync(mpv, ["playlist-next", "force"], tag: loadTag)
             }
             requestRedraw()
@@ -651,6 +654,7 @@ final class MetalVideoView: NSView {
             Self.setStringAsync(mpv, "user-agent", userAgent)
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
             Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
+            Self.setStringAsync(mpv, "cache-pause-initial", "no")
             Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
             // HLS: the variant this connection can carry (`max` until it is measured).
             Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
@@ -725,6 +729,7 @@ final class MetalVideoView: NSView {
         bufferPlan = plan
         guard let mpv = mpvHandle else { return }
         Self.applyBufferPlan(mpv, plan, onDisk: diskBudget != nil)
+        if startsCarefully { Self.setStringAsync(mpv, "cache-pause-wait", String(Self.carefulStartSeconds)) }
     }
 
     /// The disk space the playing file may use; nil while it is kept in memory.
@@ -758,8 +763,16 @@ final class MetalVideoView: NSView {
     /// soon as mpv has played what it held.
     private func watch(_ entry: MediaLoaderSlot.Entry?) {
         watchedLoader = entry?.id
+        startsCarefully = false
+        carefulFrom = nil
         guard let entry else { return }
         let id = entry.id
+        entry.loader.onSeveralConnections = { [weak self] several in
+            MainActor.assumeIsolated {
+                guard let self, self.loaders.current?.id == id, !self.showedPicture else { return }
+                self.setCarefulStart(several)
+            }
+        }
         entry.loader.onFailure = { [weak self] reason in
             Task { @MainActor in
                 guard let self, self.watchedLoader == id else { return }
@@ -767,6 +780,29 @@ final class MetalVideoView: NSView {
                 self.reportPlaybackFailure("read_failed/" + reason)
             }
         }
+    }
+
+    /// A video from a source that gets more connections starts with a second
+    /// more in hand. The pieces only just begin to arrive in order then, and
+    /// a picture that stops right after it began is worse than one that
+    /// begins a moment later.
+    private var startsCarefully = false
+    private var carefulFrom: Double?
+    private var showedPicture = false
+    static let carefulStartSeconds = 1
+
+    private func setCarefulStart(_ careful: Bool) {
+        guard careful != startsCarefully, let mpv = mpvHandle else { return }
+        startsCarefully = careful
+        Self.setStringAsync(mpv, "cache-pause-initial", careful ? "yes" : "no")
+        Self.setStringAsync(mpv, "cache-pause-wait", String(careful ? Self.carefulStartSeconds : bufferPlan.resumeSeconds))
+    }
+
+    /// It plays: from here on a stop waits for as much as the plan says.
+    private func endCarefulStart(at position: Double) {
+        guard startsCarefully, showedPicture else { return }
+        guard let from = carefulFrom else { carefulFrom = position; return }
+        if abs(position - from) > 1 { setCarefulStart(false) }
     }
 
     /// mpv could not open or go on with the file.
@@ -888,6 +924,8 @@ final class MetalVideoView: NSView {
             if let seconds = value.doubleValue, let average = loaders.current?.loader.noteDuration(seconds) {
                 onPropertyChange?("file-bitrate", .double(average * 8))
             }
+        case "time-pos":
+            if let position = value.doubleValue { endCarefulStart(at: position) }
         case "paused-for-cache":
             loaders.current?.loader.noteStarving(value.boolValue ?? false)
         case "dwidth", "dheight":
