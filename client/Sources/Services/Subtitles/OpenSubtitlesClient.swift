@@ -210,12 +210,12 @@ struct OpenSubtitlesClient: Sendable {
     }
 
     func logIn(username: String, password: String) async throws -> OpenSubtitlesSession {
-        let json: [String: Any]
-        do {
-            json = try await object(request("login", body: ["username": username, "password": password]))
-        } catch OpenSubtitlesError.refused, OpenSubtitlesError.server(400) {
-            throw OpenSubtitlesError.wrongPassword
-        }
+        let response = try await answer(request("login", body: ["username": username, "password": password]), maxBytes: Self.answerBytes)
+        // Only these two are about the password. A 403 comes from a network
+        // that blocks the site or from a turned-away app; taken for a wrong
+        // password it would delete the saved account.
+        if response.status == 401 || response.status == 400 { throw OpenSubtitlesError.wrongPassword }
+        let json = try Self.object(response)
         guard let token = json["token"] as? String, !token.isEmpty else { throw OpenSubtitlesError.unreadable }
         let host = (json["base_url"] as? String)?.lowercased() ?? Self.defaultHost
         let isOwn = URL(string: "https://\(host)/").map { Self.isOwn($0) && $0.host == host } ?? false
@@ -293,8 +293,11 @@ struct OpenSubtitlesClient: Sendable {
     }
 
     private func object(_ request: URLRequest) async throws -> [String: Any] {
-        let response = try await answer(request, maxBytes: Self.answerBytes)
-        try Self.check(response.status)
+        try await Self.object(answer(request, maxBytes: Self.answerBytes))
+    }
+
+    private static func object(_ response: Response) throws -> [String: Any] {
+        try check(response.status)
         guard let json = (try? JSONSerialization.jsonObject(with: response.data)) as? [String: Any] else { throw OpenSubtitlesError.unreadable }
         return json
     }

@@ -208,6 +208,8 @@
 		FCA6C72C2311B2AD0C773173 /* BackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6261F5C5E6025636799CF1A2 /* BackupService.swift */; };
 		FE907398C23255147629ADAA /* WindowSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4920D72C8BB69D2B61345031 /* WindowSessionTests.swift */; };
 		FEB9B04888F0025DBF6E559B /* PlayerHUDView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B37B0828C4E4314A635B6D8 /* PlayerHUDView.swift */; };
+		7C1E5A0B94D24F6E8A3B1D02 /* Licenses.txt in Resources */ = {isa = PBXBuildFile; fileRef = 7C1E5A0B94D24F6E8A3B1D01 /* Licenses.txt */; };
+		7C1E5A0B94D24F6E8A3B1D04 /* LicensesWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C1E5A0B94D24F6E8A3B1D03 /* LicensesWindow.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -435,6 +437,8 @@
 		FE27DC36F5011608933B8661 /* LibraryIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryIdentity.swift; sourceTree = "<group>"; };
 		FED94FA28572E5330E73B24B /* ProfileLockSecurity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileLockSecurity.swift; sourceTree = "<group>"; };
 		FFD08834983D7D7FDA983FD9 /* EngineDtos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineDtos.swift; sourceTree = "<group>"; };
+		7C1E5A0B94D24F6E8A3B1D01 /* Licenses.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Licenses.txt; sourceTree = "<group>"; };
+		7C1E5A0B94D24F6E8A3B1D03 /* LicensesWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicensesWindow.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -673,6 +677,7 @@
 				A3969F9E7641AB83F2A266A4 /* GlobalSearch.swift */,
 				31EBD8C6FE1EDD79A5FD6A59 /* RootView.swift */,
 				0622EDA37520C65F268074E2 /* SystemIntegration.swift */,
+				7C1E5A0B94D24F6E8A3B1D03 /* LicensesWindow.swift */,
 				EBC4C9B9AD73E027F3BB6908 /* WindowSessionRegistry.swift */,
 			);
 			path = Navigation;
@@ -697,6 +702,7 @@
 				CDAE5FF8E2C7114CCC02DBD7 /* Assets.xcassets */,
 				83BBE41E32918F5E9D053BC6 /* Binaries */,
 				D6D76D90FA7AB579136064D6 /* Frameworks */,
+				7C1E5A0B94D24F6E8A3B1D01 /* Licenses.txt */,
 				543206D1C59F4C4A7A27E360 /* runtime */,
 				EB70F279248C0F4EABDC4D5A /* tools */,
 			);
@@ -1015,6 +1021,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5DD92634BD325036C1398790 /* Assets.xcassets in Resources */,
+				7C1E5A0B94D24F6E8A3B1D02 /* Licenses.txt in Resources */,
 				E171879FAB05D94A574C7175 /* Binaries in Resources */,
 				8EBA4BA8CCE86DCBDB11C4DA /* Frameworks in Resources */,
 				3BCF4AFF7BF6AF3137AF1096 /* runtime in Resources */,
@@ -1193,6 +1200,7 @@
 				42CC495F8324A1BF36844EB2 /* StreamInfo.swift in Sources */,
 				F5C12F37891DA6BF258E6353 /* SubtitleStyle.swift in Sources */,
 				E2000DABCEBF6265E2CDBBFE /* SystemIntegration.swift in Sources */,
+				7C1E5A0B94D24F6E8A3B1D04 /* LicensesWindow.swift in Sources */,
 				A279E563318C5155638B157C /* SystemTrustAnchors.swift in Sources */,
 				5440F08DAF0D29AD7C869B4A /* TitlePlaybackPrefs.swift in Sources */,
 				18C9075E4FE19B6D929321B4 /* TitleWarmup.swift in Sources */,

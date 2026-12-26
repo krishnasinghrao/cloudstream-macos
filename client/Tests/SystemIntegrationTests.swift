@@ -11,6 +11,15 @@ final class SystemIntegrationTests: XCTestCase {
         DeepLinkRouter.route(URL(string: string)!)
     }
 
+    func testTheLicensesOfEverythingInsideAreInTheApp() throws {
+        let text = try XCTUnwrap(LicensesWindow.text())
+        for part in ["mpv", "FFmpeg", "GNU GENERAL PUBLIC LICENSE", "Apache License", "Mozilla Public License"] {
+            XCTAssertTrue(text.contains(part), part)
+        }
+        let scroll = try XCTUnwrap(LicensesWindow.make().contentView as? NSScrollView)
+        XCTAssertEqual((scroll.documentView as? NSTextView)?.string, text)
+    }
+
     func testRepositorySchemesStillAddRepositories() {
         XCTAssertEqual(route("cloudstreamrepo://example.com/repo.json"), .addRepository("https://example.com/repo.json"))
         XCTAssertEqual(route("cs3://example.com/r.json"), .addRepository("https://example.com/r.json"))

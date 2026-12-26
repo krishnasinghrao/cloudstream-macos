@@ -408,6 +408,19 @@ final class OpenSubtitlesTests: XCTestCase {
     }
 
     @MainActor
+    func testABlockedSignInKeepsTheSavedAccount() async throws {
+        let store = OpenSubtitlesLoginStore.inMemory(OpenSubtitlesLogin(username: "me", password: "right"))
+        defaults.set("me", forKey: "openSubtitlesUsername")
+        let finder = SubtitleFinder(client: server.client(), loginStore: store, files: SubtitleFiles(root: directory), defaults: defaults, log: { _, _ in })
+        server.with { $0.next["login"] = [.init(status: 403, data: Data("<html>".utf8))] }
+        await assertThrows(.refused) { try await finder.fetch(self.subtitle(), for: self.target()) }
+        XCTAssertEqual(finder.username, "me")
+        XCTAssertEqual(try store.load()?.password, "right")
+        _ = try await finder.fetch(subtitle(), for: target())
+        XCTAssertEqual(server.asked("login").count, 2, "signs in once the network lets it")
+    }
+
+    @MainActor
     func testAWrongPasswordIsSaidAndNothingIsKept() async throws {
         let store = OpenSubtitlesLoginStore.inMemory()
         let finder = SubtitleFinder(client: server.client(), loginStore: store, files: SubtitleFiles(root: directory), defaults: defaults, log: { _, _ in })
