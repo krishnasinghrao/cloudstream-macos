@@ -16,6 +16,8 @@ final class PlayerSetTests: XCTestCase {
             var sound: String?
             var kid: String?
             var key: String?
+            /// Played from a file on this Mac, as a download is.
+            var saved: Bool?
         }
 
         struct Connection: Decodable {
@@ -140,8 +142,16 @@ final class PlayerSetTests: XCTestCase {
             let stage = makeStage(width: 1728, height: 972), view = stage.view
             let events = Events(view)
             let start = Date()
+            let address = try setup.url("plain/" + clip.file)
+            var file: URL?
+            if clip.saved == true {
+                let copy = FileManager.default.temporaryDirectory.appendingPathComponent(clip.file)
+                try await URLSession.shared.data(from: try XCTUnwrap(URL(string: address))).0.write(to: copy)
+                file = copy
+            }
+            defer { file.map { try? FileManager.default.removeItem(at: $0) } }
             view.setup(
-                resource: try .remote(try setup.url("plain/" + clip.file)), headers: [:], subtitles: [],
+                resource: try file.map(PlaybackResource.authorizedLocal) ?? .remote(address), headers: [:], subtitles: [],
                 audioTracks: try clip.sound.map { [try .remote(AudioTrackDto(url: try setup.url("plain/" + $0), label: "Sound", language: "en"))] } ?? [],
                 startAt: nil, decryption: clip.key.map { ClearKeyDto(kid: clip.kid, key: $0) },
             )

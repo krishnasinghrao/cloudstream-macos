@@ -76,9 +76,14 @@ enum DownloadPolicy {
         case stalled
         case network(String)
         case noLinks
-        /// Every source is encrypted: the player uses the key, a saved file
-        /// would be scrambled for good.
+        /// Every source is encrypted, and none in a way that can be saved.
         case encryptedOnly
+        /// An encrypted stream in a format that can't be written encrypted;
+        /// it is never written any other way.
+        case encryptedFormat
+        /// The finished file doesn't open with the key the source gave.
+        case wrongKey
+        case keyNotStored
         case providerUnavailable(provider: String, reason: String?)
         case linkResolution(String)
         /// The transfer finished, but the part file could not be renamed to
@@ -106,6 +111,9 @@ enum DownloadPolicy {
             case .network(let detail): return "Network error — \(detail)"
             case .noLinks: return "No downloadable links found"
             case .encryptedOnly: return "These sources are encrypted and can only be streamed."
+            case .encryptedFormat: return "This source is encrypted, in a format that can only be streamed"
+            case .wrongKey: return "The source’s key doesn’t open its video"
+            case .keyNotStored: return "Couldn’t store the key that opens this video"
             case .providerUnavailable(let name, let reason): return reason ?? "Provider “\(name)” is not installed or is disabled"
             case .linkResolution(let detail): return "Couldn't resolve links — \(detail)"
             case .finalizeFailed(let detail): return "Couldn’t move the finished file into place — \(detail)"
@@ -117,14 +125,14 @@ enum DownloadPolicy {
         var disposition: Disposition {
             switch self {
             case .diskFull, .permissionDenied, .destinationUnavailable, .providerUnavailable, .noLinks,
-                 .encryptedOnly, .finalizeFailed:
+                 .encryptedOnly, .keyNotStored, .finalizeFailed:
                 return .terminal
             case .truncated, .stalled, .network, .incompatibleContainer, .relayUnavailable:
                 return .retrySameMirror
             case .httpStatus(let code) where code == 429 || code >= 500:
                 return .retrySameMirror
             case .forbidden, .notFound, .httpStatus, .protocolUnsupported, .invalidMedia,
-                 .liveStream, .linkResolution, .unknown:
+                 .liveStream, .linkResolution, .encryptedFormat, .wrongKey, .unknown:
                 return .nextMirror
             }
         }
@@ -204,9 +212,9 @@ enum DownloadPolicy {
 
     /// Link types a file download can handle. Torrents/magnets need a
     /// different client entirely; playlists are the player's concern. An
-    /// encrypted stream would be saved still encrypted, without its key.
+    /// encrypted stream is saved encrypted, with its key (`KeyedDownload`).
     nonisolated static func isDownloadable(_ link: StreamLinkDto) -> Bool {
-        guard !link.isPlaylist, link.drm == nil, isAllowedRemoteURL(link.url) else { return false }
+        guard !link.isPlaylist, isAllowedRemoteURL(link.url) else { return false }
         do { try MediaResourcePolicy.validate(link) } catch { return false }
         switch link.type.uppercased() {
         case "TORRENT", "MAGNET": return false
@@ -226,9 +234,10 @@ enum DownloadPolicy {
     }
 
     /// Direct files use the resumable HTTP downloader; everything else
-    /// (HLS, DASH) is remuxed by ffmpeg.
+    /// (HLS, DASH) is remuxed by ffmpeg. So is an encrypted file: ffmpeg
+    /// checks on the way that its key fits.
     nonisolated static func isDirectFile(_ link: StreamLinkDto) -> Bool {
-        guard link.type.uppercased() == "VIDEO", link.audioTracks.isEmpty else { return false }
+        guard link.type.uppercased() == "VIDEO", link.audioTracks.isEmpty, link.drm == nil else { return false }
         let path = (URL(string: link.url)?.path ?? "").lowercased()
         return !(path.hasSuffix(".m3u8") || path.hasSuffix(".m3u") || path.hasSuffix(".mpd"))
     }
@@ -237,7 +246,8 @@ enum DownloadPolicy {
     /// the rest by descending quality), unknown qualities last. `0` means
     /// "best available". Stable for equal qualities (provider order kept).
     /// The user's source priority (Settings ▸ Playback ▸ Sources) ranks
-    /// first; avoided sources go last but are kept as fallbacks.
+    /// first; avoided sources go last but are kept as fallbacks. Encrypted
+    /// streams come after all others: their files play only in CloudStream.
     nonisolated static func orderedCandidates(
         _ links: [StreamLinkDto],
         preferredQuality: Int,
@@ -246,7 +256,8 @@ enum DownloadPolicy {
     ) -> [StreamLinkDto] {
         var prefs = sources
         prefs.maxQuality = preferredQuality
-        let ranked = LinkRanker.rank(links.filter(isDownloadable), prefs)
+        let all = LinkRanker.rank(links.filter(isDownloadable), prefs)
+        let ranked = all.filter { $0.drm == nil } + all.filter { $0.drm != nil }
         guard let choice else { return ranked }
         // The user's pick goes first (closest match leading); everything
         // else keeps its automatic order as the fallback chain.
@@ -302,7 +313,7 @@ enum DownloadPolicy {
     nonisolated static func mirrorKeys(for links: [StreamLinkDto]) -> [String] {
         var seen: [String: Int] = [:]
         return links.map { link in
-            let base = "\(link.source)|\(link.name)|\(link.quality)|\(link.type.uppercased())"
+            let base = "\(link.source)|\(link.name)|\(link.quality)|\(link.type.uppercased())" + (link.drm == nil ? "" : "|encrypted")
             let occurrence = seen[base, default: 0]
             seen[base] = occurrence + 1
             return "\(base)#\(occurrence)"
@@ -541,6 +552,25 @@ enum DownloadPolicy {
         // source edited with gaps has them on every try, so holes only found
         // here are noted but never fail a download.
         return min(picture, sound, acceptedMissingParts)
+    }
+
+    /// Whether every picture and sound track of a finished MP4 is encrypted.
+    /// False for a file that isn't an MP4 or can't be read.
+    nonisolated static func isEncrypted(mp4 url: URL) -> Bool {
+        guard let header = movieHeader(of: url) else { return false }
+        var tracks = 0
+        for track in header.boxes("trak", in: 0..<header.bytes.count) {
+            guard let media = header.boxes("mdia", in: track).first,
+                  let handler = header.boxes("hdlr", in: media).first,
+                  let kind = header.number(at: handler.lowerBound + 8) else { return false }
+            guard kind == 0x7669_6465 || kind == 0x736F_756E else { continue } // "vide", "soun"
+            // The first sample description, after a version and a count.
+            guard let table = header.boxes("minf", in: media).first.flatMap({ header.boxes("stbl", in: $0).first }),
+                  let formats = header.boxes("stsd", in: table).first,
+                  header.isNamed(kind == 0x7669_6465 ? "encv" : "enca", at: formats.lowerBound + 8) else { return false }
+            tracks += 1
+        }
+        return tracks > 0
     }
 
     /// The contents of a file's "moov" box: everything but the media itself.

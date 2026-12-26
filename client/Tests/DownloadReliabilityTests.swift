@@ -1575,46 +1575,6 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(resolveCount, 1)
     }
 
-    // MARK: Encrypted sources
-
-    private func encrypted(_ path: String, quality: Int = 1080) -> StreamLinkDto {
-        StreamLinkDto(url: server.url(path), name: "locked", source: "s1", quality: quality, type: "VIDEO",
-                      drm: ClearKeyDto(kid: nil, key: "166634c675823c235a4a9446fad52e4d"))
-    }
-
-    func testAnEncryptedSourceIsPassedOverForOneThatCanBeSaved() async throws {
-        let body = randomVideoBytes(700_000)
-        server.set("/plain.mp4", .init(body: body))
-        resolve(to: [encrypted("/locked.mp4"), StreamLinkDto(url: server.url("/plain.mp4"), name: "a", source: "s2", quality: 480, type: "VIDEO")])
-        let req = request("Partly Encrypted")
-        DownloadService.shared.enqueue(req)
-        let item = try XCTUnwrap(item(for: req))
-        await waitFor(item) { $0.state.isFinished }
-        XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
-        XCTAssertEqual(try Data(contentsOf: item.destinationURL), body)
-        XCTAssertFalse(server.requests.contains { $0.contains("/locked.mp4") })
-        let offered = try await DownloadService.shared.availableSources(provider: "E2E", providerID: nil, episodeData: "d")
-        XCTAssertEqual(offered.map(\.name), ["a"])
-    }
-
-    func testATitleWithOnlyEncryptedSourcesSaysSo() async throws {
-        resolve(to: [encrypted("/locked.mp4"), encrypted("/locked-too.mp4", quality: 720)])
-        let req = request("Encrypted Only")
-        DownloadService.shared.enqueue(req)
-        let item = try XCTUnwrap(item(for: req))
-        await waitFor(item) { $0.state.isFinished }
-        XCTAssertEqual(item.state, .failed)
-        XCTAssertEqual(item.failureReason, .encryptedOnly)
-        XCTAssertTrue(server.requests.isEmpty)
-        do {
-            _ = try await DownloadService.shared.availableSources(provider: "E2E", providerID: nil, episodeData: "d")
-            XCTFail("the picker needs the reason, not an empty list")
-        } catch {
-            XCTAssertEqual(error as? DownloadPolicy.EncryptedOnly, DownloadPolicy.EncryptedOnly())
-            XCTAssertEqual(error.localizedDescription, DownloadPolicy.FailureReason.encryptedOnly.label)
-        }
-    }
-
     func testResolutionFinishingWhileOfflineDoesNotStartTheTransfer() async throws {
         let service = DownloadService.shared
         defer { if service.isNetworkSuspended { service.resumeAfterNetworkReturn() } }

@@ -28,6 +28,11 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Added
 
+- **Save encrypted streams**: some sources send a video encrypted and give the
+  player its key. Such a title could only be streamed. Now it can be
+  downloaded too. The file stays encrypted and plays only in CloudStream, with
+  timeline previews and without a connection, and it is used only when there is
+  no other source or you pick it.
 - **Answer a site's check yourself**: some sites want to know that a person is
   there, and their videos were simply missing. CloudStream now tells you and
   opens the site's own check when you press Answer. If you'd rather not, it
