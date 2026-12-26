@@ -619,7 +619,7 @@ final class AppState {
                 let generation = self.engineGeneration
                 let pending: [SolvePendingDto]
                 // While attempts run, the list is asked for without holding
-                // the request, so a withdrawn task is noticed within about 2 s
+                // the request, so a withdrawn task is noticed within a second
                 // even when it was the last one.
                 let solving = WebViewSolverService.shared.isSolving
                 let askedAt = Date()
@@ -628,18 +628,18 @@ final class AppState {
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
                 WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: askedAt)
                 var started = false
-                // Up to the solver's limit at once, never one task twice.
-                for task in pending where WebViewSolverService.shared.canStartAnother
-                    && !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
+                // Up to the solver's limit at once, never one task twice. A
+                // task for a site being solved already joins that attempt.
+                for task in pending where !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
                     if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
                         DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
                         continue
                     }
-                    WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent)
-                    started = true
+                    if WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent) { started = true }
                 }
                 // Tasks stay listed while they are being solved: do not spin.
-                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .seconds(2)) }
+                // Short, because a request parked meanwhile waits this long before it begins.
+                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .milliseconds(500)) }
             }
         }
         mediaPollTask?.cancel()

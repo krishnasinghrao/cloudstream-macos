@@ -17,7 +17,8 @@ import java.util.concurrent.ConcurrentHashMap
  *    parking the request.
  * 2. The Swift client polls `GET /solve/pending`, runs the URL through an
  *    offscreen WKWebView, and POSTs the clearance cookies to
- *    `/solve-callback`.
+ *    `/solve-callback`. A check that wants a person is offered to them, and
+ *    `/solve-passed` says that they answered it.
  * 3. The interceptor retries the original request with the cookies; they also
  *    stay cached per host for subsequent requests.
  *
@@ -147,7 +148,9 @@ object SolveBridge {
         val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), SOLVER_USER_AGENT, shared, installation)
         pending[taskId] = task
         Metrics.recordSolveCreated()
-        DaemonLog.info("solve.parked", fields(taskId, installation))
+        // How many others wait for the same site: the app answers them together.
+        val sameSite = pending.values.count { origin(it.targetUrl) == origin(targetUrl) } - 1
+        DaemonLog.info("solve.parked", fields(taskId, installation) + ("sameSite" to sameSite))
         PendingSignal.parkedSolve()
         task
     }
@@ -170,6 +173,8 @@ object SolveBridge {
         if (task.shared) cache(origin, cookies)
         if (!task.deferred.complete(SolvedChallenge(taskId, cookies))) return false
         pending.remove(taskId, task)
+        // An earlier attempt at this site failed; this one says it can be passed.
+        failedUntil.remove(origin)
         Metrics.recordSolveSolved()
         DaemonLog.info("solve.completed", fields(taskId, task.installation))
         true
@@ -184,7 +189,10 @@ object SolveBridge {
     fun fail(taskId: String): Boolean = synchronized(pending) {
         val task = pending[taskId] ?: return false
         cancel(task)
-        origin(task.targetUrl)?.let { failedUntil[it] = System.currentTimeMillis() + failedForMs }
+        origin(task.targetUrl)?.let {
+            failedUntil[it] = System.currentTimeMillis() + failedForMs
+            skipped.remove(it)
+        }
         DaemonLog.info("solve.failed", fields(taskId, task.installation))
         true
     }
@@ -230,12 +238,35 @@ object SolveBridge {
         val key = origin(url) ?: return false
         val until = failedUntil[key] ?: return false
         if (until > System.currentTimeMillis()) {
-            DaemonLog.info("solve.skipped", mapOf("reason" to "failed_recently") +
-                listOfNotNull(installation?.let { "installation" to it }))
+            // An extension may ask such a site hundreds of times in a row (543
+            // lines in one day's log): the 1st, 10th, 100th... are logged.
+            val count = skipped.merge(key, 1, Int::plus) ?: 1
+            if (count.toString().trimEnd('0') == "1") {
+                DaemonLog.info("solve.skipped", mapOf("reason" to "failed_recently", "count" to count) +
+                    listOfNotNull(installation?.let { "installation" to it }))
+            }
             return true
         }
         failedUntil.remove(key, until)
+        skipped.remove(key)
         return false
+    }
+
+    /** Requests to a site in its back-off since the last attempt, for the log. */
+    private val skipped = ConcurrentHashMap<String, Int>()
+
+    /**
+     * The person answered the site's check in the app: its next challenge goes
+     * to the app again, which holds the clearance. False for an address that
+     * can't have a check.
+     */
+    fun passedByPerson(targetUrl: String): Boolean {
+        val key = origin(targetUrl) ?: return false
+        failedUntil.remove(key)
+        rejected.remove(key)
+        skipped.remove(key)
+        DaemonLog.info("solve.passed_by_person")
+        return true
     }
 
     private const val REJECTED_FOR_MS = 10 * 60_000L
@@ -264,6 +295,7 @@ object SolveBridge {
         }
         rejected.clear()
         failedUntil.clear()
+        skipped.clear()
         synchronized(pending) {
             pending.values.forEach { it.deferred.cancel() }
             pending.clear()

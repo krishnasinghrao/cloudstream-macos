@@ -41,12 +41,17 @@ class StartReport(unittest.TestCase):
             client_line("player.start_ended", "2026-12-12T12:00:00Z", path="resolved", links_ms=15, outcome="closed",
                         ms=8000, links=0, challenges=0, mirror=0),
             client_line("solve.finished", "2026-12-12T10:00:05Z", outcome="passed", seconds=4),
+            client_line("solve.finished", "2026-12-12T10:01:05Z", outcome="timeout", seconds=18, page="check"),
             client_line("player.failed", "2026-12-12T12:30:00Z", reason="x"),
         ]) + "\n")
         self.daemon.write_text("\n".join([
             engine_line("worker.started", "2026-12-12T10:00:01Z", installation="a", pid=1, sandboxed=True, ms=3200, waitMs=0),
             engine_line("worker.started", "2026-12-12T10:05:01Z", installation="b", pid=2, sandboxed=True, ms=5200, waitMs=1500),
             engine_line("worker.evicted", "2026-12-12T10:06:01Z", installation="a"),
+            engine_line("worker.started", "2026-12-12T10:06:05Z", installation="a", pid=3, sandboxed=True, ms=4200, waitMs=0,
+                        sinceStopMs=3000),
+            engine_line("search.finished", "2026-12-12T10:06:09Z", extensions=8, started=2, outcome="complete", ms=900),
+            engine_line("search.finished", "2026-12-12T10:06:19Z", extensions=8, started=1, outcome="replaced", ms=200),
         ]) + "\n")
 
     def run_report(self, since=None):
@@ -75,10 +80,13 @@ class StartReport(unittest.TestCase):
         r = self.run_report()
         self.assertEqual(r["with_challenge"]["n"], 1)
         self.assertEqual(r["without_challenge"]["n"], 2)
-        self.assertEqual(r["challenges"], {"passed": 1})
+        self.assertEqual(r["challenges"], {"passed": 1, "timeout": 1})
+        self.assertEqual(r["timeout_pages"], {"check": 1})
+        self.assertEqual(r["worker_restarts_within_30s"], 1)
+        self.assertEqual((r["searches"], r["starts_per_search"]), (2, 1.5))
         self.assertEqual(r["later_mirror"], 1)
         self.assertEqual(r["retried"], 1)
-        self.assertEqual(r["worker_start"]["n"], 2)
+        self.assertEqual(r["worker_start"]["n"], 3)
         self.assertEqual(r["worker_start"]["median"], 4200)
         self.assertEqual(r["worker_wait"]["max"], 1500)
 

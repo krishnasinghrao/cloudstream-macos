@@ -482,6 +482,11 @@ actor DaemonClient {
         let _: Acknowledgement? = try? await post("solve-failed", body: ["taskId": taskId])
     }
 
+    /// The person passed the site's check themselves: the engine asks that site again.
+    func siteCheckPassed(targetUrl: String) async {
+        let _: Acknowledgement? = try? await post("solve-passed", body: ["targetUrl": targetUrl])
+    }
+
     // MARK: - Native JavaScript media resolution
 
     /// - Parameter waitMs: long poll, as for `pendingSolves`.

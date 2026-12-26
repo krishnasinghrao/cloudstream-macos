@@ -70,6 +70,32 @@ internal class WorkerHandle(
     private val lifecycleLock = Any()
     private val callers = java.util.concurrent.atomic.AtomicInteger()
     val awaitingOrActiveCalls: Int get() = callers.get()
+    private val expected = java.util.concurrent.atomic.AtomicInteger()
+    /** A call is about to come: a search that asks this extension still has it in its queue. */
+    val expectsCall: Boolean get() = expected.get() > 0
+    /** When a title of this extension was last opened or resolved, 0 before: its next call likely comes from the same title. */
+    @Volatile var lastTitleUse = 0L
+        private set
+
+    /** One queued call ([expectCall]); closing it twice does nothing. */
+    inner class ExpectedCall internal constructor() : AutoCloseable {
+        private val open = java.util.concurrent.atomic.AtomicBoolean(true)
+        override fun close() {
+            if (!open.compareAndSet(true, false)) return
+            expected.decrementAndGet()
+            WorkerPool.changed()
+        }
+    }
+
+    /**
+     * Says that a call will follow, until the returned value is closed: the
+     * pool then stops another worker rather than this one, which would only
+     * be started again a moment later.
+     */
+    fun expectCall(): ExpectedCall {
+        expected.incrementAndGet()
+        return ExpectedCall()
+    }
     @Volatile private var client: WorkerClient? = null
     /** The stderr tail of the last worker that exited, so a crash can still be diagnosed. */
     @Volatile private var exitedStderr: List<String> = emptyList()
@@ -102,6 +128,17 @@ internal class WorkerHandle(
     /** Starts are shared and run outside any caller's scope, so a caller's own
      * deadline never cancels (and kills) a worker that is still loading. */
     @Volatile private var starting: kotlinx.coroutines.Deferred<WorkerClient>? = null
+    /** Callers waiting for [starting]; guarded by [lifecycleLock]. */
+    private var awaitingStart = 0
+
+    /**
+     * True once nobody waits for the start any more (a search replaced while
+     * typing). Asked by a start that has no slot yet: it must not stop another
+     * extension's worker for nobody. The next caller begins a new start.
+     */
+    internal fun abandonsStart(): Boolean = synchronized(lifecycleLock) {
+        (awaitingStart == 0).also { if (it) starting = null }
+    }
 
     private val partsReported = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -117,10 +154,12 @@ internal class WorkerHandle(
     suspend fun ensure(waitForCapacity: Boolean = true): WorkerClient {
         val start = synchronized(lifecycleLock) {
             check(!retired) { "This extension version was replaced or removed." }
-            starting?.takeIf { !it.isCompleted } ?: run {
+            val shared = starting?.takeIf { !it.isCompleted } ?: run {
                 client?.takeIf { it.acceptingCalls }?.let { return it }
                 WorkerPool.scope.async { startWithEnoughMemory(waitForCapacity) }.also { starting = it }
             }
+            awaitingStart++
+            shared
         }
         return try { start.await() } catch (stopped: CancellationException) {
             // The caller's own cancellation or deadline goes on as it is. The
@@ -133,6 +172,8 @@ internal class WorkerHandle(
             } else {
                 WorkerFailure(WorkerFailure.Kind.CRASHED, "The extension was stopped while starting.")
             }
+        } finally {
+            synchronized(lifecycleLock) { awaitingStart-- }
         }
     }
 
@@ -236,6 +277,9 @@ internal class WorkerHandle(
                 // ms: from the request for a worker to its first answer;
                 // waitMs: the part spent waiting for a free slot.
                 "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000,
+                // ms since this extension's last process ended, absent for the
+                // first start: a small one is a restart that wasn't needed.
+                "sinceStopMs" to WorkerPool.sinceStop(record.id, before = begun),
                 // Where the rest went: preparing its home, launching the
                 // process, the INIT call (which waits for the JVM to boot), and
                 // the worker's own account of that call (boot, network,
@@ -379,6 +423,7 @@ internal class WorkerHandle(
     suspend fun <T> call(type: String, request: JsonElement, serializer: KSerializer<T>, timeoutMs: Long,
         waitForCapacity: Boolean = true, onEvent: ((JsonElement) -> Unit)? = null): T {
         callers.incrementAndGet()
+        if (type == Op.DETAILS || type == Op.LINKS) lastTitleUse = System.currentTimeMillis()
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -470,11 +515,24 @@ internal object WorkerPool {
     @Volatile var maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
     const val DEFAULT_MAX_IDLE_RESIDENT_BYTES = 512L * 1024 * 1024
     /** A worker that answered this recently is likely to be asked again. */
-    const val RECYCLE_GRACE_MS = 2 * 60_000L
+    const val RECENT_USE_MS = 2 * 60_000L
+    const val RECYCLE_GRACE_MS = RECENT_USE_MS
     /** Resident bytes of each process by PID, measured together; unknown ones are absent (tests replace it). */
     @Volatile internal var residentBytes: (List<Long>) -> Map<Long, Long> = ::processResidentBytes
     /** Workers allowed past [maxRunning] while every running one is busy. */
     @Volatile var overflow = defaultLimits.second
+    /**
+     * How many of [overflow] may also be used rather than stop a worker that
+     * was used in the last [RECENT_USE_MS]: while someone types, every search
+     * asks all extensions again within a second or two, and stopping one
+     * only to start it for the next search cost 0.6 to 1.9 s each time (549
+     * starts in one day's log, 296 of them within 5 s of the same extension's
+     * stop). The peak is the same as with every worker busy; the extra ones
+     * stop again once unused ([trimSurplus]).
+     */
+    @Volatile var burst = burstFor(defaultLimits.first)
+    /** 8 at once already hold a wide search, so only smaller Macs need it. */
+    fun burstFor(maxRunning: Int): Int = if (maxRunning < 8) 2 else 0
 
     /**
      * Running workers and overflow by physical memory. A JVM worker that has
@@ -575,48 +633,59 @@ internal object WorkerPool {
     }
 
     /**
-     * Admits a starting worker. Past [maxRunning] the least recently used idle
-     * worker is stopped; when all are busy (e.g. a provider waiting on a routed
-     * extractor) up to [overflow] more may run. Beyond that the start
-     * waits up to [maxWaitMs] for a worker to become idle or exit, and only
-     * then is refused with a retryable capacity failure. A [maxWaitMs] of 0
-     * refuses immediately (nested extraction: the caller is the busy capacity).
+     * Admits a starting worker. Past [maxRunning] an idle worker is stopped
+     * ([idleVictim]), one used in the last [RECENT_USE_MS] only once [burst]
+     * more run; when all are busy (e.g. a provider waiting on a routed
+     * extractor) or about to be asked, up to [overflow] more may run. Beyond
+     * that the start waits up to [maxWaitMs] for a worker to become idle or
+     * exit, and only then is refused with a retryable capacity failure. A
+     * [maxWaitMs] of 0 refuses immediately (nested extraction: the caller is
+     * the busy capacity). A start that waits for a slot nobody asks for any
+     * more is given up.
      */
     suspend fun admit(handle: WorkerHandle, maxWaitMs: Long = capacityWaitMs): Reservation {
-        var deadline = 0L
+        var waitingSince = 0L
         while (true) {
             currentCoroutineContext().ensureActive()
+            if (handle.abandonsStart()) throw CancellationException("Nobody waits for this extension any more.")
             // Read before the check, so a release after it is never missed.
             val seen = capacityChanged.value
             var victim: Reservation? = null
+            var idleMs = 0L
             val waitFor = synchronized(poolLock) {
                 check(!handle.retired) { "This extension version was replaced or removed." }
                 val previous = reservations[handle]
                 if (previous != null) previous
                 else {
-                    if (reservations.size < maxRunning.coerceAtLeast(1)) {
-                        return Reservation(handle).also { reservations[handle] = it }
+                    val base = maxRunning.coerceAtLeast(1)
+                    val most = base + overflow.coerceAtLeast(0)
+                    if (reservations.size < base) return reserve(handle)
+                    val now = System.currentTimeMillis()
+                    val idle = idleVictim(now, expectingCall = false)
+                    victim = when {
+                        idle == null -> null
+                        reservations.size < minOf(base + burst.coerceAtLeast(0), most) && usedRecently(idle, now) -> return reserve(handle)
+                        else -> idle
                     }
-                    victim = reservations.values.filter {
-                        it.state == State.RUNNING && it.calls == 0 && it.handle.awaitingOrActiveCalls == 0 && it.client?.activeCalls == 0 &&
-                            !isPinned(it.handle)
-                    }.minByOrNull { it.client?.lastUsed ?: 0L }
-                    if (victim != null) {
-                        victim.state = State.STOPPING
-                        victim
-                    } else {
-                        if (reservations.size >= maxRunning.coerceAtLeast(1) + overflow.coerceAtLeast(0)) {
-                            val now = System.nanoTime()
-                            if (deadline == 0L) deadline = now + maxWaitMs.coerceAtLeast(0) * 1_000_000
-                            if (now - deadline >= 0) {
-                                DaemonLog.warn("worker.capacity_refused", mapOf("reserved" to reservations.size))
-                                throw com.lagradost.macos.WorkerCapacityException()
-                            }
-                            null
-                        } else {
+                    if (victim == null) {
+                        if (reservations.size < most) {
                             DaemonLog.warn("worker.cap_exceeded", mapOf("reserved" to reservations.size))
-                            return Reservation(handle).also { reservations[handle] = it }
+                            return reserve(handle)
                         }
+                        // Those with a queued call are left to answer it first, but not for long:
+                        // it may itself be waiting for what this start holds.
+                        val clock = System.nanoTime()
+                        if (waitingSince == 0L) waitingSince = clock
+                        val waitedMs = (clock - waitingSince) / 1_000_000
+                        if (maxWaitMs <= 0 || waitedMs >= EXPECTED_CALL_WAIT_MS) victim = idleVictim(now, expectingCall = true)
+                        if (victim == null && waitedMs >= maxWaitMs.coerceAtLeast(0)) {
+                            DaemonLog.warn("worker.capacity_refused", mapOf("reserved" to reservations.size))
+                            throw com.lagradost.macos.WorkerCapacityException()
+                        }
+                    }
+                    victim?.also {
+                        it.state = State.STOPPING
+                        idleMs = now - (it.client?.lastUsed ?: now)
                     }
                 }
             }
@@ -627,7 +696,7 @@ internal object WorkerPool {
                 continue
             }
             victim?.let {
-                DaemonLog.info("worker.evicted", mapOf("installation" to it.handle.installationId))
+                DaemonLog.info("worker.evicted", mapOf("installation" to it.handle.installationId, "idleMs" to idleMs))
                 it.handle.stop()
             }
             // Stopping processes still consume capacity. A caller's cancellation
@@ -636,6 +705,86 @@ internal object WorkerPool {
         }
     }
 
+    /** The caller holds [poolLock]. */
+    private fun reserve(handle: WorkerHandle): Reservation {
+        val slot = Reservation(handle).also { reservations[handle] = it }
+        changed() // A search waiting for its turn to start this one goes ahead.
+        if (reservations.size > maxRunning.coerceAtLeast(1)) trimLater()
+        return slot
+    }
+
+    private fun usedRecently(slot: Reservation, now: Long) = now - (slot.client?.lastUsed ?: now) < RECENT_USE_MS
+
+    /**
+     * The idle worker to stop for another one, or null: among those with a
+     * queued call only if [expectingCall], else never one of them. First any
+     * unused for [RECENT_USE_MS]; of the recent ones the extensions worth
+     * keeping running (WorkerWarmth) and the one whose title is open go last.
+     * The caller holds [poolLock].
+     */
+    private fun idleVictim(now: Long, expectingCall: Boolean): Reservation? {
+        val idle = reservations.values.filter { isIdle(it) && !isPinned(it.handle, now) && it.handle.expectsCall == expectingCall }
+        if (idle.size < 2) return idle.firstOrNull()
+        val warm = WorkerWarmth.ranked(reservations.values.filter { it.state == State.RUNNING }.map { it.handle }, now)
+            .take(keepWarm.coerceAtLeast(0)).toSet()
+        return idle.minWithOrNull(compareBy<Reservation>(
+            { usedRecently(it, now) },
+            { now - it.handle.lastTitleUse < RECENT_USE_MS },
+            { it.handle in warm },
+            { it.client?.lastUsed ?: 0L },
+        ))
+    }
+
+    private val trimming = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** One watch at a time stops what a burst left, and ends once there is no surplus. */
+    private fun trimLater() {
+        if (!trimming.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                while (reservedCount() > maxRunning.coerceAtLeast(1)) {
+                    delay(TRIM_CHECK_MS)
+                    trimSurplus()
+                }
+            } finally { trimming.set(false) }
+        }
+    }
+
+    /** Stops workers past [maxRunning] that were not used for [RECENT_USE_MS]; returns their installation ids. */
+    internal fun trimSurplus(now: Long = System.currentTimeMillis()): List<String> {
+        val victims = synchronized(poolLock) {
+            val surplus = reservations.values.count { it.state != State.STOPPING } - maxRunning.coerceAtLeast(1)
+            reservations.values.filter { isIdle(it) && !it.handle.expectsCall && !isPinned(it.handle, now) && !usedRecently(it, now) }
+                .sortedBy { it.client?.lastUsed ?: 0L }.take(surplus.coerceAtLeast(0)).onEach { it.state = State.STOPPING }
+        }
+        victims.forEach {
+            DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId, "reason" to "surplus"))
+            it.handle.stop()
+        }
+        return victims.map { it.handle.installationId }
+    }
+
+    /** Something a waiting start or search depends on changed. */
+    internal fun changed() = capacityChanged.update { it + 1 }
+
+    /** Whether [handle]'s worker runs or has a slot to start in: a call to it starts no other. */
+    fun isActive(handle: WorkerHandle): Boolean = synchronized(poolLock) {
+        reservations[handle]?.let { it.state == State.STARTING || it.state == State.RUNNING } == true
+    }
+
+    /** Returns once [handle]'s worker runs or is starting ([isActive]), whoever asked for it. */
+    suspend fun awaitActive(handle: WorkerHandle) { capacityChanged.first { isActive(handle) } }
+
+    /** When each extension's last process ended ([System.nanoTime]). */
+    private val stoppedAt = ConcurrentHashMap<String, Long>()
+
+    /** Milliseconds from [installationId]'s last process end to [before], or null when none ended before it. */
+    internal fun sinceStop(installationId: String, before: Long): Long? =
+        stoppedAt[installationId]?.let { (before - it) / 1_000_000 }?.coerceAtLeast(0)
+
+    private const val TRIM_CHECK_MS = 30_000L
+    /** How long a start waits for workers that have a queued call before it may stop one of them. */
+    private const val EXPECTED_CALL_WAIT_MS = 2_000L
     private const val CAPACITY_RECHECK_MS = 500L
 
     fun attach(slot: Reservation, worker: WorkerClient): Boolean = synchronized(poolLock) {
@@ -661,8 +810,9 @@ internal object WorkerPool {
             if (reservations[slot.handle] === slot) reservations.remove(slot.handle)
             slot.state = State.RELEASED
         }
+        stoppedAt[slot.handle.installationId] = System.nanoTime()
         slot.released.complete(Unit)
-        capacityChanged.update { it + 1 }
+        changed()
     }
 
     fun acquireCall(handle: WorkerHandle, worker: WorkerClient): Reservation? = synchronized(poolLock) {
@@ -672,7 +822,7 @@ internal object WorkerPool {
 
     fun releaseCall(slot: Reservation) {
         synchronized(poolLock) { slot.calls-- }
-        capacityChanged.update { it + 1 }
+        changed()
         if (slot.client?.recycleRequested == true) recycleIfIdle(slot.handle)
     }
 
@@ -930,11 +1080,14 @@ internal object WorkerPool {
         runBlocking { withTimeout(10_000) { owned.forEach { it.released.await() } } }
         synchronized(crashes) { crashes.clear() }
         raisedHeap.clear()
+        stoppedAt.clear()
         forgetRaisedHeaps(emptySet())
         synchronized(poolLock) { pins.clear() }
         shuttingDown = false
         maxRunning = 8
         overflow = 4
+        // Tests of a full pool count on it stopping an idle worker at once; those of the burst set it.
+        burst = 0
         idleStopMs = 5 * 60_000L
         warmIdleStopMs = 20 * 60_000L
         WorkerWarmth.resetForTest()

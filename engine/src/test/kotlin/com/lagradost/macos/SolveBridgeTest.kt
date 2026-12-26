@@ -158,6 +158,25 @@ class SolveBridgeTest {
         }
     }
 
+    @Test fun `a site whose check was passed is asked again at once`() {
+        val url = "https://passed.example/a"
+        fun failOnce() = assertTrue(SolveBridge.fail(SolveBridge.newTask(url).taskId))
+        failOnce()
+        assertTrue(SolveBridge.recentlyFailed(url))
+        assertTrue(SolveBridge.passedByPerson("https://passed.example/other"))
+        assertFalse(SolveBridge.recentlyFailed(url), "the person answered it")
+
+        // Two tasks for one site: the one that fails must not hold back what the other just earned.
+        val cleared = SolveBridge.newTask(url)
+        failOnce()
+        assertTrue(SolveBridge.recentlyFailed(url))
+        assertTrue(SolveBridge.complete(cleared.taskId, url, "cf_clearance=fixture"))
+        assertFalse(SolveBridge.recentlyFailed(url))
+
+        assertFalse(SolveBridge.passedByPerson("http://plain.example/"), "only an HTTPS site can have a check")
+        assertFalse(SolveBridge.passedByPerson("not a url"))
+    }
+
     @Test fun `cancelled waits immediately release pending tasks`() = runBlocking {
         val task = SolveBridge.newTask("https://cancel.example/")
         kotlinx.coroutines.withTimeoutOrNull(10) { SolveBridge.awaitSolution(task) }
