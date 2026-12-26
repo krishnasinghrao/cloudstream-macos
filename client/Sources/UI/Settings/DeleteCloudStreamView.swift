@@ -124,7 +124,8 @@ struct DeleteCloudStreamView: View {
     private var downloadsDetail: String {
         let count = footprint?.items(in: .downloads).count ?? 0
         guard options.deleteDownloads else {
-            return "Off: your downloaded videos stay in \(Self.display(appState.preferences.downloadDirectory))."
+            let stay = "Off: your downloaded videos stay in \(Self.display(appState.preferences.downloadDirectory))."
+            return DownloadKeys.standard.isEmpty ? stay : stay + " Encrypted ones can’t be played any more: their keys go with CloudStream."
         }
         let size = (sizes[.downloads] ?? 0).formatted(.byteCount(style: .file))
         return count == 0 ? "No downloaded files were found." : "\(count) files (\(size)). Only files CloudStream downloaded are removed, never whole folders."

@@ -189,7 +189,7 @@ final class DownloadService {
     /// also use `.part` in shared folders like ~/Movies.
     private func removeOrphanedPartials() {
         guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return }
-        // An empty list may be a store that was just set aside: its keys wait.
+        // An empty list proves nothing: the store may have been replaced.
         if !records.isEmpty { DownloadKeys.standard.removeAll(except: Set(records.map(\.id))) }
         let directories = Set([UserPreferences.shared.downloadDirectory] + records.map { $0.destinationURL.deletingLastPathComponent() })
         // An ffmpeg that outlived a crash of the app still writes one of the
@@ -1651,8 +1651,10 @@ final class DownloadService {
             KeyedDownload(id: item.id, key: key,
                           inputs: [videoInput] + link.audioTracks.map { KeyedDownload.Input(url: $0.url, type: nil) })
         }
-        var keepsKey = false, handedOver = false
-        defer { if !handedOver { keyed?.finish(keepsKey: keepsKey) } }
+        // Set only while this run's own files are there: until then a paused
+        // item can already have a newer run, whose files these would be.
+        var ownsKeyFiles = false, keepsKey = false
+        defer { if ownsKeyFiles { keyed?.finish(keepsKey: keepsKey) } }
         var activeLink = link
         var relaySessionID: String? = nil
         // Credentials never travel in ffmpeg's argv, where any same-user process
@@ -1690,6 +1692,7 @@ final class DownloadService {
             }
         }
 
+        ownsKeyFiles = keyed != nil
         do { try keyed?.prepare() } catch {
             return .failed(error is MediaResourcePolicy.Rejection ? .wrongKey : .keyNotStored)
         }
@@ -1733,9 +1736,9 @@ final class DownloadService {
             return .stopped
         }
         if outcome.exitStatus != 0 {
-            if keyed != nil, manifest == nil, let served = KeyedDownload.servedManifest(stderrTail: outcome.stderrTail) {
+            if let served = keyed?.nextGuess(stderrTail: outcome.stderrTail) {
                 guard isCurrent(item, token), item.state == .downloading else { return .stopped }
-                handedOver = true
+                ownsKeyFiles = false
                 return await attemptFFmpeg(item, link: link, token: token, manifest: served)
             }
             let reason = DownloadPolicy.classifyFFmpegFailure(exitStatus: outcome.exitStatus, stderrTail: outcome.stderrTail)
@@ -1760,7 +1763,7 @@ final class DownloadService {
         }
         if let keyed {
             if runs[item.id]?.token == token { runs[item.id]?.isCheckingFile = true }
-            let failure = await Self.checkEncrypted(partURL, keyed: keyed, ffmpegPath: ffmpegPath,
+            let failure = await Self.checkEncrypted(partURL, keyed: keyed, ffmpegPath: ffmpegPath, tracks: outcome.mappedStreams,
                                                     duration: outcome.inputDurationSeconds ?? outcome.lastOutTimeSeconds)
             if runs[item.id]?.token == token { runs[item.id]?.isCheckingFile = false }
             untrackFinishedChildren()
@@ -1774,9 +1777,14 @@ final class DownloadService {
     }
 
     /// What is wrong with a finished encrypted file: a track that isn't
-    /// encrypted, or no picture that its key opens. nil when it is good.
-    nonisolated static func checkEncrypted(_ file: URL, keyed: KeyedDownload, ffmpegPath: String, duration: Double?) async -> FailureReason? {
-        guard await Task.detached(priority: .utility, operation: { DownloadPolicy.isEncrypted(mp4: file) }).value else { return .encryptedFormat }
+    /// encrypted, one of the [tracks] that ffmpeg set out to copy missing (its
+    /// key is another one), or no place where picture and sound open with the
+    /// key. nil when it is good.
+    nonisolated static func checkEncrypted(_ file: URL, keyed: KeyedDownload, ffmpegPath: String, tracks: Int, duration: Double?) async -> FailureReason? {
+        guard let written = await Task.detached(priority: .utility, operation: { DownloadPolicy.encryptedTracks(inMP4: file) }).value else {
+            return .encryptedFormat
+        }
+        guard written >= tracks else { return .wrongKey }
         for position in KeyedDownload.checkPositions(duration: duration) {
             guard !Task.isCancelled else { return .wrongKey }
             let job = FFmpegJob(executableURL: URL(fileURLWithPath: ffmpegPath), arguments: keyed.checkArguments(file: file, at: position),
@@ -1929,7 +1937,12 @@ final class DownloadService {
         item.failureReason = nil
         item.statusDetail = DownloadPolicy.missingPartsNote(item.missingParts)
         activityTrigger += 1
-        guard upsertRecord(for: item) else { return false }
+        guard upsertRecord(for: item) else {
+            // The file has its final name already: Retry records it, and never
+            // downloads it again over a key that belongs to it.
+            item.failureReason = .finalizeFailed(item.failureReason?.label ?? "the download list could not be saved")
+            return false
+        }
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: part))
         autoAddToLibraryIfEnabled(item)
         return true

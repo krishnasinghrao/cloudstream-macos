@@ -25,7 +25,8 @@ guesses or breaks a key of a protected service.
 - **Never the direct file path**, even for a single file that could be copied as
   it is: a wrong key would go unnoticed until the video is played.
 - **Checked before it counts as finished:** every picture and sound track must be
-  marked as encrypted, and one picture must decode with the key.
+  there and marked as encrypted, and in one of four places a picture and two
+  seconds of each sound track must decode with the key.
 - **Last choice.** A source without a key comes first, since its file plays
   anywhere, unless the user picks the encrypted one.
 - **The key is a file of its own**, owner-only, one per download
@@ -38,6 +39,8 @@ guesses or breaks a key of a protected service.
   lines adds that (`scripts/media-patches`). The alternative without a patch, a
   concat script with `option` lines, loses the stream's duration, and with it
   the progress and the check for a video that broke off.
+- **A second patch encrypts AC-3 and E-AC-3 sound.** ffmpeg writes these two
+  open while marking the track as encrypted; the review of this change found it.
 
 ## Consequences
 
@@ -45,9 +48,12 @@ guesses or breaks a key of a protected service.
   play. The downloads list and the player's menu say so.
 - Deleting the app's data makes such files unreadable.
 - Tried with FFmpeg 9.1 on generated streams: one file, separate sound, DASH and
-  HLS with MP4 pieces; H.264, HEVC, VP9 and AV1. Pictures and sound were
-  identical to the source, also in a file over 4 GB. Real sites weren't tried.
-- A stream with a different key for each track isn't supported: a link carries
+  HLS with MP4 pieces; H.264, HEVC, VP9 and AV1; AAC, AC-3, E-AC-3, DTS, TrueHD,
+  MP3, Opus and FLAC. The files had the source's pictures, none held a piece of
+  its open sound, and one over 4 GB opened everywhere. Real sites weren't tried.
+- ALAC and PCM sound can't be read back from an encrypted MP4, so such a source
+  is refused by the check.
+- A stream with a different key for each track is refused too: a link carries
   one key.
 - A development build that uses Homebrew's ffmpeg lacks the patch, so such
   downloads fail there; the key still stays out of the arguments.

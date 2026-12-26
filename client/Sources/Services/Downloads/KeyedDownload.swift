@@ -52,6 +52,8 @@ struct DownloadKeys: Sendable {
         try? FileManager.default.removeItem(at: folder(id))
     }
 
+    var isEmpty: Bool { ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).isEmpty }
+
     /// Removes the keys of downloads that no longer exist.
     func removeAll(except kept: Set<UUID>) {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
@@ -132,25 +134,30 @@ struct KeyedDownload: Sendable {
         ["-encryption_scheme", "cenc-aes-ctr", "-/encryption_key", keys.keyFile(id).path, "-encryption_kid", kid]
     }
 
-    /// Decodes one picture of the finished file with its key. With a wrong
-    /// key there is nothing to decode, and ffmpeg fails.
+    /// Decodes one picture and two seconds of every sound track of the finished
+    /// file with its key. With a wrong key ffmpeg stops at the first error.
     func checkArguments(file: URL, at seconds: Double) -> [String] {
         ["-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-err_detect", "explode",
-         "-/decryption_key", keys.keyFile(id).path, "-ss", String(format: "%.3f", seconds), "-i", file.path,
-         "-map", "0:v:0", "-frames:v", "1", "-c:v", "mjpeg", "-f", "null", "-"]
+         "-/decryption_key", keys.keyFile(id).path, "-ss", String(format: "%.3f", seconds), "-t", "2", "-i", file.path,
+         "-map", "0:v:0", "-map", "0:a?", "-frames:v", "1", "-c:v", "mjpeg", "-c:a", "pcm_s16le", "-f", "null", "-"]
     }
 
-    /// Where to look for that picture. One is enough: a damaged spot in the
+    /// Where to look. One good place is enough: a damaged spot in the
     /// source's own video says nothing about the key.
     static func checkPositions(duration: Double?) -> [Double] {
         guard let duration, duration.isFinite, duration > 4 else { return [0] }
         return [0, duration / 4, duration / 2, duration * 3 / 4]
     }
 
-    /// What the log of a failed run says an input really is, when its address
-    /// named another kind: ffmpeg refuses a key option its demuxer lacks.
-    static func servedManifest(stderrTail: String) -> DirectFileJob.Manifest? {
-        guard stderrTail.contains("Option decryption_key"), stderrTail.contains("not found") else { return nil }
-        return stderrTail.contains("[hls @") ? .hls : .dash
+    /// What to open the video as after a failed run, when its address named
+    /// another kind: ffmpeg refuses a key option that the demuxer it chose
+    /// lacks, and doesn't say which one that was. nil for any other failure.
+    func nextGuess(stderrTail: String) -> DirectFileJob.Manifest? {
+        guard let video = inputs.first, stderrTail.contains("Option \(video.option(for: key).name) not found") else { return nil }
+        switch video {
+        case .file: return .dash
+        case .dash: return .hls
+        case .hls: return nil
+        }
     }
 }

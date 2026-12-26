@@ -120,14 +120,18 @@ unscrambled is written, not even for a moment.
 
 - **On disk:** `~/Library/Application Support/CloudStream/DownloadKeys.noindex/<download id>/key`,
   owner-only (0600 in a 0700 folder). An extension's sandbox can't read it.
-  It is removed with the download, with a cancelled or failed one, and at launch
-  when its download no longer exists.
+  It is removed with the download and with a cancelled or failed one. A launch
+  removes what a crash left, once the downloads list has an entry again.
 - **Never in an argument,** which any program of the user can read: ffmpeg gets
   the name of the file (`-/decryption_key <file>`, a small patch in
   `scripts/media-patches`). ffmpeg's own output, which could quote a key, is
   only read for the kind of error and never logged.
 - **Nowhere else:** not in the downloads list, logs, the diagnostics export,
-  backups, Spotlight or an AI client's answers (`KeyedDownloadTests`).
+  or backups (`KeyedDownloadTests`). Nothing passes it to Spotlight or to an AI
+  client.
+- **No part left open:** ffmpeg marks a track as encrypted even where its MP4
+  writer doesn't encrypt it, as with AC-3 sound. A second patch closes that and
+  refuses the formats that have the same gap.
 
 This keeps the file from being copied and watched elsewhere by accident. It is
 no protection from the user or from programs running as the user, which can read

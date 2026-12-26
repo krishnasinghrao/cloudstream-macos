@@ -81,7 +81,8 @@ enum DownloadPolicy {
         /// An encrypted stream in a format that can't be written encrypted;
         /// it is never written any other way.
         case encryptedFormat
-        /// The finished file doesn't open with the key the source gave.
+        /// The finished file, or one of its tracks, doesn't open with the key
+        /// the source gave.
         case wrongKey
         case keyNotStored
         case providerUnavailable(provider: String, reason: String?)
@@ -112,7 +113,7 @@ enum DownloadPolicy {
             case .noLinks: return "No downloadable links found"
             case .encryptedOnly: return "These sources are encrypted and can only be streamed."
             case .encryptedFormat: return "This source is encrypted, in a format that can only be streamed"
-            case .wrongKey: return "The source’s key doesn’t open its video"
+            case .wrongKey: return "The saved video doesn’t open with the source’s key"
             case .keyNotStored: return "Couldn’t store the key that opens this video"
             case .providerUnavailable(let name, let reason): return reason ?? "Provider “\(name)” is not installed or is disabled"
             case .linkResolution(let detail): return "Couldn't resolve links — \(detail)"
@@ -554,23 +555,24 @@ enum DownloadPolicy {
         return min(picture, sound, acceptedMissingParts)
     }
 
-    /// Whether every picture and sound track of a finished MP4 is encrypted.
-    /// False for a file that isn't an MP4 or can't be read.
-    nonisolated static func isEncrypted(mp4 url: URL) -> Bool {
-        guard let header = movieHeader(of: url) else { return false }
+    /// The number of picture and sound tracks of a finished MP4, when every
+    /// one of them is encrypted. nil when one isn't, and for a file that isn't
+    /// an MP4 or can't be read.
+    nonisolated static func encryptedTracks(inMP4 url: URL) -> Int? {
+        guard let header = movieHeader(of: url) else { return nil }
         var tracks = 0
         for track in header.boxes("trak", in: 0..<header.bytes.count) {
             guard let media = header.boxes("mdia", in: track).first,
                   let handler = header.boxes("hdlr", in: media).first,
-                  let kind = header.number(at: handler.lowerBound + 8) else { return false }
+                  let kind = header.number(at: handler.lowerBound + 8) else { return nil }
             guard kind == 0x7669_6465 || kind == 0x736F_756E else { continue } // "vide", "soun"
             // The first sample description, after a version and a count.
             guard let table = header.boxes("minf", in: media).first.flatMap({ header.boxes("stbl", in: $0).first }),
                   let formats = header.boxes("stsd", in: table).first,
-                  header.isNamed(kind == 0x7669_6465 ? "encv" : "enca", at: formats.lowerBound + 8) else { return false }
+                  header.isNamed(kind == 0x7669_6465 ? "encv" : "enca", at: formats.lowerBound + 8) else { return nil }
             tracks += 1
         }
-        return tracks > 0
+        return tracks > 0 ? tracks : nil
     }
 
     /// The contents of a file's "moov" box: everything but the media itself.
