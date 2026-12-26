@@ -32,6 +32,57 @@ struct Row: View {
     var overlay = false
     var badge = 1
     var many = false
+    var lock = false
+}
+
+enum SidebarLayout { static let minWidth: CGFloat = 230; static let idealWidth: CGFloat = 240; static let maxWidth: CGFloat = 300 }
+struct SidebarPin: NSViewRepresentable {
+    func makeNSView(context: Context) -> PinView { PinView() }
+
+    func updateNSView(_ view: PinView, context: Context) {
+        view.pin()
+    }
+
+    final class PinView: NSView {
+        private weak var pinned: NSSplitViewItem?
+        private var observations: [NSKeyValueObservation] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            pin()
+            // The split item may not be attached yet on first layout.
+            DispatchQueue.main.async { [weak self] in self?.pin() }
+        }
+
+        func pin() {
+            var ancestor = superview
+            while let view = ancestor, !(view is NSSplitView) { ancestor = view.superview }
+            guard let splitView = ancestor as? NSSplitView,
+                  let controller = splitView.delegate as? NSSplitViewController,
+                  let item = controller.splitViewItems.first(where: { isDescendant(of: $0.viewController.view) })
+            else { return }
+            enforce(on: item)
+            guard pinned !== item else { return }
+            pinned = item
+            // SwiftUI rewrites these on its own updates, so re-assert each time.
+            let reassert: @Sendable () -> Void = { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, let item = self.pinned else { return }
+                    self.enforce(on: item)
+                }
+            }
+            observations = [
+                item.observe(\.canCollapse) { _, _ in reassert() },
+                item.observe(\.isCollapsed) { _, _ in reassert() },
+            ]
+        }
+
+        private func enforce(on item: NSSplitViewItem) {
+            if item.canCollapse { item.canCollapse = false }
+            if item.canCollapseFromWindowResize { item.canCollapseFromWindowResize = false }
+            if item.isCollapsed { item.isCollapsed = false }
+        }
+    }
 }
 
 struct Side: View {
@@ -52,7 +103,7 @@ struct Root: View {
     @Bindable var m = Model.shared
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
-            Side().toolbar(removing: .sidebarToggle).navigationSplitViewColumnWidth(min: 230, ideal: 240, max: 300)
+            Side().toolbar(removing: .sidebarToggle).background(SidebarPin().frame(width: 0, height: 0)).navigationSplitViewColumnWidth(min: 230, ideal: 240, max: 300)
         } detail: {
             NavigationStack {
                 ScrollView { LinearGradient(colors: [.red, .orange, .purple], startPoint: .top, endPoint: .bottom).frame(height: 2500) }
@@ -62,6 +113,7 @@ struct Root: View {
         .navigationSplitViewStyle(.balanced)
         .disabled(m.disabled)
         .overlay { if m.overlay { Color.black.transition(.opacity) } }
+        .overlay { if m.lock { Rectangle().fill(.ultraThickMaterial).ignoresSafeArea().transition(.opacity) } }
         .toolbar(m.hideBar ? .hidden : .automatic, for: .windowToolbar)
         .animation(.easeInOut(duration: 0.18), value: m.overlay)
         .sheet(isPresented: $m.sheet) { Text("Sheet").frame(width: 300, height: 200) }
@@ -168,41 +220,40 @@ struct Root: View {
         NSApp.activate(); main.makeKeyAndOrderFront(nil); main.setFrame(NSRect(x: 20, y: 60, width: 990, height: 640), display: true)
         await wait(1)
         await front()
-        await look("start", picture: true)
-        dumpRow(1); sayChain("start")
-        // Each layer above the list made a group of its own, one at a time.
-        for (i, l) in chain().enumerated() {
-            CATransaction.begin(); CATransaction.setDisableActions(true); l.opacity = 0.99; CATransaction.commit(); await wait(0.3)
-            let who = String(flags(l).prefix(60))
-            await look("group \(i) " + who, picture: i == 3)
-            l.opacity = 1; await wait(0.1)
+        await look("start")
+        var normal = chain().map(flags)
+        /// Says what the layers above the list have that they hadn't.
+        func after(_ n: String) async {
+            await look(n)
+            let now = chain().map(flags)
+            for line in now where !normal.contains(line) { say("     new  " + line) }
         }
-        await look("groups undone")
         let list = outline(main.contentView!)!
-        main.setFrame(NSRect(x: 20, y: 60, width: 990, height: 600), display: true)
-        m.many = true; await wait(1); await look("long list"); sayChain("long list")
-        list.enclosingScrollView!.contentView.scroll(to: NSPoint(x: 0, y: 100)); list.enclosingScrollView!.reflectScrolledClipView(list.enclosingScrollView!.contentView); await wait(1)
-        await look("scrolled", picture: true); sayChain("scrolled")
-        m.many = false; await wait(1); await look("short again")
-        let other = NSWindow(contentRect: NSRect(x: 600, y: 300, width: 300, height: 200), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        other.isReleasedWhenClosed = false
-        other.makeKeyAndOrderFront(nil); await wait(1); await look("other window key"); other.orderOut(nil); await front(); await look("back from other window")
-        run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1.5); await look("Mission Control"); sayChain("Mission Control")
-        run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1.5); await front(); await look("back from Mission Control")
-        for i in 0..<4 { run("/usr/bin/open", ["-a", "Mission Control"]); await wait(0.15 + Double(i) * 0.1); m.badge += 1; run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1) }
-        await front(); await look("back from quick Mission Control")
-        m.sheet = true; await wait(1); m.sheet = false; await wait(1); await look("after sheet")
-        m.disabled = true; m.overlay = true; m.hideBar = true; await wait(1); m.disabled = false; m.overlay = false; m.hideBar = false; await wait(1); await look("after overlay")
-        for i in 0..<13 { m.selection = i; await wait(0.03) }; m.selection = 0; await wait(0.5); await look("after quick selection")
-        main.miniaturize(nil); await wait(2); main.deminiaturize(nil); await wait(1); await front(); await look("after the Dock")
-        NSApp.presentationOptions = [.hideDock, .hideMenuBar]
-        let still = NSWindow(contentRect: NSScreen.main!.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        still.isReleasedWhenClosed = false; still.backgroundColor = .black; still.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
-        still.alphaValue = 0; still.makeKeyAndOrderFront(nil); await NSAnimationContext.runAnimationGroup { $0.duration = 0.2; still.animator().alphaValue = 1 }
-        await wait(3); m.badge += 1; NSApp.presentationOptions = []; still.orderOut(nil); await front(); await look("after still")
-        for look2: String in ["NSAppearanceNameDarkAqua", "NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] { NSApp.appearance = NSAppearance(named: .init(look2)); await wait(0.8); await look(look2, picture: look2.contains("Dark")) }
-        main.toggleFullScreen(nil); await wait(3); sayChain("full screen"); main.toggleFullScreen(nil); await wait(3); await front(); await look("after full screen")
-        run("/usr/bin/pmset", ["displaysleepnow"]); await wait(4); run("/usr/bin/caffeinate", ["-u", "-t", "2"]); await wait(1); await front(); await look("after display sleep")
+        var up: NSView? = list; while let v = up, !(v is NSSplitView) { up = v.superview }
+        let split = up as! NSSplitView, controller = split.delegate as! NSSplitViewController, item = controller.splitViewItems[0]
+        say("item canCollapse=\(item.canCollapse) min=\(item.minimumThickness) max=\(item.maximumThickness)")
+        let small = NSRect(x: 20, y: 60, width: 990, height: 640)
+        // The sidebar starts to close and the pin opens it again.
+        for (n, act) in [("animator collapse", { item.canCollapse = true; item.animator().isCollapsed = true }),
+                         ("toggleSidebar", { item.canCollapse = true; controller.toggleSidebar(nil) }),
+                         ("plain collapse", { item.canCollapse = true; item.isCollapsed = true }),
+                         ("divider to 0", { item.canCollapse = true; split.setPosition(0, ofDividerAt: 0) }),
+                         ("animated divider", { item.canCollapse = true; split.animator().setPosition(0, ofDividerAt: 0) })] as [(String, () -> Void)] {
+            act(); await wait(0.1); await after(n + ", 0.1 s"); await wait(1); await after(n + ", later")
+        }
+        for t in [0.05, 0.12, 0.2, 0.3] {
+            item.canCollapse = true; controller.toggleSidebar(nil); await wait(t); item.canCollapse = true; controller.toggleSidebar(nil); await wait(1.2); await after("toggled twice \(t)")
+        }
+        m.lock = true; m.disabled = true; m.hideBar = true; await wait(1); m.lock = false; m.disabled = false; m.hideBar = false; await wait(1); await after("locked and opened")
+        for _ in 0..<5 { m.lock.toggle(); m.hideBar.toggle(); await wait(0.08) }; m.lock = false; m.hideBar = false; await wait(1); await after("quick lock")
+        for _ in 0..<6 { m.overlay.toggle(); m.hideBar.toggle(); await wait(0.07) }; m.overlay = false; m.hideBar = false; await wait(1); await after("quick still")
+        main.minSize = NSSize(width: 300, height: 300); main.contentMinSize = main.minSize
+        main.setFrame(NSRect(x: 20, y: 60, width: 420, height: 500), display: true, animate: true); await wait(1); await after("small window"); main.setFrame(small, display: true, animate: true); await wait(1); await after("wide again")
+        main.toggleFullScreen(nil); await wait(3); await after("full screen"); m.overlay = true; m.hideBar = true; await wait(0.5); m.overlay = false; m.hideBar = false; await wait(1); await after("still in full screen")
+        main.toggleFullScreen(nil); await wait(0.4); controller.toggleSidebar(nil); await wait(3); await front(); normal = normal.map { $0 }; await after("left full screen")
+        main.orderOut(nil); await wait(1); m.badge += 1; await front(); await after("closed and shown")
+        list.window?.makeFirstResponder(list); await wait(0.3); await after("list focused")
+        for v in [true, false] { run("/usr/bin/defaults", ["write", "com.apple.universalaccess", "reduceTransparency", "-bool", v ? "true" : "false"]); await wait(1.5); await after("reduce transparency \(v)") }
         sayChain("end")
         exit(0)
     }
