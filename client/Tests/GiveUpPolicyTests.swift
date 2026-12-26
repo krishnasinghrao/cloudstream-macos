@@ -69,11 +69,11 @@ final class GiveUpPolicyTests: XCTestCase {
             StreamLinkDto(url: "https://\(host)/\(n).m3u8", name: "s\(n)", source: "s\(n)", quality: 1080, type: "video")
         }
         let links = [link("a.example", 0), link("busy.example", 1), link("busy.example", 2), link("b.example", 3)]
-        XCTAssertEqual(GiveUpPolicy.nextLink(after: 0, in: links, failed: [], busyHost: nil), 1)
-        XCTAssertEqual(GiveUpPolicy.nextLink(after: 0, in: links, failed: [links[1].url], busyHost: nil), 2)
-        XCTAssertEqual(GiveUpPolicy.nextLink(after: 1, in: links, failed: [], busyHost: "busy.example"), 3)
-        XCTAssertEqual(GiveUpPolicy.nextLink(after: 2, in: links, failed: [links[3].url], busyHost: nil), nil)
-        XCTAssertEqual(GiveUpPolicy.nextLink(after: 0, in: Array(links.prefix(3)), failed: [], busyHost: "busy.example"), 1,
+        XCTAssertEqual(SourceChoice.nextLink(after: 0, in: links, failed: [], busyHost: nil), 1)
+        XCTAssertEqual(SourceChoice.nextLink(after: 0, in: links, failed: [links[1].url], busyHost: nil), 2)
+        XCTAssertEqual(SourceChoice.nextLink(after: 1, in: links, failed: [], busyHost: "busy.example"), 3)
+        XCTAssertEqual(SourceChoice.nextLink(after: 2, in: links, failed: [links[3].url], busyHost: nil), nil)
+        XCTAssertEqual(SourceChoice.nextLink(after: 0, in: Array(links.prefix(3)), failed: [], busyHost: "busy.example"), 1,
                        "with only the busy site left, it is tried")
     }
 }

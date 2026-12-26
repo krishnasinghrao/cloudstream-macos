@@ -438,6 +438,8 @@ final class MetalVideoView: NSView {
         // writes that follow the load are applied.
         setOption(mpv, "volume", String(initialVolume))
         setOption(mpv, "mute", initialMuted ? "yes" : "no")
+        // Behind the player that is on screen: it plays when it takes over.
+        if loading.standsBy { setOption(mpv, "pause", "yes") }
 
         // Benchmarks/tests only: override or add options (empty in production).
         for (name, value) in Self.optionOverridesForTesting {
@@ -570,10 +572,12 @@ final class MetalVideoView: NSView {
         showedPicture = false
         eofReported = false
         cancelNearStart()
+        cancelScout()
+        elapsedHeardAt = nil
         startPaceTask?.cancel()
         startPaceLogged = false
         renderLock.withLock { startPace = StartPace() }
-        nearStartPosition = startAt.flatMap { $0 > 1 ? $0 : nil }
+        nearStartPosition = loading.startsExactly ? nil : startAt.flatMap { $0 > 1 ? $0 : nil }
         lastForwardedTimePos = -1
         currentElapsed = max(0, startAt ?? 0)
         currentDuration = 0
@@ -585,7 +589,8 @@ final class MetalVideoView: NSView {
         queuedNextURL = nil
         let loadTag = nextCommandTag(.load)
         // A new file starts from the standard buffer until its own bitrate is known.
-        bufferPlan = .standard
+        standsBy = loading.standsBy
+        bufferPlan = standsBy ? .standby : .standard
         let plan = bufferPlan
         // Never for a stream with a key: what mpv keeps is already unscrambled.
         diskBudget = loading.aheadOnDisk && decryption == nil && resource.origin != .authorizedLocal
@@ -596,7 +601,11 @@ final class MetalVideoView: NSView {
             guard let self else { return }
             var direct = loading
             direct.isFile = false
-            if isPlaylist { direct.aheadOnDisk = false }
+            direct.standsBy = standsBy
+            if isPlaylist {
+                direct.aheadOnDisk = false
+                if decryption == nil { direct.hls = HLSPlan(isCertain: true) }
+            }
             // Subtitles may have been found since; they wait for the file.
             loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
                        startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: direct)
@@ -617,6 +626,10 @@ final class MetalVideoView: NSView {
             return
         }
         moreConnections = loading.moreConnections
+        // One quality of a stream whose qualities are known.
+        let ladder = loading.hls?.ladder
+        let quality = ladder.flatMap { ladder in loading.hls?.wanted.flatMap(ladder.quality) }
+        if let ladder, let quality { onQualities?(ladder, quality.bandwidth, nil) }
         let loader = readsThroughLoader && loading.isFile
             ? MediaLoader.make(for: resource, headers: headers, userAgent: userAgent, moreConnections: loading.moreConnections) : nil
         let entry = loaders.setCurrent(loader)
@@ -624,6 +637,11 @@ final class MetalVideoView: NSView {
         loader?.start()
         var args = ["loadfile", entry?.address ?? resource.url, "replace"]
         var fileOptions: [String] = []
+        if let ladder, let quality {
+            args[1] = "lavf://" + ladder.address(of: quality)
+            // An address that holds the playlist has no name to tell it by.
+            fileOptions.append("demuxer-lavf-format=hls")
+        }
         if let startAt, startAt > 1 {
             // Per-file `start=` opens directly at the resume point instead of
             // loading from 0:00 and seeking afterwards. mpv ≥ 0.38 syntax:
@@ -637,7 +655,7 @@ final class MetalVideoView: NSView {
         // way. The per-file value replaces the global option, so it repeats the
         // protocol confinement. FFmpeg sets each header once (the option
         // replaces the one mpv derives from `http-header-fields`).
-        let demuxer = Self.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent, decryption: decryption)
+        let demuxer = Self.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent, decryption: decryption, cookies: ladder?.cookies)
         if demuxer != Self.demuxerOptions {
             fileOptions.append(Self.lengthPrefixed("demuxer-lavf-o", demuxer))
         }
@@ -663,7 +681,95 @@ final class MetalVideoView: NSView {
             Self.commandAsync(mpv, loadArgs, tag: loadTag)
         }
         requestRedraw()
+        guard ladder == nil, let plan = loading.hls else { return }
+        lookForQualities(plan, of: resource, headers: headers, userAgent: userAgent) { [weak self] ladder in
+            guard let self else { return }
+            var one = loading
+            one.hls = ladder
+            one.standsBy = standsBy
+            loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
+                       startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: one)
+        }
     }
+
+    // MARK: - Streams with several qualities
+
+    /// The stream's qualities are known: which one plays (its bandwidth), and
+    /// what the host delivered just now (bytes/s).
+    var onQualities: ((HLSLadder, Int, Double?) -> Void)?
+    private var scout: HLSScout?
+    /// It gets ready behind the player that plays; false once it is that one.
+    var standsBy = false
+    private var scoutTask: Task<Void, Never>?
+    /// Whether the host of the loading stream answered; nil while nobody asked.
+    private var scoutHeard: Bool?
+
+    /// The player opens the address at once, as always. When it turns out to
+    /// hold several qualities, that is stopped, since the player would read the
+    /// start of each of them, and the one the line carries loads instead.
+    private func lookForQualities(_ plan: HLSPlan, of resource: PlaybackResource, headers: [String: String], userAgent: String,
+                                  load: @escaping @MainActor (HLSPlan) -> Void) {
+        guard let scout = HLSScout.make(for: resource, headers: headers, userAgent: userAgent, isCertain: plan.isCertain) else { return }
+        self.scout = scout
+        scoutTask = Task { [weak self] in
+            let found = await scout.look(known: plan.rate, ceiling: plan.ceiling, onLadder: { [weak self] in await self?.stopOpening(for: scout) })
+            guard let self, !Task.isCancelled, self.scout === scout else { return }
+            scoutHeard = scout.hasAnswer
+            self.scout = nil
+            guard let found else { return }
+            let quality = plan.wanted.flatMap(found.ladder.quality) ?? found.quality
+            // Too late: the player is quick enough with all of it.
+            guard !showedPicture else { return }
+            DaemonLog.client("player.qualities", fields: [
+                "count": String(found.ladder.qualities.count), "kbps": String(quality.bandwidth / 1000),
+                "topKbps": String(found.ladder.top.bandwidth / 1000), "rateKbps": found.rate.map { String(Int($0 * 8 / 1000)) } ?? "-",
+            ])
+            var one = plan
+            one.ladder = found.ladder
+            one.wanted = quality.bandwidth
+            let rate = plan.rate == nil ? found.rate : nil
+            load(one)
+            scoutHeard = true
+            if let rate { onQualities?(found.ladder, quality.bandwidth, rate) }
+        }
+    }
+
+    private func stopOpening(for scout: HLSScout) {
+        guard self.scout === scout, !showedPicture else { return }
+        core?.enqueueLoad { Self.commandAsync($0, ["stop"]) }
+    }
+
+    private func cancelScout() {
+        scoutTask?.cancel()
+        scoutTask = nil
+        scout?.close()
+        scout = nil
+        scoutHeard = nil
+    }
+
+    // MARK: - What the host does
+
+    /// Whether the host of the loading file answered; nil when nobody can tell.
+    var hasAnswered: Bool? {
+        if let loader = loaders.current?.loader { return loader.fileSize != nil || loader.log.bytes > 0 }
+        return scout?.hasAnswer ?? scoutHeard
+    }
+
+    var receivedBytes: Int64 { loaders.current?.loader.log.bytes ?? 0 }
+
+    /// How long a busy host asked to be left alone.
+    var askedToWait: Duration? { loaders.current?.loader.askedToWait.map { .seconds($0) } }
+
+    /// Where the picture is now, between two of mpv's reports.
+    var playhead: Double? {
+        guard showedPicture, let heard = elapsedHeardAt else { return nil }
+        guard isMoving, !isStarved else { return currentElapsed }
+        return currentElapsed + min(0.5, (ContinuousClock.now - heard) / .seconds(1)) * playbackSpeed
+    }
+    private var elapsedHeardAt: ContinuousClock.Instant?
+    private var isMoving = true
+    private var isStarved = false
+    private var playbackSpeed = 1.0
 
     /// The model has committed to another file but its load is not submitted
     /// yet (a relay is registering, SwiftUI has not updated the view). The
@@ -671,6 +777,7 @@ final class MetalVideoView: NSView {
     /// cannot be taken for the new file's and skip a mirror.
     func suspendFileEvents() {
         watchedLoader = nil
+        cancelScout()
         core?.sink.beginLoad()
     }
 
@@ -919,15 +1026,20 @@ final class MetalVideoView: NSView {
                 reportEndOfFile()
             }
         case "pause":
+            isMoving = value.boolValue != true
             if value.boolValue == true { startPaceTask?.cancel() }
+        case "speed":
+            playbackSpeed = value.doubleValue ?? 1
         case "duration":
             if let seconds = value.doubleValue, let average = loaders.current?.loader.noteDuration(seconds) {
                 onPropertyChange?("file-bitrate", .double(average * 8))
             }
         case "time-pos":
+            elapsedHeardAt = .now
             if let position = value.doubleValue { endCarefulStart(at: position) }
         case "paused-for-cache":
-            loaders.current?.loader.noteStarving(value.boolValue ?? false)
+            isStarved = value.boolValue ?? false
+            loaders.current?.loader.noteStarving(isStarved)
         case "dwidth", "dheight":
             if let dimension = value.int64Value {
                 renderLock.lock()
@@ -1869,7 +1981,7 @@ final class MetalVideoView: NSView {
     /// Header names and values were validated by ``MediaResourcePolicy`` and
     /// cannot contain CR or LF.
     nonisolated static func demuxerOptions(headers split: (fields: [String], userAgent: String?),
-                                           defaultUserAgent: String?, decryption: ClearKeyDto?) -> String {
+                                           defaultUserAgent: String?, decryption: ClearKeyDto?, cookies: String? = nil) -> String {
         var options = [decryption.map(demuxerOptions(decryption:)) ?? demuxerOptions]
         var lines = split.fields
         if let userAgent = split.userAgent ?? defaultUserAgent, !userAgent.isEmpty, !split.fields.isEmpty {
@@ -1878,6 +1990,7 @@ final class MetalVideoView: NSView {
         if !split.fields.isEmpty {
             options.append(lengthPrefixed("headers", lines.map { $0 + "\r\n" }.joined()))
         }
+        if let cookies { options.append(lengthPrefixed("cookies", cookies)) }
         return options.joined(separator: ",")
     }
 
@@ -1919,6 +2032,7 @@ final class MetalVideoView: NSView {
     /// never come. Off the main thread.
     func shutdown(whenDestroyed: @escaping @Sendable () -> Void) {
         cancelNearStart()
+        cancelScout()
         startPaceTask?.cancel()
         stopDisplayLink()
         if let observedWindow {

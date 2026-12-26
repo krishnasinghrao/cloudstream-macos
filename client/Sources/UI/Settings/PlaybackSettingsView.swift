@@ -85,7 +85,7 @@ struct PlaybackSettingsView: View {
             } header: {
                 Text("Sources")
             } footer: {
-                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order. A source keeps buffering when playback waits 30 seconds within two minutes, or 25 seconds at once, while the stream downloads slower than it plays. When other sources have been faster on this connection, another source plays; when the connection itself is too slow for the stream, a lower quality of it plays instead.")
+                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order. A source keeps buffering when playback waits 30 seconds within two minutes, or 25 seconds at once, while the stream downloads slower than it plays. When other sources have been faster on this connection, another source plays, sooner if it proves faster while this one stands still. When the connection itself is too slow for the stream, a lower quality of it plays instead.")
                     .foregroundStyle(.secondary)
             }
 

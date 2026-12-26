@@ -76,7 +76,10 @@ play() { # log, tests...
 }
 
 echo "==> Clips, bad connections and encryption"
-play "$work/set.log" testVersions testClosing testClips testBadConnections testReadAhead testPreviews testEncryption
+play "$work/set.log" testVersions testClosing testClips testBadConnections testChanges testReadAhead testPreviews testEncryption
+# What the app decided while sources and qualities changed.
+sed -n '/testChanges\]. started/,/testChanges\]. \(passed\|failed\)/p' "$work/set.log" \
+    | grep -oE '^PLAYERSET .*|\{[^{}]*"event":"player\.[^{}]*\}' | cut -c1-300 | head -150 || true
 echo "==> The first seconds"
 if [[ -n "${CS_PLAYER_SET_SOUND:-}" ]]; then
     "$work/record_sound" record "$CS_PLAYER_SET_SOUND" "$work/sound" &

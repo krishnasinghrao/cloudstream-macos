@@ -26,6 +26,11 @@ final class PlayerSetTests: XCTestCase {
             var from: Double?
         }
 
+        struct Change: Decodable {
+            let name: String
+            let links: [String]
+        }
+
         struct Encryption: Decodable {
             let name: String
             let server: String
@@ -33,6 +38,7 @@ final class PlayerSetTests: XCTestCase {
 
         let clips: [Clip]
         let connections: [Connection]
+        let changes: [Change]
         let starts: [Connection]
         let encryption: [Encryption]
     }
@@ -59,6 +65,8 @@ final class PlayerSetTests: XCTestCase {
         var waitedSeconds: Double?
         var waits: Int?
         var heldSeconds: Double?
+        var gapMs: Int?
+        var source: Int?
         var startedAtNs: UInt64?
         var frames: [[UInt64]]?
         var keptMB: Double?
@@ -73,9 +81,9 @@ final class PlayerSetTests: XCTestCase {
         let plan: Plan
         let ports: [String: Int]
 
-        func url(_ path: String, server: String = "http") throws -> String {
+        func url(_ path: String, server: String = "http", host: String = "127.0.0.1") throws -> String {
             let port = try XCTUnwrap(ports[server], "no server for \(server)")
-            return "\(server == "http" ? "http" : "https")://127.0.0.1:\(port)/\(path)"
+            return "\(server == "http" ? "http" : "https")://\(host):\(port)/\(path)"
         }
     }
 
@@ -218,6 +226,56 @@ final class PlayerSetTests: XCTestCase {
             line.memoryMB = Self.memoryMB
             Self.write(line)
             try await stage.close()
+        }
+    }
+
+    /// Sources and qualities that change, in the app's own window: when the
+    /// first picture comes, how long the picture stands still in all and at
+    /// most at once, and which source and quality play at the end.
+    func testChanges() async throws {
+        let setup = try requireSet()
+        let movie = DetailsDto(provider: "test", url: "player-set", name: "Player test set", type: "Movie")
+        for change in setup.plan.changes {
+            // Two names for this Mac: the player takes them for two hosts.
+            let links = try change.links.enumerated().map { index, path in
+                StreamLinkDto(url: try setup.url(path, host: index == 0 ? "127.0.0.1" : "localhost"), name: "Source \(index + 1)", source: "source-\(index + 1)",
+                              quality: 1080, type: path.hasSuffix(".m3u8") ? "M3U8" : "VIDEO")
+            }
+            let player = PlayerViewModel()
+            player.connectionSpeed = ConnectionSpeed()
+            let start = Date()
+            player.playResolved(details: movie, episode: nil, links: links, persistsProgress: false)
+            PlayerWindowController.shared.present(player: player)
+            var line = Line(kind: "change", name: change.name)
+            var last = -1.0, moved = Date(), still = 0.0, longest = 0.0
+            while Date().timeIntervalSince(start) < 45 {
+                try await Task.sleep(for: .milliseconds(25))
+                guard let view = player.videoView as? MetalVideoView, player.phase == .ready else {
+                    // A source that loads anew shows nothing.
+                    continue
+                }
+                let position = number(view, "time-pos") ?? 0, now = Date()
+                if line.firstMs == nil { (line.firstMs, last, moved) = (Self.milliseconds(since: start), position, now) }
+                guard position != last else { continue }
+                let gap = now.timeIntervalSince(moved)
+                // Two pictures are 42 ms apart, and the clock looks every 25.
+                if gap > 0.15 { still += gap }
+                longest = max(longest, gap)
+                (last, moved) = (position, now)
+            }
+            let gap = Date().timeIntervalSince(moved)
+            if gap > 0.15 { still += gap }
+            line.gapMs = Int(max(longest, gap) * 1000)
+            line.played = line.firstMs != nil
+            line.reason = player.errorDetail
+            line.playedSeconds = Self.rounded(player.elapsed)
+            line.waitedSeconds = Self.rounded(still)
+            line.source = player.activeLink.flatMap { Int($0.source.suffix(1)) }
+            line.height = (player.videoView as? MetalVideoView).flatMap { number($0, "video-params/h") }.map { Int($0) }
+            Self.write(line)
+            player.close()
+            PlayerWindowController.shared.closeWindow()
+            try await Task.sleep(for: .milliseconds(700))
         }
     }
 

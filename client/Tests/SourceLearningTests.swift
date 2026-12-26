@@ -137,6 +137,7 @@ final class SourceLearningTests: XCTestCase {
 
     private func player(learning: Bool = true) -> (PlayerViewModel, () -> [String]) {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         var events: [String] = []
         vm.recordSourceSignal = { signal, _, link in events.append("\(signal.rawValue):\(LinkRanker.sourceKey(link))") }
         vm.isOnline = { true }
@@ -327,9 +328,9 @@ final class SourceLearningTests: XCTestCase {
     func testASourceThatOftenFailsDoesNotStartAtOnce() {
         let none = SourcePreferences()
         let candidate = link("src-a")
-        XCTAssertTrue(PlayerViewModel.startsImmediately(candidate, remembered: nil, preferences: none, learnedScore: -2))
-        XCTAssertFalse(PlayerViewModel.startsImmediately(candidate, remembered: nil, preferences: none, learnedScore: -3))
-        XCTAssertTrue(PlayerViewModel.startsImmediately(candidate, remembered: RememberedSource(key: "src-a", quality: nil), preferences: none,
+        XCTAssertTrue(SourceChoice.startsImmediately(candidate, remembered: nil, preferences: none, learnedScore: -2))
+        XCTAssertFalse(SourceChoice.startsImmediately(candidate, remembered: nil, preferences: none, learnedScore: -3))
+        XCTAssertTrue(SourceChoice.startsImmediately(candidate, remembered: RememberedSource(key: "src-a", quality: nil), preferences: none,
                                                         learnedScore: -9), "unless the user picked it for this title")
     }
 
