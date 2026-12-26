@@ -2662,6 +2662,7 @@ final class PlayerViewModel {
         let position = seekTarget ?? elapsed
         let current = ranges.first { $0.start.isFinite && $0.end.isFinite && $0.start - 1 <= position && position <= $0.end }
         bufferedUntil = current?.end
+        if let bufferedUntil { pace.noteBuffered(until: bufferedUntil) }
         // The source recovered: the one that got ready isn't needed.
         if let standby, standby.purpose == .rescue, !standby.isDue, bufferedAhead >= 10 { dropStandby() }
         // A better quality takes too long, and the video in hand is needed after all.

@@ -249,6 +249,9 @@ final class MpvCore: @unchecked Sendable {
     /// before it still describes the outgoing file.
     private var awaitingStartFile = false
     private var lastForwardedRangesAt: ContinuousClock.Instant?
+    /// The newest ranges, told once half a second has passed since the last
+    /// ones: a buffer that is full, or a host that stopped, changes no more.
+    private var heldRanges: [PlaybackRange]?
     /// The last HTTP error status ffmpeg logged for the current file, for
     /// `player.mirror_failed` (OBS-01).
     private var lastHTTPStatus: Int?
@@ -336,6 +339,23 @@ final class MpvCore: @unchecked Sendable {
         return httpStatus.map { "\(reason)/http_\($0)" } ?? reason
     }
 
+    private func forward(_ ranges: [PlaybackRange]) {
+        let now = ContinuousClock.now, pause = Duration.milliseconds(500)
+        if let last = lastForwardedRangesAt, now - last < pause {
+            if heldRanges == nil {
+                queue.asyncAfter(deadline: .now() + (pause - (now - last)) / .seconds(1)) { [weak self] in
+                    guard let self, !isStopped, let held = heldRanges else { return }
+                    heldRanges = nil
+                    forward(held)
+                }
+            }
+            heldRanges = ranges
+            return
+        }
+        lastForwardedRangesAt = now
+        deliver { $0.onProperty?("demuxer-cache-state", .ranges(ranges)) }
+    }
+
     func drainEvents() {
         while !isStopped {
             guard let event = mpv_wait_event(handle, 0) else { return }
@@ -367,6 +387,7 @@ final class MpvCore: @unchecked Sendable {
                 awaitingStartFile = false
                 lastHTTPStatus = nil
                 lastForwardedRangesAt = nil
+                heldRanges = nil
                 if let data = event.pointee.data {
                     currentEntryId = data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id
                 }
@@ -426,16 +447,13 @@ final class MpvCore: @unchecked Sendable {
 
                 if name == "demuxer-cache-state" {
                     // Changes with every packet read; the timeline needs it a few times a second.
-                    let now = ContinuousClock.now
-                    if let last = lastForwardedRangesAt, now - last < .milliseconds(500) { continue }
-                    lastForwardedRangesAt = now
                     let ranges: [PlaybackRange]
                     if property.pointee.format == MPV_FORMAT_NODE, let propData = property.pointee.data {
                         ranges = MpvNodeReader.seekableRanges(from: propData.assumingMemoryBound(to: mpv_node.self).pointee)
                     } else {
                         ranges = []
                     }
-                    deliver { $0.onProperty?(name, .ranges(ranges)) }
+                    forward(ranges)
                     continue
                 }
 

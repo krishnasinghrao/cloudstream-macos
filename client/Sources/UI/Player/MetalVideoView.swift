@@ -661,6 +661,10 @@ final class MetalVideoView: NSView {
         }
         if !fileOptions.isEmpty { args += ["-1", fileOptions.joined(separator: ",")] }
         let loadArgs = args
+        // A line hardly faster than the quality: a second more in hand first.
+        let isTight = quality.map { quality in (loading.hls?.rate).map { $0 * 8 < Double(quality.bandwidth) * 2.5 } ?? false } ?? false
+        startsCarefully = isTight && !standsBy
+        let careful = startsCarefully
         let httpOptions = Self.httpStreamOptions(for: resource.url)
         // Credential headers never get here: such streams play through the
         // engine relay. The rest go both to mpv's own HTTP
@@ -672,7 +676,8 @@ final class MetalVideoView: NSView {
             Self.setStringAsync(mpv, "user-agent", userAgent)
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
             Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
-            Self.setStringAsync(mpv, "cache-pause-initial", "no")
+            Self.setStringAsync(mpv, "cache-pause-initial", careful ? "yes" : "no")
+            if careful { Self.setStringAsync(mpv, "cache-pause-wait", String(Self.carefulStartSeconds)) }
             Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
             // HLS: the variant this connection can carry (`max` until it is measured).
             Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
@@ -727,6 +732,7 @@ final class MetalVideoView: NSView {
             var one = plan
             one.ladder = found.ladder
             one.wanted = quality.bandwidth
+            one.rate = found.rate
             let rate = plan.rate == nil ? found.rate : nil
             load(one)
             scoutHeard = true
@@ -896,7 +902,7 @@ final class MetalVideoView: NSView {
     private var startsCarefully = false
     private var carefulFrom: Double?
     private var showedPicture = false
-    static let carefulStartSeconds = 1
+    nonisolated static let carefulStartSeconds = 1
 
     private func setCarefulStart(_ careful: Bool) {
         guard careful != startsCarefully, let mpv = mpvHandle else { return }

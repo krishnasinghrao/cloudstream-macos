@@ -334,6 +334,28 @@ final class PlayerStandbyTests: XCTestCase {
         XCTAssertEqual(stage.drops, 1)
     }
 
+    /// A host that stops sending: the player still says its last speed.
+    func testAnotherSourceGetsReadyBeforeADeadOneRunsDry() async {
+        let (vm, stage) = startStarving([link("a"), link("b")], prepare: .seconds(60), long: .seconds(60))
+        defer { vm.close() }
+        vm.handleBitrate("video-bitrate", 4_000_000)
+        vm.handleCacheSpeed(3_000_000)
+        vm.handleSeekableRanges([PlaybackRange(start: 290, end: 308)])
+        vm.handleProgress(elapsed: 300.5, duration: 1440)
+        XCTAssertTrue(stage.requests.isEmpty, "it loads faster than it plays")
+        try? await Task.sleep(for: .seconds(3.1))
+        vm.handleSeekableRanges([PlaybackRange(start: 290, end: 308)])
+        vm.handleProgress(elapsed: 303.5, duration: 1440)
+        XCTAssertEqual(stage.requests.count, 1)
+        XCTAssertEqual(stage.requests.first?.startAt, 308, "where the first one will stop")
+        stage.showSecond()
+        vm.handleStandby(.property("demuxer-cache-state", .ranges([PlaybackRange(start: 308, end: 330)])))
+        XCTAssertEqual(vm.activeLink?.name, "a", "there is still video in hand")
+        vm.handleProgress(elapsed: 307.9, duration: 1440)
+        vm.handleBuffering(true)
+        XCTAssertEqual(vm.activeLink?.name, "b", "at once")
+    }
+
     func testDoNothingChosenMeanwhileKeepsTheSource() async {
         let (vm, stage) = startStarving([link("a"), link("b")])
         defer { vm.close() }

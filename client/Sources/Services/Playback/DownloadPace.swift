@@ -28,6 +28,8 @@ struct DownloadPace {
     private var audioBitrate: Double = 0
     /// Size over length (bits/s), known as the file opens.
     private var fileBitrate: Double = 0
+    /// Where the video in hand ends, and when that last moved.
+    private var bufferEnd: (seconds: Double, since: ContinuousClock.Instant)?
 
     mutating func reset() { self = DownloadPace(sampling: sampling) }
 
@@ -60,6 +62,10 @@ struct DownloadPace {
         if let audio { audioBitrate = smoothed(audioBitrate, audio) }
     }
 
+    mutating func noteBuffered(until end: Double, now: ContinuousClock.Instant = .now) {
+        if bufferEnd?.seconds != end { bufferEnd = (end, now) }
+    }
+
     mutating func noteFileBitrate(_ bitsPerSecond: Double) { fileBitrate = bitsPerSecond }
 
     // MARK: What follows
@@ -83,6 +89,16 @@ struct DownloadPace {
         return now - busySince >= sampling.busyFor
     }
 
+    /// Nothing more has arrived for this long, though the reader asks for it.
+    static let silence: Duration = .seconds(3)
+
+    /// While its reader waits for a host that sends nothing, mpv goes on
+    /// saying the last speed it saw.
+    private func isSilent(now: ContinuousClock.Instant) -> Bool {
+        guard isIdle != true, let bufferEnd else { return false }
+        return now - bufferEnd.since >= Self.silence
+    }
+
     /// The source's sustained rate (bytes/s): the mean of the samples read
     /// flat out, over at least 5 s. A resting reader measures playback, not the line.
     func sustainedRate(now: ContinuousClock.Instant = .now) -> Double? {
@@ -97,6 +113,7 @@ struct DownloadPace {
     /// same (a stalled download stays at zero) still counts until now.
     func averageRate(now: ContinuousClock.Instant = .now) -> Double? {
         guard let last = rates.last else { return nil }
+        if isSilent(now: now) { return 0 }
         let start = now - Self.window
         var weighted = 0.0
         var span = Duration.zero
