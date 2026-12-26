@@ -3001,7 +3001,7 @@ final class PlayerViewModel {
     /// out soon: another source gets ready where that will be. It takes over
     /// only if the picture really stops there. Once a load.
     private func prepareForARunDry() {
-        guard stage != nil, standby == nil, dryLoad != loadRequestCounter, phase == .ready, isPlaying, !isBuffering, pace.isIdle == false,
+        guard stage != nil, standby == nil, dryLoad != loadRequestCounter, phase == .ready, isPlaying, !isBuffering, pace.isIdle != true,
               (0.5..<10).contains(bufferedAhead), starvation.isSettled(), let bitrate = pace.bitrate, let rate = pace.averageRate(),
               rate * 8 < bitrate / 2, let session, learningLoad?.manual != true,
               // A stream with a lower quality goes down first.

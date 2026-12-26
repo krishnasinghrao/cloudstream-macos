@@ -15,7 +15,7 @@ behaves, so one process stands for every kind of host the tests need:
     /slow/…             gives each connection 450 KB/s
     /silent/…           takes the request and never answers
     /stops/…            3 MB/s, and nothing more 12 s after its first request
-    /rising/…           all connections together 750 KB/s for 5 s, then 8 MB/s
+    /rising/…           all connections together 400 KB/s for 5 s, then 2 MB/s
     /falling/…          all connections together 4 MB/s for 15 s, then 750 KB/s
     /stats/<name>       what a host was asked for, as JSON
 
@@ -103,7 +103,7 @@ def make_hosts():
         "slow": Host(connection=450_000),
         "silent": Host(silent=True),
         "stops": Host(line=3_000_000, change=(12, 0)),
-        "rising": Host(line=750_000, change=(5, 8_000_000)),
+        "rising": Host(line=400_000, change=(5, 2_000_000)),
         "falling": Host(line=4_000_000, change=(15, 750_000)),
     }
 

@@ -75,7 +75,7 @@ ff -i base.mkv -vn -c copy -movflags +faststart split-sound.m4a
 ff -i base.mkv -c copy -encryption_scheme cenc-aes-ctr -encryption_key 00112233445566778899aabbccddeeff \
     -encryption_kid ffeeddccbbaa99887766554433221100 -movflags +faststart keyed.mp4
 
-mkdir -p hls hls-mp4 dash hls-aes hls-pictures hls-gap hls-languages hls-qualities
+mkdir -p hls hls-mp4 dash hls-aes hls-pictures hls-gap hls-languages hls-qualities hls-long
 hls() { local out="$1"; shift; ff "$@" -f hls -hls_time 2 -hls_playlist_type vod "$out"; }
 hls hls/index.m3u8 -i base.mkv -c copy -hls_segment_filename 'hls/%d.ts'
 hls hls-mp4/index.m3u8 -i base.mkv -c copy -hls_segment_type fmp4 -hls_segment_filename 'hls-mp4/%d.m4s'
@@ -156,6 +156,22 @@ cat > hls-qualities/index.m3u8 <<'M3U'
 #EXT-X-STREAM-INF:BANDWIDTH=1900000,RESOLUTION=640x360
 low.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=16500000,RESOLUTION=1920x1080
+high.m3u8
+M3U
+
+# Three minutes, long enough to go up a quality and stay there.
+long() { local name="$1" size="$2" cell="$3" rate="$4"; shift 4
+    hls "hls-long/$name.m3u8" -f lavfi -i "$(picture "$size" 24 "$cell")" -f lavfi -i "$tone" -t 180 -c:v libx264 -preset ultrafast \
+        -b:v "$rate" -maxrate "$rate" -bufsize "$rate" -g 48 -keyint_min 48 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -b:a 128k \
+        -hls_segment_filename "hls-long/$name-%d.ts"; }
+long low 640x360 6 1300k &
+long high 1280x720 12 4300k &
+jobs_done
+cat > hls-long/index.m3u8 <<'M3U'
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1600000,RESOLUTION=640x360
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4900000,RESOLUTION=1280x720
 high.m3u8
 M3U
 
