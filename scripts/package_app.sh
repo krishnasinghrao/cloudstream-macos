@@ -148,17 +148,26 @@ mv "$CANDIDATE_DIR/dmg-root/native-inventory.json" "$CANDIDATE_DIR/native-invent
 # --- 4. DMG of the verified candidate -------------------------------------------
 step "Creating DMG"
 DMG_PATH="$CANDIDATE_DIR/${APP_NAME}.dmg"
-# hdiutil fills a mounted image and unmounts it. When macOS is still scanning
-# the new files it can't, and says "Resource busy". Any other error stops here.
+# hdiutil fills a mounted image and unmounts it, then the image is verified.
+# Creating says "Resource busy" while macOS is still scanning the new files, and
+# verifying has failed on GitHub's Macs too. An image that doesn't verify is made
+# anew, and only a verified one gets past here. Any other error stops at once.
+HDIUTIL_LOG="$CANDIDATE_DIR/hdiutil.log"
 for attempt in 1 2 3 4 5; do
     if hdiutil create -volname "$APP_NAME" -srcfolder "$CANDIDATE_DIR/dmg-root" -ov -format ULMO "$DMG_PATH" \
-        > /dev/null 2> "$CANDIDATE_DIR/hdiutil.log"; then break; fi
-    cat "$CANDIDATE_DIR/hdiutil.log" >&2
-    if [[ "$attempt" == 5 ]] || ! grep -q "Resource busy" "$CANDIDATE_DIR/hdiutil.log"; then exit 1; fi
-    echo "    the disk image is busy; trying again"
+        > /dev/null 2> "$HDIUTIL_LOG"; then
+        if hdiutil verify "$DMG_PATH" > "$HDIUTIL_LOG" 2>&1; then break; fi
+        echo "error: the disk image could not be verified:" >&2
+        cat "$HDIUTIL_LOG" >&2
+    else
+        echo "error: the disk image could not be created:" >&2
+        cat "$HDIUTIL_LOG" >&2
+        grep -q "Resource busy" "$HDIUTIL_LOG" || exit 1
+    fi
+    [[ "$attempt" != 5 ]] || exit 1
+    echo "    trying the disk image again"
     sleep $((attempt * 5))
 done
-hdiutil verify "$DMG_PATH" -quiet
 
 # --- 5. Notarization (distribution) ---------------------------------------------
 if [[ "$MODE" == "distribution" ]]; then
