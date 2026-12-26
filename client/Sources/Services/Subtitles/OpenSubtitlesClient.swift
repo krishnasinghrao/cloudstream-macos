@@ -323,8 +323,11 @@ struct OpenSubtitlesClient: Sendable {
 
     /// "2026-12-26T23:59:59.000Z", with or without the fraction.
     static func date(_ raw: String) -> Date? {
-        let style = Date.ISO8601FormatStyle()
-        return (try? Date(raw, strategy: style.time(includingFractionalSeconds: true))) ?? (try? Date(raw, strategy: style))
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: raw) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
     }
 }
 

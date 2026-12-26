@@ -361,6 +361,8 @@ final class OpenSubtitlesTests: XCTestCase {
         await assertThrows(.limitReached(resetsAt: resetsAt, signedIn: false)) { try await finder.fetch(self.subtitle(), for: self.target()) }
         XCTAssertEqual(finder.allowance, SubtitleAllowance(remaining: 0, resetsAt: resetsAt))
         XCTAssertTrue(finder.allowance?.isUsedUp() == true)
+        XCTAssertEqual(OpenSubtitlesClient.date("2099-01-02T03:04:05Z"), resetsAt)
+        XCTAssertNil(OpenSubtitlesClient.date("tomorrow"))
         XCTAssertFalse(finder.allowance?.isUsedUp(now: resetsAt.addingTimeInterval(1)) == true)
         XCTAssertTrue(OpenSubtitlesError.limitReached(resetsAt: resetsAt, signedIn: false).localizedDescription.contains("sign in"))
         XCTAssertFalse(OpenSubtitlesError.limitReached(resetsAt: resetsAt, signedIn: true).localizedDescription.contains("sign in"))
@@ -612,7 +614,15 @@ final class OpenSubtitlesLiveTests: XCTestCase {
         XCTAssertTrue(OpenSubtitlesClient.live.isEnabled, "this build has no key")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("live-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let finder = SubtitleFinder(client: .live, loginStore: .inMemory(), files: SubtitleFiles(root: root))
+        let live = OpenSubtitlesClient.live
+        let client = OpenSubtitlesClient(apiKey: live.apiKey, version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0") { request, maxBytes in
+            let response = try await live.send(request, maxBytes)
+            if request.url?.path.hasSuffix("/download") == true, let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] {
+                print("LIVE answer status=\(response.status) fields=\(json.keys.sorted()) reset=\(json["reset_time_utc"] ?? "none")")
+            }
+            return response
+        }
+        let finder = SubtitleFinder(client: client, loginStore: .inMemory(), files: SubtitleFiles(root: root))
         // A film in the public domain.
         let film = SubtitleQuery(title: "Night of the Living Dead", year: 1968, imdbID: "tt0063350")
         let result = try await finder.search(film, languages: ["en", "es"], source: "1080p BluRay")

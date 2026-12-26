@@ -28,14 +28,17 @@ struct SubtitleFiles: Sendable {
         let folders = (try? FileManager.default.contentsOfDirectory(at: folder(key), includingPropertiesForKeys: [.creationDateKey],
                                                                     options: [.skipsHiddenFiles])) ?? []
         return folders.compactMap { folder -> (date: Date, file: URL)? in
-            guard let file = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]).first else { return nil }
+            guard let fileID = Int(folder.lastPathComponent), let file = saved(fileID: fileID, for: key) else { return nil }
             return ((try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast, file)
         }.sorted { ($0.date, $0.file.path) < ($1.date, $1.file.path) }.map(\.file)
     }
 
     func saved(fileID: Int, for key: String) -> URL? {
         let folder = folder(key).appendingPathComponent(String(fileID), isDirectory: true)
-        return try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]).first
+        // By name: a listing spells the path its own way (/private/var for
+        // /var), and the player tells files apart by their paths.
+        return (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.filter { !$0.hasPrefix(".") }.min()
+            .map { folder.appendingPathComponent($0) }
     }
 
     func save(_ checked: SubtitleText.Checked, of subtitle: FoundSubtitle, for key: String) throws -> URL {
