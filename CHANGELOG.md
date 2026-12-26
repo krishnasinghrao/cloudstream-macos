@@ -7,6 +7,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Changed
+
+- **Comparing titles**: the code extensions use to find the closest title is now
+  CloudStream's own, because the library's licence didn't fit the app's.
+  Matches stay the same.
+
 ## 1.7.0
 
 ### Added
