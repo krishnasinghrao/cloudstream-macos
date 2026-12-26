@@ -589,7 +589,8 @@ final class MetalVideoView: NSView {
         queuedNextURL = nil
         let loadTag = nextCommandTag(.load)
         // A new file starts from the standard buffer until its own bitrate is known.
-        bufferPlan = loading.standsBy ? .standby : .standard
+        standsBy = loading.standsBy
+        bufferPlan = standsBy ? .standby : .standard
         let plan = bufferPlan
         // Never for a stream with a key: what mpv keeps is already unscrambled.
         diskBudget = loading.aheadOnDisk && decryption == nil && resource.origin != .authorizedLocal
@@ -600,9 +601,10 @@ final class MetalVideoView: NSView {
             guard let self else { return }
             var direct = loading
             direct.isFile = false
+            direct.standsBy = standsBy
             if isPlaylist {
                 direct.aheadOnDisk = false
-                direct.hls = HLSPlan(isCertain: true)
+                if decryption == nil { direct.hls = HLSPlan(isCertain: true) }
             }
             // Subtitles may have been found since; they wait for the file.
             loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
@@ -684,6 +686,7 @@ final class MetalVideoView: NSView {
             guard let self else { return }
             var one = loading
             one.hls = ladder
+            one.standsBy = standsBy
             loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
                        startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: one)
         }
@@ -695,6 +698,8 @@ final class MetalVideoView: NSView {
     /// what the host delivered just now (bytes/s).
     var onQualities: ((HLSLadder, Int, Double?) -> Void)?
     private var scout: HLSScout?
+    /// It gets ready behind the player that plays; false once it is that one.
+    var standsBy = false
     private var scoutTask: Task<Void, Never>?
     /// Whether the host of the loading stream answered; nil while nobody asked.
     private var scoutHeard: Bool?

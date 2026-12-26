@@ -90,7 +90,8 @@ final class StandbySource {
         var isForStart: Bool { self == .race || self == .reserve }
     }
 
-    let request: StreamLoadRequest
+    /// Subtitles may be found while it loads.
+    var request: StreamLoadRequest
     let link: StreamLinkDto
     var purpose: Purpose
     let since: ContinuousClock.Instant
@@ -103,6 +104,10 @@ final class StandbySource {
     var isDue = false
     /// Said and noted when it takes over.
     var onTakeover: (@MainActor () -> Void)?
+    /// What follows when it was due and could not be loaded.
+    var onFailure: (@MainActor () -> Void)?
+    /// Its tracks, as far as they are known.
+    private(set) var tracks: [MpvTrack] = []
     var waiting: Task<Void, Never>?
     var limit: Task<Void, Never>?
     /// It plays the track that the user hears, and shows the subtitles they see.
@@ -128,6 +133,7 @@ final class StandbySource {
         log.add(report)
         switch report {
         case .opened: openedAt = openedAt ?? now
+        case .tracks(let new): tracks = new
         case .restarted:
             hasPicture = true
         case .property("demuxer-cache-state", .ranges(let ranges)):

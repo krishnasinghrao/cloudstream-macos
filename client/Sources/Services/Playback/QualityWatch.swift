@@ -35,6 +35,8 @@ struct QualityWatch: Equatable, Sendable {
     var rules = Rules()
     /// The quality that plays, by its bandwidth.
     private(set) var current: Int
+    /// Qualities the host didn't deliver. They aren't asked for again.
+    private(set) var broken: Set<Int> = []
     private var since: ContinuousClock.Instant
     private var beforeUp: Duration
 
@@ -52,8 +54,16 @@ struct QualityWatch: Equatable, Sendable {
         since = now
     }
 
-    /// A change that came to nothing: the next one waits its time again.
-    mutating func gaveUp(now: ContinuousClock.Instant = .now) { since = now }
+    /// A change that came to nothing: the next one waits its time again, a longer one.
+    mutating func gaveUp(now: ContinuousClock.Instant = .now) {
+        beforeUp = min(beforeUp * 2, rules.mostBeforeUp)
+        since = now
+    }
+
+    mutating func failed(_ bandwidth: Int, now: ContinuousClock.Instant = .now) {
+        broken.insert(bandwidth)
+        since = now
+    }
 
     /// The quality to change to; nil to stay.
     func next(in ladder: HLSLadder, _ facts: Facts, now: ContinuousClock.Instant = .now) -> HLSLadder.Quality? {
@@ -62,12 +72,12 @@ struct QualityWatch: Equatable, Sendable {
         let correction = max(1, (facts.bitrate ?? 0) / Double(playing.bandwidth))
         let need = Double(playing.bandwidth) * correction
         if let speed = facts.speed, facts.ahead < rules.lowOnVideo, speed < min(need, facts.bitrate ?? need) {
-            let lower = ladder.best(for: speed, correction: correction)
+            let lower = ladder.best(for: speed, correction: correction, except: broken)
             return lower.bandwidth < current ? lower : nil
         }
         guard now - since >= beforeUp, facts.ahead >= rules.enoughVideo, facts.remaining > rules.beforeEnd,
               let speed = facts.speed ?? facts.lately else { return nil }
-        let better = ladder.best(for: speed, correction: correction)
+        let better = ladder.best(for: speed, correction: correction, except: broken)
         return better.bandwidth > current ? better : nil
     }
 }

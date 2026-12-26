@@ -102,6 +102,26 @@ final class HLSQualityTests: XCTestCase {
         XCTAssertNotNil(watch.next(in: ladder, fast, now: start + .seconds(55)))
     }
 
+    func testAQualityThatCanNotBeLoadedIsNotAskedForAgain() throws {
+        let ladder = try ladder()
+        let fast = QualityWatch.Facts(speed: 40e6, bitrate: 1.4e6, ahead: 30)
+        var watch = QualityWatch(current: 1_500_000, now: start)
+        watch.failed(8_000_000, now: start + .seconds(13))
+        XCTAssertNil(watch.next(in: ladder, fast, now: start + .seconds(20)))
+        XCTAssertEqual(watch.next(in: ladder, fast, now: start + .seconds(26))?.label, "720p")
+        watch.failed(3_500_000, now: start + .seconds(26))
+        XCTAssertNil(watch.next(in: ladder, fast, now: start + .seconds(3600)))
+        // One that only took too long gets another chance, later.
+        var slow = QualityWatch(current: 1_500_000, now: start)
+        slow.gaveUp(now: start + .seconds(13))
+        XCTAssertNil(slow.next(in: ladder, fast, now: start + .seconds(30)))
+        XCTAssertEqual(slow.next(in: ladder, fast, now: start + .seconds(38))?.label, "1080p")
+        // Down past a broken one.
+        var down = QualityWatch(current: 8_000_000, now: start)
+        down.failed(3_500_000, now: start)
+        XCTAssertEqual(down.next(in: ladder, .init(speed: 6e6, bitrate: 7.5e6, ahead: 5), now: start + .seconds(6))?.label, "360p")
+    }
+
     // MARK: Measuring
 
     private let video = MediaLoader.Source(url: URL(string: "https://cdn.example/show/master.m3u8")!, headers: ["User-Agent": "test", "X-Own": "1"])

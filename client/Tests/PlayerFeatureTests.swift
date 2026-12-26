@@ -19,16 +19,20 @@ final class FakeTransport: PlayerTransport {
     func setSubtitleDelay(_ seconds: Double) { delays.append(seconds) }
     func setSpeed(_ speed: Double) { speeds.append(speed) }
     func toggleMute() {}
-    func setVolume(_ volume: Double) {}
-    func setMuted(_ muted: Bool) {}
-    func selectAudioTrack(_ id: Int64) {}
+    var volumes: [Double] = []
+    var mutes: [Bool] = []
+    var selectedSounds: [Int64] = []
+    func setVolume(_ volume: Double) { volumes.append(volume) }
+    func setMuted(_ muted: Bool) { mutes.append(muted) }
+    func selectAudioTrack(_ id: Int64) { selectedSounds.append(id) }
     func selectSubtitleTrack(_ id: Int64) { selectedSubtitles.append(id) }
     func setSubtitleStyle(fontSize: Double?, outlineWidth: Double?, textColor: String?, backgroundColor: String?) {}
     func setSubtitleLayout(font: String?, bold: Bool?, shadowOffset: Double?, position: Int?) {}
     var aspectRatios: [String] = []
     func setAspectRatio(_ ratio: String) { aspectRatios.append(ratio) }
     func setFillsScreen(_ fills: Bool) {}
-    func addSubtitles(_ subtitles: [PlaybackSubtitle]) {}
+    var addedSubtitles: [PlaybackSubtitle] = []
+    func addSubtitles(_ subtitles: [PlaybackSubtitle]) { addedSubtitles += subtitles }
     func takeScreenshot(to url: URL) { screenshots.append(url) }
     var stills: [URL] = []
     func takeStill(to url: URL) { stills.append(url) }

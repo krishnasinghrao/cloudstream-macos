@@ -331,6 +331,129 @@ final class PlayerStandbyTests: XCTestCase {
         XCTAssertEqual(stage.drops, 1)
     }
 
+    func testDoNothingChosenMeanwhileKeepsTheSource() async {
+        let (vm, stage) = startStarving([link("a"), link("b")])
+        defer { vm.close() }
+        vm.handleBuffering(true)
+        await settle { stage.requests.count == 1 }
+        UserPreferences.shared.stallAction = .never
+        stage.showSecond()
+        XCTAssertNil(vm.standby)
+        XCTAssertEqual(vm.activeLink?.name, "a")
+    }
+
+    /// A short notice in the video's place, or one that is over at once.
+    func testASourceThatEndsWhileItGetsReadyIsNone() async {
+        let (vm, stage) = startStarving([link("a"), link("b"), link("c")], long: .seconds(60))
+        defer { vm.close() }
+        vm.handleBuffering(true)
+        await settle { stage.requests.count == 1 }
+        vm.handleStandby(.property("duration", .double(12)))
+        XCTAssertNil(vm.standby)
+        vm.handleBuffering(false)
+        vm.handleBuffering(true)
+        await settle { stage.requests.count == 2 }
+        XCTAssertEqual(stage.requests[1].url, link("c").url)
+        vm.handleStandby(.endOfFile)
+        XCTAssertNil(vm.standby)
+        XCTAssertEqual(vm.elapsed, 300)
+    }
+
+    func testATrailerEndsWhatGotReady() async {
+        let (vm, stage) = startStarving([link("a"), link("b")])
+        defer { vm.close() }
+        vm.handleBuffering(true)
+        await settle { stage.requests.count == 1 }
+        vm.extractTrailer = { _, _ in throw CancellationError() }
+        await vm.playTrailer(TrailerDto(url: "https://trailer.example/watch", referer: nil, raw: false, headers: [:]), for: series())
+        XCTAssertNil(vm.standby)
+        XCTAssertEqual(stage.takeovers, 0)
+    }
+
+    // MARK: What the user set meanwhile
+
+    func testVolumeAndSpeedSetWhileASourceGetsReadyApplyToIt() async {
+        let (vm, stage) = startStarving([link("a"), link("b")], long: .seconds(60))
+        let volume = vm.volume
+        defer {
+            vm.setVolume(volume)
+            vm.close()
+        }
+        vm.handleBuffering(true)
+        await settle { stage.requests.count == 1 }
+        vm.setVolume(35)
+        vm.setMuted(true)
+        vm.setSpeed(1.5)
+        vm.setAspectRatio("4:3")
+        stage.showSecond()
+        vm.handleStandby(.property("demuxer-cache-state", .ranges([PlaybackRange(start: 300, end: 330)])))
+        let playing = vm.videoView as? FakeTransport
+        XCTAssertEqual(stage.takeovers, 1)
+        XCTAssertEqual(playing?.volumes.last, 35)
+        XCTAssertEqual(playing?.mutes.last, true)
+        XCTAssertEqual(playing?.speeds.last, 1.5)
+        XCTAssertEqual(playing?.aspectRatios.last, "4:3")
+    }
+
+    func testSubtitlesFoundMeanwhileReachBothPlayers() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("standby-\(UUID().uuidString).srt")
+        try "1\n00:00:00,000 --> 00:00:01,000\nHi\n".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (vm, stage) = start([link("a"), link("b")])
+        defer { vm.close() }
+        await settle { stage.requests.count == 1 }
+        XCTAssertTrue(vm.addLocalSubtitleFile(file))
+        XCTAssertEqual(stage.second?.addedSubtitles.count, 1)
+        stage.showSecond()
+        XCTAssertEqual(vm.loadRequest?.subtitles.count, 1, "a reload has them too")
+    }
+
+    func testATrackChosenMeanwhileIsTheOneThatGoesOn() async {
+        let (vm, stage) = startStarving([link("a"), link("b")], long: .seconds(60))
+        defer { vm.close() }
+        let mine = [MpvTrack(id: 1, type: "audio", title: nil, lang: "en", codec: "aac"), MpvTrack(id: 2, type: "audio", title: nil, lang: "ja", codec: "aac"),
+                    MpvTrack(id: 1, type: "sub", title: nil, lang: "en", codec: "subrip")]
+        vm.updateTracks(mine)
+        vm.selectAudioTrack(1)
+        vm.handleBuffering(true)
+        await settle { stage.requests.count == 1 }
+        vm.handleStandby(.tracks([MpvTrack(id: 7, type: "audio", title: nil, lang: "ja", codec: "aac"),
+                                  MpvTrack(id: 8, type: "audio", title: nil, lang: "en", codec: "aac", isSelected: true)]))
+        XCTAssertEqual(stage.second?.selectedSounds, [])
+        vm.selectAudioTrack(2)
+        XCTAssertEqual(stage.second?.selectedSounds, [7])
+        // The other source has the subtitles only a moment later.
+        vm.selectSubtitleTrack(1)
+        stage.showSecond()
+        vm.handleStandby(.property("demuxer-cache-state", .ranges([PlaybackRange(start: 300, end: 330)])))
+        XCTAssertEqual(stage.takeovers, 1)
+        vm.updateTracks([MpvTrack(id: 5, type: "sub", title: nil, lang: "en", codec: "subrip")])
+        XCTAssertEqual((vm.videoView as? FakeTransport)?.selectedSubtitles.last, 5)
+    }
+
+    func testAJumpWhileBothLoadIsKept() async {
+        let (vm, stage) = start([link("a"), link("b")])
+        defer { vm.close() }
+        await settle { stage.requests.count == 1 }
+        vm.seek(to: 600)
+        stage.showSecond()
+        XCTAssertEqual(vm.activeLink?.name, "b")
+        XCTAssertEqual((vm.videoView as? FakeTransport)?.seeks.last, 600)
+    }
+
+    func testAPickThatLoadsAgainIsStillAPick() async {
+        let (vm, stage) = start([link("a"), link("b"), link("c")], companionAfter: .milliseconds(40))
+        defer { vm.close() }
+        vm.rateLimitRetryDelay = .milliseconds(10)
+        vm.selectMirror(1)
+        let first = vm.loadRequest?.id
+        vm.handlePlaybackError(reason: "loading_failed/http_429")
+        await settle { vm.loadRequest?.id != first }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(vm.activeLink?.name, "b")
+        XCTAssertTrue(stage.requests.isEmpty)
+    }
+
     // MARK: Qualities
 
     private let ladder = HLSLadder(playlist: """
@@ -379,6 +502,43 @@ final class PlayerStandbyTests: XCTestCase {
         vm.selectQuality(nil)
         XCTAssertNil(vm.pickedQuality)
         XCTAssertNil(vm.standby, "what got ready for the pick isn't needed")
+    }
+
+    func testAPickedQualityIsAskedForAgainAfterAJump() async {
+        let (vm, stage) = startStream(playing: 1_900_000)
+        defer { vm.close() }
+        vm.selectQuality(8_000_000)
+        XCTAssertEqual(stage.requests.count, 1)
+        vm.seek(to: 700)
+        XCTAssertNil(vm.standby)
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 700, duration: 1440)
+        vm.handleCacheSpeed(4_000_000)
+        XCTAssertEqual(stage.requests.count, 2)
+        XCTAssertEqual(stage.requests.last?.loading.hls?.wanted, 8_000_000)
+        XCTAssertEqual(stage.requests.last?.startAt ?? 0, 700, accuracy: 1)
+        // It can't be had: the player chooses again, and doesn't ask for that one.
+        vm.handleStandby(.failed("loading_failed/http_404"))
+        XCTAssertNil(vm.pickedQuality)
+        vm.handleCacheSpeed(4_000_000)
+        XCTAssertEqual(stage.requests.count, 2)
+    }
+
+    /// They can't change their quality later, or may not be read ahead.
+    func testLiveChannelsAndKeyedStreamsOpenAsThePlayerChooses() {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        func stream(_ key: ClearKeyDto? = nil) -> StreamLinkDto {
+            StreamLinkDto(url: "https://h.example/master.m3u8", name: "h", source: "src-h", quality: 1080, type: "M3U8", drm: key)
+        }
+        vm.playResolved(details: series(), episode: episode, links: [stream()], persistsProgress: false)
+        XCTAssertNotNil(vm.loadRequest?.loading.hls)
+        vm.playResolved(details: series(), episode: episode, links: [stream(ClearKeyDto(kid: nil, key: String(repeating: "ab", count: 16)))], persistsProgress: false)
+        XCTAssertNil(vm.loadRequest?.loading.hls)
+        let channel = DetailsDto(provider: "standby-test", url: "u/channel", name: "Channel", type: "Live", movieData: "c")
+        vm.playResolved(details: channel, episode: nil, links: [stream()], persistsProgress: false)
+        XCTAssertTrue(vm.isLive)
+        XCTAssertNil(vm.loadRequest?.loading.hls)
     }
 
     // MARK: Meeting at one place

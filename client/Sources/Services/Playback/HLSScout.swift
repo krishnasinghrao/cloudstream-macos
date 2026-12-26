@@ -145,6 +145,8 @@ final class HLSScout: @unchecked Sendable {
 
     private func end(_ old: Reading) {
         old.transfer?.cancel()
+        // The two hold each other.
+        old.transfer = nil
         lock.withLock { if reading === old { reading = nil } }
     }
 

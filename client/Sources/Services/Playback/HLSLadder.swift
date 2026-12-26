@@ -86,7 +86,8 @@ struct HLSLadder: Equatable, Sendable {
         return ["mp4a", "ac-3", "ec-3", "ac-4", "opus", "flac", "alac", "mp3", "dts"].contains { name.hasPrefix($0) }
     }
 
-    private static func isWeb(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil }
+    /// A site on the internet has no business with this Mac's network.
+    private static func isWeb(_ url: URL) -> Bool { MediaLoader.allows(url) }
 
     /// An attribute's value without its quotes.
     static func attribute(_ name: String, in line: String) -> String? {
@@ -141,9 +142,12 @@ struct HLSLadder: Equatable, Sendable {
 
     /// The best quality that needs no more than its share of `speed` (bits/s),
     /// else the lowest there is.
-    /// - Parameter correction: how much more the stream needs than its
+    /// - Parameters:
+    ///   - correction: how much more the stream needs than its
     ///   playlist says, once one of its qualities was measured.
-    func best(for speed: Double, correction: Double = 1) -> Quality {
-        qualities.last { Double($0.bandwidth) * max(1, correction) <= speed * Self.share } ?? qualities[0]
+    ///   - broken: qualities that could not be loaded.
+    func best(for speed: Double, correction: Double = 1, except broken: Set<Int> = []) -> Quality {
+        let whole = qualities.filter { !broken.contains($0.bandwidth) }
+        return whole.last { Double($0.bandwidth) * max(1, correction) <= speed * Self.share } ?? whole.first ?? qualities[0]
     }
 }

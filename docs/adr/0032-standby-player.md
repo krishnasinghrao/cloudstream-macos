@@ -49,7 +49,8 @@ before it goes up again. Changing quality is not changing source: it happens
 under every setting, except while the user has picked a quality.
 
 Playlists it can't read, streams with one quality, live channels, protected
-streams and streams through the relay load as before.
+streams and streams through the relay load as before: a live channel could not go
+up again, since its place in the stream is not the same in two players.
 
 ## Consequences
 

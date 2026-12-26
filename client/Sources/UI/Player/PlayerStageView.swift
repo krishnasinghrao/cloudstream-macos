@@ -118,6 +118,7 @@ final class PlayerStageView: NSView, PlayerStage {
         let old = main
         main = next
         standby = nil
+        next.standsBy = false
         loadedID = request.id
         (videoWidth, videoHeight) = (0, 0)
         player.videoView = next
