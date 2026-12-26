@@ -25,6 +25,15 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   downloaded too. The file stays encrypted and plays only in CloudStream, with
   timeline previews and without a connection, and it is used only when there is
   no other source or you pick it.
+- **Find subtitles**: when a source has none in your language, choose Find
+  Subtitles… in the player's subtitle menu, or in the menu of a downloaded
+  video. CloudStream searches OpenSubtitles.com and lists first what is in your
+  languages and made for a video like yours. The one you pick is turned on at
+  once, or saved beside the download, and is there the next time too. You can
+  download 5 a day, and about 20 with a free account of your own, which you can
+  add in Settings ▸ Subtitles. With an account, CloudStream can also look by
+  itself when a source has no subtitles in your languages. That is off until
+  you switch it on.
 - **Answer a site's check yourself**: some sites want to know that a person is
   there, and their videos were simply missing. CloudStream now tells you and
   opens the site's own check when you press Answer. If you'd rather not, it

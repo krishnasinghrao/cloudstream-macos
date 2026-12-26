@@ -508,6 +508,9 @@ struct DownloadedRow: View {
                 }
             }
             if availability == .present {
+                if SubtitleFinder.shared.isAvailable {
+                    Button("Find Subtitles…") { FindSubtitlesWindow.present(for: record) }
+                }
                 Button("Add to Library") { DownloadService.shared.addCompletedToCurrentLibrary(record) }
             }
             Divider()

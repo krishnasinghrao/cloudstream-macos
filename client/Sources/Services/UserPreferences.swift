@@ -174,6 +174,12 @@ final class UserPreferences {
         didSet { defaults.set(autoSelectSubtitles, forKey: "autoSelectSubtitles") }
     }
 
+    /// Fetch subtitles from OpenSubtitles.com when a source has none in the
+    /// wanted languages. Works only with the user's own account there.
+    var findSubtitlesAutomatically: Bool {
+        didSet { defaults.set(findSubtitlesAutomatically, forKey: "findSubtitlesAutomatically") }
+    }
+
     /// Ordered language codes (ISO 639-1), most wanted first.
     var preferredSubtitleLanguages: [String] {
         didSet { defaults.set(preferredSubtitleLanguages, forKey: "preferredSubtitleLanguages") }
@@ -469,6 +475,7 @@ final class UserPreferences {
         self.posterSize = (defaults.object(forKey: "posterSize") as? Int)
             .flatMap { Self.posterSizeRange.contains($0) ? $0 : nil } ?? Self.standardPosterSize
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
+        self.findSubtitlesAutomatically = defaults.bool(forKey: "findSubtitlesAutomatically")
         let legacyLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
         self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages") ?? [legacyLanguage]
         self.subtitleFont = defaults.string(forKey: "subtitleFont")
@@ -593,6 +600,7 @@ final class UserPreferences {
             knownSources = Self.mergingSources(knownSources, Self.sourcesFromNames(v, seen: Date()))
         }
         if let v = bool("autoSelectSubtitles") { autoSelectSubtitles = v }
+        if let v = bool("findSubtitlesAutomatically") { findSubtitlesAutomatically = v }
         if let v = strings("preferredSubtitleLanguages") { preferredSubtitleLanguages = v }
         if let v = string("subtitleFont") { subtitleFont = v }
         if let v = bool("subtitleBold") { subtitleBold = v }

@@ -79,6 +79,7 @@ Easily add community repository URLs, browse extensions, and configure playback 
 * **🎥 Metal + libmpv GPU Pipeline:** Hardware-accelerated decoding via Apple VideoToolbox directly to IOSurfaces with seamless SDR tone-mapping for 4K HDR streams.
 * **🛡️ Sandboxed Extensions:** Third-party extensions run inside their own isolated JVM processes, confined by macOS native `sandbox-exec` profiles with restricted file and network access. See [docs/Security.md](docs/Security.md) for the threat model and its limits.
 * **📥 Built-in Downloader:** Direct-to-disk automated HLS segment-stitching (`.m3u8` and `.mp4`) via bundled native `ffmpeg`.
+* **💬 Subtitle Search:** Finds subtitles for what you watch or have downloaded on [OpenSubtitles.com](https://www.opensubtitles.com), your languages and your release first.
 * **🔄 Zero Mobile Tooling Needed:** The Kotlin engine runs on standard Java 17 and translates Android DEX bytecode to JVM bytecode dynamically—no Android SDK or emulators required.
 * **🍎 Native macOS Integration:** Built with Swift 6 strict concurrency, fluid SwiftUI shelves, macOS Control Center / `NowPlaying` media key support, and local SwiftData offline library tracking.
 
@@ -217,4 +218,5 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
 
 * The extension library and scraper engine derive from the [recloudstream/cloudstream](https://github.com/recloudstream/cloudstream) project by Lagradost and contributors.
+* Subtitles provided by [OpenSubtitles.com](https://www.opensubtitles.com).
 * CloudStream for macOS is an independent, community-driven desktop companion application and is not officially affiliated with or endorsed by the original Android CloudStream team.

@@ -286,7 +286,7 @@ final class Uninstaller {
 
     static var bundleIdentifier: String { Bundle.main.bundleIdentifier ?? "com.lagradost.CloudStreamMac" }
 
-    static var keychainServices: [String] { [ProviderCredentialStore.service, ProfileLockSecurity.service, MCPTokenStore.keychainService] }
+    static var keychainServices: [String] { [ProviderCredentialStore.service, ProfileLockSecurity.service, MCPTokenStore.keychainService, OpenSubtitlesLoginStore.service] }
 
     /// Recorded download destinations, read from the shared downloads store.
     func recordedDownloadDestinations(store: LibraryStore = .shared) -> [URL] {

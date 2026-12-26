@@ -21,6 +21,8 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Green button / F / double-click fullscreen; controls adapt.
 - [ ] Resume: start an episode mid-way, close, reopen — playback resumes (no silent restart at 0:00).
 - [ ] Multi-subtitle episode: all subtitle tracks appear in the captions menu.
+- [ ] Find Subtitles… in the captions menu, windowed and in full screen: finds subtitles for a film and an episode, the picked one shows at once, and playing the episode again brings it back. On a downloaded video the file lands beside it.
+- [ ] Settings ▸ Subtitles: signing in to OpenSubtitles.com shows the downloads left today; signing out clears it.
 - [ ] Subtitle color Yellow/Cyan/Green render visibly and correctly.
 - [ ] No PiP button in the HUD.
 - [ ] Continuous Playback OFF (Settings ▸ Playback): episode end closes the player. ON: next episode auto-starts.
