@@ -22,7 +22,7 @@ enum FindSubtitlesWindow {
 
     private static func present(_ model: FindSubtitlesModel, on parent: NSWindow, onEnd: @escaping @MainActor () -> Void = {}) {
         dismiss()
-        guard parent.attachedSheet == nil else { return onEnd() }
+        guard parent.attachedSheet == nil, !AppLock.shared.isLocked else { return onEnd() }
         let window = NSWindow(contentViewController: NSHostingController(rootView: FindSubtitlesView(model: model, onClose: { dismiss() })))
         window.styleMask = [.titled]
         window.title = "Find Subtitles"
@@ -171,6 +171,8 @@ struct FindSubtitlesView: View {
         .padding(20)
         .frame(width: 600, height: 480)
         .onAppear { model.startSearch() }
+        // The lock covers the window behind this one, not a sheet on it.
+        .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { onClose() } }
     }
 
     private var searchBar: some View {

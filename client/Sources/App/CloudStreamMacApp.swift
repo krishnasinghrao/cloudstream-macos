@@ -212,6 +212,8 @@ struct CloudStreamMacApp: App {
         .commands {
             CommandGroup(replacing: .help) {
                 MainWindowCommand("Keyboard Shortcuts", key: "/") { navigationSession.showShortcuts = true }
+                Divider()
+                Button("Open Source Licenses") { LicensesWindow.show() }
             }
 
             // App menu ▸ Check for Updates…, after About (the Mac convention).

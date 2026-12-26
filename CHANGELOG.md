@@ -46,6 +46,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   there, and their videos were simply missing. CloudStream now tells you and
   opens the site's own check when you press Answer. If you'd rather not, it
   stops asking about that site.
+- **Open Source Licenses**: the Help menu shows the licenses of all the software
+  inside CloudStream.
 
 ### Changed
 

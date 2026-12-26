@@ -38,6 +38,7 @@ targets:
         type: file
         buildPhase: none
       - path: Resources/Assets.xcassets
+      - path: Resources/Licenses.txt
       # Staged by scripts/build_dev.sh and package_app.sh before xcodebuild;
       # optional so the project can be generated in a fresh checkout.
       - path: Resources/Binaries

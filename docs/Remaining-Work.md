@@ -10,13 +10,9 @@ it is in the commit history and the [changelog](../CHANGELOG.md).
 
 ## Licences
 
-- **The app carries no licence texts.** It is GPL-3.0 and contains libraries whose
-  licences ask for their text and copyright lines beside the program: mpv,
-  FFmpeg, dav1d, FreeType, FriBidi, HarfBuzz, libass, uchardet, libplacebo and the
-  engine's packed libraries (the Java runtime brings its own). Collect them when
-  the media stack is built, put them into the app and show them from About.
-- **`fuzzywuzzy` and `nanojson`** still need a person: see
-  [Dependency-Review.md](Dependency-Review.md#licences).
+- **`fuzzywuzzy`** is under GPL 2 without "or later", which doesn't fit the app's
+  GPL-3.0. Only extensions call it. The maintainer decides whether to write its
+  classes anew: see [Dependency-Review.md](Dependency-Review.md#licences).
 
 ## Needs the maintainer's Mac or network
 
