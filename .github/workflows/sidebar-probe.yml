@@ -18,3 +18,15 @@ jobs:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - run: probe/mini.sh ${{ matrix.sdk }}
+  app:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - run: |
+          curl -fsSL -o app.dmg https://github.com/krishnasinghrao/cloudstream-macos/releases/download/v1.6.2/CloudStream.dmg || gh release download v1.6.2 -p CloudStream.dmg -O app.dmg
+          python3 -m venv v && v/bin/pip -q install pillow; export PATH="$PWD/v/bin:$PATH"
+          mkdir mnt app; hdiutil attach -nobrowse -readonly -mountpoint "$PWD/mnt" app.dmg > /dev/null; ditto mnt/CloudStream.app app/CloudStream.app; hdiutil detach mnt > /dev/null
+          xattr -dr com.apple.quarantine app 2>/dev/null; probe/app.sh "$PWD/app/CloudStream.app"
+        env: {GH_TOKEN: "${{ github.token }}"}

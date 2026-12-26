@@ -173,7 +173,8 @@ struct Root: View {
         // Each layer above the list made a group of its own, one at a time.
         for (i, l) in chain().enumerated() {
             CATransaction.begin(); CATransaction.setDisableActions(true); l.opacity = 0.99; CATransaction.commit(); await wait(0.3)
-            await look("group \(i) \(String(describing: type(of: l.delegate ?? l)).prefix(20))", picture: i == 3)
+            let who = String(flags(l).prefix(60))
+            await look("group \(i) " + who, picture: i == 3)
             l.opacity = 1; await wait(0.1)
         }
         await look("groups undone")
@@ -199,7 +200,7 @@ struct Root: View {
         still.isReleasedWhenClosed = false; still.backgroundColor = .black; still.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         still.alphaValue = 0; still.makeKeyAndOrderFront(nil); await NSAnimationContext.runAnimationGroup { $0.duration = 0.2; still.animator().alphaValue = 1 }
         await wait(3); m.badge += 1; NSApp.presentationOptions = []; still.orderOut(nil); await front(); await look("after still")
-        for look2 in ["NSAppearanceNameDarkAqua", "NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] { NSApp.appearance = NSAppearance(named: .init(look2)); await wait(0.8); await look(look2, picture: look2.contains("Dark")) }
+        for look2: String in ["NSAppearanceNameDarkAqua", "NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] { NSApp.appearance = NSAppearance(named: .init(look2)); await wait(0.8); await look(look2, picture: look2.contains("Dark")) }
         main.toggleFullScreen(nil); await wait(3); sayChain("full screen"); main.toggleFullScreen(nil); await wait(3); await front(); await look("after full screen")
         run("/usr/bin/pmset", ["displaysleepnow"]); await wait(4); run("/usr/bin/caffeinate", ["-u", "-t", "2"]); await wait(1); await front(); await look("after display sleep")
         sayChain("end")
