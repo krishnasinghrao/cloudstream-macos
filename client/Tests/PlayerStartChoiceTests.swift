@@ -37,6 +37,7 @@ final class PlayerStartChoiceTests: XCTestCase {
     }
 
     /// A start whose search is told link by link.
+    @MainActor
     private final class Start {
         let vm: PlayerViewModel
         let stage: FakeStage
