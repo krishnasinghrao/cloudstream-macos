@@ -74,7 +74,7 @@ jobs:
           if [[ "$code" == true ]]; then echo "Code changed: the build and test jobs run"; else echo "Docs only: the build and test jobs are skipped"; fi
 
   changelog:
-    name: Changelog — released versions unchanged
+    name: Changelog — released versions keep their entries
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -85,7 +85,7 @@ jobs:
       # being released without a conflict; it would then ship in no release.
       # Compared with main as this branch last took it in, so changes waiting
       # for a release's back-merge are fine until that merge.
-      - name: Check no released version's section changed
+      - name: Check no released version gained or lost an entry
         run: |
           set -euo pipefail
           git show "$(git merge-base HEAD origin/main)":CHANGELOG.md > "$RUNNER_TEMP/released.md"

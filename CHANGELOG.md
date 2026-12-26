@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.6.2
+
 ### Fixed
 
 - **Videos start cleanly**: the window changed to the video's shape while the
@@ -74,9 +76,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   before your place, usually a few seconds earlier. On a fast source it still
   starts at the exact spot.
 - **Fewer "too many requests" refusals**: the player asked for each video in
-  many small pieces, which some servers refuse after a while, and the video
-  then stopped. It now asks once, except on YouTube's servers, which need the
-  pieces.
+  many small pieces, which some servers refuse after a while, and the video then
+  stopped. It now asks once, except on servers that need the pieces.
 - **Timeline previews no longer hold up the video**: they load over a connection
   of their own, and on a slow source they took the data the video was waiting
   for. The video now comes first: previews load as you move once it has 10
@@ -86,13 +87,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   could stay on a source far too slow for the picture.
 - **Diagnostics show why a video buffers**: the exported log says how long each
   stop took, how fast the source was and how much the video needs.
-- **MovieBox, 4K HDHUB, Movies4u and other large extensions work again**: they
-  had grown past a size limit, so the app left out the parts that open titles
-  and find sources. Extensions now convert whole, in far less memory, and have
-  room to keep growing. Ones you already have are converted again the first time
-  they start.
-- **StreamPlay installs**: an extension that runs out of memory while loading is
-  started again right away with more, and the app remembers that.
+- **Large extensions work again**: some had grown past a size limit, so the app
+  left out the parts that open titles and find sources. Extensions now convert
+  whole, in far less memory, and have room to keep growing. Ones you already
+  have are converted again the first time they start.
+- **Extensions that need more memory**: one that runs out of memory while
+  loading is started again right away with more, and the app remembers that.
 - **More extensions load**: extensions that use Android's own JSON reader
   (`android.util.JsonReader`) no longer stop with an error when you install
   them.
@@ -248,10 +248,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   freezes the rest of the app. Changes to a title with several sources reach
   the title itself, notes are added instead of replaced, and searches say which
   providers failed.
-- **More sources on some titles**: Supervideo, Maxstream, Userload and Vidnest
-  links and players with very long addresses work, a title with many mirrors no
-  longer loses some of them, and one host that fails no longer costs a title
-  its other sources.
+- **More sources on some titles**: more kinds of video links and players with
+  very long addresses work, a title with many mirrors no longer loses some of
+  them, and one host that fails no longer costs a title its other sources.
 - **Continue Watching** no longer offers a film or episode that you stopped in
   its credits, and keeps a title you are watching when you add a second source
   of it. When a source can't resume and plays from the start, your saved
@@ -260,19 +259,18 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   stopped them, pause at once, and finish behind the lock when a site needs a
   hidden page. After a downloaded episode the next one plays from disk too,
   also without a connection.
-- **One title, once**: a provider that answers from changing mirror addresses
-  (MovieBox) no longer makes a saved title look new, with **Add to Library**
-  and its history on a second entry. Entries already doubled that way are
-  joined when your library opens, after a recovery copy, with their status,
-  favorite, rating, notes, pages and history.
+- **One title, once**: a provider that answers from changing mirror addresses no
+  longer makes a saved title look new, with **Add to Library** and its history
+  on a second entry. Entries already doubled that way are joined when your
+  library opens, after a recovery copy, with their status, favorite, rating,
+  notes, pages and history.
 - **Watched episodes stay marked** when a provider changes how it writes its
   episodes, and a title with several sources shows what you watched at any of
   them. History lists each episode once. **Clear Watch History** clears every
   source of the title.
 - **Extension updates that can't run on your Mac** say why on the Extensions
   screen, and automatic updates stop trying the same file over and over.
-  Extensions that ask for the Android version, such as Eclipsia's update, no
-  longer stop there.
+  Extensions that ask for the Android version no longer stop there.
 - **Pages follow merged titles**: an entry moves to the title that is shown,
   and a title is on a page once, whichever source you added it from.
 - **AI assistants (MCP)**: duplicates are found by address, TMDB or IMDb ID
@@ -389,10 +387,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Library:** a library database that another app or a restore left
   without its `-wal` and `-shm` files opens again. It used to fail at
   launch with "SQLite 14".
-- **Extensions:** Eclipsia, EclipsiaAnime, NetMirror, UHDmovies, StreamPlay
-  and other extensions that stopped on missing Android types (`Typeface`,
-  `ViewGroup`, `TextView`, `PackageManager`) get further. Extensions that
-  draw their own Android screens may still stop on other missing types.
+- **Extensions:** extensions that stopped on missing Android types (`Typeface`,
+  `ViewGroup`, `TextView`, `PackageManager`) get further. Extensions that draw
+  their own Android screens may still stop on other missing types.
 
 ## 1.4.0
 
