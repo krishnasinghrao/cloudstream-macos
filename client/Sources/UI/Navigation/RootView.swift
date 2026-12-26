@@ -528,11 +528,11 @@ struct SidebarView: View {
 
 /// The system's sidebar label with an icon in a colour of its own.
 ///
-/// A plain icon has none: macOS 27 mixes it with the sidebar's glass behind it.
-/// Whenever the system draws the list as one picture before putting it on that
-/// glass, there is nothing behind the icons to mix with, and they are gone (a
-/// trace is left on the selected row) while the text stays. A colour that is
-/// given is drawn as it is.
+/// A plain icon has none: macOS (seen on 15 and 27) mixes it with the
+/// sidebar's glass behind it. Whenever the system draws the list as one picture
+/// before putting it on that glass, there is nothing behind the icons to mix
+/// with, and they are gone (a trace is left on the selected row) while the text
+/// stays. A colour that is given is drawn as it is.
 struct SidebarLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         Label { configuration.title } icon: { Icon(icon: configuration.icon) }
@@ -554,7 +554,7 @@ struct SidebarLabelStyle: LabelStyle {
     /// accent, and grey while the window is inactive. The grey is a fixed one,
     /// because the label colours are mixed with the background too.
     static func iconColor(appearsActive: Bool, onSelectionColor: Bool, isDark: Bool) -> Color {
-        guard appearsActive else { return Color(white: isDark ? 0.42 : 0.72) }
+        guard appearsActive else { return Color(white: isDark ? 0.26 : 0.81) }
         return onSelectionColor ? .white : .accentColor
     }
 }

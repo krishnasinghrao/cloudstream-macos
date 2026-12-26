@@ -4,8 +4,8 @@ import XCTest
 @testable import CloudStream
 
 /// The sidebar's icons stay visible whatever the system does with the list.
-/// On macOS 27 an icon that is mixed with what is behind it disappears as soon
-/// as the list is drawn by itself first.
+/// An icon that is mixed with what is behind it disappears as soon as the list
+/// is drawn by itself first (reproduced on macOS 27).
 @MainActor
 final class SidebarIconTests: XCTestCase {
     func testTheIconsAreNotMixedWithTheBackground() async throws {

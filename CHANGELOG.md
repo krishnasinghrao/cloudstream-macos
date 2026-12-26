@@ -62,9 +62,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
-- **The sidebar keeps its icons**: on macOS 27 the sidebar's icons sometimes
-  disappeared until you opened CloudStream again, while the names beside them
-  stayed. They no longer depend on what is behind them, so they stay.
+- **The sidebar keeps its icons**: they sometimes disappeared until you opened
+  CloudStream again, while the names beside them stayed. macOS mixed them with
+  what is behind the sidebar. They are now drawn in a colour of their own.
 - **Site checks waste less time**: extensions that ask the same site share one
   check, a check under way is no longer started over with each letter you type,
   and a page that turns out to have no check ends the wait early.

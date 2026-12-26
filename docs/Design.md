@@ -52,7 +52,7 @@ Every window, view, component, and interaction strictly adheres to Apple’s **m
 
 ## 3. The Apple TV Sidebar Specification
 
-Built as a native SwiftUI `NavigationSplitView` sidebar (`List(selection:)` + `.listStyle(.sidebar)`). The system draws its glass, selection and badges; the app does not paint any of them. It gives the icons their colour (`SidebarLabelStyle`: accent, white on an accent selection, grey in an inactive window): macOS 27 mixes a plain icon with the glass behind it, and draws nothing when it composites the list by itself first. It is pinned open (`SidebarPin`) with no toggle, 230–300 pt wide. `sidebarColumn()` is the one place that sets it up, with the width as its last modifier: `toolbar(removing:)` around `navigationSplitViewColumnWidth` hides the width from the split view, which then falls back to 140 pt on every layout.
+Built as a native SwiftUI `NavigationSplitView` sidebar (`List(selection:)` + `.listStyle(.sidebar)`). The system draws its glass, selection and badges; the app does not paint any of them. It gives the icons their colour (`SidebarLabelStyle`: accent, white on an accent selection, grey in an inactive window): macOS 15 and 27 mix a plain icon with the glass behind it, and macOS 27 was seen to draw nothing when it composites the list by itself first. It is pinned open (`SidebarPin`) with no toggle, 230–300 pt wide. `sidebarColumn()` is the one place that sets it up, with the width as its last modifier: `toolbar(removing:)` around `navigationSplitViewColumnWidth` hides the width from the split view, which then falls back to 140 pt on every layout.
 
 ### 3.1 Sidebar Navigation Sections
 1. **Top Navigation Group:**
