@@ -47,16 +47,20 @@ leads to gets only those that are no secret (`shareableHeaders`). A redirect
 to this Mac or the local network is refused. Certificates of video hosts stay
 unchecked, for the reasons in ADR-0028.
 
-**A playing video is kept on disk, five to thirty minutes ahead**, with mpv's
-`cache-on-disk`, when a tenth of the free space is 1 GB or more, and never more
-than 6 GB. mpv takes the file's name away as soon as it is made, so a crash
-leaves nothing behind either. Live channels stay in memory. So do streams with
-a key: what mpv keeps is already unscrambled, and that never touches the disk.
+**A single file is kept on disk while it plays, five to thirty minutes
+ahead**, with mpv's `cache-on-disk`, when a tenth of the free space is 1 GB or
+more, and never more than 6 GB. mpv takes the file's name away as soon as it is
+made, so a crash leaves nothing behind either. Everything else stays in memory:
+live channels, files with a key, and HLS and DASH, whose playlists can name a
+key of their own. What mpv keeps is already unscrambled, and an unscrambled
+copy of a protected stream never touches the disk.
 
 Two patches to mpv (`scripts/media-patches`):
 
 - a stream that comes from the app counts as a network stream. Without that,
-  mpv plays on without data instead of waiting for it;
+  mpv plays on without data instead of waiting for it.
+  And the stream lets go of its cancel callback before it closes, so a cancel
+  at that moment can't reach what is gone;
 - the cache file gives its space back once it was played. mpv only ever lets
   it grow, to the size of the whole film.
 

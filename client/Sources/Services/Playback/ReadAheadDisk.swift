@@ -13,9 +13,11 @@ enum ReadAheadDisk {
     /// Of a video kept on disk, mpv keeps this in memory: where each picture
     /// lies, not the picture.
     static let indexBytes = 64 << 20
-    static let indexBytesBehind = 4 << 20
     /// The room for what was just played, for going back a little.
     static let behindShare = 0.25
+    /// What mpv notes about a second of video, near enough: a hundred
+    /// packets of picture and sound, each some 300 bytes.
+    static let indexBytesPerSecond = 32 << 10
 
     static func budget(free: Int64?) -> Int64? {
         guard let free else { return nil }
@@ -39,8 +41,9 @@ enum ReadAheadDisk {
         return budget(free: values.volumeAvailableCapacity.map(Int64.init))
     }
 
-    /// How many seconds of a video fit, with room left for what lies behind.
-    static func seconds(of bitrate: Double, in budget: Int64) -> Double {
-        Double(budget) * (1 - behindShare) * 8 / max(bitrate, 1)
+    /// How many seconds of a video fit ahead, and how many behind.
+    static func seconds(of bitrate: Double, in budget: Int64) -> (ahead: Double, behind: Double) {
+        let all = Double(budget) * 8 / max(bitrate, 1)
+        return (all * (1 - behindShare), all * behindShare)
     }
 }

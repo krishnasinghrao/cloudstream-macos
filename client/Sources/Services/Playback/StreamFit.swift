@@ -99,6 +99,8 @@ struct StreamFit: Equatable {
         /// How far ahead a video kept on disk loads (``ReadAheadDisk``).
         /// `maxBytes` counts only while it is kept in memory.
         var aheadSeconds = 300
+        /// And how much of what was played it keeps there.
+        var behindSeconds = 60
 
         /// Before the stream's bitrate is known.
         static let standard = BufferPlan(maxBytes: 128 << 20, resumeSeconds: 4)
@@ -123,11 +125,13 @@ struct StreamFit: Equatable {
         // Whole minutes: small swings of the measured bitrate change nothing.
         func onDisk(_ seconds: Double) -> Int {
             guard let diskBudget else { return BufferPlan.standard.aheadSeconds }
-            return max(60, Int(min(seconds, ReadAheadDisk.seconds(of: bitrate, in: diskBudget)) / 60) * 60)
+            return max(60, Int(min(seconds, ReadAheadDisk.seconds(of: bitrate, in: diskBudget).ahead) / 60) * 60)
         }
+        let behind = diskBudget.map { max(15, Int(min(120, ReadAheadDisk.seconds(of: bitrate, in: $0).behind) / 15) * 15) }
+            ?? BufferPlan.standard.behindSeconds
         guard let margin else {
             return BufferPlan(maxBytes: BufferPlan.standard.maxBytes, resumeSeconds: BufferPlan.standard.resumeSeconds,
-                              aheadSeconds: onDisk(Double(BufferPlan.standard.aheadSeconds)))
+                              aheadSeconds: onDisk(Double(BufferPlan.standard.aheadSeconds)), behindSeconds: behind)
         }
         let seconds: Double, aheadSeconds: Int
         switch margin {
@@ -153,7 +157,7 @@ struct StreamFit: Equatable {
             let worstMargin = margin * ConnectionSpeed.dropRatio
             resume = Int(min(Self.longestPlannedRefill * worstMargin, held * 0.8, max(4, 300 * (1 - margin))).rounded(.down))
         }
-        return BufferPlan(maxBytes: bytes, resumeSeconds: max(4, resume), aheadSeconds: aheadSeconds)
+        return BufferPlan(maxBytes: bytes, resumeSeconds: max(4, resume), aheadSeconds: aheadSeconds, behindSeconds: behind)
     }
 
     // MARK: Head start

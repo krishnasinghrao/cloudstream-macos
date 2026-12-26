@@ -45,6 +45,7 @@ private final class FakeHost: MediaTransport, @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "fake-host")
     private static let tick = 0.005
+    private var lastTick = Date()
 
     init(_ rules: Rules) {
         self.rules = rules
@@ -72,10 +73,22 @@ private final class FakeHost: MediaTransport, @unchecked Sendable {
 
     func close() { locked { connections.forEach { $0.open = false } } }
 
+    /// The network went away for a moment.
+    func hangUp() {
+        let broken = locked { () -> [Connection] in
+            defer { connections.forEach { $0.open = false } }
+            return connections.filter(\.open)
+        }
+        for connection in broken { connection.events.end(connection, .connection) }
+    }
+
     private func pump() {
         let (rules, all) = locked { (self.rules, connections.filter(\.open)) }
         let busy = all.filter { connection in locked { connection.answered && !connection.held } }.count
-        let share = Int64(Double(min(rules.rate, rules.line / max(1, busy))) * Self.tick)
+        // By the clock: a busy Mac skips ticks.
+        let now = Date(), passed = min(0.25, now.timeIntervalSince(lastTick))
+        lastTick = now
+        let share = Int64(Double(min(rules.rate, rules.line / max(1, busy))) * passed)
         for connection in all {
             if !locked({ connection.answered }) {
                 answer(connection, rules)
@@ -317,13 +330,13 @@ final class MediaLoaderTests: XCTestCase {
     // MARK: Trouble on the way
 
     func testALinkThatExpiresFailsOnlyWhenThePlayerRunsDry() async throws {
-        let (loader, host) = make(.init(rate: 80 << 20, cut: 2 << 20, redirectsTo: URL(string: "https://cdn.example/a")!))
+        let (loader, host) = make(.init(rate: 80 << 20, redirectsTo: URL(string: "https://cdn.example/a")!))
         let reported = Reported()
         loader.onFailure = { reported.reason = $0 }
         let reader = try XCTUnwrap(loader.openReader(.video))
         await read(reader, from: 0, count: 1 << 20)
         loader.noteLoaded()
-        host.change { $0.status = 410 }
+        host.change { $0.status = 410; $0.cut = 1 }
         let reading = Task { await self.read(reader, from: 1 << 20, count: 30 << 20) }
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(loader.outcome, .open, "the player still has video to show")
@@ -333,6 +346,45 @@ final class MediaLoaderTests: XCTestCase {
         XCTAssertEqual(reported.reason, "http_410")
         XCTAssertEqual(loader.outcome, .failed("http_410"))
         _ = await reading.value
+    }
+
+    /// The front piece can't be opened again while a later one, held at its
+    /// window, takes the host's only place.
+    func testALaterPieceMakesRoomForTheOneThatPlays() async throws {
+        let (loader, host) = make(slow)
+        let reader = try XCTUnwrap(loader.openReader(.video))
+        _ = reader.size()
+        loader.noteLoaded()
+        loader.noteDuration(10)
+        await read(reader, from: 0, count: 3 << 20)
+        XCTAssertGreaterThan(host.openedAtOnce, 1)
+        host.change { $0.mostOpen = 1; $0.cut = 1 << 20 }
+        let got = await read(reader, from: 3 << 20, count: 6 << 20, timeout: 12)
+        XCTAssertEqual(got, 6 << 20)
+    }
+
+    func testAPausedPlayerLoadsNoFurtherAfterConnectionsBroke() async throws {
+        let (loader, host) = make(slow)
+        let reader = try XCTUnwrap(loader.openReader(.video))
+        _ = reader.size()
+        loader.noteLoaded()
+        loader.noteDuration(10)
+        await read(reader, from: 0, count: 2 << 20)
+        host.hangUp()
+        await read(reader, from: 2 << 20, count: 100_000)
+        host.change { $0.rate = 100 << 20 }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertLessThan(loader.log.bytes, 14 << 20, "what is held in all stays within its limit")
+    }
+
+    func testAJumpJustPastAHeldRequestWakesIt() async throws {
+        let (loader, _) = make(.init())
+        let reader = try XCTUnwrap(loader.openReader(.video))
+        await read(reader, from: 0, count: 100_000)
+        try await Task.sleep(for: .milliseconds(200)) // held at its window
+        let edge = loader.log.bytes
+        let got = await read(reader, from: edge + 10_000, count: 100_000, timeout: 3)
+        XCTAssertEqual(got, 100_000)
     }
 
     func testClosingEndsAWaitingRead() async throws {

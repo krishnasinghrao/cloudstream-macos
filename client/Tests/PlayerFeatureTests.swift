@@ -35,7 +35,7 @@ final class FakeTransport: PlayerTransport {
     func frameStep(forward: Bool) { frameSteps.append(forward) }
     var queued: [String] = []
     var queueCancels = 0
-    func queueNext(url: String) { queued.append(url) }
+    func queueNext(url: String, isFile: Bool) { queued.append(url) }
     func cancelQueuedNext() { queueCancels += 1 }
     func shutdown() {}
     var bufferPlans: [StreamFit.BufferPlan] = []

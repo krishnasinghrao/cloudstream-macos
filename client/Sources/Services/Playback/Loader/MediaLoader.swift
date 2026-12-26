@@ -79,6 +79,8 @@ final class MediaLoader: @unchecked Sendable {
         var answered = false
         var delivered = false
         var opened = Date.distantPast
+        /// Where its latest request began.
+        var openedAt: Int64 = 0
         var lastSign = Date.distantPast
 
         init(at start: Int64, helper: Bool) { self.start = start; run = ByteRun(at: start); isHelper = helper }
@@ -124,6 +126,8 @@ final class MediaLoader: @unchecked Sendable {
 
     // Trouble
     private var failures = 0
+    /// Failures in a row while other requests were open.
+    private var crowded = 0
     private var notBefore = Date.distantPast
     private var lastFailure = "connection"
     private var final: String?
@@ -318,6 +322,8 @@ final class MediaLoader: @unchecked Sendable {
                 } else {
                     jump(now: now)
                 }
+                // Also wakes a request that was held just short of here.
+                balance(now: now)
                 fill(now: now)
                 checkSilence(now: now)
                 giveUp(now: now)
@@ -444,6 +450,7 @@ final class MediaLoader: @unchecked Sendable {
         span.paused = false
         span.lastSign = now
         span.opened = now
+        span.openedAt = span.edge
         hosts.noteRequest(host, now: now)
         summary.requests += 1
         span.transfer = transport.open(
@@ -506,7 +513,9 @@ final class MediaLoader: @unchecked Sendable {
             let span = chain[index]
             guard span.transfer != nil else { continue }
             let held = span.edge - max(position, span.start)
-            let most = index == chain.count - 1 ? (connections > 1 ? limits.largestPiece : limits.window) : Int64.max
+            // The furthest rests at its window, the others end where the next begins.
+            let isLast = !chain[(index + 1)...].contains { $0.delivered }
+            let most = isLast ? (connections > 1 ? limits.largestPiece : limits.window) : limits.aheadInAll
             if held >= most {
                 if !span.paused { rest(span); sampleRested = true }
             } else if span.paused, held < most / 2 {
@@ -587,8 +596,9 @@ final class MediaLoader: @unchecked Sendable {
         span.run.append(fits)
         summary.bytes += Int64(fits.count)
         if sampleStart == nil { sampleStart = now } else { sampleBytes += Int64(fits.count) }
-        if failures > 0, span.edge - span.start > 256 << 10 {
+        if failures + crowded > 0, span.edge - span.openedAt > 256 << 10 {
             failures = 0
+            crowded = 0
             troubleSince = nil
             retriedSource = false
         }
@@ -631,21 +641,36 @@ final class MediaLoader: @unchecked Sendable {
         let now = Date()
         stop(span)
         guard chain.contains(where: { $0 === span }) else { return }
-        lastFailure = reason
-        let othersOpen = running > 0 || parked?.span.transfer != nil
-        if othersOpen {
-            // The host takes one connection, or takes no more just now.
+        let refused = Self.refusals.contains(reason)
+        if span.isHelper, !span.delivered {
+            // One too many. Those that run just run on.
+            chain.removeAll { $0 === span }
             summary.refused += 1
-            if Self.refusals.contains(reason) { hosts.allowsOne(host, now: now) } else { hosts.broughtNothing(host, now: now) }
+            if refused { hosts.allowsOne(host, now: now) } else { hosts.broughtNothing(host, now: now) }
             connections = 1
             trial = nil
-            if span.isHelper, !span.delivered {
-                chain.removeAll { $0 === span }
+            return
+        }
+        if let index = chain.firstIndex(where: { $0 === span }), index != chainIndex(covering: position) ?? 0, running > 0 {
+            // Further ahead than the player: its turn comes.
+            connections = 1
+            trial = nil
+            return
+        }
+        lastFailure = reason
+        if running > 0 || parked?.span.transfer != nil {
+            connections = 1
+            trial = nil
+            crowded += 1
+            if let left = parked?.span { stop(left) }
+            if crowded == 1 {
+                // Perhaps only because another request is open.
+                if refused { hosts.allowsOne(host, now: now) }
+                notBefore = now.addingTimeInterval(wait ?? 0.5)
                 return
             }
-            if let span = parked?.span { stop(span) }
-            notBefore = now.addingTimeInterval(wait ?? 0.5)
-            return
+            // Again: the others make room, and from here on it counts.
+            keepOnly(span)
         }
         troubleSince = troubleSince ?? now
         guard begun else { return failedOpening(reason, wait: wait, now: now) }
@@ -661,6 +686,12 @@ final class MediaLoader: @unchecked Sendable {
             return
         }
         delay(reason, wait: wait, now: now)
+    }
+
+    /// Ends every other request. What they brought stays.
+    private func keepOnly(_ span: Span) {
+        for other in chain where other !== span { stop(other) }
+        chain.removeAll { $0 !== span && $0.isHelper && !$0.delivered }
     }
 
     private func failedOpening(_ reason: String, wait: TimeInterval?, now: Date) {
@@ -781,8 +812,8 @@ final class MediaLoader: @unchecked Sendable {
                 hosts.broughtNothing(host, now: now)
                 connections = 1
                 // The whole line for the part that plays next. What the others brought stays.
-                let current = chainIndex(covering: position) ?? 0
-                for index in chain.indices where index != current { stop(chain[index]) }
+                let current = chain[chainIndex(covering: position) ?? 0]
+                keepOnly(current)
                 return
             }
             connections = wanted(perConnection: rate / Double(max(1, several)), needed)

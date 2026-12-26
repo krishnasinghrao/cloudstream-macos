@@ -29,6 +29,15 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertEqual(ahead(25e6, 2.5e6, nil), StreamFit.BufferPlan.standard.aheadSeconds, "in memory only bytes count")
     }
 
+    func testWhatWasPlayedKeepsWithinItsShare() {
+        func behind(_ bitrate: Double, _ budget: Int64) -> Int {
+            StreamFit(bitrate: bitrate, sourceRate: 20e6).bufferPlan(physicalMemory: 8 << 30, diskBudget: budget).behindSeconds
+        }
+        XCTAssertEqual(behind(25e6, 6 * gigabyte), 120)
+        XCTAssertEqual(behind(60e6, gigabyte), 30)
+        XCTAssertEqual(behind(400e6, gigabyte), 15)
+    }
+
     func testHowLongToLoadFirst() throws {
         // 90 % of what a video with 50 minutes left needs.
         let fit = StreamFit(bitrate: 20e6, sourceRate: 2.25e6)
@@ -113,7 +122,8 @@ final class ReadAheadTests: XCTestCase {
         vm.playResolved(details: movie, episode: nil, links: [link("https://a.example/film.mkv")], persistsProgress: false)
         XCTAssertEqual(vm.loadRequest?.loading, MediaLoading(isFile: true, moreConnections: false, aheadOnDisk: true))
         vm.playResolved(details: movie, episode: nil, links: [link("https://a.example/list.m3u8", "M3U8")], persistsProgress: false)
-        XCTAssertEqual(vm.loadRequest?.loading.isFile, false)
+        XCTAssertEqual(vm.loadRequest?.loading, MediaLoading(isFile: false, moreConnections: false, aheadOnDisk: false),
+                       "a playlist may name a key, and what is kept is unscrambled")
     }
 
     // MARK: Apple's networking

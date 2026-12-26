@@ -4,11 +4,25 @@ The app loads single files itself (MediaLoader) and hands them to mpv as a
 callback stream. mpv takes that for a local file: when the data runs dry it
 plays on without sound or picture instead of waiting for the buffer.
 
+And let go of the cancel callback before the stream is closed. mpv does it
+the other way round, so a cancel from another thread at that moment would
+reach what the app has just freed.
+
 diff --git a/stream/stream_cb.c b/stream/stream_cb.c
-index 27e04a9..57f64fe 100644
+index 27e04a9..39722f5 100644
 --- a/stream/stream_cb.c
 +++ b/stream/stream_cb.c
-@@ -86,6 +86,7 @@ static int open_cb(stream_t *stream)
+@@ -48,6 +48,9 @@ static int64_t get_size(stream_t *s)
+ static void s_close(stream_t *s)
+ {
+     struct priv *p = s->priv;
++    // Waits for a cancel_fn call that is running; none comes after.
++    talloc_free(p->cancel);
++    p->cancel = NULL;
+     p->info.close_fn(p->info.cookie);
+ }
+ 
+@@ -86,6 +89,7 @@ static int open_cb(stream_t *stream)
          stream->seekable = true;
      }
      stream->fast_skip = true;

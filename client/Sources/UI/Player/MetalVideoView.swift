@@ -586,14 +586,18 @@ final class MetalVideoView: NSView {
         bufferPlan = .standard
         let plan = bufferPlan
         // Never for a stream with a key: what mpv keeps is already unscrambled.
-        diskBudget = loading.aheadOnDisk && decryption == nil && resource.origin != .authorizedLocal ? ReadAheadDisk.budget() : nil
+        diskBudget = loading.aheadOnDisk && decryption == nil && resource.origin != .authorizedLocal
+            && !MediaLoader.isPlaylist(resource) ? ReadAheadDisk.budget() : nil
         let onDisk = diskBudget != nil
         // What this file loads through when the loader can't read it.
-        loadDirectly = { [weak self] in
+        loadDirectly = { [weak self] isPlaylist in
+            guard let self else { return }
             var direct = loading
             direct.isFile = false
-            self?.loadStream(resource: resource, headers: headers, subtitles: subtitles, audioTracks: audioTracks, startAt: startAt,
-                             decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: direct)
+            if isPlaylist { direct.aheadOnDisk = false }
+            // Subtitles may have been found since; they wait for the file.
+            loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
+                       startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: direct)
         }
 
         if switchesToQueued {
@@ -662,6 +666,7 @@ final class MetalVideoView: NSView {
     /// outgoing file's events are dropped from here on, so its late error
     /// cannot be taken for the new file's and skip a mirror.
     func suspendFileEvents() {
+        watchedLoader = nil
         core?.sink.beginLoad()
     }
 
@@ -731,7 +736,7 @@ final class MetalVideoView: NSView {
         setStringAsync(mpv, "cache-on-disk", onDisk ? "yes" : "no")
         setStringAsync(mpv, "cache-secs", onDisk ? String(plan.aheadSeconds) : "3600000")
         setStringAsync(mpv, "demuxer-max-bytes", String(onDisk ? ReadAheadDisk.indexBytes : plan.maxBytes))
-        setStringAsync(mpv, "demuxer-max-back-bytes", String(onDisk ? ReadAheadDisk.indexBytesBehind : 32 << 20))
+        setStringAsync(mpv, "demuxer-max-back-bytes", String(onDisk ? plan.behindSeconds * ReadAheadDisk.indexBytesPerSecond : 32 << 20))
         // What is behind may use room that isn't needed ahead: in memory a
         // gain, on disk more than was meant.
         setStringAsync(mpv, "demuxer-donate-buffer", onDisk ? "no" : "yes")
@@ -745,16 +750,20 @@ final class MetalVideoView: NSView {
     private var moreConnections = true
     nonisolated private let loaders = MediaLoaderSlot()
     /// Loads the same file again without the loader.
-    private var loadDirectly: (@MainActor () -> Void)?
+    private var loadDirectly: (@MainActor (_ isPlaylist: Bool) -> Void)?
+    /// The loader whose failure is the playing file's.
+    private var watchedLoader: UInt64?
 
     /// A file that was playing and can't be read any further has failed, as
     /// soon as mpv has played what it held.
     private func watch(_ entry: MediaLoaderSlot.Entry?) {
+        watchedLoader = entry?.id
         guard let entry else { return }
         let id = entry.id
         entry.loader.onFailure = { [weak self] reason in
             Task { @MainActor in
-                guard let self, self.loaders.current?.id == id else { return }
+                guard let self, self.watchedLoader == id else { return }
+                self.watchedLoader = nil
                 self.reportPlaybackFailure("read_failed/" + reason)
             }
         }
@@ -766,7 +775,7 @@ final class MetalVideoView: NSView {
         switch loader.outcome {
         case .stepsAside(let why):
             DaemonLog.client("player.loader_stepped_aside", fields: ["why": why])
-            loadDirectly?()
+            loadDirectly?(why == "playlist")
         case .failed(let why):
             reportPlaybackFailure(why.hasPrefix("http_") ? "loading_failed/" + why : "loading_failed")
         case .open:
@@ -789,19 +798,20 @@ final class MetalVideoView: NSView {
     /// global value left a high-bitrate stream a few seconds of protection).
     /// Headers are the current file's, so callers queue only a link with the
     /// same headers.
-    func queueNext(url: String) {
+    /// - Parameter isFile: one file, which the loader may read.
+    func queueNext(url: String, isFile: Bool = true) {
         guard let mpv = mpvHandle else { return }
         queuedNextURL = url
         Self.commandAsync(mpv, ["playlist-clear"])
         // Same headers as the playing file's, which its loader has.
         var next: MediaLoaderSlot.Entry?
-        if let playing = loaders.current, let resource = try? PlaybackResource.remote(url) {
+        if isFile, let playing = loaders.current, let resource = try? PlaybackResource.remote(url) {
             let headers = playing.loader.source.headers
             let agent = headers.first { $0.key.lowercased() == "user-agent" }?.value ?? ""
             next = loaders.setNext(MediaLoader.make(for: resource, headers: headers, userAgent: agent, moreConnections: moreConnections))
         }
         Self.commandAsync(mpv, ["loadfile", next?.address ?? url, "append", "-1",
-                                "demuxer-max-bytes=\(Self.preloadBufferBytes),cache-secs=\(Self.preloadSeconds)"])
+                                "demuxer-max-bytes=\(Self.preloadBufferBytes),cache-secs=\(Self.preloadSeconds)" + (isFile ? "" : ",cache-on-disk=no")])
     }
 
     /// Drops a queued next episode (seek back, a different episode, close).

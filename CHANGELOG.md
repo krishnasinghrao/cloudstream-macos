@@ -14,8 +14,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   now opens a few more and puts the pieces together. It measures each server by
   itself, stays at one connection where one is enough, and leaves a server that
   refuses alone. You can switch it off in Settings ▸ Playback.
-- **Minutes of video ready**: on a Mac with enough free space, a playing video
-  loads five minutes ahead or more, on disk instead of in memory, so a
+- **Minutes of video ready**: on a Mac with enough free space, a video that is a
+  single file loads five minutes ahead or more, on disk instead of in memory, so a
   connection that drops for a moment goes unnoticed. The space is given back as
   you watch, and nothing stays when the video closes.
 - **How long to wait**: when a source is a little too slow for a video, the

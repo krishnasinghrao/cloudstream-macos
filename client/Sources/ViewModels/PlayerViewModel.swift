@@ -26,7 +26,7 @@ protocol PlayerTransport: AnyObject {
     /// A clean frame, without subtitles, for the gallery.
     func takeStill(to url: URL)
     func frameStep(forward: Bool)
-    func queueNext(url: String)
+    func queueNext(url: String, isFile: Bool)
     func cancelQueuedNext()
     /// The model has committed to another file; the outgoing file's events
     /// must no longer reach it.
@@ -1291,7 +1291,7 @@ final class PlayerViewModel {
                 remembered: titlePrefs, preferredSubtitleLanguages: preferences.preferredSubtitleLanguages,
                 autoSelectSubtitles: preferences.autoSelectSubtitles),
             loading: MediaLoading(isFile: !isLive && StreamFit.isSingleFile(link), moreConnections: preferences.usesMoreConnections,
-                                  aheadOnDisk: !isLive),
+                                  aheadOnDisk: !isLive && StreamFit.isSingleFile(link)),
         )
         appliedBufferPlan = .standard
         loggedBufferBytes = appliedBufferPlan.maxBytes
@@ -3900,7 +3900,7 @@ final class PlayerViewModel {
               (try? MediaResourcePolicy.validate(best)) != nil,
               let plan = try? Self.loadPlan(for: best), plan.audioTracks.isEmpty else { return }
         queuedNext = (next.data, best, plan.resource.url)
-        videoView?.queueNext(url: plan.resource.url)
+        videoView?.queueNext(url: plan.resource.url, isFile: StreamFit.isSingleFile(best))
         DaemonLog.client("player.preload_queued", fields: ["remaining": String(Int(clock.duration - elapsed))])
     }
 

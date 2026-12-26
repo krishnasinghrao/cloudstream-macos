@@ -7,7 +7,8 @@ struct MediaLoading: Equatable, Sendable {
     var isFile = true
     /// Settings: more connections when one is too slow for the video.
     var moreConnections = true
-    /// The video may be kept on disk, minutes ahead.
+    /// The video may be kept on disk, minutes ahead. Single files only: a
+    /// playlist can name a key of its own, and what mpv keeps is unscrambled.
     var aheadOnDisk = true
 }
 
@@ -18,8 +19,11 @@ extension MediaLoader {
         guard resource.origin == .providerRemote, let url = URL(string: resource.url), url.absoluteString == resource.url,
               let host = url.host?.lowercased(), !hosts.isSteppedAside(host), allows(url) else { return false }
         // Playlists, and a host that wants its files read in small pieces.
-        return !["m3u8", "m3u", "mpd"].contains(url.pathExtension.lowercased())
-            && MetalVideoView.httpStreamOptions(for: resource.url) == MetalVideoView.httpStreamOptions
+        return !isPlaylist(resource) && MetalVideoView.httpStreamOptions(for: resource.url) == MetalVideoView.httpStreamOptions
+    }
+
+    static func isPlaylist(_ resource: PlaybackResource) -> Bool {
+        resource.origin == .generatedRemote || ["m3u8", "m3u", "mpd"].contains((URL(string: resource.url)?.pathExtension ?? "").lowercased())
     }
 
     /// Never this Mac or the local network, not even through a redirect.
