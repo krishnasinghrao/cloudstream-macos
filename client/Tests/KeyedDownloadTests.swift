@@ -103,6 +103,7 @@ final class KeyedDownloadPolicyTests: XCTestCase {
         XCTAssertEqual(guess(.file, "[in#0 @ 0x1] Opening\nOption decryption_key not found.\n"), .dash)
         XCTAssertEqual(guess(.file, kid: testKID, "Option decryption_keys not found.\n"), .dash)
         XCTAssertEqual(guess(.dash, "Option cenc_decryption_key not found.\n"), .hls)
+        XCTAssertEqual(guess(.file, "[hls @ 0x1] Not detecting m3u8/hls with non standard extension and non standard mime type\n"), .hls)
         XCTAssertNil(guess(.hls, "Option seg_format_options not found.\n"))
         XCTAssertNil(guess(.file, "Server returned 404 Not Found"))
     }
@@ -203,10 +204,10 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
 
     private static let encryption = ["-encryption_scheme", "cenc-aes-ctr", "-encryption_key", testKey, "-encryption_kid", testKID]
 
-    /// 80 seconds of the clip, copied with `arguments` into `name`.
-    private func make(_ name: String, _ arguments: [String], from clip: URL = KeyedDownloadEndToEndTests.clip) throws -> URL {
+    /// The two-second clip `times` over, copied with `arguments` into `name`.
+    private func make(_ name: String, _ arguments: [String], from clip: URL = KeyedDownloadEndToEndTests.clip, times: Int = 40) throws -> URL {
         let file = folder.appendingPathComponent(name)
-        XCTAssertEqual(try run(["-stream_loop", "39", "-i", clip.path, "-c", "copy"] + arguments + [file.path]).status, 0, name)
+        XCTAssertEqual(try run(["-stream_loop", "\(times - 1)", "-i", clip.path, "-c", "copy"] + arguments + [file.path]).status, 0, name)
         return file
     }
 
@@ -342,18 +343,22 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
     }
 
     func testCredentialsAndTheKeyBothStayOutOfTheRequestAndTheArguments() async throws {
-        try serveKeyedFile(header: "Cookie: session=s3cret")
-        let engine = try await LiveEngine.start()
-        defer { engine.stop() }
-        let client = engine.client
+        try serveKeyedFile()
+        try serve(folder.appendingPathComponent("source.mp4"), at: "/private.mp4", header: "Cookie: session=s3cret")
+        // Stands in for the engine's relay, which adds the cookie itself.
         let (registrar, revoker) = (service.relayRegistrar, service.relayRevoker)
-        service.relayRegistrar = { try await client.registerMediaRelay($0) }
-        service.relayRevoker = { await client.revokeMediaRelay(sessionID: $0) }
+        let relayed = server.url("/locked.mp4"), origin = server.url("/private.mp4")
+        service.relayRegistrar = { resources in
+            XCTAssertEqual(resources.map(\.url), [origin])
+            XCTAssertEqual(resources.first?.headers["Cookie"], "session=s3cret")
+            return .init(sessionID: "fixture", urls: [relayed])
+        }
+        service.relayRevoker = { _ in }
         defer { (service.relayRegistrar, service.relayRevoker) = (registrar, revoker) }
-        let item = try enqueue("Keyed Relay", [keyedLink(server.url("/locked.mp4"), headers: ["Cookie": "session=s3cret"])])
+        let item = try enqueue("Keyed Relay", [keyedLink(origin, headers: ["Cookie": "session=s3cret"])])
         try await finish(item)
         try assertSavedEncrypted(item)
-        XCTAssertFalse(server.requests.contains { $0.contains(testKey) })
+        XCTAssertFalse(server.requests.contains { $0.contains(testKey) || $0.contains("s3cret") || $0.contains("/private.mp4") })
     }
 
     /// ffmpeg's own MP4 writer leaves this kind of sound open
@@ -378,7 +383,8 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
 
     func testASourceWithoutAKeyComesFirst() async throws {
         try serveKeyedFile()
-        try serve(try make("open.mp4", ["-movflags", "+faststart"]), at: "/open.mp4")
+        // The direct downloader takes less than half a megabyte for an error page.
+        try serve(try make("open.mp4", ["-movflags", "+faststart"], times: 80), at: "/open.mp4")
         let open = StreamLinkDto(url: server.url("/open.mp4"), name: "open", source: "s2", quality: 480, type: "VIDEO")
         let item = try enqueue("Both Ways", [keyedLink(server.url("/locked.mp4")), open])
         try await finish(item)
@@ -446,6 +452,7 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
             let record = try XCTUnwrap(try store.downloadRecord(id: item.id))
             XCTAssertEqual(record.status, .completed)
             XCTAssertEqual(service.savedKey(for: record.destinationURL), ClearKeyDto(kid: nil, key: testKey), "\(boundary)")
+            XCTAssertEqual(service.deleteCompleted(recordID: item.id, provider: "Keyed", destinationURL: record.destinationURL), .deleted(sidecarFailures: []))
         }
         // A rename that fails, then a completion that can't be recorded: Retry
         // finishes both without a second download.
@@ -460,6 +467,11 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
         service.retry(item)
         XCTAssertEqual(item.state, .failed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: item.destinationURL.path), "it has its final name")
+        XCTAssertTrue(DownloadKeys.standard.hasKey(item.id))
+        // Tidying the list must not take the key of a video that is there.
+        service.clearFinished()
+        service.removeFromQueue(item)
+        XCTAssertTrue(service.queue.contains { $0.id == item.id })
         XCTAssertTrue(DownloadKeys.standard.hasKey(item.id))
         store.persistenceFault = oldFault
         service.retry(item)

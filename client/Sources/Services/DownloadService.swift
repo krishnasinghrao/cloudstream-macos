@@ -598,9 +598,23 @@ final class DownloadService {
         return .enqueued
     }
 
+    /// A video that has its final name, but whose completion could not be
+    /// saved, is a finished download: it is recorded now, before its row would
+    /// take its key along. True when that still fails and the row has to stay.
+    private func isUnrecordedVideo(_ item: QueueItem) -> Bool {
+        func holdsVideo() -> Bool {
+            guard item.state == .failed, case .finalizeFailed = item.failureReason else { return false }
+            return FileManager.default.fileExists(atPath: item.destinationURL.path) && !FileManager.default.fileExists(atPath: item.partURL.path)
+        }
+        guard holdsVideo() else { return false }
+        reconcileFinalizing(item)
+        return holdsVideo()
+    }
+
     /// Takes a finished item off the list. A completed download keeps its
     /// record and file; anything else loses its record and partial files.
     private func dropFinished(_ item: QueueItem) -> Bool {
+        if isUnrecordedVideo(item) { return false }
         if item.state != .completed {
             guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecord(id: item.id) }) else { return false }
             discardPartialFiles(for: item)
@@ -823,6 +837,7 @@ final class DownloadService {
         if item.state.isActive {
             cancel(item)
         }
+        if isUnrecordedVideo(item) { return }
         if item.state != .completed {
             guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecord(id: item.id) }) else { return }
             if teardowns[item.id] == nil { discardPartialFiles(for: item) }
@@ -967,13 +982,14 @@ final class DownloadService {
     }
 
     func clearFinished() {
-        let finished = queue.filter { $0.state.isFinished }
+        let unrecorded = Set(queue.filter { isUnrecordedVideo($0) }.map(\.id))
+        let finished = queue.filter { $0.state.isFinished && !unrecorded.contains($0.id) }
         let nonCompleted = finished.filter { $0.state != .completed }
         guard LibraryStore.shared.perform({ try LibraryStore.shared.deleteDownloadRecords(ids: nonCompleted.map(\.id)) }) else { return }
         for item in nonCompleted where teardowns[item.id] == nil {
             discardPartialFiles(for: item)
         }
-        queue.removeAll { $0.state.isFinished }
+        queue.removeAll { $0.state.isFinished && !unrecorded.contains($0.id) }
         activityTrigger += 1
         drainQueue()
     }
@@ -1738,6 +1754,7 @@ final class DownloadService {
         if outcome.exitStatus != 0 {
             if let served = keyed?.nextGuess(stderrTail: outcome.stderrTail) {
                 guard isCurrent(item, token), item.state == .downloading else { return .stopped }
+                keyed?.finish(keepsKey: false)
                 ownsKeyFiles = false
                 return await attemptFFmpeg(item, link: link, token: token, manifest: served)
             }
@@ -1785,9 +1802,11 @@ final class DownloadService {
             return .encryptedFormat
         }
         guard written >= tracks else { return .wrongKey }
-        for position in KeyedDownload.checkPositions(duration: duration) {
+        let positions = KeyedDownload.checkPositions(duration: duration)
+        for (position, keyPictureOnly) in positions.map({ ($0, false) }) + positions.map({ ($0, true) }) {
             guard !Task.isCancelled else { return .wrongKey }
-            let job = FFmpegJob(executableURL: URL(fileURLWithPath: ffmpegPath), arguments: keyed.checkArguments(file: file, at: position),
+            let job = FFmpegJob(executableURL: URL(fileURLWithPath: ffmpegPath),
+                                arguments: keyed.checkArguments(file: file, at: position, keyPictureOnly: keyPictureOnly),
                                 onProgress: { _ in }, onInputDuration: { _ in })
             let outcome = await job.run { process in
                 Task { @MainActor in DaemonSupervisor.shared.track(child: process) }
@@ -1940,7 +1959,7 @@ final class DownloadService {
         guard upsertRecord(for: item) else {
             // The file has its final name already: Retry records it, and never
             // downloads it again over a key that belongs to it.
-            item.failureReason = .finalizeFailed(item.failureReason?.label ?? "the download list could not be saved")
+            item.failureReason = .finalizeFailed(item.failureReason?.label ?? "Couldn’t save download state")
             return false
         }
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: part))

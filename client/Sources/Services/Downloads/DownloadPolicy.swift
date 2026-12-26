@@ -117,7 +117,7 @@ enum DownloadPolicy {
             case .keyNotStored: return "Couldn’t store the key that opens this video"
             case .providerUnavailable(let name, let reason): return reason ?? "Provider “\(name)” is not installed or is disabled"
             case .linkResolution(let detail): return "Couldn't resolve links — \(detail)"
-            case .finalizeFailed(let detail): return "Couldn’t move the finished file into place — \(detail)"
+            case .finalizeFailed(let detail): return "Couldn’t finish the download — \(detail)"
             case .relayUnavailable: return "Couldn’t prepare a protected stream for download"
             case .unknown(let detail): return detail
             }

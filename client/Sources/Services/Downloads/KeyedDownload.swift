@@ -136,9 +136,13 @@ struct KeyedDownload: Sendable {
 
     /// Decodes one picture and two seconds of every sound track of the finished
     /// file with its key. With a wrong key ffmpeg stops at the first error.
-    func checkArguments(file: URL, at seconds: Double) -> [String] {
-        ["-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-err_detect", "explode",
-         "-/decryption_key", keys.keyFile(id).path, "-ss", String(format: "%.3f", seconds), "-t", "2", "-i", file.path,
+    /// [keyPictureOnly]: some good videos can't be entered in the middle without
+    /// a complaint about pictures that came before, except at a key picture;
+    /// others only the usual way.
+    func checkArguments(file: URL, at seconds: Double, keyPictureOnly: Bool = false) -> [String] {
+        ["-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-err_detect", "explode"]
+            + (keyPictureOnly ? ["-skip_frame", "nokey", "-noaccurate_seek"] : [])
+            + ["-/decryption_key", keys.keyFile(id).path, "-ss", String(format: "%.3f", seconds), "-t", "2", "-i", file.path,
          "-map", "0:v:0", "-map", "0:a?", "-frames:v", "1", "-c:v", "mjpeg", "-c:a", "pcm_s16le", "-f", "null", "-"]
     }
 
@@ -153,7 +157,10 @@ struct KeyedDownload: Sendable {
     /// another kind: ffmpeg refuses a key option that the demuxer it chose
     /// lacks, and doesn't say which one that was. nil for any other failure.
     func nextGuess(stderrTail: String) -> DirectFileJob.Manifest? {
-        guard let video = inputs.first, stderrTail.contains("Option \(video.option(for: key).name) not found") else { return nil }
+        guard let video = inputs.first else { return nil }
+        // An HLS playlist that neither its address nor its type gives away.
+        if video != .hls, stderrTail.contains("Not detecting m3u8/hls") { return .hls }
+        guard stderrTail.contains("Option \(video.option(for: key).name) not found") else { return nil }
         switch video {
         case .file: return .dash
         case .dash: return .hls
