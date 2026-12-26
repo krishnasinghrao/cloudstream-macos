@@ -1,7 +1,7 @@
 import Foundation
 
-/// Everything Settings ▸ Storage ▸ Clear All removes: regenerable data only. Video is
-/// never cached on disk (mpv buffers in memory per session); downloads,
+/// Everything Settings ▸ Storage ▸ Clear All removes: regenerable data only. What a
+/// playing video keeps ready on disk is gone when it closes (`ReadAheadDisk`); downloads,
 /// installed extensions and the library are user data and are not touched.
 @MainActor
 enum AppCaches {

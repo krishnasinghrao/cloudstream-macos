@@ -65,6 +65,8 @@ final class PlayerSetTests: XCTestCase {
         var alive: Int?
         var engine: String?
         var ffmpeg: String?
+        var files: Int?
+        var pictures: Int?
     }
 
     private struct Setup {
@@ -240,6 +242,81 @@ final class PlayerSetTests: XCTestCase {
             Self.write(line)
             try await stage.close()
         }
+    }
+
+    /// Minutes of 4K held ahead: how many, what that costs in memory, and
+    /// whether the disk is as it was once the video closes.
+    func testReadAhead() async throws {
+        let setup = try requireSet()
+        // Made by run_player_set.sh from the 4K clip; five minutes and more.
+        let path = "long-4k.mkv"
+        let stage = makeStage(width: 640, height: 360), view = stage.view
+        let events = Events(view)
+        let start = Date(), before = Self.memoryMB
+        view.setup(resource: try .remote(try setup.url("plain/" + path)), headers: [:], subtitles: [], startAt: nil)
+        _ = try await wait(20) { events.restarts > 0 || events.failed }
+        var line = Line(kind: "ahead", name: "4K from a fast source")
+        line.firstMs = Self.milliseconds(since: start)
+        line.played = events.restarts > 0 && !events.failed
+        let opened = Self.memoryMB
+        _ = try await wait(40) { (self.number(view, "demuxer-cache-duration") ?? 0) >= 280 }
+        line.heldSeconds = number(view, "demuxer-cache-duration").map(Self.rounded)
+        line.memoryMB = Self.memoryMB - before
+        line.keptMB = Double(Self.memoryMB - opened)
+        // A jump inside what is held shows at once.
+        let restarts = events.restarts, asked = Date()
+        // Just after a keyframe, so any player decodes as little for it.
+        view.seek(to: (((line.heldSeconds ?? 0) - 20) / 2).rounded(.down) * 2 + 0.1)
+        if try await wait(6, { events.restarts > restarts }) { line.seekMs = Self.milliseconds(since: asked) }
+        try await stage.close()
+        try await Task.sleep(for: .seconds(1))
+        line.files = Self.readAheadFiles
+        Self.write(line)
+    }
+
+    /// Timeline previews while the video loads from a slow source.
+    func testPreviews() async throws {
+        let setup = try requireSet()
+        for (name, path, length) in [("Fast source", "plain/minute.mkv", 60.0), ("6 Mbit/s for each connection", "per-connection/minute.mkv", 60.0)] {
+            let stage = makeStage(width: 640, height: 360), view = stage.view
+            let events = Events(view)
+            let resource = try PlaybackResource.remote(try setup.url(path))
+            view.setup(resource: resource, headers: [:], subtitles: [], startAt: nil)
+            _ = try await wait(20) { events.restarts > 0 || events.failed }
+            try await Task.sleep(for: .seconds(4))
+            let frames = Frames()
+            let decoder = ScrubPreviewDecoder { _, key, _ in frames.add(key) }
+            decoder.setSource(ScrubPreviewSource(id: 1, resource: resource, headers: [:]))
+            var line = Line(kind: "preview", name: name)
+            let start = Date()
+            for key in 0..<6 {
+                decoder.request(key: key, seconds: length * (Double(key) + 0.5) / 6)
+                _ = try await wait(8) { frames.has(key) }
+                if key == 0 { line.firstMs = Self.milliseconds(since: start) }
+            }
+            line.pictures = frames.count
+            line.played = frames.count > 0
+            line.seekMs = Self.milliseconds(since: start) / 6
+            decoder.close()
+            Self.write(line)
+            try await stage.close()
+        }
+    }
+
+    private final class Frames: @unchecked Sendable {
+        private let lock = NSLock()
+        private var keys: Set<Int> = []
+        func add(_ key: Int) { lock.withLock { _ = keys.insert(key) } }
+        func has(_ key: Int) -> Bool { lock.withLock { keys.contains(key) } }
+        var count: Int { lock.withLock { keys.count } }
+    }
+
+    /// Whatever a player left where it keeps videos ready (`ReadAheadDisk`),
+    /// spelled out here so that an older player is asked the same.
+    private static var readAheadFiles: Int {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let folder = caches.appendingPathComponent(Bundle.main.bundleIdentifier ?? "").appendingPathComponent("ReadAhead")
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).count
     }
 
     /// What a video closed in the app's own window leaves behind: memory for

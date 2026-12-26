@@ -96,6 +96,11 @@ struct StreamFit: Equatable {
     struct BufferPlan: Equatable, Sendable {
         var maxBytes: Int
         var resumeSeconds: Int
+        /// How far ahead a video kept on disk loads (``ReadAheadDisk``).
+        /// `maxBytes` counts only while it is kept in memory.
+        var aheadSeconds = 300
+        /// And how much of what was played it keeps there.
+        var behindSeconds = 60
 
         /// Before the stream's bitrate is known.
         static let standard = BufferPlan(maxBytes: 128 << 20, resumeSeconds: 4)
@@ -113,15 +118,28 @@ struct StreamFit: Equatable {
     /// close to the stream's bitrate to ride out its peaks, and as much as
     /// memory allows when the connection is below it, with a longer wait
     /// before resuming, so playback stops seldom instead of every few
-    /// seconds. Memory caps it at an eighth of RAM.
-    func bufferPlan(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> BufferPlan {
-        guard let bitrate, bitrate > 0, let margin else { return .standard }
-        let seconds: Double
+    /// seconds. Memory caps it at an eighth of RAM. On disk (`diskBudget`)
+    /// it is several times that.
+    func bufferPlan(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory, diskBudget: Int64? = nil) -> BufferPlan {
+        guard let bitrate, bitrate > 0 else { return .standard }
+        // Whole minutes: small swings of the measured bitrate change nothing.
+        func onDisk(_ seconds: Double) -> Int {
+            guard let diskBudget else { return BufferPlan.standard.aheadSeconds }
+            return max(60, Int(min(seconds, ReadAheadDisk.seconds(of: bitrate, in: diskBudget).ahead) / 60) * 60)
+        }
+        let behind = diskBudget.map { max(15, Int(min(120, ReadAheadDisk.seconds(of: bitrate, in: $0).behind) / 15) * 15) }
+            ?? BufferPlan.standard.behindSeconds
+        guard let margin else {
+            return BufferPlan(maxBytes: BufferPlan.standard.maxBytes, resumeSeconds: BufferPlan.standard.resumeSeconds,
+                              aheadSeconds: onDisk(Double(BufferPlan.standard.aheadSeconds)), behindSeconds: behind)
+        }
+        let seconds: Double, aheadSeconds: Int
         switch margin {
-        case 2...: seconds = 30
-        case 1.5..<2: seconds = 60
-        case 1..<1.5: seconds = 120
-        default: seconds = 300
+        case 2...: (seconds, aheadSeconds) = (30, onDisk(300))
+        case 1.5..<2: (seconds, aheadSeconds) = (60, onDisk(600))
+        case 1..<1.5: (seconds, aheadSeconds) = (120, onDisk(600))
+        // Loads on while the video is paused, for as long as it lacks.
+        default: (seconds, aheadSeconds) = (300, onDisk(1800))
         }
         let cap = max(BufferPlan.standard.maxBytes, min(Self.bufferCeiling, Int(min(physicalMemory / 8, UInt64(Int.max)))))
         let wanted = bitrate / 8 * seconds
@@ -135,11 +153,29 @@ struct StreamFit: Equatable {
             // buffer holds. The refill takes W / (the rate now) seconds, and
             // the rate now may be as low as half the kept best before
             // `ConnectionSpeed` replaces it, so W is sized for that rate.
-            let held = Double(bytes) * 8 / bitrate
+            let held = diskBudget == nil ? Double(bytes) * 8 / bitrate : Double(aheadSeconds)
             let worstMargin = margin * ConnectionSpeed.dropRatio
             resume = Int(min(Self.longestPlannedRefill * worstMargin, held * 0.8, max(4, 300 * (1 - margin))).rounded(.down))
         }
-        return BufferPlan(maxBytes: bytes, resumeSeconds: max(4, resume))
+        return BufferPlan(maxBytes: bytes, resumeSeconds: max(4, resume), aheadSeconds: aheadSeconds, behindSeconds: behind)
+    }
+
+    // MARK: Head start
+
+    /// Shorter waits aren't worth a word, longer ones no advice.
+    static let worthSaying = 20.0...(20 * 60.0)
+
+    /// How long to let the video load before it plays to its end without a
+    /// stop, for a source a little slower than the video. Nil when it needs
+    /// no wait, or one too long to suggest, or more than may be held ahead.
+    func headStart(remaining: Double, ahead: Double, limit: Double) -> Double? {
+        guard let margin, margin < 1, margin > 0, remaining.isFinite, remaining > 0, ahead.isFinite else { return nil }
+        // Playing R seconds takes R seconds, in which R * margin arrive; the
+        // rest must be there before. A tenth more, since no source is steady.
+        let missing = (remaining * (1 - margin)) * 1.1
+        guard missing <= limit else { return nil }
+        let wait = (missing - max(0, ahead)) / margin
+        return Self.worthSaying.contains(wait) ? wait : nil
     }
 
     // MARK: Quality
@@ -156,6 +192,12 @@ struct StreamFit: Equatable {
         if link.type.uppercased() == "M3U8" { return true }
         let path = (URL(string: link.url)?.path ?? link.url).lowercased()
         return path.hasSuffix(".m3u8") || path.hasSuffix(".m3u")
+    }
+
+    /// One file, not a list of pieces: what ``MediaLoader`` reads.
+    static func isSingleFile(_ link: StreamLinkDto) -> Bool {
+        guard link.type.uppercased() == "VIDEO", link.audioTracks.isEmpty, !link.isPlaylist, !isAdaptive(link) else { return false }
+        return !(URL(string: link.url)?.path ?? link.url).lowercased().hasSuffix(".mpd")
     }
 
     /// The `hls-bitrate` cap that steps an HLS stream playing at `bitrate`

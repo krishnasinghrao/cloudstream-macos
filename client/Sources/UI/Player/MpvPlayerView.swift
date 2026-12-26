@@ -49,7 +49,7 @@ struct MpvPlayerView: NSViewRepresentable {
                 if let rate = value.doubleValue { player.handleCacheSpeed(rate) }
             case "demuxer-cache-idle":
                 if let idle = value.boolValue { player.handleCacheIdle(idle) }
-            case "video-bitrate", "audio-bitrate":
+            case "video-bitrate", "audio-bitrate", "file-bitrate":
                 if let rate = value.doubleValue { player.handleBitrate(name, rate) }
             case "volume":
                 if let volume = value.doubleValue, volume != player.volume {
@@ -109,6 +109,7 @@ struct MpvPlayerView: NSViewRepresentable {
             decryption: request.decryption,
             hlsBitrate: request.hlsBitrate,
             languages: request.languages,
+            loading: request.loading,
         )
         player.setRenderer(view.rendererName)
         player.applySubtitleStyle()
@@ -138,6 +139,7 @@ struct MpvPlayerView: NSViewRepresentable {
             decryption: request.decryption,
             hlsBitrate: request.hlsBitrate,
             languages: request.languages,
+            loading: request.loading,
         )
     }
 

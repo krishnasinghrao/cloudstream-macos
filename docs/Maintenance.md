@@ -216,6 +216,8 @@ should play doesn't, or when the change is clearly worse.
 |---|---|
 | 46 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
 | 6 bad connections | A 15 Mbit/s video for 45 s from servers that are slow, refuse, hang up or fail: how much played, how long it waited |
+| Ahead | Five minutes of 4K from a fast server: how much is held ready, the memory that takes, files left once it closes |
+| Previews | Timeline previews while a video loads, from a fast and from a slow server |
 | 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |
 | Closing | Ten videos opened and closed: memory each leaves taken, players never let go |
 | Encryption | TLS 1.2, TLS 1.3 alone, and a certificate that no Mac trusts; reported, never a failure by itself |
@@ -224,7 +226,7 @@ should play doesn't, or when the change is clearly worse.
 come of it, `make_clips.sh` generates every clip, `server.py` is the bad
 servers, `report.py` the comparison. To try a change to a player option without
 changing the app, set `CS_PLAYER_SET_OPTIONS="name=value"`. `make
-test-player-set` runs it on your own Mac (a quarter of an hour, about 800 MB in
+test-player-set` runs it on your own Mac (a quarter of an hour, about 2 GB in
 `/tmp/cs-player-set`), without the sound and the encryption: those need a
 loopback device and a certificate that the Mac is told to trust.
 
