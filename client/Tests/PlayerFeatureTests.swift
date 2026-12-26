@@ -1885,6 +1885,99 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertTrue(vm.canRetry)
     }
 
+    private func foundNothing(_ code: String = "provider_no_data", retryable: Bool = false, status: Int? = nil,
+                              message: String = "The provider returned no data for this operation.") -> LinksStreamEventDto {
+        var event = LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil)
+        event.failures = [OperationFailureDto(code: code, stage: "extraction", requestId: "r", publicMessage: message, retryable: retryable,
+                                              installationId: nil, providerId: nil, redactedCause: nil, remoteStatus: status, elapsedMs: 1)]
+        return event
+    }
+
+    /// A site that turns a lookup away for a moment gets a second one before
+    /// the error card, which then says why in its one line.
+    func testAQuickSearchThatFoundNothingIsAskedOnceMore() async {
+        for playsAfterwards in [true, false] {
+            let vm = PlayerViewModel()
+            defer { vm.close() }
+            vm.isOnline = { true }
+            vm.giveUp.emptyLookupWait = .milliseconds(50)
+            var searches = 0
+            let nothing = foundNothing(), found = link("a")
+            vm.linksStream = { _, _ in
+                searches += 1
+                let plays = playsAfterwards && searches == 2
+                return AsyncThrowingStream { feed in
+                    if plays { feed.yield(LinksStreamEventDto(type: "link", link: found, subtitle: nil, error: nil)) }
+                    else { feed.yield(nothing) }
+                    feed.finish()
+                }
+            }
+            let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+            defer { play.cancel() }
+            await settle { vm.session != nil || vm.phase == .failed }
+            XCTAssertEqual(searches, 2)
+            XCTAssertEqual(vm.session != nil, playsAfterwards)
+            if !playsAfterwards { XCTAssertEqual(vm.error, "The provider has nothing to play here right now.") }
+        }
+    }
+
+    func testASearchThatWouldFailTheSameWayIsNotRepeated() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.giveUp.emptyLookupWait = .milliseconds(50)
+        var searches = 0
+        let message = "This provider only offered torrent sources, which aren't supported on Mac."
+        let unsupported = foundNothing("unsupported_sources", message: message)
+        vm.linksStream = { _, _ in
+            searches += 1
+            return AsyncThrowingStream { $0.yield(unsupported); $0.finish() }
+        }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { vm.phase == .failed }
+        XCTAssertEqual(searches, 1)
+        XCTAssertEqual(vm.error, message)
+    }
+
+    func testClosingWhileItWaitsToAskAgainEndsTheSearch() async throws {
+        let vm = PlayerViewModel()
+        vm.isOnline = { true }
+        vm.giveUp.emptyLookupWait = .milliseconds(300)
+        var searches = 0
+        let nothing = foundNothing()
+        vm.linksStream = { _, _ in
+            searches += 1
+            return AsyncThrowingStream { $0.yield(nothing); $0.finish() }
+        }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { searches == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        vm.close()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(searches, 1)
+        XCTAssertEqual(vm.phase, .idle)
+        XCTAssertNil(vm.error)
+    }
+
+    func testWhichEmptySearchesAreAskedAgainAndWhatTheCardSays() {
+        func lookup(_ code: String, retryable: Bool = false, status: Int? = nil) -> EmptyLookup {
+            EmptyLookup(foundNothing(code, retryable: retryable, status: status).failures![0])
+        }
+        func again(_ lookup: EmptyLookup, after seconds: Int = 2) -> Bool { lookup.isWorthAnotherLook(after: .seconds(seconds), within: .seconds(10)) }
+        XCTAssertTrue(again(lookup("provider_no_data")))
+        XCTAssertFalse(again(lookup("provider_no_data"), after: 12), "it had its time")
+        XCTAssertTrue(again(lookup("remote_http_failure", retryable: true, status: 503)))
+        XCTAssertFalse(again(lookup("remote_http_failure", retryable: true, status: 429)), "a busy site is left alone")
+        XCTAssertFalse(again(lookup("remote_http_failure", status: 404)))
+        XCTAssertFalse(again(EmptyLookup(detail: "Unknown")))
+        XCTAssertEqual(lookup("remote_http_failure", status: 503).message, "The provider’s site answered with an error (503).")
+        XCTAssertEqual(lookup("dns_failure").message, "The provider’s site couldn’t be found.")
+        XCTAssertNil(lookup("worker_terminated").message, "nothing the person can make sense of")
+        XCTAssertNil(EmptyLookup(detail: "Unknown").message)
+    }
+
     /// Try Again goes to a source that has not had its turn before it loads
     /// the failed one again.
     func testTryAgainPrefersASourceNotTriedYet() {

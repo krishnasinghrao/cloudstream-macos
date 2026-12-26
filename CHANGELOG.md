@@ -74,6 +74,16 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ### Fixed
 
+- **A search that comes back empty is tried once more**: some sites turn a
+  request away for a moment, often right after another title played. The player
+  now asks again after three seconds before it gives up, and the error says why
+  when there is a plain reason, such as a site that can't be reached.
+- **Titles on your pages are sorted by date too**: a title that is only on a
+  page, not in your library, had no release date and came last. It is now looked
+  up like the rest.
+- **Change Poster in History**: right-click a title there, as everywhere else.
+- **In-app updates give macOS more time**: when it refuses to open the downloaded
+  disk image at first, the update tries for longer before it reports a failure.
 - **Busy servers and expired links cost less time**: when a server asks to wait,
   CloudStream waits as long as it asks and tries again before it moves on. A
   link that expired since you opened the title is asked for again at once,

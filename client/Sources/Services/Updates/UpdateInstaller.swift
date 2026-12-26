@@ -210,21 +210,39 @@ enum UpdateInstaller {
         try verifySignature(of: app, requirement: requirement(bundleIdentifier: bundleIdentifier, teamIdentifier: teamIdentifier))
     }
 
-    /// macOS now and then refuses a good image for a moment while its disk
-    /// image service is busy, so a refusal is tried again before it counts.
-    private static func attach(_ image: URL, under directory: URL) async throws -> URL {
-        for attempt in 1...3 {
-            if attempt > 1 { try await Task.sleep(for: .seconds(1)) }
-            let result = try await run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-noautoopen",
-                                                            "-mountrandom", directory.path, "-plist", image.path])
+    /// The waits before each further try to open a disk image. macOS now and
+    /// then refuses a good one while its disk image service is busy, and that
+    /// can last longer than three tries a second apart.
+    static let mountRetryWaits: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8)]
+
+    /// Opens the image under `directory` and returns where. A refusal is
+    /// tried again after each of `waits`, except for a file that is no image.
+    /// - Parameter tool: stands in for hdiutil in tests.
+    static func attach(_ image: URL, under directory: URL, tool: String = "/usr/bin/hdiutil",
+                       waits: [Duration] = mountRetryWaits) async throws -> URL {
+        for wait in [.zero] + waits {
+            if wait > .zero { try await Task.sleep(for: wait) }
+            let result = try await run(tool, ["attach", "-nobrowse", "-readonly", "-noautoopen",
+                                              "-mountrandom", directory.path, "-plist", image.path])
             if result.status == 0,
                let plist = try? PropertyListSerialization.propertyList(from: result.output, format: nil) as? [String: Any],
                let entities = plist["system-entities"] as? [[String: Any]],
                let path = entities.compactMap({ $0["mount-point"] as? String }).first {
                 return URL(fileURLWithPath: path, isDirectory: true)
             }
+            let reason = mountRefusal(result.errors)
+            DaemonLog.client("update.mount_refused", fields: ["status": String(result.status), "reason": reason])
+            if reason.localizedCaseInsensitiveContains("not recognized") { break }
         }
         throw InstallError.mountFailed
+    }
+
+    /// Why hdiutil refused, from "hdiutil: attach failed - <reason>": its last
+    /// line without the paths it may name.
+    static func mountRefusal(_ errors: Data) -> String {
+        let line = String(decoding: errors.suffix(4096), as: UTF8.self).split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        let reason = line.range(of: " - ", options: .backwards).map { String(line[$0.upperBound...]) } ?? line
+        return reason.contains("/") ? "-" : String(reason.prefix(120))
     }
 
     private static func detach(_ mountPoint: URL) {
@@ -237,27 +255,29 @@ enum UpdateInstaller {
         process.waitUntilExit()
     }
 
-    static func run(_ tool: String, _ arguments: [String]) async throws -> (status: Int32, output: Data) {
+    static func run(_ tool: String, _ arguments: [String]) async throws -> (status: Int32, output: Data, errors: Data) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
-        // Stdout goes to a private temporary file, not a pipe. A pipe fails
+        // What it prints goes to private temporary files, not pipes. A pipe fails
         // both ways: read after exit, a tool that writes more than its buffer
         // (64 KiB) blocks and never exits; read to end of file, `hdiutil
         // attach` never delivers one, because the diskimages-helper it starts
         // inherits stdout and lives as long as the image is mounted. A file
         // neither fills nor waits for other holders; it is read once the tool
         // itself has exited.
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cloudstream-tool-\(UUID().uuidString).out")
-        guard FileManager.default.createFile(atPath: outputURL.path, contents: nil,
-                                             attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown)
+        let name = "cloudstream-tool-\(UUID().uuidString)"
+        let files = ["out", "err"].map { FileManager.default.temporaryDirectory.appendingPathComponent("\(name).\($0)") }
+        defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+        let handles = try files.map { file in
+            guard FileManager.default.createFile(atPath: file.path, contents: nil,
+                                                 attributes: [.posixPermissions: 0o600]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return try FileHandle(forWritingTo: file)
         }
-        defer { try? FileManager.default.removeItem(at: outputURL) }
-        let output = try FileHandle(forWritingTo: outputURL)
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardOutput = handles[0]
+        process.standardError = handles[1]
         let status: Int32 = try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
@@ -272,8 +292,8 @@ enum UpdateInstaller {
         } onCancel: {
             if process.isRunning { process.terminate() }
         }
-        try? output.close()
-        return (status, (try? Data(contentsOf: outputURL)) ?? Data())
+        for handle in handles { try? handle.close() }
+        return (status, (try? Data(contentsOf: files[0])) ?? Data(), (try? Data(contentsOf: files[1])) ?? Data())
     }
 
     /// Free space needed beside the installed app: the disk image plus the

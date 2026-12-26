@@ -180,7 +180,7 @@ these to app-hosted tests as `TEST_RUNNER_<NAME>=1` on the `xcodebuild`
 command line. A successful default suite does not certify these skipped
 paths or macOS 15 behavior. For a built candidate, run
 `scripts/smoke_launch.sh /absolute/path/CloudStream.app` to verify isolated engine
-startup, prerequisites and bounded shutdown. Use
+startup, prerequisites, playback of a small video and bounded shutdown. Use
 `scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
 for the independently compiled legacy-store and process-kill fixtures.
 

@@ -11,6 +11,8 @@
 #     engine over its authenticated endpoint before saying so);
 #   * the engine it names is running and is a child of the launched app;
 #   * the player prerequisites (ffmpeg, libmpv) are present in the bundle;
+#   * the app plays a small video and runs a web page's script, which the
+#     Hardened Runtime and the app's entitlements could forbid;
 #   * after the app is asked to quit, the app and that engine exit in time;
 #   * the engine log holds this launch's start and exit markers.
 # Any unmet criterion exits nonzero. Only the launched app and its own
@@ -34,6 +36,8 @@ fi
 
 ready_timeout="${CS_SMOKE_READY_TIMEOUT:-90}"
 quit_timeout="${CS_SMOKE_QUIT_TIMEOUT:-30}"
+play_timeout="${CS_SMOKE_PLAY_TIMEOUT:-90}"
+clip="$(cd "$(dirname "$0")" && pwd)/tests/fixtures/small-clip.mp4"
 root="$(mktemp -d "${TMPDIR:-/tmp}/cloudstream-smoke.XXXXXX")"
 status_file="$root/smoke-status.json"
 app_pid=""
@@ -92,7 +96,7 @@ fail() {
     exit 1
 }
 
-CS_IN_MEMORY_DB=1 CS_TEST_ROOT="$root" CS_SMOKE_STATUS_FILE="$status_file" \
+CS_IN_MEMORY_DB=1 CS_TEST_ROOT="$root" CS_SMOKE_STATUS_FILE="$status_file" CS_SMOKE_PLAY="$clip" \
     "$target" > "$root/app.log" 2>&1 &
 app_pid=$!
 echo "smoke: launched pid $app_pid with private root $root"
@@ -119,6 +123,20 @@ owned_engine="$engine_pid"
 [[ "$(field player.ffmpeg)" == "true" ]] || fail "the bundle has no usable ffmpeg"
 [[ "$(field player.libmpv)" == "true" ]] || fail "the bundle has no libmpv"
 echo "smoke: engine pid $engine_pid usable (generation $(field generation), IPC $(field ipcVersion))"
+
+deadline=$((SECONDS + play_timeout))
+played=""
+script=""
+while (( SECONDS < deadline )); do
+    alive "$app_pid" || fail "the app exited while it played a video or ran a page"
+    played="$(field checks.played)"
+    script="$(field checks.script)"
+    [[ "$played" =~ ^[1-9] && "$script" == true ]] && break
+    sleep 0.5
+done
+[[ "$played" =~ ^[1-9] ]] || fail "the app did not play a second of video (got to ${played:-nothing} s: $(field checks.playError))"
+[[ "$script" == true ]] || fail "the app's web view did not run a page's script"
+echo "smoke: played a video and ran a web page"
 
 kill -TERM "$app_pid" 2>/dev/null
 deadline=$((SECONDS + quit_timeout))

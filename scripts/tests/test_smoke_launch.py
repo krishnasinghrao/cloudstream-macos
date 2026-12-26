@@ -17,6 +17,7 @@ FAKE_APP = textwrap.dedent('''\
     mode = os.environ.get("FAKE_MODE", "ok")
     root = os.environ["CS_TEST_ROOT"]
     assert os.environ["CS_IN_MEMORY_DB"] == "1"
+    assert os.path.isfile(os.environ["CS_SMOKE_PLAY"])
     status = os.environ["CS_SMOKE_STATUS_FILE"]
     if mode == "dies":
         sys.exit(3)
@@ -28,10 +29,11 @@ FAKE_APP = textwrap.dedent('''\
     engine = spawn()
     if mode != "nomarker":
         log.write("=== engine launch X started now safeMode=false ===\\n"); log.flush()
-    def write(phase, pid, app=os.getpid(), ffmpeg=True):
+    def write(phase, pid, app=os.getpid(), ffmpeg=True, played=1.2, script=True):
         tmp = status + ".tmp"
         json.dump({"appPID": app, "generation": 3, "phase": phase, "enginePID": pid, "launchID": "L",
-                   "ipcVersion": 6, "player": {"ffmpeg": ffmpeg, "libmpv": True}}, open(tmp, "w"))
+                   "ipcVersion": 6, "player": {"ffmpeg": ffmpeg, "libmpv": True},
+                   "checks": {"played": played, "script": script}}, open(tmp, "w"))
         os.replace(tmp, status)
     def quit(*_):
         if mode != "orphan":
@@ -50,6 +52,10 @@ FAKE_APP = textwrap.dedent('''\
         write("usable", int(os.environ["FOREIGN_PID"]))   # an engine this app does not own
     elif mode == "noplayer":
         write("usable", engine.pid, ffmpeg=False)
+    elif mode == "noplay":
+        write("usable", engine.pid, played=0.3)
+    elif mode == "noscript":
+        write("usable", engine.pid, script=False)
     else:
         write("usable", engine.pid)
     print("ENGINE", engine.pid, flush=True)
@@ -66,7 +72,8 @@ class SmokeLaunchTests(unittest.TestCase):
         app.write_text(FAKE_APP)
         app.chmod(0o755)
         env = {**os.environ, "FAKE_MODE": mode, "TMPDIR": work.name,
-               "CS_SMOKE_READY_TIMEOUT": "4", "CS_SMOKE_QUIT_TIMEOUT": "3", **(extra or {})}
+               "CS_SMOKE_READY_TIMEOUT": "4", "CS_SMOKE_QUIT_TIMEOUT": "3",
+               "CS_SMOKE_PLAY_TIMEOUT": "2", **(extra or {})}
         result = subprocess.run(["bash", str(SMOKE), str(app)], env=env, capture_output=True, text=True)
         roots = list(Path(work.name).glob("cloudstream-smoke.*"))
         return result, roots
@@ -92,6 +99,8 @@ class SmokeLaunchTests(unittest.TestCase):
             "failed": "reported that its engine failed",
             "stale": "was not usable within",          # a status for another app pid is not this launch
             "noplayer": "no usable ffmpeg",
+            "noplay": "did not play a second of video (got to 0.3 s",
+            "noscript": "did not run a page's script",
             "hangs": "did not quit within",
             "orphan": "outlived the app",
             "nomarker": "no start marker",

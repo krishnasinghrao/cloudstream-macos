@@ -14,7 +14,7 @@ was no way to choose another poster.
 
 **Change Poster…** sits in every right-click menu that shows a title's
 poster (library, pages, Home shelves, search and browse results, Continue
-Watching) and on the artwork of the title's page. **Use Default Poster**
+Watching, History) and on the artwork of the title's page. **Use Default Poster**
 appears there once a poster has been chosen.
 
 The picker offers, in one sheet:

@@ -287,6 +287,12 @@ final class WindowSessionTests: XCTestCase {
         let rows = try HistoryView.rows(in: store)
         XCTAssertEqual(rows.count, 2)
         XCTAssertEqual(rows.map(\.posterURL), [chosen, chosen])
+        // The row's menu works on the title itself, whichever source it is.
+        XCTAssertEqual(Set(rows.compactMap(\.details).map(\.url)), [first.url, second.url])
+        let details = try XCTUnwrap(rows.first?.details)
+        XCTAssertEqual(store.customPoster(for: details), chosen, "Use Default Poster is offered")
+        try store.resetCustomPoster(for: details)
+        XCTAssertEqual(try HistoryView.rows(in: store).compactMap(\.posterURL).filter { $0 == chosen }, [])
     }
 
     func testConcurrentSearchesRemainIndependentAndOldQueryCannotPublish() async throws {

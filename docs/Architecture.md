@@ -328,7 +328,7 @@ The contract is [`ipc-api.md`](ipc-api.md).
    * Every HTTP call from the frontend must include this bearer token; any rogue request from local system processes without the token is rejected with `401 Unauthorized`.
 3. **Hardened Runtime Entitlements:**
    * Distributed outside the Mac App Store via Developer ID Notarization.
-   * `com.apple.security.cs.allow-jit`: Allowed for JVM runtime execution.
+   * `com.apple.security.cs.allow-jit`: Only the bundled `java` has it. The app itself compiles no code at run time.
    * `com.apple.security.network.client`: Allowed (outbound scraping/streaming).
    * The app and the engine are not App Sandboxed. Each extension runs in its own worker under a deny-by-default sandbox profile that allows writes only to that extension's directory and no reads of user files, engine state or other extensions' data (ADR-0016, [`Security.md`](Security.md)).
 
@@ -556,8 +556,9 @@ Diagnostics shows and exports them with the same redaction as the other logs.
 root. The app itself publishes which engine process it owns and how far that
 engine's verified connection has come (`CS_SMOKE_STATUS_FILE`, honoured only in
 an isolated launch). The script requires a usable engine that is a child of the
-launched app, the player prerequisites, a bounded quit of both processes and
-the launch markers, and exits nonzero otherwise. It signals only the app it
+launched app, the player prerequisites, a second of a small video played by the
+app's own player, a page's script run by its web view, a bounded quit of both
+processes and the launch markers, and exits nonzero otherwise. It signals only the app it
 started and that app's children.
 
 ## Build and publication
