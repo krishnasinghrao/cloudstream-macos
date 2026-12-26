@@ -32,6 +32,14 @@ trap cleanup EXIT
 # The generator's last file: a run that stopped halfway starts again.
 [[ -s "$clips/hls-counted/index.m3u8" ]] || "$tools/make_clips.sh" "$clips"
 
+# Minutes of 4K, from the clip of a few seconds. Made here: a gigabyte is
+# quicker to copy than to hand over.
+if [[ ! -s "$clips/long-4k.mkv" ]]; then
+    "$repo/client/Resources/Binaries/ffmpeg" -hide_banner -loglevel error -nostdin -y -stream_loop 42 \
+        -i "$clips/h264-4k.mp4" -c copy "$clips/long-4k.part.mkv"
+    mv "$clips/long-4k.part.mkv" "$clips/long-4k.mkv"
+fi
+
 tls=()
 [[ -n "${CS_PLAYER_SET_TLS:-}" ]] && tls=(--tls "$CS_PLAYER_SET_TLS")
 python3 -I "$tools/server.py" "$clips" ${tls[@]+"${tls[@]}"} >"$work/ports" &
@@ -64,7 +72,7 @@ play() { # log, tests...
 }
 
 echo "==> Clips, bad connections and encryption"
-play "$work/set.log" testVersions testClosing testClips testBadConnections testEncryption
+play "$work/set.log" testVersions testClosing testClips testBadConnections testReadAhead testPreviews testEncryption
 echo "==> The first seconds"
 if [[ -n "${CS_PLAYER_SET_SOUND:-}" ]]; then
     "$work/record_sound" record "$CS_PLAYER_SET_SOUND" "$work/sound" &

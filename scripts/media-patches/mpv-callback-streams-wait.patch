@@ -1,0 +1,18 @@
+mpv: treat a stream that comes from the app as a network stream
+
+The app loads single files itself (MediaLoader) and hands them to mpv as a
+callback stream. mpv takes that for a local file: when the data runs dry it
+plays on without sound or picture instead of waiting for the buffer.
+
+diff --git a/stream/stream_cb.c b/stream/stream_cb.c
+index 27e04a9..57f64fe 100644
+--- a/stream/stream_cb.c
++++ b/stream/stream_cb.c
+@@ -86,6 +86,7 @@ static int open_cb(stream_t *stream)
+         stream->seekable = true;
+     }
+     stream->fast_skip = true;
++    stream->streaming = true;
+     stream->fill_buffer = fill_buffer;
+     stream->get_size = get_size;
+     stream->close = s_close;

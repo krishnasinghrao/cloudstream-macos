@@ -178,6 +178,12 @@ LIMITS = [
     ("start", "firstMs", 1.5, 500, "first picture later"),
     ("start", "longestGapMs", 1.5, 100, "longer gap in the picture"),
     ("start", "skipped", 1.0, 6, "more pictures skipped"),
+    ("ahead", "heldSeconds", -0.8, 20, "less video held ahead"),
+    ("ahead", "memoryMB", 1.3, 100, "more memory for the video held ahead"),
+    ("ahead", "files", 1.0, 0, "files left on the disk"),
+    ("preview", "pictures", -1.0, 0, "fewer timeline previews"),
+    ("preview", "firstMs", 1.5, 700, "first timeline preview later"),
+    ("preview", "seekMs", 1.5, 500, "slower timeline previews"),
     ("closing", "keptMB", 1.5, 4, "a closed video leaves more memory taken"),
     ("closing", "alive", 1.0, 0, "more closed players are never let go"),
 ]
@@ -187,7 +193,7 @@ SAME = ("channels", "sounds", "subtitles", "height")
 def regressions(after, before):
     """What the older run did better, by more than two Macs differ."""
     problems = []
-    for kind in ("clip", "connection", "start", "closing", "encryption"):
+    for kind in ("clip", "connection", "ahead", "preview", "start", "closing", "encryption"):
         old, new = by_name(before, kind), by_name(after, kind)
         for name in old.keys() & new.keys():
             was, now = old[name], new[name]
@@ -248,6 +254,10 @@ def compare(plan, after, before=None):
     text += ("**Worse or wrong:**\n\n" + "".join(f"- {problem}\n" for problem in problems) + "\n") if problems else "Nothing is missing or clearly worse.\n\n"
     text += table("Bad connections, 45 s each", after, before, "connection",
                   [("firstMs", "First picture, ms"), ("playedSeconds", "Played, s"), ("waitedSeconds", "Waited, s"), ("waits", "Stops"), ("height", "Lines")])
+    text += table("Video held ahead", after, before, "ahead",
+                  [("heldSeconds", "Held ahead, s"), ("memoryMB", "Memory for it, MB"), ("seekMs", "Jump inside it, ms"), ("files", "Files left")])
+    text += table("Timeline previews while the video loads", after, before, "preview",
+                  [("pictures", "Of 6"), ("firstMs", "First, ms"), ("seekMs", "Each, ms")])
     text += table("The first seconds", after, before, "start",
                   [("firstMs", "First picture, ms"), ("soundMs", "First sound, ms"), ("aheadMs", "Picture ahead at first, ms"),
                    ("longestGapMs", "Longest gap, ms"), ("skipped", "Skipped")])

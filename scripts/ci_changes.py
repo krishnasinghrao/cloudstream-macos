@@ -31,6 +31,7 @@ DOCS_ONLY = (
 PLAYER = (
     "client/Sources/UI/Player/MetalVideoView.swift",
     "client/Sources/UI/Player/Mpv*.swift",
+    "client/Sources/UI/Player/ScrubPreview*.swift",
     "client/Sources/PlayerSupport/*",
     "client/Sources/Services/Playback/*",
     "client/Sources/Services/Downloads/DownloadPolicy.swift",

@@ -7,7 +7,24 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Added
+
+- **4K from servers that slow each connection down**: many video servers limit
+  how fast one connection is. When that is too slow for the video, CloudStream
+  now opens a few more and puts the pieces together. It measures each server by
+  itself, stays at one connection where one is enough, and leaves a server that
+  refuses alone. You can switch it off in Settings ▸ Playback.
+- **Minutes of video ready**: on a Mac with enough free space, a playing video
+  loads five minutes ahead or more, on disk instead of in memory, so a
+  connection that drops for a moment goes unnoticed. The space is given back as
+  you watch, and nothing stays when the video closes.
+- **How long to wait**: when a source is a little too slow for a video, the
+  player says how long to pause so that the rest plays without stops.
+
 ### Changed
+
+- **Timeline previews and the video share one download**: previews of single
+  files use what the video already loaded and no longer get in its way.
 
 - **Newer video libraries**: videos play with mpv 0.42 and FFmpeg 9.1, which
   bring a year of fixes for unusual and damaged files. Pictures, sound and
