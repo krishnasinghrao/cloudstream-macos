@@ -456,9 +456,9 @@ extension DetailsDestinationView {
 }
 
 /// The main window's sidebar: a native sidebar `List`. The system draws the
-/// selection, the accent-tinted icons (grey in inactive windows), the badges,
-/// keyboard movement and type-select, and sizes rows for the user's sidebar
-/// icon size setting; nothing here repaints those.
+/// selection, the badges, keyboard movement and type-select, and sizes rows
+/// for the user's sidebar icon size setting; nothing here repaints those. Only
+/// the icons get their colour here (`SidebarLabelStyle`).
 struct SidebarView: View {
     @Environment(WindowSession.self) private var windowSession
 
@@ -508,6 +508,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .labelStyle(SidebarLabelStyle())
         .accessibilityIdentifier("Main Sidebar")
     }
 
@@ -522,6 +523,39 @@ struct SidebarView: View {
         } set: { destination in
             if let destination { windowSession.navigateTo(destination) }
         }
+    }
+}
+
+/// The system's sidebar label with an icon in a colour of its own.
+///
+/// A plain icon has none: macOS 27 mixes it with the sidebar's glass behind it.
+/// Whenever the system draws the list as one picture before putting it on that
+/// glass, there is nothing behind the icons to mix with, and they are gone (a
+/// trace is left on the selected row) while the text stays. A colour that is
+/// given is drawn as it is.
+struct SidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label { configuration.title } icon: { Icon(icon: configuration.icon) }
+    }
+
+    private struct Icon: View {
+        let icon: Configuration.Icon
+        @Environment(\.appearsActive) private var appearsActive
+        @Environment(\.backgroundProminence) private var backgroundProminence
+        @Environment(\.colorScheme) private var colorScheme
+
+        var body: some View {
+            icon.foregroundStyle(SidebarLabelStyle.iconColor(
+                appearsActive: appearsActive, onSelectionColor: backgroundProminence == .increased, isDark: colorScheme == .dark))
+        }
+    }
+
+    /// As the system colours them: the accent, white on a selection in the
+    /// accent, and grey while the window is inactive. The grey is a fixed one,
+    /// because the label colours are mixed with the background too.
+    static func iconColor(appearsActive: Bool, onSelectionColor: Bool, isDark: Bool) -> Color {
+        guard appearsActive else { return Color(white: isDark ? 0.42 : 0.72) }
+        return onSelectionColor ? .white : .accentColor
     }
 }
 
