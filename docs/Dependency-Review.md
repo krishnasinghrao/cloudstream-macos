@@ -1,7 +1,7 @@
 # Dependency review of the engine (plan B02)
 
 Reviewed 2 October 2026 against the inventory the build itself writes
-(`./gradlew :engine:sbom` → `engine/build/sbom/daemon.cdx.json`, 99
+(`./gradlew :engine:sbom` → `engine/build/sbom/daemon.cdx.json`, 98
 components, locked by `engine/gradle.lockfile`). Rerun with:
 
 ```
@@ -88,14 +88,16 @@ Under the SEC-09 architectural audit, these advisories are triaged as
 
 ## Licences
 
-The product is GPL-3.0. Of 99 components, 91 declare a permissive licence, 3
+The product is GPL-3.0. Of 98 components, 91 declare a permissive licence, 3
 a weak-copyleft one (Rhino: MPL-2.0; juniversalchardet: MPL-1.1 / GPL-3.0 /
 LGPL-3.0), and 3 are GPL-3.0 and compatible (the in-repository engine library,
-NewPipeExtractor, NiceHttp). One needs a person:
+NewPipeExtractor, NiceHttp).
 
-| Component | Finding |
-|---|---|
-| `me.xdrop:fuzzywuzzy:1.4.0` | Its POM says "GPL 2" and its repository holds the GPL 2 text; neither those nor its 26 source files say "or later". GPL-2.0-only is not compatible with GPL-3.0. The Android app ships the same library. Nothing here calls it, only extensions do, so removing it would break them. The way out is to write its classes anew under the same names, on the MIT-licensed `Levenshtein` in `library/` |
+The text-matching library that extensions expect, `me.xdrop:fuzzywuzzy`, is
+GPL-2.0 only, which isn't compatible with GPL-3.0. Since 26 December 2026 the
+engine has its own classes under those names instead, written without that
+library's source ([ADR 0034](adr/0034-own-text-matching.md)). Don't add the
+library back, not even for tests.
 
 `com.github.TeamNewPipe:nanojson` publishes no licence in its POM, but every
 source file carries an Apache-2.0 header, which is compatible.

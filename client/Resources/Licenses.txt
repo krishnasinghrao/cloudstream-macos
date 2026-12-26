@@ -925,15 +925,6 @@ This product is statically linked against boringssl.
 
 ------------------------------------------------------------------------------
 
-me.xdrop:fuzzywuzzy
-License: GPL-2.0
-Source: https://github.com/xdrop/fuzzywuzzy
-
-Copyright the java-fuzzywuzzy authors. Not used by CloudStream itself: extensions
-expect to find it, as in the Android app.
-
-------------------------------------------------------------------------------
-
 org.antlr:antlr-runtime
 License: BSD-3-Clause
 Source: https://github.com/antlr/antlr3
