@@ -26,7 +26,10 @@ struct Row: View {
 @MainActor @Observable final class Model {
     static let shared = Model()
     var selection: Int? = 0
-    var sheet = false, disabled = false, hideBar = false, overlay = false
+    var sheet = false
+    var disabled = false
+    var hideBar = false
+    var overlay = false
     var badge = 1
 }
 
