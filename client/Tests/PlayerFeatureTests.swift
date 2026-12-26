@@ -105,6 +105,7 @@ final class PlayerFeatureTests: XCTestCase {
 
     private func startWithMirrors() -> (PlayerViewModel, FakeTransport) {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         let fake = FakeTransport()
         vm.playResolved(details: series(), episode: episode(1), links: [
             StreamLinkDto(url: "https://cdn/a.mp4", name: "A", source: "a", quality: 1080, type: "video"),
@@ -244,6 +245,7 @@ final class PlayerFeatureTests: XCTestCase {
 
     func testAfterTwoStarvedSourcesTheConnectionIsBlamed() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         let fake = FakeTransport()
         defer { vm.close() }
         vm.playResolved(details: series(), episode: episode(1), links: ["a", "b", "c", "d"].map { link($0) }, persistsProgress: false)
@@ -264,6 +266,7 @@ final class PlayerFeatureTests: XCTestCase {
     /// and hopping on through every source only adds waits.
     func testAfterTwoStarvedSourcesAnOldFastRateNoLongerSendsItOn() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         let fake = FakeTransport()
         defer { vm.close() }
         vm.playResolved(details: series(), episode: episode(1), links: ["a", "b", "c", "d"].map { link($0) }, persistsProgress: false)
@@ -1552,6 +1555,7 @@ final class PlayerFeatureTests: XCTestCase {
     /// a lower quality plays instead of more sources.
     func testAConnectionTooSlowForTheStreamStepsDownInsteadOfLeavingTheSource() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         defer { vm.close() }
         let links = [
             StreamLinkDto(url: "https://one.example/a.mp4", name: "A", source: "a", quality: 1080, type: "video"),
@@ -1639,6 +1643,7 @@ final class PlayerFeatureTests: XCTestCase {
 
     func testWithNoLowerQualityASlowConnectionHoldsAndSaysWhy() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         defer { vm.close() }
         vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")], persistsProgress: false)
         vm.videoView = FakeTransport()

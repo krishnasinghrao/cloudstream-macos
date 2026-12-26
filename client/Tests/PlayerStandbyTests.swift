@@ -89,6 +89,7 @@ final class PlayerStandbyTests: XCTestCase {
 
     private func start(_ links: [StreamLinkDto], companionAfter: Duration = .milliseconds(30), persists: Bool = false) -> (PlayerViewModel, FakeStage) {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         vm.isOnline = { true }
         vm.networkSettled = { true }
         vm.connectionSpeed = ConnectionSpeed()
@@ -167,6 +168,7 @@ final class PlayerStandbyTests: XCTestCase {
 
     func testAHostThatNeverAnsweredGivesWaySooner() async {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         defer { vm.close() }
         vm.giveUp.companionAfter = .milliseconds(20)
         vm.giveUp.unansweredSource = .milliseconds(120)
@@ -231,6 +233,7 @@ final class PlayerStandbyTests: XCTestCase {
     /// plays as soon as it is found again, not after the whole search.
     func testARefusedLinkFoundAheadIsAskedForAgainAndPlaysAsSoonAsItComes() async {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         defer { vm.close() }
         vm.isOnline = { true }
         vm.networkSettled = { true }
@@ -527,6 +530,7 @@ final class PlayerStandbyTests: XCTestCase {
     /// They can't change their quality later, or may not be read ahead.
     func testLiveChannelsAndKeyedStreamsOpenAsThePlayerChooses() {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         defer { vm.close() }
         func stream(_ key: ClearKeyDto? = nil) -> StreamLinkDto {
             StreamLinkDto(url: "https://h.example/master.m3u8", name: "h", source: "src-h", quality: 1080, type: "M3U8", drm: key)
@@ -536,7 +540,7 @@ final class PlayerStandbyTests: XCTestCase {
         vm.playResolved(details: series(), episode: episode, links: [stream(ClearKeyDto(kid: nil, key: String(repeating: "ab", count: 16)))], persistsProgress: false)
         XCTAssertNil(vm.loadRequest?.loading.hls)
         let channel = DetailsDto(provider: "standby-test", url: "u/channel", name: "Channel", type: "Live", movieData: "c")
-        vm.playResolved(details: channel, episode: nil, links: [stream()], persistsProgress: false)
+        vm.playResolved(details: channel, episode: nil, links: [stream()])
         XCTAssertTrue(vm.isLive)
         XCTAssertNil(vm.loadRequest?.loading.hls)
     }

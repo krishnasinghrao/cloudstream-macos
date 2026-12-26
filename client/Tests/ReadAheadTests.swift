@@ -120,9 +120,9 @@ final class ReadAheadTests: XCTestCase {
         let vm = PlayerViewModel()
         defer { vm.close() }
         vm.playResolved(details: movie, episode: nil, links: [link("https://a.example/film.mkv")], persistsProgress: false)
-        XCTAssertEqual(vm.loadRequest?.loading, MediaLoading(isFile: true, moreConnections: false, aheadOnDisk: true))
+        XCTAssertEqual(vm.loadRequest?.loading, MediaLoading(isFile: true, moreConnections: false, aheadOnDisk: true, hls: nil))
         vm.playResolved(details: movie, episode: nil, links: [link("https://a.example/list.m3u8", "M3U8")], persistsProgress: false)
-        XCTAssertEqual(vm.loadRequest?.loading, MediaLoading(isFile: false, moreConnections: false, aheadOnDisk: false),
+        XCTAssertEqual(vm.loadRequest?.loading, MediaLoading(isFile: false, moreConnections: false, aheadOnDisk: false, hls: HLSPlan(isCertain: true)),
                        "a playlist may name a key, and what is kept is unscrambled")
     }
 

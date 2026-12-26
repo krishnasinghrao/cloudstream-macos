@@ -137,6 +137,7 @@ final class SourceLearningTests: XCTestCase {
 
     private func player(learning: Bool = true) -> (PlayerViewModel, () -> [String]) {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         var events: [String] = []
         vm.recordSourceSignal = { signal, _, link in events.append("\(signal.rawValue):\(LinkRanker.sourceKey(link))") }
         vm.isOnline = { true }

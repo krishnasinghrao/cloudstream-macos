@@ -188,6 +188,10 @@ final class PlayerViewModel {
     @ObservationIgnored var freshLinksStream: (@MainActor (_ provider: String, _ data: String, _ budgetMs: Int) -> AsyncThrowingStream<LinksStreamEventDto, Error>)? = {
         DaemonClient.shared.linksStream(provider: $0, data: $1, refresh: true, budgetMs: $2)
     }
+    /// Opens the player's window; tests that bring their own player leave it out.
+    @ObservationIgnored var showWindow: @MainActor (_ player: PlayerViewModel, _ activates: Bool) -> Void = {
+        PlayerWindowController.shared.present(player: $0, activates: $1)
+    }
     @ObservationIgnored var extractTrailer: @MainActor (_ url: String, _ referer: String?) async throws -> LinksResponseDto = {
         try await DaemonClient.shared.extract(url: $0, referer: $1)
     }
@@ -513,7 +517,7 @@ final class PlayerViewModel {
     /// — then the existing window just comes forward.
     func beginPending(title: String) -> Int? {
         guard session == nil else {
-            PlayerWindowController.shared.present(player: self)
+            showWindow(self, true)
             return nil
         }
         playGeneration += 1
@@ -525,7 +529,7 @@ final class PlayerViewModel {
         awaitsSession = true
         startsPaused = false
         keepsPendingChoice = true
-        PlayerWindowController.shared.present(player: self)
+        showWindow(self, true)
         return playGeneration
     }
 
@@ -671,7 +675,7 @@ final class PlayerViewModel {
         // Open the window immediately with a "Finding streams…" state: the
         // user sees progress and every failure.
         phase = .resolving
-        PlayerWindowController.shared.present(player: self, activates: activatesWindow)
+        showWindow(self, activatesWindow)
 
         let task = Task { [weak self] () -> Void in
             guard let self else { return }
@@ -796,7 +800,7 @@ final class PlayerViewModel {
             keepsPendingChoice = false
             pendingTitle = "\(details.name) — Trailer"
             phase = .resolving
-            PlayerWindowController.shared.present(player: self)
+            showWindow(self, true)
             do {
                 let response = try await extractTrailer(trailer.url, trailer.referer)
                 // The user closed the window or started something else meanwhile.
@@ -1207,7 +1211,7 @@ final class PlayerViewModel {
         showHUD()
         if announcesResume { showNotice("Resumed at \(WatchProgressPolicy.timestamp(start))") }
 
-        PlayerWindowController.shared.present(player: self, activates: activatesWindow)
+        showWindow(self, activatesWindow)
 
         NowPlayingService.shared.installCommands(
             onPlay: { [weak self] in self?.setPlaying(true) },
@@ -1954,7 +1958,7 @@ final class PlayerViewModel {
         releaseRelay()
         guard session != nil else {
             isPlaying = false
-            PlayerWindowController.shared.present(player: self)
+            showWindow(self, true)
             return
         }
         // Nothing plays behind the card, not even a file that opens late,
