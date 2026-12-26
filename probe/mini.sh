@@ -14,5 +14,5 @@ codesign -s - -f $app 2>/dev/null
 $app/Contents/MacOS/Mini > /tmp/log-$sdk 2>/tmp/err & p=$!
 ( sleep 150; kill -9 $p 2>/dev/null ) & wait $p
 cat /tmp/log-$sdk; tail -3 /tmp/err
-for n in $(sed -n 's/^PICTURE //p' /tmp/log-$sdk); do sips -Z 700 /tmp/shots/$n-s.png --setProperty format jpeg --out /tmp/shots/$n.jpg > /dev/null 2>&1; echo "JPG $sdk $n $(base64 -i /tmp/shots/$n.jpg | tr -d '\n')"; done
+for n in $(sed -n 's/^PICTURE //p' /tmp/log-$sdk); do sips -Z 1000 /tmp/shots/$n-s.png --setProperty format jpeg --out /tmp/shots/$n.jpg > /dev/null 2>&1; echo "JPG $sdk $n $(base64 -i /tmp/shots/$n.jpg | tr -d '\n')"; done
 true

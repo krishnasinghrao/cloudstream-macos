@@ -60,6 +60,7 @@ struct Row: View {
     var badge = 1
     var many = false
     var lock = false
+    var grouped = false
 }
 
 enum SidebarLayout { static let minWidth: CGFloat = 230; static let idealWidth: CGFloat = 240; static let maxWidth: CGFloat = 300 }
@@ -121,7 +122,7 @@ struct Side: View {
                 Section("Library") { ForEach(2..<12, id: \.self) { Row(n: $0).badge(m.badge).tag($0) } }
                 Section { ForEach(12..<(m.many ? 40 : 13), id: \.self) { Row(n: $0).tag($0) } }
             }.listStyle(.sidebar)
-            Text("Me")
+            HStack { Image(systemName: "person.fill").font(.title).foregroundStyle(.secondary).frame(width: 32, height: 32).background(.quaternary, in: Circle()); Text("Me"); Image(systemName: "star.fill").foregroundStyle(.secondary); Image(systemName: "star.fill"); Image(systemName: "star.fill").foregroundStyle(.tint) }
         }
     }
 }
@@ -133,6 +134,12 @@ struct Root: View {
             Side().toolbar(removing: .sidebarToggle).background(SidebarPin().frame(width: 0, height: 0)).navigationSplitViewColumnWidth(min: 230, ideal: 240, max: 300)
         } detail: {
             NavigationStack {
+                VStack {
+                    ForEach(0..<2, id: \.self) { i in
+                        HStack { Label("Banner", systemImage: "checkmark.circle.fill"); Label("Second", systemImage: "star.fill").foregroundStyle(.secondary); Button("Undo", systemImage: "trash") {}.buttonStyle(.borderless); Button("Bar", systemImage: "trash") {}.buttonStyle(.bordered) }
+                            .padding().background(.regularMaterial, in: Capsule()).shadow(radius: i == 0 ? 0 : 6)
+                    }
+                }.padding().background(LinearGradient(colors: [.blue, .green], startPoint: .leading, endPoint: .trailing)).opacity(m.grouped ? 0.99 : 1)
                 ScrollView { LinearGradient(colors: [.red, .orange, .purple], startPoint: .top, endPoint: .bottom).frame(height: 2500) }
                     .navigationTitle("Page").searchable(text: .constant(""))
             }
@@ -247,41 +254,36 @@ struct Root: View {
         NSApp.activate(); main.makeKeyAndOrderFront(nil); main.setFrame(NSRect(x: 20, y: 60, width: 990, height: 640), display: true)
         await wait(1)
         await front()
-        await look("start")
-        var normal = chain().map(flags)
-        /// Says what the layers above the list have that they hadn't.
-        func after(_ n: String) async {
-            await look(n)
-            let now = chain().map(flags)
-            for line in now where !normal.contains(line) { say("     new  " + line) }
+        /// The strongest colour in the icon's place: plain (row 1) beside the fix (rows "the fix").
+        func colours(_ n: String) {
+            let file = "/tmp/shots/\(shots)-s.png"
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)), let rep = NSBitmapImageRep(data: data), let table = outline(main.contentView!) else { return }
+            let screen = NSScreen.screens[0].frame, k = CGFloat(rep.pixelsWide) / screen.width
+            var out = ""
+            for row in [1, 2, 4, 9, 10] {
+                let r = table.convert(table.rect(ofRow: row), to: nil)
+                var count: [String: Int] = [:]
+                for y in stride(from: screen.height - main.frame.minY - r.maxY + 8, to: screen.height - main.frame.minY - r.minY - 8, by: 1) {
+                    for x in stride(from: main.frame.minX + r.minX + 22, to: main.frame.minX + r.minX + 34, by: 1) {
+                        if let c = rep.colorAt(x: Int(x * k), y: Int(y * k))?.usingColorSpace(.sRGB) { count["\(Int(c.redComponent * 255)),\(Int(c.greenComponent * 255)),\(Int(c.blueComponent * 255))", default: 0] += 1 }
+                    }
+                }
+                out += "  row \(row): " + count.sorted { $0.value > $1.value }.prefix(2).map { "\($0.key) x\($0.value)" }.joined(separator: " / ")
+            }
+            say("     colours \(n)" + out)
         }
-        let list = outline(main.contentView!)!
-        var up: NSView? = list; while let v = up, !(v is NSSplitView) { up = v.superview }
-        let split = up as! NSSplitView, controller = split.delegate as! NSSplitViewController, item = controller.splitViewItems[0]
-        say("item canCollapse=\(item.canCollapse) min=\(item.minimumThickness) max=\(item.maximumThickness)")
-        let small = NSRect(x: 20, y: 60, width: 990, height: 640)
-        // The sidebar starts to close and the pin opens it again.
-        for (n, act) in [("animator collapse", { item.canCollapse = true; item.animator().isCollapsed = true }),
-                         ("toggleSidebar", { item.canCollapse = true; controller.toggleSidebar(nil) }),
-                         ("plain collapse", { item.canCollapse = true; item.isCollapsed = true }),
-                         ("divider to 0", { item.canCollapse = true; split.setPosition(0, ofDividerAt: 0) }),
-                         ("animated divider", { item.canCollapse = true; split.animator().setPosition(0, ofDividerAt: 0) })] as [(String, () -> Void)] {
-            act(); await wait(0.1); await after(n + ", 0.1 s"); await wait(1); await after(n + ", later")
+        let other = NSWindow(contentRect: NSRect(x: 600, y: 300, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        for look2: String in ["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] {
+            let short = look2.contains("Dark") ? "dark" : "light"
+            NSApp.appearance = NSAppearance(named: .init(look2)); m.selection = 0; await wait(1)
+            await look(short, picture: true); colours(short)
+            m.selection = 7; main.makeFirstResponder(outline(main.contentView!)!); await wait(0.6); await look(short + " fix selected", picture: true); colours("selected")
+            m.selection = 0
+            other.makeKeyAndOrderFront(nil); await wait(1); await look(short + " inactive", picture: true); colours("inactive"); m.selection = 7; await wait(0.5); await look(short + " inactive, fix selected"); colours("inactive selected"); m.selection = 0; other.orderOut(nil); await front()
+            let l = chain()[3]; l.opacity = 0.99; m.grouped = true; await wait(0.6); await look(short + " grouped", picture: true); colours("grouped"); l.opacity = 1; m.grouped = false
+            run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1.5); await look(short + " Mission Control", picture: true); run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1.2); await front()
         }
-        for t in [0.05, 0.12, 0.2, 0.3] {
-            item.canCollapse = true; controller.toggleSidebar(nil); await wait(t); item.canCollapse = true; controller.toggleSidebar(nil); await wait(1.2); await after("toggled twice \(t)")
-        }
-        m.lock = true; m.disabled = true; m.hideBar = true; await wait(1); m.lock = false; m.disabled = false; m.hideBar = false; await wait(1); await after("locked and opened")
-        for _ in 0..<5 { m.lock.toggle(); m.hideBar.toggle(); await wait(0.08) }; m.lock = false; m.hideBar = false; await wait(1); await after("quick lock")
-        for _ in 0..<6 { m.overlay.toggle(); m.hideBar.toggle(); await wait(0.07) }; m.overlay = false; m.hideBar = false; await wait(1); await after("quick still")
-        main.minSize = NSSize(width: 300, height: 300); main.contentMinSize = main.minSize
-        main.setFrame(NSRect(x: 20, y: 60, width: 420, height: 500), display: true, animate: true); await wait(1); await after("small window"); main.setFrame(small, display: true, animate: true); await wait(1); await after("wide again")
-        main.toggleFullScreen(nil); await wait(3); await after("full screen"); m.overlay = true; m.hideBar = true; await wait(0.5); m.overlay = false; m.hideBar = false; await wait(1); await after("still in full screen")
-        main.toggleFullScreen(nil); await wait(0.4); controller.toggleSidebar(nil); await wait(3); await front(); normal = normal.map { $0 }; await after("left full screen")
-        main.orderOut(nil); await wait(1); m.badge += 1; await front(); await after("closed and shown")
-        list.window?.makeFirstResponder(list); await wait(0.3); await after("list focused")
-        for v in [true, false] { run("/usr/bin/defaults", ["write", "com.apple.universalaccess", "reduceTransparency", "-bool", v ? "true" : "false"]); await wait(1.5); await after("reduce transparency \(v)") }
-        sayChain("end")
         exit(0)
     }
 }
