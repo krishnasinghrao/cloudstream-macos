@@ -75,6 +75,8 @@ struct PlaybackSettingsView: View {
                         Button("Edit…") { showSourceEditor = true }
                     }
                 }
+                Toggle("Use more connections when a source is slow", isOn: $preferences.usesMoreConnections)
+                    .help("Some servers limit how fast each connection is. When that is too slow for the video, CloudStream opens a few more. Servers that refuse are left at one")
                 Picker("When a source keeps buffering", selection: $preferences.stallAction) {
                     ForEach(StallAction.allCases) { action in
                         Text(action.label).tag(action)

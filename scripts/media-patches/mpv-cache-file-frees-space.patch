@@ -1,0 +1,148 @@
+mpv: give the cache file's space back once it was played
+
+With cache-on-disk the file only ever grows: watching a 60 GB video writes
+60 GB, however little is kept. This counts the packets in each 8 MiB of the
+file and frees a part as soon as nothing in it is needed.
+
+diff --git a/demux/cache.c b/demux/cache.c
+index afee101..824e08e 100644
+--- a/demux/cache.c
++++ b/demux/cache.c
+@@ -64,8 +64,16 @@ struct demux_cache {
+     int fd;
+     int64_t file_pos;
+     uint64_t file_size;
++
++    // Packets still in each part of the file. A part without any is given
++    // back to the disk; the file keeps growing, but only on paper.
++    int *parts;
++    int num_parts;
+ };
+ 
++#define PART_SIZE (UINT64_C(8) << 20)
++
++
+ struct pkt_header {
+     uint32_t data_len;
+     uint32_t av_flags;
+@@ -201,6 +209,47 @@ static bool read_raw(struct demux_cache *cache, void *ptr, size_t len)
+     return true;
+ }
+ 
++static void free_part(struct demux_cache *cache, int part)
++{
++#if defined(F_PUNCHHOLE)
++    struct fpunchhole hole = {
++        .fp_offset = part * PART_SIZE,
++        .fp_length = PART_SIZE,
++    };
++    // Not every file system can do it. The file is then as large as it says.
++    if (fcntl(cache->fd, F_PUNCHHOLE, &hole) < 0)
++        MP_VERBOSE(cache, "Could not free cache file space: %s\n",
++                   mp_strerror(errno));
++#elif defined(FALLOC_FL_PUNCH_HOLE)
++    if (fallocate(cache->fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
++                  part * PART_SIZE, PART_SIZE) < 0)
++        MP_VERBOSE(cache, "Could not free cache file space: %s\n",
++                   mp_strerror(errno));
++#endif
++}
++
++// Count the packet at [pos, end) in or out of the parts it touches.
++static void count_packet(struct demux_cache *cache, uint64_t pos, uint64_t end,
++                         int change)
++{
++    int last = (end - 1) / PART_SIZE;
++    while (cache->num_parts <= last)
++        MP_TARRAY_APPEND(cache, cache->parts, cache->num_parts, 0);
++    for (int n = pos / PART_SIZE; n <= last; n++) {
++        cache->parts[n] += change;
++        mp_assert(cache->parts[n] >= 0);
++        // The part being written still gets packets.
++        if (!cache->parts[n] && (n + 1) * PART_SIZE <= cache->file_size)
++            free_part(cache, n);
++    }
++}
++
++// The packet at [pos, end) is not needed anymore.
++void demux_cache_free(struct demux_cache *cache, uint64_t pos, uint64_t end)
++{
++    count_packet(cache, pos, end, -1);
++}
++
+ // Serialize a packet to the cache file. Returns the packet position, which can
+ // be passed to demux_cache_read() to read the packet again.
+ // Returns a negative value on errors, i.e. writing the file failed.
+@@ -278,6 +327,7 @@ int64_t demux_cache_write(struct demux_cache *cache, struct demux_packet *dp)
+             goto fail;
+     }
+ 
++    count_packet(cache, pos, cache->file_pos, 1);
+     return pos;
+ 
+ fail:
+diff --git a/demux/cache.h b/demux/cache.h
+index 95ea964..4cefef2 100644
+--- a/demux/cache.h
++++ b/demux/cache.h
+@@ -13,4 +13,5 @@ struct demux_cache *demux_cache_create(struct mpv_global *global,
+ 
+ int64_t demux_cache_write(struct demux_cache *cache, struct demux_packet *pkt);
+ struct demux_packet *demux_cache_read(struct demux_cache *cache, uint64_t pos);
++void demux_cache_free(struct demux_cache *cache, uint64_t pos, uint64_t end);
+ uint64_t demux_cache_get_size(struct demux_cache *cache);
+diff --git a/demux/demux.c b/demux/demux.c
+index 296993b..c6f2ebc 100644
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -716,6 +716,13 @@ broken:
+ }
+ 
+ // Remove queue->head from the queue.
++// Tell the file cache that a packet is going away.
++static void free_cached_packet(struct demux_internal *in, struct demux_packet *dp)
++{
++    if (dp->is_cached && in->cache)
++        demux_cache_free(in->cache, dp->cached_data.pos, dp->cached_data.end);
++}
++
+ static void remove_head_packet(struct demux_queue *queue)
+ {
+     struct demux_packet *dp = queue->head;
+@@ -739,6 +746,7 @@ static void remove_head_packet(struct demux_queue *queue)
+     if (!queue->head)
+         queue->tail = NULL;
+ 
++    free_cached_packet(queue->ds->in, dp);
+     demux_packet_pool_push(queue->ds->in->packet_pool, dp);
+ }
+ 
+@@ -764,6 +772,8 @@ static void clear_queue(struct demux_queue *queue)
+ 
+     free_index(queue);
+ 
++    for (struct demux_packet *dp = queue->head; dp && in->cache; dp = dp->next)
++        free_cached_packet(in, dp);
+     demux_packet_pool_prepend(in->packet_pool, queue->head, queue->tail);
+     queue->head = queue->tail = NULL;
+     queue->keyframe_first = NULL;
+@@ -2214,6 +2224,7 @@ static void add_packet_locked(struct sh_stream *stream, demux_packet_t *dp)
+             demux_packet_unref_contents(dp);
+             dp->is_cached = true;
+             dp->cached_data.pos = pos;
++            dp->cached_data.end = demux_cache_get_size(in->cache);
+         }
+     }
+ 
+diff --git a/demux/packet.h b/demux/packet.h
+index b959d51..5350ab9 100644
+--- a/demux/packet.h
++++ b/demux/packet.h
+@@ -39,6 +39,7 @@ typedef struct demux_packet {
+         // Used if is_cached==true, special uses only.
+         struct {
+             uint64_t pos;
++            uint64_t end;   // first byte after it in the cache file
+         } cached_data;
+     };
+ 

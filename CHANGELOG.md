@@ -7,8 +7,28 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Added
+
+- **4K from servers that slow each connection down**: many video servers limit
+  how fast one connection is. When that is too slow for the video, CloudStream
+  now opens a few more and puts the pieces together. It measures each server by
+  itself, stays at one connection where one is enough, and leaves a server that
+  refuses alone. You can switch it off in Settings ▸ Playback.
+- **Minutes of video ready**: on a Mac with enough free space, a video that is a
+  single file loads five minutes ahead or more, on disk instead of in memory, so a
+  connection that drops for a moment goes unnoticed. The space is given back as
+  you watch, and nothing stays when the video closes.
+- **How long to wait**: when a source is a little too slow for a video, the
+  player says how long to pause so that the rest plays without stops.
+- **Answer a site's check yourself**: some sites want to know that a person is
+  there, and their videos were simply missing. CloudStream now tells you and
+  opens the site's own check when you press Answer. If you'd rather not, it
+  stops asking about that site.
+
 ### Changed
 
+- **Timeline previews and the video share one download**: previews of single
+  files use what the video already loaded and no longer get in its way.
 - **Many more extensions work**: an extension could stop, or find no videos,
   because it mentioned a part of Android that the Mac doesn't have, often only
   for a settings screen the app never shows. Those parts are now filled in. Of
@@ -25,13 +45,6 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   each letter you typed could stop extensions and start the same ones again a
   moment later. They now stay running while a search still needs them, within
   the same amount of memory as before.
-
-### Added
-
-- **Answer a site's check yourself**: some sites want to know that a person is
-  there, and their videos were simply missing. CloudStream now tells you and
-  opens the site's own check when you press Answer. If you'd rather not, it
-  stops asking about that site.
 
 ### Fixed
 

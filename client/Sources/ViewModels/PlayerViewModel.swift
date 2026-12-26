@@ -26,19 +26,22 @@ protocol PlayerTransport: AnyObject {
     /// A clean frame, without subtitles, for the gallery.
     func takeStill(to url: URL)
     func frameStep(forward: Bool)
-    func queueNext(url: String)
+    func queueNext(url: String, isFile: Bool)
     func cancelQueuedNext()
     /// The model has committed to another file; the outgoing file's events
     /// must no longer reach it.
     func suspendFileEvents()
     /// The playing file's forward buffer, sized for its bitrate.
     func setBufferPlan(_ plan: StreamFit.BufferPlan)
+    /// The disk space the playing file may use; nil while it is kept in memory.
+    var diskBudget: Int64? { get }
     func shutdown()
 }
 
 extension PlayerTransport {
     func suspendFileEvents() {}
     func setBufferPlan(_ plan: StreamFit.BufferPlan) {}
+    var diskBudget: Int64? { nil }
 }
 
 /// High-frequency playback clock, isolated from `PlayerViewModel` so only the
@@ -70,6 +73,7 @@ struct StreamLoadRequest: Equatable {
     /// nil for the top one.
     var hlsBitrate: Int? = nil
     var languages = TrackSelectionPolicy.Languages()
+    var loading = MediaLoading()
 }
 
 /// Playback session state: active episode, resolved mirrors, subtitle tracks,
@@ -1286,6 +1290,8 @@ final class PlayerViewModel {
             languages: TrackSelectionPolicy.languages(
                 remembered: titlePrefs, preferredSubtitleLanguages: preferences.preferredSubtitleLanguages,
                 autoSelectSubtitles: preferences.autoSelectSubtitles),
+            loading: MediaLoading(isFile: !isLive && StreamFit.isSingleFile(link), moreConnections: preferences.usesMoreConnections,
+                                  aheadOnDisk: !isLive && StreamFit.isSingleFile(link)),
         )
         appliedBufferPlan = .standard
         loggedBufferBytes = appliedBufferPlan.maxBytes
@@ -2432,7 +2438,7 @@ final class PlayerViewModel {
             pace = .free
         } else if phase != .ready || isBuffering {
             pace = .held
-        } else if cacheIdle == true || bufferedAhead >= Self.previewHeadroom.free {
+        } else if self.pace.isIdle == true || bufferedAhead >= Self.previewHeadroom.free {
             pace = .free
         } else {
             pace = .resting(bufferedAhead >= Self.previewHeadroom.some ? .milliseconds(400) : .seconds(2))
@@ -2564,11 +2570,7 @@ final class PlayerViewModel {
         starvedSpans = []
         starvationCheckTask?.cancel()
         starvationCheckTask = nil
-        inputRates = []
-        cacheIdle = nil
-        cacheBusySince = nil
-        videoBitrate = 0
-        audioBitrate = 0
+        pace.reset()
     }
 
     // MARK: - Starvation (on-demand video changes source only when it starves)
@@ -2586,71 +2588,33 @@ final class PlayerViewModel {
     /// Sources this play request left because they starved. After two, the
     /// connection is the bottleneck, not the source.
     @ObservationIgnored private var starvedSources: (generation: Int, count: Int) = (0, 0)
-    /// mpv `cache-speed` samples (bytes/s) of the last `rateWindow`, and the
-    /// newest one before it (it held until the next). `saturated`: read while
-    /// the reader fetched as fast as it could.
-    @ObservationIgnored private var inputRates: [(at: ContinuousClock.Instant, bytesPerSecond: Double, saturated: Bool)] = []
-    private static let rateWindow: Duration = .seconds(10)
-    /// How long the reader must have been fetching before its rate counts,
-    /// and over how long a rate must hold before it is kept.
-    struct RateSampling {
-        var busyFor: Duration = .seconds(1)
-        var span: Duration = .seconds(5)
+    /// What the player reports about this file's download.
+    @ObservationIgnored private var pace = DownloadPace()
+    var rateSampling: DownloadPace.Sampling {
+        get { pace.sampling }
+        set { pace.sampling = newValue }
     }
-
-    @ObservationIgnored var rateSampling = RateSampling()
-    /// mpv `demuxer-cache-idle`; nil until mpv reports it.
-    @ObservationIgnored private var cacheIdle: Bool?
-    /// When the reader last started fetching after resting.
-    @ObservationIgnored private var cacheBusySince: ContinuousClock.Instant?
-    /// mpv `video-bitrate` / `audio-bitrate` (bits/s) of the current file.
-    @ObservationIgnored private var videoBitrate: Double = 0
-    @ObservationIgnored private var audioBitrate: Double = 0
 
     func handleCacheSpeed(_ bytesPerSecond: Double) {
         guard bytesPerSecond.isFinite, bytesPerSecond >= 0 else { return }
         let now = ContinuousClock.now
-        pruneInputRates(now: now)
-        if inputRates.count >= 64 { inputRates.removeFirst() }
-        inputRates.append((at: now, bytesPerSecond: bytesPerSecond, saturated: readerIsSaturated(now: now)))
+        pace.noteSpeed(bytesPerSecond, now: now)
         recordConnectionSpeed(now: now)
         updateBufferPlan()
     }
 
     func handleCacheIdle(_ idle: Bool) {
-        if idle {
-            cacheBusySince = nil
-        } else if cacheIdle != false {
-            cacheBusySince = .now
-        }
-        cacheIdle = idle
+        pace.noteIdle(idle)
         updatePreviewPace()
-    }
-
-    /// Whether a rate read now says what the line can carry: the reader has
-    /// been fetching for a second or more. A full buffer reads only as fast
-    /// as playback drains it. Without the property (older mpv), every rate
-    /// counts, as before.
-    private func readerIsSaturated(now: ContinuousClock.Instant) -> Bool {
-        guard let cacheIdle else { return true }
-        guard !cacheIdle, let since = cacheBusySince else { return false }
-        return now - since >= rateSampling.busyFor
-    }
-
-    /// Drops samples older than the window, keeping the newest of them: mpv
-    /// reports a rate only when it changes, so it held into the window.
-    private func pruneInputRates(now: ContinuousClock.Instant) {
-        let start = now - Self.rateWindow
-        if let newestOld = inputRates.lastIndex(where: { $0.at <= start }), newestOld > 0 {
-            inputRates.removeFirst(newestOld)
-        }
     }
 
     func handleBitrate(_ name: String, _ bitsPerSecond: Double) {
         guard bitsPerSecond.isFinite, bitsPerSecond > 0 else { return }
-        // mpv measures each second; a variable-bitrate file swings widely.
-        func smoothed(_ old: Double) -> Double { old > 0 ? old * 0.8 + bitsPerSecond * 0.2 : bitsPerSecond }
-        if name == "video-bitrate" { videoBitrate = smoothed(videoBitrate) } else { audioBitrate = smoothed(audioBitrate) }
+        switch name {
+        case "video-bitrate": pace.noteBitrate(video: bitsPerSecond)
+        case "audio-bitrate": pace.noteBitrate(audio: bitsPerSecond)
+        default: pace.noteFileBitrate(bitsPerSecond)
+        }
         updateBufferPlan()
     }
 
@@ -2660,26 +2624,16 @@ final class PlayerViewModel {
         return URL(string: link.url)?.host(percentEncoded: false)?.lowercased()
     }
 
-    /// The source's sustained rate: the mean of the samples read flat out,
-    /// over at least 5 s. A resting reader measures playback, not the line,
-    /// and a live stream fetches only as fast as it is made.
+    /// A live stream fetches only as fast as it is made.
     private func recordConnectionSpeed(now: ContinuousClock.Instant) {
-        guard !isLive, let host = activeHost else { return }
-        let start = now - Self.rateWindow
-        let moving = inputRates.filter { $0.at > start && $0.saturated && $0.bytesPerSecond > 0 }
-        guard moving.count >= 3, let first = moving.first, now - first.at >= rateSampling.span else { return }
-        connectionSpeed.record(host: host, bytesPerSecond: moving.reduce(0) { $0 + $1.bytesPerSecond } / Double(moving.count), now: now)
+        guard !isLive, let host = activeHost, let rate = pace.sustainedRate(now: now) else { return }
+        connectionSpeed.record(host: host, bytesPerSecond: rate, now: now)
     }
-
-    /// What the stream plays; nil until the video's own share is known. mpv
-    /// measures that between keyframes, so a video that stalls at its start
-    /// has reported its sound alone, and any source keeps up with that.
-    private var streamBitrate: Double? { videoBitrate > 0 ? videoBitrate + audioBitrate : nil }
 
     /// The stream as the starvation rules see it: what it plays, what this
     /// source delivers now, and the best any other host delivered.
     private var currentFit: StreamFit {
-        StreamFit(bitrate: streamBitrate, sourceRate: averageInputRate(),
+        StreamFit(bitrate: pace.bitrate, sourceRate: pace.averageRate(),
                          networkRate: connectionSpeed.bestRate(excluding: activeHost))
     }
 
@@ -2692,14 +2646,16 @@ final class PlayerViewModel {
     /// steps, so the engine hears of it only when a step changes.
     private func updateBufferPlan() {
         guard phase == .ready, !isLive, let host = activeHost else { return }
-        let plan = StreamFit(bitrate: streamBitrate, sourceRate: connectionSpeed.rate(of: host)).bufferPlan()
+        let plan = StreamFit(bitrate: pace.bitrate, sourceRate: connectionSpeed.rate(of: host))
+            .bufferPlan(diskBudget: videoView?.diskBudget)
         guard plan != appliedBufferPlan else { return }
         appliedBufferPlan = plan
         // The plan follows the stream's bitrate every few seconds. Only a
         // buffer larger than any before in this load is worth a line.
         if plan.maxBytes > loggedBufferBytes {
             loggedBufferBytes = plan.maxBytes
-            DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds)])
+            DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds),
+                                                           "disk": videoView?.diskBudget == nil ? "0" : String(plan.aheadSeconds)])
         }
         videoView?.setBufferPlan(plan)
     }
@@ -2726,24 +2682,6 @@ final class PlayerViewModel {
         return hlsStep
     }
 
-    /// This source's rate over the last `rateWindow`, each sample weighted by
-    /// how long it held: a rate mpv stopped reporting because it stayed the
-    /// same (a stalled download stays at zero) still counts until now.
-    private func averageInputRate(now: ContinuousClock.Instant = .now) -> Double? {
-        guard let last = inputRates.last else { return nil }
-        let start = now - Self.rateWindow
-        var weighted = 0.0
-        var span = Duration.zero
-        for (index, sample) in inputRates.enumerated() {
-            let from = max(sample.at, start)
-            let to = index + 1 < inputRates.count ? inputRates[index + 1].at : now
-            guard to > from else { continue }
-            weighted += sample.bytesPerSecond * ((to - from) / .seconds(1))
-            span += to - from
-        }
-        return span > .zero ? weighted / (span / .seconds(1)) : last.bytesPerSecond
-    }
-
     /// A load, seek or resume: buffering right after one is expected.
     private func noteDisruption() {
         lastDisruption = .now
@@ -2767,6 +2705,7 @@ final class PlayerViewModel {
         if buffering {
             guard stallStartedAt == nil else { return }
             stallStartedAt = .now
+            suggestHeadStart()
             scheduleStarvationCheck()
         } else if let started = stallStartedAt {
             stallStartedAt = nil
@@ -2778,6 +2717,21 @@ final class PlayerViewModel {
             starvedSpans.removeAll { now - $0.end > starvationPolicy.window }
             evaluateStarvation(now: now)
         }
+    }
+
+    /// The load whose head start was suggested already.
+    @ObservationIgnored private var headStartLoad = -1
+
+    /// A source a little slower than the video stops it again and again.
+    /// Paused for a while first, it plays to the end.
+    private func suggestHeadStart() {
+        guard headStartLoad != loadRequestCounter, isPlaying, videoView?.diskBudget != nil, clock.duration > 0,
+              let wait = currentFit.headStart(remaining: clock.duration - elapsed, ahead: bufferedAhead,
+                                              limit: Double(appliedBufferPlan.aheadSeconds)) else { return }
+        headStartLoad = loadRequestCounter
+        let minutes = max(1, Int((wait / 60).rounded(.up)))
+        DaemonLog.client("player.head_start", fields: ["seconds": String(Int(wait))])
+        showNotice("This source is a little slow. Pause for about \(minutes) \(minutes == 1 ? "minute" : "minutes"), then it plays without stops.")
     }
 
     /// A stop of two seconds or more to buffer: how long it took, what the
@@ -2849,7 +2803,7 @@ final class PlayerViewModel {
         }
         let fit = currentFit
         var fields = ["reason": reason, "stalledSeconds": String(Int(total / .seconds(1))),
-                      "cacheSpeed": String(Int(averageInputRate() ?? 0)), "verdict": fit.verdict.rawValue]
+                      "cacheSpeed": String(Int(pace.averageRate() ?? 0)), "verdict": fit.verdict.rawValue]
         if let bitrate = fit.bitrate { fields["kbps"] = String(Int(bitrate / 1000)) }
         if let network = fit.networkRate { fields["networkSpeed"] = String(Int(network)) }
         // Whatever is decided, the next decision needs as much starvation again.
@@ -3946,7 +3900,7 @@ final class PlayerViewModel {
               (try? MediaResourcePolicy.validate(best)) != nil,
               let plan = try? Self.loadPlan(for: best), plan.audioTracks.isEmpty else { return }
         queuedNext = (next.data, best, plan.resource.url)
-        videoView?.queueNext(url: plan.resource.url)
+        videoView?.queueNext(url: plan.resource.url, isFile: StreamFit.isSingleFile(best))
         DaemonLog.client("player.preload_queued", fields: ["remaining": String(Int(clock.duration - elapsed))])
     }
 
