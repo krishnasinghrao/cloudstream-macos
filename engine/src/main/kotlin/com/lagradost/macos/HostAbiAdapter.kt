@@ -74,6 +74,9 @@ internal object HostAbiAdapter {
             else -> value
         }
         reader.accept(object : ClassVisitor(Opcodes.ASM9, writer) {
+            // Only the engine marks what it generated. A class of the extension that says so would be left out of the report.
+            override fun visitAnnotation(descriptor: String, visible: Boolean) =
+                if (descriptor == StandIns.MARK) null else super.visitAnnotation(descriptor, visible)
             override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?): MethodVisitor {
                 val delegate = super.visitMethod(access, name, descriptor, signature, exceptions)
                 return object : MethodVisitor(Opcodes.ASM9, delegate) {

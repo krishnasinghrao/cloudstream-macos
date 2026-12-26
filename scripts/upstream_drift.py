@@ -28,7 +28,7 @@ SOURCES = [f"library/src/{name}/kotlin" for name in ("commonMain", "jvmCommonMai
 RELEASE = re.compile(r"refs/tags/v(\d+)\.(\d+)\.(\d+)$")
 
 
-def git(*arguments, timeout=300):
+def git(*arguments, timeout=60):
     return subprocess.run(["git", *arguments], check=True, capture_output=True, text=True, timeout=timeout).stdout
 
 
@@ -57,10 +57,11 @@ def changed_files(upstream, base, newest):
     with tempfile.TemporaryDirectory() as folder:
         # History and folders only; file contents are fetched if git needs them.
         git("clone", "--quiet", "--bare", "--filter=blob:none", upstream, folder)
-        output = git("-C", folder, "diff", "--no-renames", "--name-status", f"v{name(base)}", f"v{name(newest)}", "--", *SOURCES)
+        output = git("-C", folder, "diff", "--no-renames", "--name-status", "-z", f"v{name(base)}", f"v{name(newest)}", "--", *SOURCES)
     changes = []
-    for line in output.splitlines():
-        status, path = line.split("\t", 1)
+    # With -z git leaves unusual file names as they are: status, path, status, path.
+    fields = output.split("\0")
+    for status, path in zip(fields[::2], fields[1::2]):
         source = next(source for source in SOURCES if path.startswith(source + "/"))
         changes.append((status, path[len(source) + 1:]))
     return sorted(changes, key=lambda change: change[1])

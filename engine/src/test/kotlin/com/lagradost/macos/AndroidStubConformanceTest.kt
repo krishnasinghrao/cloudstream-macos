@@ -384,6 +384,20 @@ class AndroidStubConformanceTest {
         assertNull((page as android.webkit.WebView).getUrl())
     }
 
+    @Test fun `HTML becomes the text Android makes of it`() {
+        fun text(html: String, flags: Int = 0) = android.text.Html.fromHtml(html, flags).toString()
+        assertEquals("One & two\nthree\n\nFour\n\n", text("<p>One &amp;  <b>two</b><br>\n three</p><p>Four</p>"))
+        assertEquals("One\nTwo\n", text("<p>One</p><p>Two</p>", android.text.Html.FROM_HTML_MODE_COMPACT))
+        assertEquals("plain", text(" plain"))
+        assertEquals("", text(""))
+        assertEquals("&lt;a&gt; &amp; &#233;", android.text.Html.escapeHtml("<a> & \u00e9"))
+        val built = android.text.SpannableStringBuilder("ab").append("cd").insert(0, "x").delete(1, 2)
+        built.setSpan(Any(), 0, 1, 33)
+        assertEquals("xbcd", built.toString())
+        assertEquals(4, built.length)
+        assertEquals(0, built.getSpans(0, 4, Any::class.java).size)
+    }
+
     @Test fun `the device is an ordinary one that is online and can play everything`() {
         val context = Context()
         assertTrue(context.getResources().getDisplayMetrics().density > 0f)

@@ -57,6 +57,8 @@ jobs:
       # A notice on this run, never a failure: extensions follow the Android
       # app, so a release is a good moment to see what library/ lacks.
       - name: Compare the extension library with the Android app's newest release
+        continue-on-error: true
+        timeout-minutes: 3
         run: python3 scripts/upstream_drift.py
       - name: Bump the version and the changelog
         id: bump

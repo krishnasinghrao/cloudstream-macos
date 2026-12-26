@@ -52,13 +52,14 @@ class UpstreamDriftTests(unittest.TestCase):
         self.write(self.upstream / "library/src/commonMain/kotlin/a/Kept.kt", "2")
         self.write(self.upstream / "library/src/jvmCommonMain/kotlin/a/Fresh.kt", "1")
         self.write(self.upstream / "library/src/androidMain/kotlin/a/Other.kt", "1")
+        self.write(self.upstream / "library/src/commonMain/kotlin/a/\u00dcber.kt", "1")
         self.write(self.upstream / "app/Screen.kt", "1")
         (self.upstream / "library/src/jvmMain/kotlin/a/Gone.kt").unlink()
         self.release("v4.10.0")
         self.release_tag_only("pre-release")
         message, lines = self.report()
-        self.assertIn("4.10.0 is out and changes 3 library file(s)", message)
-        self.assertEqual(lines, ["new: a/Fresh.kt", "removed, not in library/: a/Gone.kt", "changed: a/Kept.kt"])
+        self.assertIn("4.10.0 is out and changes 4 library file(s)", message)
+        self.assertEqual(lines, ["new: a/Fresh.kt", "removed, not in library/: a/Gone.kt", "changed: a/Kept.kt", "new: a/\u00dcber.kt"])
 
     def release_tag_only(self, tag):
         self.git("tag", tag)

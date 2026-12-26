@@ -20,7 +20,7 @@ Missing types and members are filled in when an extension is translated (`StandI
 - The capability report lists everything filled in, and whether it does nothing or fails by name.
 - Stack frames are computed for DEX 037 and later. Constructors that R8 removed are added again.
 
-Parts that extensions rely on for real stay hand-written in `engine/src/main/kotlin/android`: files, preferences, caches, network state, the WebView. `Settings.Secure.ANDROID_ID` is a random number for each extension and says nothing about the Mac.
+Parts that extensions rely on for real stay hand-written in `engine/src/main/kotlin/android`: files, preferences, caches, network state, HTML to text, the WebView. `Settings.Secure.ANDROID_ID` is a random number for each extension and says nothing about the Mac.
 
 ## Consequences
 

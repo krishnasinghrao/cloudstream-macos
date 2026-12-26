@@ -19,6 +19,6 @@ object MissingPart {
      */
     @JvmStatic fun failure(part: String): Throwable {
         if (logged.size < MAX_LOGGED && logged.add(part)) DaemonLog.warn("extension.missing_part", mapOf("part" to part))
-        return if (part.startsWith("android.content.pm.")) NoSuchMethodError("$part()") else MissingPartException(part)
+        return if ((part.startsWith("android.content.pm.") || part.startsWith("androidx.core.content.pm."))) NoSuchMethodError("$part()") else MissingPartException(part)
     }
 }

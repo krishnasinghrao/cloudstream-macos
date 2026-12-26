@@ -32,7 +32,7 @@ internal object StandIns {
     /** The generated class that missing members of existing types are called through. */
     const val CALLS = "com/lagradost/macos/standin/Calls"
     /** On every generated class; on a method of [CALLS] it carries the member that is missing. */
-    private const val MARK = "Lcom/lagradost/macos/StandIn;"
+    const val MARK = "Lcom/lagradost/macos/StandIn;"
     private const val COMPOSE_STABILITY = "\$stable"
     private const val ENUM = "java/lang/Enum"
 
@@ -62,10 +62,13 @@ internal object StandIns {
         "com/lagradost/cloudstream3/utils/ImageLoader", "com/lagradost/cloudstream3/utils/SingleSelectionHelper",
         "com/lagradost/cloudstream3/utils/UIHelper",
     )
-    /** What among those does more: it loads titles, links or pages. */
+    /** What among those does more: it loads titles, links or pages, turns text into other text, or says what is allowed. */
     private val SCREEN_WORK = listOf("com/lagradost/cloudstream3/ui/APIRepository", "com/lagradost/cloudstream3/ui/player/",
         "com/lagradost/cloudstream3/ui/result/", "android/webkit/WebView.post", "android/webkit/WebView.createWebMessageChannel",
-        "android/webkit/WebView.save", "android/webkit/WebView.restore", "androidx/core/content/ContextCompat.checkSelfPermission")
+        "android/webkit/WebView.save", "android/webkit/WebView.restore", "androidx/core/content/ContextCompat.checkSelfPermission",
+        "androidx/core/app/ActivityCompat.checkSelfPermission", "android/text/Html.", "android/text/TextUtils.", "android/text/format/",
+        "androidx/core/text/HtmlCompat", "androidx/core/text/TextUtilsCompat", "android/app/ActivityManager", "android/app/ActivityThread",
+        "android/app/ApplicationExitInfo", "android/app/ApplicationPackageManager")
 
     /** Whether [symbol] (a type, or `type.member`) does nothing when filled in. Every other member throws. */
     fun isScreen(symbol: String): Boolean = SCREEN.any(symbol::startsWith) && SCREEN_WORK.none(symbol::startsWith)
@@ -126,6 +129,7 @@ internal object StandIns {
                     }
                 }
             }
+            require(CALLS !in own) { "The extension defines a class of the engine: $CALLS" }
             val implemented = own.values.flatMapTo(HashSet()) { it.interfaces }
             val extended = own.values.mapNotNullTo(HashSet()) { it.parent }
             for (type in types) {

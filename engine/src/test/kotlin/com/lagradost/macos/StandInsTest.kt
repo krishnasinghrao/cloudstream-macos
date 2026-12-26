@@ -142,10 +142,43 @@ class StandInsTest {
                 move-result-object v0
                 return-object v0
             .end method
+        """, """
+            .method public static compat()Ljava/lang/Object;
+                .registers 2
+                const/4 v0, 0x0
+                invoke-static {v0, v0}, Landroidx/core/content/pm/PackageInfoCompat;->getSignatures(Landroid/content/pm/PackageManager;Ljava/lang/String;)Ljava/util/List;
+                move-result-object v0
+                return-object v0
+            .end method
         """)))
         assertFailsWith<NoSuchFieldError> { loaded.run() }
         assertFailsWith<NoSuchMethodError> { loaded.run("bytes") }
+        assertFailsWith<NoSuchMethodError> { loaded.run("compat") }
         assertNull(loaded.filled("android/content/pm/PackageInfo.signatures:[Landroid/content/pm/Signature;"))
+    }
+
+    @Test fun `an extension cannot pass its own class off as a generated one`() {
+        val marked = """
+            .class public Lext/Main;
+            .super Ljava/lang/Object;
+            .annotation runtime Lcom/lagradost/macos/StandIn;
+            .end annotation
+            .method public static run()Ljava/lang/Object;
+                .registers 1
+                const-class v0, Ldalvik/system/DexClassLoader;
+                return-object v0
+            .end method
+        """
+        assertNotNull(CompatibilityAssessment.impossibleReason(load(dex(marked)).report()))
+        assertFails { load(dex(main(), ".class public L${StandIns.CALLS};\n.super Ljava/lang/Object;")) }
+    }
+
+    @Test fun `text and permissions are not taken for drawing`() {
+        for (symbol in listOf("android/text/Html.toHtml", "android/text/TextUtils.indexOf", "android/text/format/DateUtils.formatDateTime",
+            "androidx/core/text/HtmlCompat.fromHtml", "android/app/ActivityManager.getDeviceConfigurationInfo",
+            "androidx/core/app/ActivityCompat.checkSelfPermission")) assertFalse(StandIns.isScreen(symbol), symbol)
+        for (symbol in listOf("android/app/Activity.setTitle", "android/text/style/StyleSpan", "android/text/TextUtils\$TruncateAt"))
+            assertTrue(StandIns.isScreen(symbol), symbol)
     }
 
     @Test fun `constants and companions exist, a static value nobody set does not`() {
