@@ -7,6 +7,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.7.0
+
 ### Added
 
 - **4K from servers that slow each connection down**: many video servers limit
