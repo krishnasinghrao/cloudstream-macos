@@ -188,6 +188,9 @@ enum LinkRanker {
         let ranked = rank(links, prefs, learned: learned)
         guard let remembered else { return ranked }
         let wanted = LinkFacts(sourceName: remembered.key)
+        // Another of its languages may have the quality that the picked one lacks.
+        func sound(_ link: StreamLinkDto) -> Int { audioGroup(LinkFacts(link, title: prefs.title), prefs.audio) }
+        let bestSound = ranked.first { isRemembered($0, remembered, wanted, title: prefs.title) }.map(sound)
         var exact: [StreamLinkDto] = []
         var sameSource: [StreamLinkDto] = []
         var sameSound: [StreamLinkDto] = []
@@ -196,7 +199,7 @@ enum LinkRanker {
             if !isRemembered(link, remembered, wanted, title: prefs.title) {
                 let hasItsSound = wanted.audio != .unknown && LinkFacts(link, title: prefs.title).version == wanted.version
                 if hasItsSound { sameSound.append(link) } else { others.append(link) }
-            } else if link.quality == remembered.quality { exact.append(link) } else { sameSource.append(link) }
+            } else if link.quality == remembered.quality, sound(link) == bestSound { exact.append(link) } else { sameSource.append(link) }
         }
         let rememberedOrder = exact + sameSource + sameSound + others
         return rememberedOrder.filter { !isDolbyVisionOnly($0) } + rememberedOrder.filter(isDolbyVisionOnly)

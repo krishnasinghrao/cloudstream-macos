@@ -101,6 +101,14 @@ final class LinkOrderTests: XCTestCase {
         XCTAssertFalse(LinkRanker.isRemembered(link("Server DASH"), RememberedSource(key: "server mp4")), "a name without a language is taken as it is")
     }
 
+    /// The source's own name says nothing, only its links' names do.
+    func testTheRememberedSourceKeepsTheSoundBeforeTheQuality() {
+        let links = [link("Server (Hindi Audio)", 1080, source: "Server"), link("Server (French Audio)", 720, source: "Server")]
+        let wishes = SourcePreferences(audio: ["fr", "original", "en"])
+        XCTAssertEqual(LinkRanker.rank(links, wishes, remembered: RememberedSource(key: "server", quality: 1080)).map(\.quality), [720, 1080])
+        XCTAssertEqual(LinkRanker.rank(links, .none, remembered: RememberedSource(key: "server", quality: 720)).map(\.quality), [720, 1080], "nothing wanted: the picked quality")
+    }
+
     func testASourceIsOrderedAndAvoidedAsOne() {
         let links = [link("Other", 1080), link("Server MP4 (Original Audio)", 720)]
         XCTAssertEqual(LinkRanker.rank(links, SourcePreferences(priority: ["server"], audio: ["original"])).first?.quality, 720)

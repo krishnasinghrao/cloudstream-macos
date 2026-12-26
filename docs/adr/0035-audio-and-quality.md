@@ -62,6 +62,12 @@ gives the choice back to the player.
   Most such starts took longer than that anyway.
 - A name can be read wrongly. Tracks named in the file and a pick by hand win over
   it, and no link is ever left out.
+- A link that names the language the title was made in ("Korean") isn't known to be
+  the original one. With the default list English comes before it, until the user
+  picks it for the title or adds the language to the list.
+- Downloads don't look at the audio list: they are ordered as before.
+- Picking another sound from another link loads it with a short stop, as picking
+  another source always did.
 - `client.log` gets one line for each start (`player.start_choice`) with numbers
   only: how many links and sounds, the best quality and when it came, what played.
   `scripts/start_report.py` adds them up.

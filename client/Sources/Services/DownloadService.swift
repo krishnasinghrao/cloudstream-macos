@@ -1377,20 +1377,21 @@ final class DownloadService {
     /// The sources a download of this episode can use, in automatic order
     /// (for the "Download from…" picker). Throws `DownloadPolicy.EncryptedOnly`
     /// when they can only be streamed.
-    func availableSources(title: String = "", provider: String, providerID: String?, episodeData: String) async throws -> [StreamLinkDto] {
+    func availableSources(provider: String, providerID: String?, episodeData: String) async throws -> [StreamLinkDto] {
         let response = try await linkResolver(providerID ?? provider, episodeData, false)
         if DownloadPolicy.isEncryptedOnly(response.links) { throw DownloadPolicy.EncryptedOnly() }
         return DownloadPolicy.orderedCandidates(
             response.links,
             preferredQuality: UserPreferences.shared.preferredQuality,
-            sources: Self.sourcePreferences(title: title),
+            sources: Self.sourcePreferences,
         )
     }
 
-    /// - Parameter title: its words say nothing about a link's language.
-    private static func sourcePreferences(title: String) -> SourcePreferences {
+    /// The audio setting is the player's: a download takes the best quality,
+    /// or the source that was picked.
+    private static var sourcePreferences: SourcePreferences {
         var preferences = UserPreferences.shared.sourcePreferences
-        preferences.title = title
+        preferences.audio = []
         return preferences
     }
 
@@ -1425,7 +1426,7 @@ final class DownloadService {
                 let ordered = DownloadPolicy.orderedCandidates(
                     response.links,
                     preferredQuality: UserPreferences.shared.preferredQuality,
-                    sources: Self.sourcePreferences(title: item.title),
+                    sources: Self.sourcePreferences,
                     choice: item.preferredSource,
                 )
                 if ordered.isEmpty {

@@ -73,7 +73,6 @@ struct DownloadSourcePicker: View {
         phase = .loading
         do {
             let links = try await DownloadService.shared.availableSources(
-                title: title,
                 provider: provider,
                 providerID: providerID,
                 episodeData: episodeData,
