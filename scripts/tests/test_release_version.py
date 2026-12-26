@@ -138,15 +138,51 @@ class ReleaseVersionTests(unittest.TestCase):
         owned.write_text("See https://github.com/someone/cloudstream-macos/blob/v1.2.0/docs/A.md\n")
         self.assertEqual(self.run_cli("check-notes", str(owned), "--repo", "someone/cloudstream-macos").returncode, 1)
 
-    def test_released_versions_never_change(self):
-        released = "# Changelog\n\n## Unreleased\n\n## 1.3.0\n\n- A.\n\n## 1.2.0\n\n- B.\n"
-        rv.check_released(released, released.replace("## Unreleased\n", "## Unreleased\n\n- New.\n"))
-        rv.check_released(released, released + "\n")
-        # An entry that merged in under the version being released.
-        with self.assertRaisesRegex(rv.ReleaseError, "1.3.0"):
-            rv.check_released(released, released.replace("- A.\n", "- A.\n- Late.\n"))
-        with self.assertRaisesRegex(rv.ReleaseError, "1.2.0"):
-            rv.check_released(released, released.replace("## 1.2.0\n\n- B.\n", ""))
+    RELEASED = """# Changelog
+
+## Unreleased
+
+## 1.3.0
+
+### Fixed
+
+- **Large files open again**: the app left out the parts
+  that read them.
+- **Search**: results no longer jump while they load.
+
+## 1.2.0
+
+- **Library**: covers load once.
+"""
+
+    def test_released_versions_keep_their_entries(self):
+        released = self.RELEASED
+        same = (released, released + "\n", released.replace("## Unreleased\n", "## Unreleased\n\n- New.\n"),
+                released.replace("the parts\n  that read them", "the\n  parts that read them"))
+        for text in same:
+            self.assertEqual(rv.check_released(released, text), [])
+        late = "- **Late**: it merged in under the version being released.\n"
+        search = "- **Search**: results no longer jump while they load.\n"
+        library = "- **Library**: covers load once.\n"
+        refused = {
+            "added": ("1.3.0", released.replace(search, search + late)),
+            "added in between": ("1.3.0", released.replace(search, late + search)),
+            "added inside an entry": ("1.3.0", released.replace(search, search + "  " + late)),
+            "removed": ("1.3.0", released.replace(search, "")),
+            "replaced by another": ("1.3.0", released.replace(search, late)),
+            "moved to another version": ("1.3.0, 1.2.0", released.replace(search, "").replace(library, library + search)),
+            "heading changed": ("1.3.0", released.replace("### Fixed", "### Added")),
+            "whole version removed": ("1.2.0", released.replace("## 1.2.0\n\n" + library, "")),
+        }
+        for case, (versions, text) in refused.items():
+            with self.subTest(case), self.assertRaisesRegex(rv.ReleaseError, f"versions: {versions} "):
+                self.assertNotEqual(text, released)
+                rv.check_released(released, text)
+
+    def test_released_entries_can_be_reworded(self):
+        reworded = self.RELEASED.replace("**Large files open again**: the app left out the parts",
+                                         "**Big files open again**: the app had left out the parts")
+        self.assertEqual(rv.check_released(self.RELEASED, reworded), ["1.3.0"])
 
     def test_check_released_command(self):
         released = self.root / "released.md"

@@ -126,6 +126,10 @@ workflow refuses notes with a bare `@name` and checks the draft's text after
 creating it. To try a DMG without releasing, run the **package** workflow by
 hand and download its `CloudStream-DMG` artifact.
 
+CI keeps the entries of released versions as they are: it refuses one that is
+added, removed, moved or replaced, because an entry that merges in under a
+version already cut would ship in no release. Rewording an entry is fine.
+
 Never move or reuse a published tag; if a release is wrong, delete it and ship
 the next version.
 
