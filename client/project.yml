@@ -66,7 +66,7 @@ targets:
       base:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
         # The About window carries the attribution TMDB asks for.
-        INFOPLIST_KEY_NSHumanReadableCopyright: "GPL-3.0. Release dates and runtimes come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB."
+        INFOPLIST_KEY_NSHumanReadableCopyright: "GPL-3.0. Release dates and runtimes come from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB. Subtitles provided by OpenSubtitles.com."
         CODE_SIGN_ENTITLEMENTS: CloudStreamMac.entitlements
         ENABLE_HARDENED_RUNTIME: true
         LD_RUNPATH_SEARCH_PATHS:
@@ -121,6 +121,8 @@ targets:
           NSAllowsArbitraryLoads: true
         NSSupportsAutomaticGraphicsSwitching: true
         TMDbApiKey: "$(TMDB_API_KEY)"
+        # OpenSubtitles.com, the same way; without it the subtitle search isn't shown.
+        OpenSubtitlesApiKey: "$(OPENSUBTITLES_API_KEY)"
         # In-app updates read this repository's GitHub Releases (ADR-0007).
         CSUpdateRepository: krishnasinghrao/cloudstream-macos
         CFBundleURLTypes:

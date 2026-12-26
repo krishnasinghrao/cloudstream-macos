@@ -32,7 +32,7 @@ here; those written until December 2026 are under `docs/archive/` at the tag
 ## Decisions
 
 Architecture decision records live in [adr/](adr/), numbered in the order they
-were taken (0001 mpv render backend … 0030 media loader, 0031 keyed downloads). Add a new
+were taken (0001 mpv render backend … 0030 media loader, 0031 keyed downloads, 0032 OpenSubtitles). Add a new
 record rather than editing an accepted one.
 
 ## Open work

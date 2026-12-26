@@ -13,6 +13,8 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
     static let shared = PlayerWindowController()
 
     private var window: NSWindow?
+    /// What a sheet of the player attaches to.
+    var sheetParent: NSWindow? { window }
     private var inputMonitor: PlayerInputMonitor?
     private weak var player: PlayerViewModel?
     /// Last aspect ratio the window was fitted to — refit only on change.

@@ -421,7 +421,7 @@ final class PlayerViewModel {
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
 
     /// Title-level playback memory loaded at session start.
-    @ObservationIgnored private var titlePrefs: TitlePlaybackSnapshot?
+    @ObservationIgnored private(set) var titlePrefs: TitlePlaybackSnapshot?
     /// Load request whose tracks already received the remembered languages.
     @ObservationIgnored private var trackPrefsAppliedForLoad: Int?
 
@@ -1142,6 +1142,7 @@ final class PlayerViewModel {
             persistsProgress: persistsProgress,
             localResource: localResource,
         )
+        if let started = session { session?.subtitles += SubtitleFinder.shared.savedSubtitles(for: started) }
         pendingTitle = nil
         awaitsSession = false
         transitionTargetEpisode = nil
@@ -1278,6 +1279,7 @@ final class PlayerViewModel {
         skipSegments = []
         activeSkip = nil
         trackPrefsAppliedForLoad = nil
+        pendingLocalSubtitleSelection = SubtitleFinder.shared.chosenFile(for: session, pending: pendingLocalSubtitleSelection)
         loadRequest = StreamLoadRequest(
             id: loadRequestCounter,
             resource: resource,
@@ -3279,6 +3281,7 @@ final class PlayerViewModel {
         activeSubtitleTrackId = id
         videoView?.selectSubtitleTrack(id)
         noteDisruption()
+        SubtitleFinder.shared.trackChosen(subtitleTracks.first { $0.id == id }?.title, in: session)
         if id <= 0 {
             rememberForTitle { $0.subtitlesOff = true }
         } else if let track = subtitleTracks.first(where: { $0.id == id }) {
@@ -3336,6 +3339,7 @@ final class PlayerViewModel {
         }
         applyRememberedTracks()
         selectPendingLocalSubtitleIfListed()
+        SubtitleFinder.shared.tracksChanged(in: self)
     }
 
     /// Selects the remembered (or globally preferred) audio/subtitle
@@ -3987,6 +3991,7 @@ final class PlayerViewModel {
         sleepTimer = nil
         titlePrefs = nil
         updateDisplaySleepAssertion()
+        FindSubtitlesWindow.dismiss()
         if !fromWindow {
             windowController?.closeWindow()
         }
