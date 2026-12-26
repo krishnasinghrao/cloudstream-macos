@@ -7,6 +7,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+### Changed
+
+- **Newer video libraries**: videos play with mpv 0.42 and FFmpeg 9.1, which
+  bring a year of fixes for unusual and damaged files. Pictures, sound and
+  formats stay as they were.
+
 ## 1.6.2
 
 ### Fixed
@@ -58,12 +64,6 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   a refused connection and a title whose extension is missing. It no longer
   counts quitting as a provider's failure, has far fewer repeated lines, and
   still holds no titles and no websites.
-
-### Changed
-
-- **Newer video libraries**: videos play with mpv 0.42 and FFmpeg 9.1, which
-  bring a year of fixes for unusual and damaged files. Pictures, sound and
-  formats stay as they were.
 
 ## 1.6.1
 

@@ -1,6 +1,6 @@
 # ADR-0028: a test set for the player, and what mpv 0.42 may not change
 
-**Status:** Accepted. 2026-12-25.
+**Status:** Accepted. 2026-12-26.
 
 ## Context
 
@@ -25,9 +25,12 @@ the app really uses. A change that stops something from playing, or is clearly
 worse, doesn't merge.
 
 **mpv 0.42.0, FFmpeg 9.1 and libplacebo 7.387.0** replace 0.41.0, 9.0.3 and
-7.360.1. In the test set everything that played still plays, and nothing is
-clearly worse. The patch for a sound that begins after its picture
-stays: 0.42 doesn't have the fix.
+7.360.1. The test set played the same on both (26 December 2026, two of
+GitHub's Macs): 44 of 46 clips, the other two being files that nothing can
+play, and every number within what the same player differs by from one Mac to
+the other. The app grows by 0.5 MB, to 159.6 MB. The patch for a sound that
+begins after its picture stays, since 0.42 doesn't have the fix, and a second
+one lets 0.42 build without Vulkan.
 
 **Loading over libcurl stays out** (`-Dlibcurl=disabled`), although macOS
 brings libcurl along and it would open servers that speak only TLS 1.3.
