@@ -171,6 +171,22 @@ final class HLSQualityTests: XCTestCase {
         XCTAssertNil(single)
     }
 
+    func testABusyHostSaysHowLongToLeaveItAlone() async {
+        func asked(_ status: Int, _ headers: [String: String]) async -> TimeInterval? {
+            let scout = HLSScout(source: video, transport: ScriptedHost(["https://cdn.example/show/master.m3u8":
+                .init(text: "busy", status: status, headers: headers)]))
+            let look = await scout.look(known: nil)
+            XCTAssertNil(look)
+            return scout.askedToWait
+        }
+        let some = await asked(429, ["retry-after": "12"]), long = await asked(429, ["retry-after": "3600"])
+        XCTAssertEqual(some, 12)
+        XCTAssertEqual(long, 30, "never longer than half a minute")
+        let silent = await asked(429, [:]), other = await asked(503, ["retry-after": "12"])
+        XCTAssertNil(silent)
+        XCTAssertNil(other)
+    }
+
     func testAHostThatStaysSilentStartsLow() async {
         var limits = HLSScout.Limits()
         limits.sampleAnswer = 0.1

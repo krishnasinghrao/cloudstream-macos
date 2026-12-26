@@ -703,6 +703,7 @@ final class MetalVideoView: NSView {
     private var scoutTask: Task<Void, Never>?
     /// Whether the host of the loading stream answered; nil while nobody asked.
     private var scoutHeard: Bool?
+    private var scoutAsked: TimeInterval?
 
     /// The player opens the address at once, as always. When it turns out to
     /// hold several qualities, that is stopped, since the player would read the
@@ -715,6 +716,7 @@ final class MetalVideoView: NSView {
             let found = await scout.look(known: plan.rate, ceiling: plan.ceiling, onLadder: { [weak self] in await self?.stopOpening(for: scout) })
             guard let self, !Task.isCancelled, self.scout === scout else { return }
             scoutHeard = scout.hasAnswer
+            scoutAsked = scout.askedToWait
             self.scout = nil
             guard let found else { return }
             let quality = plan.wanted.flatMap(found.ladder.quality) ?? found.quality
@@ -745,6 +747,7 @@ final class MetalVideoView: NSView {
         scout?.close()
         scout = nil
         scoutHeard = nil
+        scoutAsked = nil
     }
 
     // MARK: - What the host does
@@ -758,7 +761,9 @@ final class MetalVideoView: NSView {
     var receivedBytes: Int64 { loaders.current?.loader.log.bytes ?? 0 }
 
     /// How long a busy host asked to be left alone.
-    var askedToWait: Duration? { loaders.current?.loader.askedToWait.map { .seconds($0) } }
+    var askedToWait: Duration? {
+        (loaders.current?.loader.askedToWait ?? scout?.askedToWait ?? scoutAsked).map { .seconds($0) }
+    }
 
     /// Where the picture is now, between two of mpv's reports.
     var playhead: Double? {

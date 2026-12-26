@@ -109,6 +109,14 @@ class WorkflowTests(unittest.TestCase):
                 self.assertTrue((ROOT / path).is_file())
                 self.assertTrue(any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns))
 
+    def test_only_java_may_compile_code_at_run_time(self):
+        import plistlib
+        jit = {"com.apple.security.cs.allow-jit", "com.apple.security.cs.allow-unsigned-executable-memory"}
+        for path in sorted((ROOT / "client").glob("*.entitlements")):
+            with self.subTest(path=path.name):
+                granted = {key for key, value in plistlib.loads(path.read_bytes()).items() if value}
+                self.assertEqual(granted & jit, jit if path.name == "java.entitlements" else set())
+
     def test_jitpack_serves_only_its_own_modules_and_they_wait_for_a_maintainer(self):
         lock = (ROOT / "engine/gradle.lockfile").read_text()
         locked = set(re.findall(r"^(com\.github\.[^:]+):([^:]+):", lock, re.M))

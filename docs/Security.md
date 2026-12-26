@@ -142,14 +142,15 @@ the key file.
 | File | Entitlement | Why it is there |
 |---|---|---|
 | App | `cs.disable-library-validation` | Development builds are ad-hoc signed, so libmpv and the bundled libraries carry no team identity to validate against. A Developer ID build signs every nested library with one identity and may not need it; unverified without such a build |
-| App | `cs.allow-jit`, `cs.allow-unsigned-executable-memory` | Historical. The app process itself runs no JIT: the JVM has its own entitlements and WebKit's JIT runs in its own processes. A copy of the development build re-signed without these two launched, started its engine and passed the smoke launch (2 October 2026); playback and the anti-bot web view were not exercised that way, so the file is unchanged |
 | App | `network.client`, `network.server` | App Sandbox entitlements; inert because the app is not sandboxed (Hardened Runtime only) |
 | `java` | `cs.allow-jit`, `cs.allow-unsigned-executable-memory`, `cs.disable-library-validation` | HotSpot's JIT, and Netty's native libraries extracted at run time. `allow-dyld-environment-variables` is not granted |
 | ffmpeg, `jspawnhelper` (ad-hoc builds only) | `cs.disable-library-validation` (`client/adhoc-tool.entitlements`) | Every build runs under the Hardened Runtime. Ad-hoc libraries carry no team identity, so library validation would refuse them. Developer ID builds sign every library with one team, so these tools get no entitlements there |
 
-Removing the app's two JIT entitlements and the two inert sandbox keys is a
-candidate change. It needs playback, the web-view solver and a notarized
-Developer ID build checked first, so it is recorded here rather than made.
+The app has no JIT entitlements since 1.7.0. It compiles no code at run time:
+the JVM has its own entitlements and WebKit's JIT runs in WebKit's processes. The
+smoke launch of every packaged build plays a video and runs a web page's script
+in the signed app, so a library that starts to need them fails the build. The two
+inert sandbox keys are kept until a Developer ID build can be checked.
 
 ## Managed configuration
 

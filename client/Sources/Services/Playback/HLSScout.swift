@@ -33,6 +33,7 @@ final class HLSScout: @unchecked Sendable {
     private var reading: Reading?
     private var closed = false
     private var heard = false
+    private var asked: TimeInterval?
 
     init(source: MediaLoader.Source, transport: MediaTransport, limits: Limits = Limits()) {
         self.source = source
@@ -68,6 +69,9 @@ final class HLSScout: @unchecked Sendable {
         if let ceiling, quality.bandwidth > ceiling { quality = ladder.qualities.last { $0.bandwidth <= ceiling } ?? ladder.qualities[0] }
         return Finding(ladder: ladder, quality: quality, rate: speed.rate)
     }
+
+    /// How long a busy host asked to be left alone, in seconds.
+    var askedToWait: TimeInterval? { lock.withLock { asked } }
 
     /// The host answered at least once.
     var hasAnswer: Bool { lock.withLock { heard } }
@@ -132,7 +136,10 @@ final class HLSScout: @unchecked Sendable {
             MediaRequest(url: url, headers: headers, from: offset, through: nil, lane: 0),
             events: MediaTransferEvents(
                 response: { [weak self] _, response in
-                    self?.lock.withLock { self?.heard = true }
+                    self?.lock.withLock {
+                        self?.heard = true
+                        if response.status == 429 { self?.asked = response.retryAfter }
+                    }
                     return new.answered(response)
                 },
                 data: { _, data in

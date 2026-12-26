@@ -382,6 +382,9 @@ final class PlayerViewModel {
     @ObservationIgnored private var relaySessionID: String?
     @ObservationIgnored private var relayTask: Task<Void, Never>?
     @ObservationIgnored private var resolution: Resolution?
+    /// Why the last search for sources found none.
+    @ObservationIgnored private var emptyLookup: EmptyLookup?
+    private static let noStreams = "No resolvable streams for this episode"
     @ObservationIgnored private var hudHideTask: Task<Void, Never>?
     @ObservationIgnored private var hudHideDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var seekTarget: Double?
@@ -696,6 +699,22 @@ final class PlayerViewModel {
                 }
                 guard generation == self.playGeneration, !Task.isCancelled else { return }
             }
+            let asked = ContinuousClock.now
+            if await self.resolveLinks(
+                generation: generation, details: details, episode: episode, label: label, data: dataString,
+                resumeAt: resumeAt, failsWhenEmpty: false,
+            ) {
+                return
+            }
+            guard generation == self.playGeneration, !Task.isCancelled else { return }
+            let empty = self.emptyLookup ?? EmptyLookup(detail: Self.noStreams)
+            guard self.isOnline(), empty.isWorthAnotherLook(after: ContinuousClock.now - asked, within: self.giveUp.quickEmptyLookup) else {
+                self.fail(empty.detail, lookup: empty)
+                return
+            }
+            DaemonLog.client("player.lookup_again", fields: ["code": empty.code ?? "-"])
+            do { try await Task.sleep(for: self.giveUp.emptyLookupWait) } catch { return }
+            guard generation == self.playGeneration, !Task.isCancelled else { return }
             await self.resolveLinks(
                 generation: generation,
                 details: details,
@@ -852,7 +871,8 @@ final class PlayerViewModel {
     ///   - events: the link events to read; the extension is asked when nil.
     ///   - failsWhenEmpty: when false, events that end without a usable link
     ///     return false instead of showing the error, so the caller can
-    ///     resolve again (an adopted prefetch).
+    ///     resolve again (an adopted prefetch, a quick empty answer);
+    ///     `emptyLookup` says why.
     ///   - inHand: how many link events `events` replays at once because
     ///     they are already in hand (an early search or a prefetch): they are
     ///     ranked together before the first load, instead of the first one
@@ -884,6 +904,13 @@ final class PlayerViewModel {
         resolution?.usualSource = remembered?.key ?? sourcePreferences.priority.first
         var firstRejection: String?
         var linkEvents = 0
+        emptyLookup = nil
+        func foundNothing(_ why: EmptyLookup) -> Bool {
+            emptyLookup = why
+            guard failsWhenEmpty else { return false }
+            fail(why.detail, lookup: why)
+            return true
+        }
 
         do {
             for try await event in events ?? linksStream(details.providerKey, data) {
@@ -942,15 +969,12 @@ final class PlayerViewModel {
                     }
                 case "error":
                     if !started, resolution?.links.isEmpty ?? true {
-                        guard failsWhenEmpty else { return false }
-                        fail(event.failures?.first?.publicMessage ?? event.error ?? "The extension failed to resolve streams")
-                        return true
+                        return foundNothing(event.failures?.first.map(EmptyLookup.init)
+                            ?? EmptyLookup(detail: event.error ?? "The extension failed to resolve streams"))
                     }
                 case "done":
                     if !started, resolution?.links.isEmpty ?? true, let failure = event.failures?.first {
-                        guard failsWhenEmpty else { return false }
-                        fail(failure.publicMessage)
-                        return true
+                        return foundNothing(EmptyLookup(failure))
                     }
                 default:
                     break
@@ -960,9 +984,7 @@ final class PlayerViewModel {
         } catch {
             guard generation == playGeneration, !Task.isCancelled else { return true }
             if resolution?.started != true, resolution?.links.isEmpty ?? true {
-                guard failsWhenEmpty else { return false }
-                fail(error.localizedDescription)
-                return true
+                return foundNothing(EmptyLookup(detail: error.localizedDescription))
             }
         }
 
@@ -971,8 +993,7 @@ final class PlayerViewModel {
         graceTask = nil
         if resolution?.started != true {
             if resolution?.links.isEmpty ?? true {
-                guard failsWhenEmpty else { return false }
-                fail(firstRejection ?? "No resolvable streams for this episode")
+                guard foundNothing(EmptyLookup(detail: firstRejection ?? Self.noStreams)) else { return false }
             } else {
                 startResolvedSessionIfNeeded(generation: generation)
             }
@@ -1921,8 +1942,9 @@ final class PlayerViewModel {
         standby?.transport?.addSubtitles([subtitle])
     }
 
-    /// The one line the error card shows. What went wrong in detail goes to
-    /// the log: the user can only try again or close.
+    /// The one line the error card shows, unless a search that found nothing
+    /// has a plain reason (`EmptyLookup.message`). What went wrong in detail
+    /// goes to the log: the user can only try again or close.
     static func failureMessage(offline: Bool, live: Bool) -> String {
         if offline { return "You're offline." }
         return live ? "This channel isn't available right now." : "This video can't play right now."
@@ -1936,7 +1958,8 @@ final class PlayerViewModel {
         return "This live stream didn’t start. Retry, or choose another source."
     }
 
-    private func fail(_ detail: String, awaitingCandidate: Bool = false, sparesSource: Bool = false) {
+    /// - Parameter lookup: the search that found nothing, when that is why.
+    private func fail(_ detail: String, awaitingCandidate: Bool = false, sparesSource: Bool = false, lookup: EmptyLookup? = nil) {
         // Every source failed, or the start was given up: none is to blame.
         pendingFailures = []
         awaitingLateCandidate = awaitingCandidate
@@ -1945,7 +1968,8 @@ final class PlayerViewModel {
         endStartTimeline("failed")
         errorDetail = detail
         failureSparesSource = sparesSource || offline
-        error = Self.failureMessage(offline: offline, live: isLive || (session == nil && requestedLive))
+        error = (offline ? nil : lookup?.message)
+            ?? Self.failureMessage(offline: offline, live: isLive || (session == nil && requestedLive))
         phase = .failed
         isBuffering = false
         seekTarget = nil

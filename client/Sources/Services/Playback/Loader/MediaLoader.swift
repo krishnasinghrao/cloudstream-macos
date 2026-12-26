@@ -573,9 +573,7 @@ final class MediaLoader: @unchecked Sendable {
 
     private func refuse(_ span: Span, _ reason: String, _ response: MediaResponse) -> Bool {
         stop(span)
-        var wait: TimeInterval?
-        if let after = response.headers["retry-after"].flatMap(TimeInterval.init), after >= 0 { wait = min(after, 30) }
-        failed(span, reason, wait: wait)
+        failed(span, reason, wait: response.retryAfter)
         return false
     }
 

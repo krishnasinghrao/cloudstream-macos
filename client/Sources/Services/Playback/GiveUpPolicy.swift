@@ -40,6 +40,13 @@ struct GiveUpPolicy: Sendable {
     /// One fresh search's budget, within the engine's 45 s maximum.
     var linksRefreshBudgetMs = 30_000
 
+    /// A search that found nothing this quickly is asked once more, after
+    /// `emptyLookupWait`: in the maintainer's logs of December 2026 most
+    /// such answers came within 4 s, often just after another title had
+    /// played, and passed by themselves.
+    var quickEmptyLookup: Duration = .seconds(10)
+    var emptyLookupWait: Duration = .seconds(3)
+
     // MARK: Trying the same link again
 
     /// A load that fails just after the Mac woke is tried again after this, once.
@@ -198,5 +205,49 @@ struct GiveUpPolicy: Sendable {
         // source usually does.
         let counts = facts.kind != .rateLimited && !facts.kind.isRefusal && !facts.handPicked
         return .moveOn(countsAgainstSource: counts)
+    }
+}
+
+/// A search for a title's sources that ended without one.
+struct EmptyLookup: Equatable, Sendable {
+    /// What went wrong, for the log.
+    var detail: String
+    /// The engine's code for it; nil when nobody said why.
+    var code: String?
+    /// What the provider's site answered, when that was the reason.
+    var status: Int?
+    /// The engine says that it may work the next time.
+    var mayPass = false
+
+    init(detail: String) { self.detail = detail }
+
+    init(_ failure: OperationFailureDto) {
+        detail = failure.publicMessage
+        code = failure.code
+        status = failure.remoteStatus
+        mayPass = failure.retryable
+    }
+
+    /// Some sites turn a lookup away for a moment, and the extension then
+    /// reports that it found nothing. One that said "too many requests" is
+    /// left alone, and a search that took long already had its chance.
+    func isWorthAnotherLook(after took: Duration, within limit: Duration) -> Bool {
+        took < limit && status != 429 && (mayPass || code == "provider_no_data")
+    }
+
+    /// The error card's one line, when the reason is plain enough to say;
+    /// nil says no more than that the video can't play.
+    var message: String? {
+        switch code {
+        case "provider_no_data":
+            // The engine's own words when it knows more than that.
+            detail == "The provider returned no data for this operation." ? "The provider has nothing to play here right now." : detail
+        case "unsupported_sources": detail
+        case "remote_http_failure": status.map { "The provider’s site answered with an error (\($0))." }
+        case "timeout", "network_timeout": "The provider took too long to answer."
+        case "dns_failure": "The provider’s site couldn’t be found."
+        case "tls_failure", "connection_refused", "connection_reset", "network_failure": "The provider’s site couldn’t be reached."
+        default: nil
+        }
     }
 }

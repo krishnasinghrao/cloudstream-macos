@@ -33,9 +33,6 @@ it is in the commit history and the [changelog](../CHANGELOG.md).
   finding the reason needs the maintainer's network.
 - **Mac-only checks.** The stall policy under Network Link Conditioner, the
   keychain lock check, and the UI tests once with the Mac idle.
-- **App entitlements.** The app process has `allow-jit` and
-  `allow-unsigned-executable-memory`, which nothing in it appears to need. Try
-  removing them on a notarized build.
 - The interactive list in [qa-ui-checklist.md](qa-ui-checklist.md), as you come
   across those screens.
 

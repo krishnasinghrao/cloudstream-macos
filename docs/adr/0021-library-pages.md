@@ -26,8 +26,12 @@ migration; ADR-0006):
 
 **Entries keep their own display copy** (title, artwork, provider, URL,
 episode name, season, number, edition). A page therefore never puts a title
-into a watch list, survives the title leaving the library or its history
-being cleared, and needs no title row to exist. The title's ID still links
+into a watch list, and survives the title leaving the library or its history
+being cleared. Since 1.7.0 a title on a page also has a `StoredMediaItem` row
+outside every watch list, as a rated title has, so the background fill finds its
+release date; the row goes with the title's last page entry when nothing else
+keeps it. Older pages and backups get theirs when the profile opens or the
+restore ends. The title's ID still links
 the entry to its history, so episode cards show progress and watched marks,
 and the provider-identity migration re-keys entries with everything else.
 

@@ -18,6 +18,11 @@ struct MediaResponse: Sendable {
     var url: URL?
     /// Names in lower case.
     var headers: [String: String]
+
+    /// The seconds a busy host asks to be left alone for, 30 at most.
+    var retryAfter: TimeInterval? {
+        headers["retry-after"].flatMap(TimeInterval.init).flatMap { $0 >= 0 ? min($0, 30) : nil }
+    }
 }
 
 enum MediaTransferFailure: Error, Equatable {
