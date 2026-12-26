@@ -148,7 +148,17 @@ mv "$CANDIDATE_DIR/dmg-root/native-inventory.json" "$CANDIDATE_DIR/native-invent
 # --- 4. DMG of the verified candidate -------------------------------------------
 step "Creating DMG"
 DMG_PATH="$CANDIDATE_DIR/${APP_NAME}.dmg"
-hdiutil create -volname "$APP_NAME" -srcfolder "$CANDIDATE_DIR/dmg-root" -ov -format ULMO "$DMG_PATH" > /dev/null
+# hdiutil fills a mounted image and unmounts it. When macOS is still scanning
+# the new files it can't, and says "Resource busy". Any other error stops here.
+for attempt in 1 2 3 4 5; do
+    if hdiutil create -volname "$APP_NAME" -srcfolder "$CANDIDATE_DIR/dmg-root" -ov -format ULMO "$DMG_PATH" \
+        > /dev/null 2> "$CANDIDATE_DIR/hdiutil.log"; then break; fi
+    cat "$CANDIDATE_DIR/hdiutil.log" >&2
+    if [[ "$attempt" == 5 ]] || ! grep -q "Resource busy" "$CANDIDATE_DIR/hdiutil.log"; then exit 1; fi
+    echo "    the disk image is busy; trying again"
+    sleep $((attempt * 5))
+done
+hdiutil verify "$DMG_PATH" -quiet
 
 # --- 5. Notarization (distribution) ---------------------------------------------
 if [[ "$MODE" == "distribution" ]]; then
