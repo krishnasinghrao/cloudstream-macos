@@ -4662,6 +4662,9 @@ extension LibraryStore {
             let id = item.id
             guard try !hasIndependentUserData(item, in: context),
                   try context.fetchCount(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == id })) == 0 else { continue }
+            // What its page said stays only for a title that was opened.
+            if try context.fetchCount(FetchDescriptor<TitleSignal>(predicate: #Predicate { $0.itemID == id })) == 0,
+               let facts = try facts(itemID: id, in: context) { context.delete(facts) }
             context.delete(item)
         }
         for entry in entries { context.delete(entry) }
