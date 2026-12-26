@@ -710,9 +710,11 @@ final class OpenSubtitlesPlayerTests: XCTestCase {
         defer { (preferences.autoSelectSubtitles, preferences.findSubtitlesAutomatically, preferences.preferredSubtitleLanguages) = saved }
         preferences.preferredSubtitleLanguages = ["en"]
         let server = OpenSubtitlesStandIn()
-        server.with {
-            $0.results = [OpenSubtitlesStandIn.entry(1, release: "Show.S01E01", ["feature_details": ["parent_title": "Some Show", "season_number": 1, "episode_number": 1]])]
+        func offer(_ fileID: Int) {
+            let show: [String: Any] = ["parent_title": "Some Show", "season_number": 1, "episode_number": 1]
+            server.with { $0.results = [OpenSubtitlesStandIn.entry(fileID, release: "Show.S01E01", ["feature_details": show])] }
         }
+        offer(1)
         let suite = "subtitles-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -752,6 +754,8 @@ final class OpenSubtitlesPlayerTests: XCTestCase {
         count = await run([track(1, "French", "fr")])
         XCTAssertEqual(count, 1, "once")
         XCTAssertEqual(server.asked("api/v1/download").count, 1)
+        // Another file: the address of the first one is paid for and would be used again.
+        offer(2)
         server.with { $0.remaining = 0 }
         count = await run()
         XCTAssertEqual(count, 1)
