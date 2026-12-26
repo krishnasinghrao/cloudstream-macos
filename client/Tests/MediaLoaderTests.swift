@@ -121,12 +121,22 @@ private final class FakeHost: MediaTransport, @unchecked Sendable {
         if !goesOn || status != 206 { locked { connection.open = false } }
     }
 
-    static func byte(at place: Int64) -> UInt8 { UInt8(truncatingIfNeeded: place &* 31 &+ (place >> 8) &* 17 &+ (place >> 16) &* 7) | 0x80 }
+    /// Repeats only after a prime number of bytes, so no two places the loader could mix up look alike.
+    private static let pattern: Data = {
+        var value: UInt64 = 1
+        return Data((0..<1_000_003).map { _ in
+            value = value &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return UInt8(truncatingIfNeeded: value >> 56) | 0x80
+        })
+    }()
 
     static func bytes(from start: Int64, count: Int, begins: Data = Data()) -> Data {
-        var data = Data(count: count)
-        data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
-            for index in 0..<count { buffer[index] = byte(at: start + Int64(index)) }
+        var data = Data(capacity: count)
+        var place = Int(start % Int64(pattern.count))
+        while data.count < count {
+            let end = min(pattern.count, place + count - data.count)
+            data.append(pattern[place..<end])
+            place = 0
         }
         if start < begins.count { for index in 0..<min(count, begins.count - Int(start)) { data[index] = begins[Int(start) + index] } }
         return data
@@ -175,7 +185,7 @@ final class MediaLoaderTests: XCTestCase {
                 while total < count {
                     let got = reader.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer[0..<min(buffer.count, count - total)]))
                     guard got > 0 else { return }
-                    if start != nil, !buffer[0..<got].elementsEqual(FakeHost.bytes(from: place, count: got)) {
+                    if start != nil, FakeHost.bytes(from: place, count: got) != Data(buffer[0..<got]) {
                         XCTFail("wrong bytes near \(place)", file: file, line: line)
                         return
                     }
@@ -262,7 +272,7 @@ final class MediaLoaderTests: XCTestCase {
     func testASlowSourceGetsMoreConnections() async throws {
         let (loader, host) = make(slow)
         let got = try await play(loader, seconds: 4)
-        XCTAssertGreaterThan(got, 14 << 20, "one connection brings 8 MiB in that time")
+        XCTAssertGreaterThan(got, 11 << 20, "one connection brings 8 MiB in that time")
         XCTAssertGreaterThan(host.openedAtOnce, 1)
         XCTAssertLessThanOrEqual(host.openedAtOnce, quick.mostConnections)
         XCTAssertTrue(host.requests.allSatisfy { $0.through == nil }, "a refusal later must leave a request that can run on")

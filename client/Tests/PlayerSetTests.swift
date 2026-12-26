@@ -248,12 +248,15 @@ final class PlayerSetTests: XCTestCase {
         var line = Line(kind: "ahead", name: "4K from a fast source")
         line.firstMs = Self.milliseconds(since: start)
         line.played = events.restarts > 0 && !events.failed
+        let opened = Self.memoryMB
         _ = try await wait(40) { (self.number(view, "demuxer-cache-duration") ?? 0) >= 280 }
         line.heldSeconds = number(view, "demuxer-cache-duration").map(Self.rounded)
         line.memoryMB = Self.memoryMB - before
+        line.keptMB = Double(Self.memoryMB - opened)
         // A jump inside what is held shows at once.
         let restarts = events.restarts, asked = Date()
-        view.seek(to: (line.heldSeconds ?? 0) - 20)
+        // Just after a keyframe, so any player decodes as little for it.
+        view.seek(to: (((line.heldSeconds ?? 0) - 20) / 2).rounded(.down) * 2 + 0.1)
         if try await wait(6, { events.restarts > restarts }) { line.seekMs = Self.milliseconds(since: asked) }
         try await stage.close()
         try await Task.sleep(for: .seconds(1))

@@ -255,7 +255,7 @@ def compare(plan, after, before=None):
     text += table("Bad connections, 45 s each", after, before, "connection",
                   [("firstMs", "First picture, ms"), ("playedSeconds", "Played, s"), ("waitedSeconds", "Waited, s"), ("waits", "Stops"), ("height", "Lines")])
     text += table("Video held ahead", after, before, "ahead",
-                  [("heldSeconds", "Held ahead, s"), ("memoryMB", "Memory for it, MB"), ("seekMs", "Jump inside it, ms"), ("files", "Files left")])
+                  [("heldSeconds", "Held ahead, s"), ("keptMB", "Memory for it, MB"), ("memoryMB", "With the player, MB"), ("seekMs", "Jump inside it, ms"), ("files", "Files left")])
     text += table("Timeline previews while the video loads", after, before, "preview",
                   [("pictures", "Of 6"), ("firstMs", "First, ms"), ("seekMs", "Each, ms")])
     text += table("The first seconds", after, before, "start",

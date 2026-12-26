@@ -42,6 +42,8 @@ final class MediaLoader: @unchecked Sendable {
         var enough = 1.15
         /// … and gets as many connections as this many times the rate takes.
         var aim = 1.5
+        /// At first there is nothing in hand to ride out the seams between the pieces.
+        var firstAim = 2.2
         /// More connections must bring this much more, or they go again.
         var gain = 1.2
         var sample: TimeInterval = 0.8
@@ -799,7 +801,7 @@ final class MediaLoader: @unchecked Sendable {
         if connections == 1 {
             guard allowsMoreConnections, rate < needed * limits.enough, jumps.count < 4 || now.timeIntervalSince(jumps[jumps.count - 4]) > 10,
                   several == 1, hosts.allowsMore(host, now: now) else { return }
-            connections = wanted(perConnection: rate, needed)
+            connections = wanted(perConnection: rate, needed, aim: limits.firstAim)
             pieceSize = firstPiece
             trial = (now, rate)
         } else if let trial {
@@ -823,9 +825,9 @@ final class MediaLoader: @unchecked Sendable {
     }
 
     /// Two at least: one was just measured to be too slow.
-    private func wanted(perConnection rate: Double, _ needed: Double) -> Int {
+    private func wanted(perConnection rate: Double, _ needed: Double, aim: Double? = nil) -> Int {
         guard rate > 0 else { return 2 }
-        return min(limits.mostConnections, max(2, Int((needed * limits.aim / rate).rounded(.up))))
+        return min(limits.mostConnections, max(2, Int((needed * (aim ?? limits.aim) / rate).rounded(.up))))
     }
 
     // MARK: - Timeline previews
