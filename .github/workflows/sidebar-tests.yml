@@ -1,0 +1,57 @@
+name: sidebar-tests
+on:
+  push:
+    branches: [claude/sidebar-icons-probe]
+    paths: [.github/workflows/sidebar-tests.yml]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [fixed, old]
+    runs-on: macos-15
+    env:
+      CS_MEDIA_PREFIX: ${{ github.workspace }}/client/build/media-stack
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false, ref: claude/sidebar-icons}
+      - uses: ./.github/actions/mac-toolchain
+      - run: |
+          ./gradlew :engine:jar :engine:sbom --console=plain -q
+          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar > /dev/null
+          CS_MEDIA_MIN_OS=15.0 scripts/bundle_media.sh > /dev/null
+      - if: matrix.side == 'old'
+        run: |
+          sed -i '' '/^        .labelStyle(SidebarLabelStyle())$/d' client/Sources/UI/Navigation/RootView.swift; git diff | cat
+      - run: |
+          cd client; xcodegen generate -q
+          xcodebuild -project CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DD \
+            build-for-testing CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1 > b.log 2>&1 || { grep -E "error:" b.log | sort -u | head -20; exit 1; }
+          xcodebuild -project CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DD \
+            -only-testing:CloudStreamMacTests/SidebarIconTests -only-testing:CloudStreamMacTests/LaunchLayoutTests test-without-building > t.log 2>&1 || echo FAILED
+          grep -E "error:|Test Case.*(passed|failed)|Executed|FAILED" t.log | sort -u | head -40
+          tar -C build/DD/Build -czf "$RUNNER_TEMP/products.tgz" Products
+      - uses: actions/upload-artifact@v7
+        with: {name: "products-${{ matrix.side }}", path: "${{ runner.temp }}/products.tgz", retention-days: 2}
+  newer:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [fixed, old]
+        os: [macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v7
+        with: {name: "products-${{ matrix.side }}"}
+      - run: |
+          sw_vers -productVersion; tar xzf products.tgz; run=$(ls Products/*.xctestrun | head -1)
+          xcodebuild test-without-building -xctestrun "$run" -destination 'platform=macOS,arch=arm64' -only-testing:CloudStreamMacTests/SidebarIconTests -only-testing:CloudStreamMacTests/LaunchLayoutTests > t.log 2>&1 || echo FAILED
+          grep -E "error:|Test Case.*(passed|failed)|Executed|FAILED" t.log | sort -u | head -40; tail -5 t.log

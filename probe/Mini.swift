@@ -3,6 +3,33 @@ import SwiftUI
 
 func say(_ s: String) { print(s); fflush(stdout) }
 
+struct SidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label { configuration.title } icon: { Icon(icon: configuration.icon) }
+    }
+
+    private struct Icon: View {
+        let icon: Configuration.Icon
+        @Environment(\.appearsActive) private var appearsActive
+        @Environment(\.backgroundProminence) private var backgroundProminence
+        @Environment(\.colorScheme) private var colorScheme
+
+        var body: some View {
+            icon.foregroundStyle(SidebarLabelStyle.iconColor(
+                appearsActive: appearsActive, onSelectionColor: backgroundProminence == .increased, isDark: colorScheme == .dark))
+        }
+    }
+
+    /// As the system colours them: the accent, white on a selection in the
+    /// accent, and grey while the window is inactive. The grey is a fixed one,
+    /// because the label colours are mixed with the background too.
+    static func iconColor(appearsActive: Bool, onSelectionColor: Bool, isDark: Bool) -> Color {
+        guard appearsActive else { return Color(white: isDark ? 0.42 : 0.72) }
+        return onSelectionColor ? .white : .accentColor
+    }
+}
+
+
 struct Row: View {
     let n: Int
     var body: some View {
@@ -12,8 +39,8 @@ struct Row: View {
         case 3: Label { Text("accentColor") } icon: { Image(systemName: s).foregroundStyle(Color.accentColor) }
         case 4: Label("monochrome", systemImage: s).symbolRenderingMode(.monochrome)
         case 5: Label { Text("palette") } icon: { Image(systemName: s).symbolRenderingMode(.palette).foregroundStyle(Color.accentColor, Color.accentColor) }
-        case 6: Label("itemTint fixed", systemImage: s).listItemTint(.fixed(Color.accentColor))
-        case 7: Label("itemTint preferred", systemImage: s).listItemTint(.preferred(Color.accentColor))
+        case 6: Label("the fix 2", systemImage: "heart").labelStyle(SidebarLabelStyle())
+        case 7: Label("the fix", systemImage: s).labelStyle(SidebarLabelStyle())
         case 8: Label("hierarchical", systemImage: s).symbolRenderingMode(.hierarchical)
         case 9: Label { Text("compositingGroup") } icon: { Image(systemName: s).compositingGroup() }
         case 10: Label { Text("tint group") } icon: { Image(systemName: s).foregroundStyle(.tint).compositingGroup() }
