@@ -31,6 +31,7 @@ struct Row: View {
     var hideBar = false
     var overlay = false
     var badge = 1
+    var many = false
 }
 
 struct Side: View {
@@ -40,7 +41,7 @@ struct Side: View {
             List(selection: $m.selection) {
                 Section { ForEach(0..<2, id: \.self) { Row(n: $0).badge(m.badge).tag($0) } }
                 Section("Library") { ForEach(2..<12, id: \.self) { Row(n: $0).badge(m.badge).tag($0) } }
-                Section { Row(n: 12).tag(12) }
+                Section { ForEach(12..<(m.many ? 40 : 13), id: \.self) { Row(n: $0).tag($0) } }
             }.listStyle(.sidebar)
             Text("Me")
         }
@@ -92,6 +93,7 @@ struct Root: View {
         var out = ""
         for row in 0..<table.numberOfRows {
             guard table.rowView(atRow: row, makeIfNecessary: false) != nil else { continue }
+            guard table.visibleRect.contains(table.rect(ofRow: row).insetBy(dx: 0, dy: 8)) || !table.rect(ofRow: row).isEmpty && table.visibleRect.intersects(table.rect(ofRow: row)) else { continue }
             let r = table.convert(table.rect(ofRow: row), to: nil)
             let x0 = r.minX + (windowOnly ? 0 : w.minX), yTop = windowOnly ? w.height - r.maxY : screen.frame.height - (w.minY + r.maxY)
             var most = 0.0
@@ -126,7 +128,7 @@ struct Root: View {
         if l.isHidden { s += " HIDDEN" }
         if l.mask != nil { s += " mask" }
         for k in ["contentsMultiplyColor", "allowsGroupBlending", "createsCompositingGroup", "groupName", "captureOnly", "disablesOccludedBackdropBlurs", "contentsSwizzle"] where l.responds(to: NSSelectorFromString(k)) {
-            if let v = l.value(forKey: k) { s += " \(k)=\(String(describing: v).prefix(120))" }
+            if let v = l.value(forKey: k) as? Bool, v { s += " \(k)" }
         }
         if let k = l.animationKeys(), !k.isEmpty { s += " anim=\(k)" }
         say(s)
@@ -137,45 +139,70 @@ struct Root: View {
         say("LAYERS row \(row)"); dump(l, 0)
     }
 
+    static func flags(_ l: CALayer) -> String {
+        var s = String(describing: type(of: l)); if let d = l.delegate { s += "/" + String(String(describing: type(of: d)).prefix(48)) }
+        s += " \(Int(l.bounds.width))x\(Int(l.bounds.height))"
+        if l.opacity != 1 { s += " op=\(l.opacity)" }
+        if l.mask != nil { s += " MASK" }
+        if l.cornerRadius != 0 { s += " r=\(l.cornerRadius)" }
+        if l.masksToBounds { s += " clip" }
+        if l.shouldRasterize { s += " raster" }
+        if let f = l.compositingFilter { s += " comp=\(f)" }
+        if let f = l.filters, !f.isEmpty { s += " filters=\(f)" }
+        for k in ["createsCompositingGroup", "allowsGroupBlending"] where (l.value(forKey: k) as? Bool) == true { s += " " + k }
+        if let k = l.animationKeys(), !k.isEmpty { s += " anim=\(k)" }
+        return s
+    }
+    static func chain() -> [CALayer] {
+        var a: [CALayer] = []; var l = outline(main.contentView!)?.layer
+        while let x = l { a.append(x); l = x.superlayer }
+        return a
+    }
+    static func sayChain(_ n: String) { say("CHAIN \(n)"); for l in chain() { say("  " + flags(l)) } }
+    static func front() async { run("/usr/bin/osascript", ["-e", "tell application \"System Events\" to set frontmost of process \"Mini\" to true"]); main.makeKeyAndOrderFront(nil); await wait(0.8) }
+
     static func go() async {
         try? FileManager.default.createDirectory(atPath: "/tmp/shots", withIntermediateDirectories: true)
         let m = Model.shared
         await wait(2)
         NSApp.activate(); main.makeKeyAndOrderFront(nil); main.setFrame(NSRect(x: 20, y: 60, width: 990, height: 640), display: true)
         await wait(1)
+        await front()
         await look("start", picture: true)
-        for r in 0..<14 where r < 8 { dumpRow(r) }
-        func back(_ n: String) async { NSApp.activate(); main.makeKeyAndOrderFront(nil); await wait(1.2); await look("after " + n) }
-
+        dumpRow(1); sayChain("start")
+        // Each layer above the list made a group of its own, one at a time.
+        for (i, l) in chain().enumerated() {
+            CATransaction.begin(); CATransaction.setDisableActions(true); l.opacity = 0.99; CATransaction.commit(); await wait(0.3)
+            await look("group \(i) \(String(describing: type(of: l.delegate ?? l)).prefix(20))", picture: i == 3)
+            l.opacity = 1; await wait(0.1)
+        }
+        await look("groups undone")
+        let list = outline(main.contentView!)!
+        main.setFrame(NSRect(x: 20, y: 60, width: 990, height: 600), display: true)
+        m.many = true; await wait(1); await look("long list"); sayChain("long list")
+        list.enclosingScrollView!.contentView.scroll(to: NSPoint(x: 0, y: 100)); list.enclosingScrollView!.reflectScrolledClipView(list.enclosingScrollView!.contentView); await wait(1)
+        await look("scrolled", picture: true); sayChain("scrolled")
+        m.many = false; await wait(1); await look("short again")
         let other = NSWindow(contentRect: NSRect(x: 600, y: 300, width: 300, height: 200), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        other.isReleasedWhenClosed = false; other.collectionBehavior = [.fullScreenPrimary]
-        other.makeKeyAndOrderFront(nil); await wait(1); await look("other window key"); other.orderOut(nil); await back("other window")
-        run("/usr/bin/open", ["-a", "Finder"]); await wait(1.5); await look("other app active"); dumpRow(1); await back("other app")
-        for i in 0..<13 { m.selection = i; await wait(0.03) }
-        m.selection = 0; await back("quick selection")
-        for _ in 0..<20 { m.badge += 1; await wait(0.02) }; await back("badges")
-        m.sheet = true; await wait(1); await look("sheet"); m.sheet = false; await back("sheet")
-        m.disabled = true; m.overlay = true; m.hideBar = true; await wait(1); await look("overlay, disabled"); m.disabled = false; m.overlay = false; m.hideBar = false; await back("overlay")
-        run("/usr/bin/open", ["-a", "Mission Control"]); await wait(2); await look("Mission Control", picture: true)
-        run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1.5); await back("Mission Control")
-        NSApp.appearance = NSAppearance(named: .darkAqua); await wait(1); await look("dark", picture: true); dumpRow(1); dumpRow(2)
-        NSApp.appearance = NSAppearance(named: .aqua); await wait(1); await look("light")
-        NSApp.appearance = NSAppearance(named: .darkAqua); await wait(1); await look("dark again")
-        main.miniaturize(nil); await wait(2); main.deminiaturize(nil); await wait(1); await back("the Dock")
-        NSApp.hide(nil); await wait(1.5); NSApp.unhide(nil); await wait(1); await back("hidden")
-        main.orderOut(nil); await wait(2); await back("order out")
-        let cover = NSWindow(contentRect: NSScreen.main!.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        cover.isReleasedWhenClosed = false; cover.backgroundColor = .black; cover.level = .floating
-        cover.orderFront(nil); await wait(6); await look("covered"); m.badge += 1; m.selection = 5; await wait(1); cover.orderOut(nil); await back("covered"); m.selection = 0
-        main.toggleFullScreen(nil); await wait(3); await look("full screen", picture: true)
-        main.toggleFullScreen(nil); await wait(3); await back("full screen")
-        other.makeKeyAndOrderFront(nil); other.toggleFullScreen(nil); await wait(4); await look("other full screen"); m.badge += 1
-        other.toggleFullScreen(nil); await wait(3); other.orderOut(nil); await back("other full screen")
-        run("/usr/bin/sudo", ["-n", "/usr/bin/memory_pressure", "-S", "-l", "critical", "-s", "3"]); await wait(1); await back("memory pressure")
-        run("/usr/bin/pmset", ["displaysleepnow"]); await wait(4); run("/usr/bin/caffeinate", ["-u", "-t", "2"]); await wait(2); await back("display sleep")
-        for i in 0..<6 { main.setFrame(NSRect(x: 20, y: 60, width: 990 + Double(i % 2) * 20, height: 640), display: true); await wait(0.1) }
-        await back("resizes")
-        dumpRow(1)
+        other.isReleasedWhenClosed = false
+        other.makeKeyAndOrderFront(nil); await wait(1); await look("other window key"); other.orderOut(nil); await front(); await look("back from other window")
+        run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1.5); await look("Mission Control"); sayChain("Mission Control")
+        run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1.5); await front(); await look("back from Mission Control")
+        for i in 0..<4 { run("/usr/bin/open", ["-a", "Mission Control"]); await wait(0.15 + Double(i) * 0.1); m.badge += 1; run("/usr/bin/open", ["-a", "Mission Control"]); await wait(1) }
+        await front(); await look("back from quick Mission Control")
+        m.sheet = true; await wait(1); m.sheet = false; await wait(1); await look("after sheet")
+        m.disabled = true; m.overlay = true; m.hideBar = true; await wait(1); m.disabled = false; m.overlay = false; m.hideBar = false; await wait(1); await look("after overlay")
+        for i in 0..<13 { m.selection = i; await wait(0.03) }; m.selection = 0; await wait(0.5); await look("after quick selection")
+        main.miniaturize(nil); await wait(2); main.deminiaturize(nil); await wait(1); await front(); await look("after the Dock")
+        NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+        let still = NSWindow(contentRect: NSScreen.main!.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        still.isReleasedWhenClosed = false; still.backgroundColor = .black; still.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        still.alphaValue = 0; still.makeKeyAndOrderFront(nil); await NSAnimationContext.runAnimationGroup { $0.duration = 0.2; still.animator().alphaValue = 1 }
+        await wait(3); m.badge += 1; NSApp.presentationOptions = []; still.orderOut(nil); await front(); await look("after still")
+        for look2 in ["NSAppearanceNameDarkAqua", "NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"] { NSApp.appearance = NSAppearance(named: .init(look2)); await wait(0.8); await look(look2, picture: look2.contains("Dark")) }
+        main.toggleFullScreen(nil); await wait(3); sayChain("full screen"); main.toggleFullScreen(nil); await wait(3); await front(); await look("after full screen")
+        run("/usr/bin/pmset", ["displaysleepnow"]); await wait(4); run("/usr/bin/caffeinate", ["-u", "-t", "2"]); await wait(1); await front(); await look("after display sleep")
+        sayChain("end")
         exit(0)
     }
 }
