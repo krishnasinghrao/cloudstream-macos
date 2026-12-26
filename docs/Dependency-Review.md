@@ -117,6 +117,12 @@ configuration of the actual build in `media-provenance.json`
 (`build_media_stack.sh`); no media stack has been built on the development
 Mac, so that file has not been reviewed.
 
+26 December 2026: looked at both open components again. `fuzzywuzzy`'s repository
+states GPL-2.0 and nothing about later versions, so the question above stands.
+`nanojson`'s page names no licence. Whether either can stay is a maintainer's
+decision; the Android app ships `fuzzywuzzy` too. The app itself carries no licence
+texts yet, which [Remaining-Work.md](Remaining-Work.md) lists.
+
 ## Reproducibility
 
 Measured on the development Mac (Gradle 9.4.1, Kotlin 2.3.0, Homebrew OpenJDK

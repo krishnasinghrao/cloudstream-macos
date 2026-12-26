@@ -1,4 +1,5 @@
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -6,8 +7,11 @@ import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "stage_frameworks.sh"
 
+NEEDS_DITTO = unittest.skipUnless(shutil.which("ditto"), "needs macOS's ditto; CI runs it on a Mac")
+
 
 class FrameworkStagingTests(unittest.TestCase):
+    @NEEDS_DITTO
     def test_real_directory_preserves_xcode_runtime_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as root:
             contents = pathlib.Path(root) / "App.app/Contents"
@@ -24,6 +28,7 @@ class FrameworkStagingTests(unittest.TestCase):
             self.assertFalse(source.exists())
             self.assertFalse(destination.is_symlink())
 
+    @NEEDS_DITTO
     def test_legacy_symlink_is_migrated(self):
         with tempfile.TemporaryDirectory() as root:
             contents = pathlib.Path(root) / "App.app/Contents"

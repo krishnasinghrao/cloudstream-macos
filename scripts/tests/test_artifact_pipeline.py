@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -23,6 +24,7 @@ def clang(output, source, *flags):
         raise unittest.SkipTest(f"clang unavailable: {result.stderr[:200]}")
 
 
+@unittest.skipUnless(sys.platform == "darwin", "needs Apple's compiler and codesign; CI runs it on a Mac")
 class Workspace(unittest.TestCase):
     def setUp(self):
         self.work = tempfile.TemporaryDirectory()

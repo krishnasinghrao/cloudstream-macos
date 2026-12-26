@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Refuses a commit that breaks a rule of AGENTS.md. Installed by `make setup`.
+exec python3 "$(git rev-parse --show-toplevel)/scripts/check_contribution.py" message "$1"

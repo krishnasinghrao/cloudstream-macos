@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Checks what a push adds before it leaves this machine, because a published
+# commit is never rewritten here. Installed by `make setup`.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+while read -r _ commit remote _; do
+    [[ "$commit" =~ ^0+$ ]] && continue # deleting a branch
+    case "$remote" in
+        refs/heads/Development | refs/heads/main)
+            echo "error: ${remote#refs/heads/} changes through pull requests only; push a branch of your own" >&2
+            exit 1
+            ;;
+        refs/heads/*)
+            git rev-parse --verify --quiet origin/Development > /dev/null || git fetch --quiet origin Development:refs/remotes/origin/Development
+            python3 "$root/scripts/check_contribution.py" range --base origin/Development --head "$commit" --branch "${remote#refs/heads/}"
+            ;;
+    esac
+done

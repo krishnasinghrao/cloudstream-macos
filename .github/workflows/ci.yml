@@ -91,6 +91,41 @@ jobs:
           git show "$(git merge-base HEAD origin/main)":CHANGELOG.md > "$RUNNER_TEMP/released.md"
           python3 scripts/release_version.py check-released "$RUNNER_TEMP/released.md"
 
+  # The rules of AGENTS.md a program can check, on what the pull request adds.
+  # A push to Development or main was judged on its pull request. A pull
+  # request can change the script itself, so this keeps mistakes out, not an
+  # attacker; such a change shows in the diff.
+  rules:
+    name: Rules — commits, names and versions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name != 'push'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the new commits, the changelog and the version
+        if: github.event_name != 'push'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/Development' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          OPENED_BY: ${{ github.event.pull_request.user.login }}
+        run: python3 scripts/check_contribution.py range --base "$BASE" --head "$HEAD" --branch "$BRANCH" --opened-by "$OPENED_BY"
+      # Read from GitHub, not from the event, so that a re-run sees an edit.
+      - name: Check the title and description
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > "$RUNNER_TEMP/pull.json"
+          python3 scripts/check_contribution.py pull-request < "$RUNNER_TEMP/pull.json"
+
   engine:
     name: Engine — ABI, tests + fat jar
     needs: changes
@@ -258,7 +293,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, engine, client, player]
+    needs: [changes, changelog, rules, engine, client, player]
     runs-on: ubuntu-latest
     steps:
       - name: Every build and test job passed
@@ -266,6 +301,7 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           CHANGES: ${{ needs.changes.result }}
           CHANGELOG: ${{ needs.changelog.result }}
+          RULES: ${{ needs.rules.result }}
           ENGINE: ${{ needs.engine.result }}
           CLIENT: ${{ needs.client.result }}
           PLAYER: ${{ needs.player.result }}
@@ -275,6 +311,7 @@ jobs:
           echo "changes=$CHANGES engine=$ENGINE client=$CLIENT player=$PLAYER (code changed: ${CODE:-unknown}, player changed: ${PLAYER_CHANGED:-unknown})"
           [[ "$CHANGES" == success ]] || { echo "::error::Could not tell what changed"; exit 1; }
           [[ "$CHANGELOG" == success ]] || { echo "::error::The changelog check did not pass ($CHANGELOG)"; exit 1; }
+          [[ "$RULES" == success ]] || { echo "::error::A rule of AGENTS.md is broken; the rules job says which ($RULES)"; exit 1; }
           for job in "engine:$ENGINE" "client:$CLIENT"; do
             result="${job#*:}"
             if [[ "$result" == success ]]; then continue; fi

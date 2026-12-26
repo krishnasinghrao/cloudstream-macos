@@ -95,7 +95,7 @@ graph TD
         Auth["Bearer Token Auth (In-Memory Cryptographic Secret)"]
     end
 
-    subgraph "Headless Scraper Daemon (Kotlin JVM 17+)"
+    subgraph "Headless Scraper Daemon (Kotlin JVM 17)"
         Ktor["Ktor Embedded Server (Netty Engine)"]
         CSCore["CloudStream :library Engine"]
         AndroidStubs["Android API Mock Layer (Context, Base64, Log, Uri)"]
@@ -140,44 +140,26 @@ The frontend is a 100% native macOS application compiled in **Swift 6** using **
 
 ### 2.1 Responsibilities
 * **Process Supervision:** Launches the Kotlin daemon on application startup on a randomized loopback port; manages health pings (`/health`) and handles graceful shutdown (`SIGTERM`) on quit.
-* **CloudStream Native macOS Interface:** 
-  - Translucent frosted sidebar with `.ultraThinMaterial` implementing CloudStream's 5 core destinations: `Home` (with provider switcher & dynamic homepage sections), `Search` (with `TvType` filters & search history), `Library` (with official `WatchType` statuses: Watching, Plan to Watch, Completed, On Hold, Dropped), `Downloads` (downloaded items & active queue), and `Settings` (Extensions, Providers, Player, Downloads, Sync).
-  - Media Details view preserving CloudStream's exact buttons: Play/Resume, Watch Status dropdown, Dub/Sub toggle, Season selector, and Episode rows (Play, Download, Mirrors).
-  - Clean, unadorned unified titlebar with provider switcher accessory on Home screen.
-  - "Resume Watching" shelf using `.scrollClipDisabled()` and `.scrollTargetBehavior(.viewAligned)` with 16:9 widescreen landscape cards, interactive scrubber bar, and remaining time badges.
-* **Media Playback & Metal 3:** Hosts the `libmpv` viewport via an `NSViewRepresentable` backed by `CAMetalLayer` and `mpv_render_context` with `MPV_RENDER_API_TYPE_METAL`, wiring native zero-copy Metal rendering, floating glass HUD, and keyboard shortcuts.
-* **macOS System Media Integration:**
-  - `MPNowPlayingInfoCenter` & `MPRemoteCommandCenter`: Exposes playback status, show titles, and episode backdrops to macOS Control Center and responds to hardware media keyboard keys.
-  - `AVPictureInPictureController`: Native macOS Picture-in-Picture window support.
+* **Interface:** Home, Search, Library, Downloads, Gallery, Extensions and Settings in a native sidebar window, and a title page with its episodes; [Design.md](Design.md) describes each.
+* **Playback:** hosts `libmpv` in an AppKit view on a `CAMetalLayer` (§4.1), with the controls drawn over it.
+* **System media:** `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` show what plays in Control Center and answer the media keys. Picture in Picture is a floating window of the app's own ([ADR-0004](adr/0004-pip-scope.md)).
 * **Just-In-Time Download Execution:** Resolves stream links dynamically at the moment of download, invoking the bundled `ffmpeg` binary with custom headers and lossless `-c copy` muxing.
 * **Security & Challenge Bridge:** Hosts an offscreen `WKWebView` to execute Cloudflare clearance / anti-bot scripts on behalf of the Kotlin daemon.
 
 ### 2.2 Core Modules in Swift
-```
-App/
-├── Application/
-│   ├── CloudStreamMacApp.swift       # App lifecycle entry point & SwiftData ModelContainer
-│   ├── DaemonSupervisor.swift       # Subprocess lifecycle & heartbeat monitor
-│   └── SecurityVault.swift          # In-memory ephemeral token generator
-├── UI/
-│   ├── Navigation/SidebarView.swift # Apple TV sidebar navigation
-│   ├── Home/HomeView.swift          # Provider Switcher & Dynamic MainPage carousels
-│   ├── Search/SearchView.swift      # Search bar, MeshGradient category cards, and results grid
-│   ├── Library/LibraryView.swift    # WatchType segmented filter (Watching, Plan, Done)
-│   ├── Details/MediaDetailView.swift# Apple TV Hero backdrop, Action Pills, Episode List
-│   ├── Player/MpvPlayerView.swift   # Embedded CAMetalLayer libmpv viewport
-│   ├── Player/PlayerHUDView.swift   # Floating glass transport and subtitle controls
-│   ├── Downloads/DownloadsView.swift# Active and completed downloads table
-│   └── Settings/SettingsView.swift  # Repository URLs and paths
-├── Services/
-│   ├── DaemonClient.swift           # Actor-isolated HTTP client to localhost daemon
-│   ├── DownloadService.swift        # JIT link resolver & ffmpeg process manager
-│   ├── NowPlayingService.swift      # MPNowPlayingInfoCenter & MPRemoteCommandCenter
-│   ├── PipService.swift             # AVPictureInPictureController bridge
-│   └── WebViewSolverService.swift   # WKWebView anti-bot execution bridge
-└── Storage/
-    └── LibraryDatabase.swift        # SwiftData local persistence for history/bookmarks
-```
+
+`client/Sources/`, by folder; [Maintenance.md](Maintenance.md) says which type owns what.
+
+| Folder | What is in it |
+| :--- | :--- |
+| `App/` | The app's entry point, engine launch and recovery (`DaemonSupervisor`, `EngineConnection`), shutdown |
+| `Models/` | What is stored (SwiftData) and shown; `Models/IPC` mirrors the engine's messages |
+| `Services/` | Work without a view: library, downloads, playback decisions, backup, metadata, subtitles, the local MCP server, updates |
+| `ViewModels/` | State shared by views: `AppState`, `WindowSession` for each window, `PlayerViewModel` |
+| `UI/` | One folder for each screen; `UI/Components` holds the shared parts and colours |
+| `PlayerSupport/` | The C bridge to mpv's render API |
+
+`client/MCPServer/` is the small program AI apps start to reach the local MCP server.
 
 ### 2.3 Local Data & Offline Features
 
@@ -324,10 +306,10 @@ The contract is [`ipc-api.md`](ipc-api.md).
 1. **Localhost Isolation:** The Ktor server listens strictly on `127.0.0.1`. It never binds to `0.0.0.0` or public network interfaces.
 2. **Ephemeral Cryptographic Token:**
    * When the Swift app launches, it generates a 32-byte cryptographically secure random token (via `SecRandomCopyBytes`).
-   * It passes this token to the daemon process via standard input (`stdin`) or environment variable.
+   * It passes this token to the daemon process on its standard input, never as an argument or in the environment.
    * Every HTTP call from the frontend must include this bearer token; any rogue request from local system processes without the token is rejected with `401 Unauthorized`.
 3. **Hardened Runtime Entitlements:**
-   * Distributed outside the Mac App Store via Developer ID Notarization.
+   * Distributed outside the Mac App Store, as ad-hoc signed community builds that are not notarized.
    * `com.apple.security.cs.allow-jit`: Only the bundled `java` has it. The app itself compiles no code at run time.
    * `com.apple.security.network.client`: Allowed (outbound scraping/streaming).
    * The app and the engine are not App Sandboxed. Each extension runs in its own worker under a deny-by-default sandbox profile that allows writes only to that extension's directory and no reads of user files, engine state or other extensions' data (ADR-0016, [`Security.md`](Security.md)).
