@@ -42,7 +42,8 @@ struct LinkMenu: Equatable {
     var sound: Sound?
     /// Empty when there is nothing to choose.
     var qualities: [QualityRow] = []
-    var quality = Quality.automatic
+    /// Nil when the source was picked by hand and no row stands for it.
+    var quality: Quality? = .automatic
     var sources: [SourceRow] = []
     var source = 0
 
@@ -64,7 +65,10 @@ struct LinkMenu: Equatable {
         readSounds(facts, selected, playing, preferences)
         let same = links.indices.filter { facts[$0].version == facts[selected].version }
         readQualities(facts, same, selected, playing)
-        readSources(links, facts, same, selected, note)
+        // Under Audio the open file's own tracks stand for these.
+        let inFile = Self.languages(in: playing)
+        let alsoSame = links.indices.filter { facts[$0].version != facts[selected].version && Self.isInFile(facts[$0], inFile) }
+        readSources(links, facts, same + alsoSame, selected, note)
     }
 
     // MARK: Audio
@@ -80,11 +84,10 @@ struct LinkMenu: Equatable {
             sounds = playing.tracks.map { SoundRow(id: .track($0.id), title: $0.label) }
             sound = playing.activeTrack.map(Sound.track)
         }
-        let inFile = isOneTrack ? [] : Set(playing.tracks.compactMap { LanguageMatcher.code($0.lang) })
+        let inFile = Self.languages(in: playing)
         var best: [LinkFacts.Version: Int] = [:], groups: [LinkFacts.Version: Int] = [:], hasSameQuality: Set<LinkFacts.Version> = []
         for link in facts where link.version != current.version {
-            // The open file has that language already.
-            if case .language(let code) = link.audio, link.burnedSubtitles == nil, let base = LanguageMatcher.code(code), inFile.contains(base) { continue }
+            if Self.isInFile(link, inFile) { continue }
             best[link.version] = max(best[link.version] ?? 0, link.quality)
             groups[link.version] = LinkRanker.audioGroup(link, preferences.audio)
             if link.quality == current.quality { hasSameQuality.insert(link.version) }
@@ -97,6 +100,16 @@ struct LinkMenu: Equatable {
         sounds += others.sorted { ($0.group, $0.row.title) < ($1.group, $1.row.title) }.map(\.row)
         // Nothing but the file's own sound, and it says nothing about itself.
         if sounds.isEmpty { sound = nil }
+    }
+
+    /// The languages of a file with more than one track.
+    private static func languages(in playing: Playing) -> Set<String> {
+        playing.tracks.count < 2 ? [] : Set(playing.tracks.compactMap { LanguageMatcher.code($0.lang) })
+    }
+
+    private static func isInFile(_ link: LinkFacts, _ languages: Set<String>) -> Bool {
+        guard case .language(let code) = link.audio, link.burnedSubtitles == nil, let base = LanguageMatcher.code(code) else { return false }
+        return languages.contains(base)
     }
 
     static func title(of version: LinkFacts.Version) -> String {
@@ -122,14 +135,15 @@ struct LinkMenu: Equatable {
         var rows = inStream.map { QualityRow(id: .stream($0.bandwidth), title: $0.label) }
         rows += heights.map { QualityRow(id: .link($0), title: $0 > 0 ? Self.name(ofQuality: $0) : "Unknown Quality") }
             .filter { row in !inStream.contains { $0.label == row.title } && !(inStream.count > 1 && row.id == .link(facts[selected].quality)) }
-        guard rows.count > 1 else { return }
+        // A pick by hand can always be given back.
+        guard rows.count > 1 || playing.isPicked && !rows.isEmpty else { return }
         let now = playing.streamQualities.first { $0.bandwidth == playing.streamQuality }?.label
             ?? (facts[selected].quality > 0 ? Self.name(ofQuality: facts[selected].quality) : nil)
         qualities = [QualityRow(id: .automatic, title: now.map { "Automatic (\($0))" } ?? "Automatic")] + rows
         if let picked = playing.pickedStreamQuality {
             quality = .stream(picked)
-        } else if playing.isPicked, rows.contains(where: { $0.id == .link(facts[selected].quality) }) {
-            quality = .link(facts[selected].quality)
+        } else if playing.isPicked {
+            quality = rows.contains { $0.id == .link(facts[selected].quality) } ? .link(facts[selected].quality) : nil
         }
     }
 
@@ -138,12 +152,20 @@ struct LinkMenu: Equatable {
     // MARK: Sources
 
     private mutating func readSources(_ links: [StreamLinkDto], _ facts: [LinkFacts], _ same: [Int], _ selected: Int, _ note: (StreamLinkDto) -> String?) {
+        func title(_ index: Int) -> String {
+            let quality = facts[index].quality
+            let sound = facts[index].version == facts[selected].version ? "" : " · \(Self.title(of: facts[index].version))"
+            // What this title learned about the source.
+            return (quality > 0 ? "\(Self.name(ofQuality: quality)) — " : "") + facts[index].label + sound + (note(links[index]).map { " · \($0)" } ?? "")
+        }
+        // Two sources may give their links the same name.
+        var families: [String: Set<String>] = [:]
+        for index in same { families[title(index), default: []].insert(facts[index].familyKey) }
         var titles: [String: Int] = [:]
         // The best quality first; the order within one is the ranking's.
         for index in same.sorted(by: { (facts[$1].quality, $0) < (facts[$0].quality, $1) }) {
-            let quality = facts[index].quality
-            // What this title learned about the source.
-            let title = (quality > 0 ? "\(Self.name(ofQuality: quality)) — " : "") + facts[index].label + (note(links[index]).map { " · \($0)" } ?? "")
+            let plain = title(index)
+            let title = (families[plain]?.count ?? 0) > 1 ? "\(plain) · \(facts[index].family)" : plain
             if let row = titles[title] {
                 // Links nobody could tell apart are one row; the others stay as reserves.
                 if index == selected { sources[row] = SourceRow(id: index, title: title) }

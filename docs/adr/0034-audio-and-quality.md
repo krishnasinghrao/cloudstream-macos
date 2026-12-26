@@ -46,8 +46,9 @@ already, the better one gets ready in the standby player (ADR-0033). In the firs
 there, once it has loaded faster than it plays. Never after a pick by hand, for a
 live stream, or when a source that keeps buffering is to be left alone.
 
-**A failure keeps the sound before the quality, and speed never changes it.** The
-host that just failed comes last. When no link with that sound is left, the player
+**A failure keeps the sound before the quality, and speed never changes it.** A
+busy host, or one that failed twice, comes last. A sound picked by hand is only
+replaced by itself. When no link with that sound is left, the player
 says what it plays instead.
 
 **One row for each sound under Audio, one for each quality under Quality**

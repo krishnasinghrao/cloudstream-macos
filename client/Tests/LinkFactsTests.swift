@@ -27,6 +27,9 @@ final class LinkFactsTests: XCTestCase {
         check("Server Spanish Latin America 720p", .language("es-419"))
         check("Server FR Audio", .language("fr"))
         check("Server Icelandic Audio", .language("is"))
+        check("Server Brazilian Portuguese Audio", .language("pt-BR"))
+        check("Server French VFQ", .language("fr-CA"))
+        check("Server Latino Español", .language("es-419"))
         check("Server Français", .language("fr"))
     }
 
@@ -43,6 +46,10 @@ final class LinkFactsTests: XCTestCase {
         check("Movie Hindi 1080p English Subs", .language("hi"))
         check("Server Eng Sub", .original)
         check("Server Multi Subs", .unknown)
+        check("Server Sub Español", .original)
+        check("Movie 1080p Subs: English, French", .unknown)
+        check("Movie Subs English Hindi Audio", .language("hi"))
+        check("Server (Sub) English", .language("en"))
     }
 
     func testSubbedAndDubbed() {
@@ -102,6 +109,8 @@ final class LinkFactsTests: XCTestCase {
         XCTAssertEqual(facts("Audio: Hindi | Server").label, "Server")
         XCTAssertEqual(facts("Movie [Hin-Eng] 1080p").label, "Movie 1080p")
         XCTAssertEqual(facts("Plain - Name [x]").label, "Plain - Name [x]")
+        XCTAssertEqual(facts("Server (English Dub 1080p)").label, "Server (1080p)")
+        XCTAssertEqual(facts("Movie [Hindi 5.1 + English 5.1]").label, "Movie [5.1 5.1]")
         XCTAssertEqual(facts("French Audio").label, "French Audio", "a name of nothing else stays")
     }
 

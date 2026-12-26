@@ -138,6 +138,20 @@ final class PlayerStartChoiceTests: XCTestCase {
         XCTAssertEqual(start.stage.first.playing, true)
     }
 
+    /// A fresh engine reports the hold's own pause.
+    func testTheHoldIsNoPauseOfTheUsers() async {
+        let start = await begin { $0.holdForQuality = .seconds(30) }
+        defer { start.close() }
+        start.send(link("Server", 480))
+        await settle { start.vm.session != nil }
+        start.vm.handleEnginePause(true)
+        XCTAssertTrue(start.vm.isPlaying)
+        start.pictureIsReady()
+        start.finishSearch()
+        await settle { start.vm.phase == .ready }
+        XCTAssertEqual(start.stage.first.playing, true)
+    }
+
     func testAPauseWhileThePictureIsHeldStaysAPause() async {
         let start = await begin { $0.holdForQuality = .seconds(30) }
         defer { start.close() }

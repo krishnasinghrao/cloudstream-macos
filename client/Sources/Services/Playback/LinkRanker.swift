@@ -20,6 +20,8 @@ struct SourcePreferences: Sendable, Equatable {
     /// Wanted sound, most wanted first: `originalAudio` or a language code.
     /// Empty: whatever comes.
     var audio: [String] = []
+    /// The user picked the sound that plays: no other one takes its place unasked.
+    var keepsSound = false
     /// The playing title's name, whose words say nothing about a link.
     var title = ""
 
@@ -64,9 +66,9 @@ enum LinkRanker {
 
     // MARK: Sound
 
-    /// How well a link's sound fits what the user wants, 0 the best. Two steps
-    /// for each wish, since words burned into the picture come after the same
-    /// sound without them.
+    /// How well a link's sound fits what the user wants, 0 the best. Three
+    /// steps for each wish: the sound itself, the language as another region
+    /// speaks it, and either with words burned into the picture.
     ///
     /// Most links that say nothing have the original voices, so they stand
     /// where "original" does. Without that wish they come after every link
@@ -80,21 +82,27 @@ enum LinkRanker {
         let wish: Int? = switch facts.audio {
         case .unknown, .original: unknown
         case .language(let code): position(of: code)
-        case .several(let codes): codes.compactMap(position).min() ?? unknown
+        // The original is most likely one of them.
+        case .several(let codes): (codes.compactMap(position) + [unknown]).min()
         case .dubbed: nil
         }
-        guard let wish else { return 2 * wishes.count + (facts.audio == .dubbed ? 2 : 3) }
-        return 2 * wish + (facts.burnedSubtitles == nil ? 0 : 1)
+        guard let wish else { return 3 * (wishes.count + 1) + (facts.audio == .dubbed ? 0 : 1) }
+        if facts.burnedSubtitles != nil { return 3 * wish + 2 }
+        if case .language(let code) = facts.audio, wishes[wish] != code, wishes[wish].contains("-"), code.contains("-") { return 3 * wish + 1 }
+        return 3 * wish
     }
 
     /// Whether going from one link to the other leaves the user with a sound
     /// that fits at least as well: the same one, or another they asked for no
-    /// less.
+    /// less. A sound they picked by hand is only itself.
     static func keepsAudio(from old: StreamLinkDto, to new: StreamLinkDto, _ prefs: SourcePreferences) -> Bool {
         let (before, after) = (LinkFacts(old, title: prefs.title), LinkFacts(new, title: prefs.title))
         if before.version == after.version { return true }
+        func isOriginal(_ facts: LinkFacts) -> Bool { facts.burnedSubtitles == nil && (facts.audio == .unknown || facts.audio == .original) }
+        if isOriginal(before), isOriginal(after) { return true }
+        guard !prefs.keepsSound, !prefs.audio.isEmpty else { return false }
         let (from, to) = (audioGroup(before, prefs.audio), audioGroup(after, prefs.audio))
-        return to < from || to == from && to < 2 * (prefs.audio.count + 1)
+        return to < from || to == from && to < 3 * (prefs.audio.count + 1)
     }
 
     /// What makes one link plainly better than another, whichever source it is

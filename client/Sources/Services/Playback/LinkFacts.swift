@@ -138,9 +138,18 @@ private struct LinkWords {
             let marked = isMarked(index)
             guard marked || !title.contains(text) else { continue }
             if Self.dubWords.contains(text) { isDubbed = true; words[index].isAboutSound = true; continue }
-            if text == "subbed" || text == "sub" && !Self.audioWords.contains(word(index + 1)) {
-                isSubbed = true
-                words[index].isAboutSound = true
+            if Self.subtitleWords.contains(text), !Self.audioWords.contains(word(index + 1)) {
+                if text == "subbed" || text == "sub" {
+                    isSubbed = true
+                    words[index].isAboutSound = true
+                }
+                // "Subs: English, French", "Sub Español": the subtitles' languages.
+                var after = index + 1
+                while after < words.count, words[after].bracket == words[index].bracket,
+                      let (_, length) = language(at: after, isMarked: false, title: title), !isMarked(after, length: length) {
+                    after += length
+                }
+                index = after - 1
                 continue
             }
             if Self.audioWords.contains(text) { words[index].isAboutSound = true; continue }
@@ -161,7 +170,7 @@ private struct LinkWords {
             }
             guard let (code, length) = language(at: index, isMarked: marked, title: title) else { continue }
             let last = index + length - 1, next = word(last + 1)
-            if next.hasPrefix("sub") || next == "hardsub" || next == "hardsubbed" || next == "softsub" {
+            if Self.subtitleWords.contains(next) {
                 // "Russian sub Audio": the original voices, Russian words in the
                 // picture. "English Subtitles" says nothing about the sound.
                 guard next == "sub" && Self.audioWords.contains(word(last + 2)) || next.hasPrefix("hardsub") else {
@@ -177,6 +186,8 @@ private struct LinkWords {
             for position in index...last { words[position].isAboutSound = true }
             index = last
         }
+        // "Brazilian Portuguese" is one language, said twice.
+        found = found.filter { code in !found.contains { $0.hasPrefix(code + "-") } }
         burnedSubtitles = drawn
         audio = if drawn != nil { .original }
             else if isSeveral || found.count > 1 { .several(found) }
@@ -257,7 +268,11 @@ private struct LinkWords {
         // Around a gap, the separators go with it.
         let kept = rest.split { $0 == gap }.map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: " -–—|·,:/+&.")) }
             .filter { $0.contains { $0.isLetter || $0.isNumber } }
-        return kept.isEmpty ? nil : kept.joined(separator: " ")
+        guard !kept.isEmpty else { return nil }
+        var joined = kept.joined(separator: " ")
+        for bracket in "([{" { joined = joined.replacingOccurrences(of: "\(bracket) ", with: String(bracket)) }
+        for bracket in ")]}" { joined = joined.replacingOccurrences(of: " \(bracket)", with: String(bracket)) }
+        return joined
     }
 
     // MARK: Words
@@ -271,6 +286,7 @@ private struct LinkWords {
     private static let audioWords: Set = ["audio", "audios"]
     private static let dubWords: Set = ["dub", "dubbed", "dubs"]
     private static let subWords: Set = ["sub"]
+    private static let subtitleWords: Set = ["sub", "subs", "subbed", "subtitle", "subtitles", "subtitled", "hardsub", "hardsubs", "hardsubbed", "softsub", "softsubs"]
     private static let technical: Set = [
         "mp4", "mkv", "webm", "hls", "m3u8", "dash", "mpd", "hevc", "x265", "h265", "x264", "h264", "avc", "av1", "vp9",
         "10bit", "8bit", "hdr", "hdr10", "sdr",

@@ -13,6 +13,8 @@ extension PlayerViewModel {
             preferences: currentWishes, note: { self.learnedLabel(for: $0) })
     }
 
+    var hasSourceMenu: Bool { (session?.links.count ?? 0) > 1 || streamQualities.count > 1 }
+
     /// A track of the open file, or another link that has this sound.
     func selectSound(_ sound: LinkMenu.Sound) {
         guard let session else { return }

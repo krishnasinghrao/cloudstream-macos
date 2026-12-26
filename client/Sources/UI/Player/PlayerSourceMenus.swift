@@ -37,10 +37,10 @@ struct PlayerSourcePicker: View {
         } else {
             Picker("Quality", selection: Binding(
                 get: { menu.quality },
-                set: { player.selectQuality($0) },
+                set: { if let quality = $0 { player.selectQuality(quality) } },
             )) {
                 ForEach(menu.qualities) { row in
-                    Text(row.title).tag(row.id)
+                    Text(row.title).tag(LinkMenu.Quality?.some(row.id))
                 }
             }
             .pickerStyle(.inline)

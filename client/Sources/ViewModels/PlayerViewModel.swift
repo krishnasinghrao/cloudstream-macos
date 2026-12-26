@@ -267,6 +267,7 @@ final class PlayerViewModel {
     /// The loading link's picture is held back, and whether it is there.
     @ObservationIgnored private(set) var holdsPicture = false
     @ObservationIgnored private var hasHeldPicture = false
+    @ObservationIgnored private var isTakingOver = false
     /// How many sources this start tried beside the first.
     @ObservationIgnored private var companionsUsed: (generation: Int, links: Set<String>) = (0, [])
     /// The next load leaves the source that stands by where it is.
@@ -839,14 +840,19 @@ final class PlayerViewModel {
     private func sourceWishes(for details: DetailsDto, _ memory: TitlePlaybackSnapshot?) -> SourcePreferences {
         var wanted = preferences.sourcePreferences
         wanted.title = details.name
-        if let picked = LanguageMatcher.code(memory?.audioLanguage), picked != "und" {
+        // A link's language may name a region, which tells two of them apart.
+        let named = memory?.audioLanguage.flatMap { $0.contains("-") ? $0 : LanguageMatcher.code($0) }
+        if let picked = named, picked != "und" {
             wanted.audio = [picked] + wanted.audio.filter { $0 != picked }
         }
         return wanted
     }
 
     var currentWishes: SourcePreferences {
-        session.map { sourceWishes(for: $0.details, titlePrefs) } ?? preferences.sourcePreferences
+        guard let session else { return preferences.sourcePreferences }
+        var wishes = sourceWishes(for: session.details, titlePrefs)
+        wishes.keepsSound = isSourcePicked
+        return wishes
     }
 
     // MARK: - Start timeline
@@ -2015,8 +2021,8 @@ final class PlayerViewModel {
         }
         // Another source is on its way already, or even has a picture.
         if let standby, standby.purpose.isForStart || standby.purpose == .rescue || standby.purpose == .upgrade {
-            let next = standby.link
-            defer { noteAnotherSound(than: activeLink(before: session), now: next) }
+            let (next, wishes) = (standby.link, currentWishes)
+            defer { noteAnotherSound(than: activeLink(before: session), now: next, wishes) }
             DaemonLog.client("player.mirror_next", fields: ["mirror": "standby", "of": String(session.links.count)])
             takeOver(because: "failed")
             return
@@ -2028,7 +2034,14 @@ final class PlayerViewModel {
         if let next = SourceChoice.nextLink(after: session.selectedLinkIndex, in: session.links, failed: failedLinkURLs,
                                             busyHost: busyHost, setAside: setAside, preferences: currentWishes) {
             DaemonLog.client("player.mirror_next", fields: ["mirror": String(next + 1), "of": String(session.links.count)])
-            if failover(to: next) { noteAnotherSound(than: activeLink(before: session), now: session.links[next]) }
+            // It moves up: what it leaves out is still untried.
+            let (link, following, wishes) = (session.links[next], session.selectedLinkIndex + 1, currentWishes)
+            if next > following {
+                var links = session.links
+                links.insert(links.remove(at: next), at: following)
+                self.session?.links = links
+            }
+            if failover(to: following) { noteAnotherSound(than: activeLink(before: session), now: link, wishes) }
         } else if let pending = silentRefresh, pending.matches(SilentRefresh(generation: playGeneration, url: activeLink?.url)) {
             awaitSilentRefresh()
         } else if !resolutionStreaming, canRefreshLinks {
@@ -2045,8 +2058,8 @@ final class PlayerViewModel {
 
     /// A failure left no link with the sound that was to play: the user hears
     /// why, before they wonder.
-    private func noteAnotherSound(than failed: StreamLinkDto?, now playing: StreamLinkDto) {
-        guard phase != .failed, let failed, !LinkRanker.keepsAudio(from: failed, to: playing, currentWishes) else { return }
+    private func noteAnotherSound(than failed: StreamLinkDto?, now playing: StreamLinkDto, _ wishes: SourcePreferences) {
+        guard phase != .failed, let failed, !LinkRanker.keepsAudio(from: failed, to: playing, wishes) else { return }
         let (missing, sound) = (linkFacts(failed), LinkMenu.title(of: linkFacts(playing).version))
         showNotice(missing.audio == .unknown ? "That source couldn't be loaded. Audio now: \(sound)."
             : "\(LinkMenu.title(of: missing.version)) audio couldn't be loaded. Audio now: \(sound).")
@@ -2516,6 +2529,8 @@ final class PlayerViewModel {
     }
 
     func handleEnginePause(_ paused: Bool) {
+        // The picture is held back for a better one: that's no pause of the user's.
+        if holdsPicture { return }
         if paused { liveHealth.interrupt() } else { noteDisruption() }
         let playing = !paused
         guard isPlaying != playing else { return }
@@ -4557,7 +4572,11 @@ extension PlayerViewModel {
             if !next.hasSound { carriedSound = hadSound }
             if !next.hasSubtitles { carriedSubtitle = hadSubtitles }
         }
+        // Its reports come at once: nothing may load in between.
+        isTakingOver = true
         stage.bringStandbyForward(for: next.request, telling: next.log.replay)
+        isTakingOver = false
+        defer { reviewStart() }
         guard phase != .failed else { return }
         videoView?.setBufferPlan(.standard)
         if let videoView { applyUserSettings(to: videoView) }
@@ -4580,7 +4599,7 @@ extension PlayerViewModel {
     private func reviewStart() {
         startGateTask?.cancel()
         startGateTask = nil
-        guard var gate = startGate, let session, let playing = activeLink, phase == .loading || phase == .ready else { return }
+        guard !isTakingOver, var gate = startGate, let session, let playing = activeLink, phase == .loading || phase == .ready else { return }
         let wanted = currentWishes
         // Ranked already; the first one not tried is the best.
         let best = session.links.dropFirst(session.selectedLinkIndex + 1)

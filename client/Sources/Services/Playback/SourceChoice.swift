@@ -69,15 +69,17 @@ enum SourceChoice {
     // MARK: After a failure
 
     /// The link to move on to after `current`: the next one in rank order
-    /// that has not failed. The host that just let the user down comes last,
-    /// then the sound counts before anything else: the same audio in a lower
-    /// quality, or on a host set aside earlier, before another language. Links before `current` were tried already,
+    /// that has not failed. A busy host, or one that failed twice, comes last.
+    /// Then the sound counts before anything else: the same audio in a lower
+    /// quality, or on a host set aside, before another language. Links before `current` were tried already,
     /// after a return to an earlier source, and each would cost a load
     /// deadline to fail again.
     static func nextLink(after current: Int, in links: [StreamLinkDto], failed: Set<String>, busyHost: String?,
                          setAside: SetAsideHosts = SetAsideHosts(), preferences: SourcePreferences = .none) -> Int? {
         let failing = links.indices.contains(current) ? links[current] : nil
-        let failingHost = failing.flatMap { setAside.contains($0) ? SourceLearning.host(of: $0) : nil }
+        let failingHost = failing.flatMap { setAside.contains($0) ? SourceLearning.host(of: $0) : nil }.flatMap { host in
+            links.count { failed.contains($0.url) && SourceLearning.host(of: $0) == host } > 1 ? host : nil
+        }
         func cost(_ index: Int) -> (Int, Int, Int) {
             let host = SourceLearning.host(of: links[index])
             let isSameHost = host != nil && (host == busyHost || host == failingHost)

@@ -68,6 +68,26 @@ final class LinkOrderTests: XCTestCase {
         let links = [link("A Spanish Audio", 1080), link("A Latino Audio", 720)]
         XCTAssertEqual(LinkRanker.rank(links, SourcePreferences(audio: ["es-419", "es"])).first?.quality, 720)
         XCTAssertEqual(LinkRanker.rank(links, SourcePreferences(audio: ["es"])).first?.quality, 1080)
+        let regions = [link("A Castellano Audio", 1080), link("A Latino Audio", 720)]
+        XCTAssertEqual(LinkRanker.rank(regions, SourcePreferences(audio: ["es-419"])).first?.quality, 720)
+        XCTAssertFalse(LinkRanker.keepsAudio(from: regions[1], to: regions[0], SourcePreferences(audio: ["es-419"])))
+    }
+
+    func testAFileWithSeveralLanguagesIsNoWorseForAWantedOne() {
+        let links = [link("A Server", 360), link("A Dual Audio [Hindi + English]", 1080), link("B Dual Audio [Hindi + Tamil]", 720)]
+        XCTAssertEqual(LinkRanker.rank(links, english).map(\.quality), [1080, 720, 360])
+        XCTAssertEqual(LinkRanker.rank(links, SourcePreferences(audio: ["en"])).first?.quality, 1080)
+    }
+
+    func testAPickedSoundIsOnlyItself() {
+        let (dub, sub, plain) = (link("Server (Dub)"), link("Server (Sub)", host: "two"), link("Server", host: "three"))
+        var wishes = english
+        XCTAssertTrue(LinkRanker.keepsAudio(from: dub, to: sub, wishes), "the original is wanted more")
+        wishes.keepsSound = true
+        XCTAssertFalse(LinkRanker.keepsAudio(from: dub, to: sub, wishes))
+        XCTAssertNil(SourceChoice.afterStarving(in: [dub, sub], current: 0, preferences: wishes))
+        XCTAssertTrue(LinkRanker.keepsAudio(from: sub, to: plain, wishes), "a link that says nothing counts as original")
+        XCTAssertFalse(LinkRanker.keepsAudio(from: sub, to: link("Server (French Audio)"), .none), "also when nothing is wanted")
     }
 
     func testTheRememberedSoundIsFoundUnderAnotherSpelling() {
@@ -112,12 +132,16 @@ final class LinkOrderTests: XCTestCase {
         XCTAssertEqual(SourceChoice.nextLink(after: 0, in: links, failed: [], busyHost: nil, setAside: setAside, preferences: english), 1, "also on a host set aside earlier")
     }
 
-    func testTheHostThatJustFailedComesLast() {
-        let links = [link("A (Original Audio)", 1080), link("A (Original Audio)", 720), link("A (French Audio)", 1080, host: "two")]
+    func testAHostThatFailedTwiceComesLast() {
+        let links = [link("A (Original Audio)", 1080), link("A (Original Audio)", 720), link("A (Original Audio)", 480), link("A (French Audio)", 1080, host: "two")]
         var setAside = SetAsideHosts()
         setAside.add(links[0])
-        XCTAssertEqual(SourceChoice.nextLink(after: 0, in: links, failed: [], busyHost: nil, setAside: setAside, preferences: english), 2)
-        XCTAssertEqual(SourceChoice.nextLink(after: 0, in: links, failed: [links[2].url], busyHost: nil, setAside: setAside, preferences: english), 1)
+        func next(after current: Int, busy: String? = nil) -> Int? {
+            SourceChoice.nextLink(after: current, in: links, failed: Set(links[...current].map(\.url)), busyHost: busy, setAside: setAside, preferences: english)
+        }
+        XCTAssertEqual(next(after: 0), 1, "one failure can be the file's")
+        XCTAssertEqual(next(after: 1), 3)
+        XCTAssertEqual(next(after: 0, busy: "one.example"), 3, "a busy one is left alone")
     }
 
     func testASlowSourceNeverChangesTheLanguage() {
@@ -179,6 +203,7 @@ final class LinkOrderTests: XCTestCase {
         let tracks = [MpvTrack(id: 1, type: "audio", title: nil, lang: "hin", codec: nil), MpvTrack(id: 2, type: "audio", title: nil, lang: "eng", codec: nil)]
         let menu = menu(links, 0, .init(tracks: tracks, activeTrack: 1))
         XCTAssertEqual(menu.sounds.map(\.id), [.track(1), .track(2), .version(.init(audio: .language("fr")))], "English is in the file already")
+        XCTAssertEqual(menu.sources.count, 2, "and the other link with it is among the sources: \(menu.sources.map(\.title))")
     }
 
     func testQualitiesInsideTheStreamAndOfOtherLinksAreOneList() {
@@ -190,6 +215,20 @@ final class LinkOrderTests: XCTestCase {
         XCTAssertEqual(menu(links, 0, picked).quality, .stream(2_000))
         XCTAssertEqual(menu(links, 1, .init(isPicked: true)).quality, .link(480))
         XCTAssertEqual(menu([links[0]], 0).qualities, [], "nothing to choose")
+        picked.pickedStreamQuality = nil
+        picked.isPicked = true
+        XCTAssertNil(menu(links, 0, picked).quality, "no row stands for a picked source with several qualities, so Automatic can be chosen")
+    }
+
+    func testAPickCanAlwaysBeGivenBack() {
+        let links = [link("Server A"), link("Server B")]
+        XCTAssertEqual(menu(links, 0).qualities, [])
+        XCTAssertEqual(menu(links, 1, .init(isPicked: true)).qualities.map(\.id), [.automatic, .link(1080)])
+    }
+
+    func testTwoSourcesWithTheSameLinkNameStayApart() {
+        let links = [link("Movie", source: "Server A"), link("Movie", host: "two", source: "Server B"), link("Movie", host: "three", source: "Server B")]
+        XCTAssertEqual(menu(links, 0).sources.map(\.title), ["1080p — Movie · Server A", "1080p — Movie · Server B"])
     }
 
     func testAPickPlaysTheNearestQualityOfTheSameSource() {

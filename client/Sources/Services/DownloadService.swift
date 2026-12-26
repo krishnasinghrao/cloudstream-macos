@@ -1377,14 +1377,21 @@ final class DownloadService {
     /// The sources a download of this episode can use, in automatic order
     /// (for the "Download from…" picker). Throws `DownloadPolicy.EncryptedOnly`
     /// when they can only be streamed.
-    func availableSources(provider: String, providerID: String?, episodeData: String) async throws -> [StreamLinkDto] {
+    func availableSources(title: String = "", provider: String, providerID: String?, episodeData: String) async throws -> [StreamLinkDto] {
         let response = try await linkResolver(providerID ?? provider, episodeData, false)
         if DownloadPolicy.isEncryptedOnly(response.links) { throw DownloadPolicy.EncryptedOnly() }
         return DownloadPolicy.orderedCandidates(
             response.links,
             preferredQuality: UserPreferences.shared.preferredQuality,
-            sources: UserPreferences.shared.sourcePreferences,
+            sources: Self.sourcePreferences(title: title),
         )
+    }
+
+    /// - Parameter title: its words say nothing about a link's language.
+    private static func sourcePreferences(title: String) -> SourcePreferences {
+        var preferences = UserPreferences.shared.sourcePreferences
+        preferences.title = title
+        return preferences
     }
 
     enum ResolutionError: Equatable {
@@ -1418,7 +1425,7 @@ final class DownloadService {
                 let ordered = DownloadPolicy.orderedCandidates(
                     response.links,
                     preferredQuality: UserPreferences.shared.preferredQuality,
-                    sources: UserPreferences.shared.sourcePreferences,
+                    sources: Self.sourcePreferences(title: item.title),
                     choice: item.preferredSource,
                 )
                 if ordered.isEmpty {
