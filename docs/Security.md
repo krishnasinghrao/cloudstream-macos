@@ -110,6 +110,33 @@ applies. Another local process
 would have to guess an id to read a resource the user is already playing; it
 gains no way to make the engine fetch anything else.
 
+## Keys of encrypted downloads
+
+Some sources send a stream encrypted (ClearKey) and hand its key to the player.
+The app uses only such a key: it fetches none from a licence server and refuses
+every other kind of protection (`LinkIntake.clearKey`). A download stays
+encrypted with that key ([ADR-0031](adr/0031-keyed-downloads.md)), and nothing
+unscrambled is written, not even for a moment.
+
+- **On disk:** `~/Library/Application Support/CloudStream/DownloadKeys.noindex/<download id>/key`,
+  owner-only (0600 in a 0700 folder). An extension's sandbox can't read it.
+  It is removed with the download and with a cancelled or failed one. A launch
+  removes what a crash left, once the downloads list has an entry again.
+- **Never in an argument,** which any program of the user can read: ffmpeg gets
+  the name of the file (`-/decryption_key <file>`, a small patch in
+  `scripts/media-patches`). ffmpeg's own output, which could quote a key, is
+  only read for the kind of error and never logged.
+- **Nowhere else:** not in the downloads list, logs, the diagnostics export,
+  or backups (`KeyedDownloadTests`). Nothing passes it to Spotlight or to an AI
+  client.
+- **No part left open:** ffmpeg marks a track as encrypted even where its MP4
+  writer doesn't encrypt it, as with AC-3 sound. A second patch closes that and
+  refuses the formats that have the same gap.
+
+This keeps the file from being copied and watched elsewhere by accident. It is
+no protection from the user or from programs running as the user, which can read
+the key file.
+
 ## Entitlements
 
 | File | Entitlement | Why it is there |

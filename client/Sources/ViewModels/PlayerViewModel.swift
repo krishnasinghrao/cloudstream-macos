@@ -586,7 +586,8 @@ final class PlayerViewModel {
             let resource: PlaybackResource
             do { resource = try .authorizedLocal(localMediaURL) }
             catch { fail(error.localizedDescription); return }
-            let link = StreamLinkDto(url: resource.url, name: "Local File", source: "local", quality: 0, type: "video")
+            let link = StreamLinkDto(url: resource.url, name: "Local File", source: "local", quality: 0, type: "video",
+                                     drm: DownloadService.shared.savedKey(for: localMediaURL))
             startSession(
                 generation: generation,
                 details: details,

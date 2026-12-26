@@ -184,7 +184,7 @@ FFMPEG_SRC="$(source_dir ffmpeg)"
         --enable-videotoolbox --enable-audiotoolbox \
         --enable-securetransport --enable-zlib \
         --enable-libdav1d --enable-libxml2 \
-        --disable-encoders --enable-encoder=png,mjpeg \
+        --disable-encoders --enable-encoder=png,mjpeg,pcm_s16le \
         --disable-devices --disable-indevs --disable-outdevs \
         --disable-programs --enable-ffmpeg \
         --disable-doc --disable-debug \

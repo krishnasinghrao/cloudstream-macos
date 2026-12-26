@@ -44,7 +44,11 @@ tls=()
 [[ -n "${CS_PLAYER_SET_TLS:-}" ]] && tls=(--tls "$CS_PLAYER_SET_TLS")
 python3 -I "$tools/server.py" "$clips" ${tls[@]+"${tls[@]}"} >"$work/ports" &
 running+=($!)
-for _ in $(seq 1 50); do [[ -s "$work/ports" ]] && break; sleep 0.1; done
+for _ in $(seq 1 300); do
+    [[ -s "$work/ports" ]] && break
+    kill -0 "${running[0]}" 2>/dev/null || break
+    sleep 0.1
+done
 [[ -s "$work/ports" ]] || { echo "error: the test servers did not start" >&2; exit 1; }
 
 xcode=(xcodebuild -project "$repo/client/CloudStreamMac.xcodeproj" -scheme CloudStreamMac

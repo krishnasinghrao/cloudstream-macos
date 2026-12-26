@@ -1,0 +1,32 @@
+ffmpeg: read any option's value from a file
+
+`-/name file` takes the value of ffmpeg's own options from a file, but not of
+those that belong to a demuxer or muxer, such as `decryption_key`. The app
+saves encrypted streams with the key their source gave, and a key in an
+argument could be read by every other program of the user (docs/Security.md).
+
+Not in FFmpeg as of 9.1. Remove this file with the first pinned release whose
+`-/decryption_key file` works.
+
+diff --git a/fftools/cmdutils.c b/fftools/cmdutils.c
+index 116988e..0d19fb1 100644
+--- a/fftools/cmdutils.c
++++ b/fftools/cmdutils.c
+@@ -608,6 +608,17 @@ int opt_default(void *optctx, const char *opt, const char *arg)
+     const AVClass *swr_class = swr_get_class();
+ #endif
+ 
++    /* "-/name file": the value is in the file, as for the program's own options. */
++    if (opt[0] == '/' && opt[1] && opt[1] != '/') {
++        char *value = read_file_to_string(arg);
++        int ret;
++        if (!value)
++            return AVERROR(EINVAL);
++        ret = opt_default(optctx, opt + 1, value);
++        av_free(value);
++        return ret;
++    }
++
+     if (!strcmp(opt, "debug") || !strcmp(opt, "fdebug"))
+         av_log_set_level(AV_LOG_DEBUG);
+ 
