@@ -1,5 +1,6 @@
 import CryptoKit
 import SwiftUI
+import WebKit
 
 /// Root navigation destinations (native macOS sidebar). Settings lives in the
 /// standard `Settings` scene (⌘,), not the sidebar.
@@ -619,7 +620,7 @@ final class AppState {
                 let generation = self.engineGeneration
                 let pending: [SolvePendingDto]
                 // While attempts run, the list is asked for without holding
-                // the request, so a withdrawn task is noticed within about 2 s
+                // the request, so a withdrawn task is noticed within a second
                 // even when it was the last one.
                 let solving = WebViewSolverService.shared.isSolving
                 let askedAt = Date()
@@ -628,18 +629,18 @@ final class AppState {
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
                 WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: askedAt)
                 var started = false
-                // Up to the solver's limit at once, never one task twice.
-                for task in pending where WebViewSolverService.shared.canStartAnother
-                    && !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
+                // Up to the solver's limit at once, never one task twice. A
+                // task for a site being solved already joins that attempt.
+                for task in pending where !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
                     if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
                         DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
                         continue
                     }
-                    WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent)
-                    started = true
+                    if WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent) { started = true }
                 }
                 // Tasks stay listed while they are being solved: do not spin.
-                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .seconds(2)) }
+                // Short, because a request parked meanwhile waits this long before it begins.
+                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .milliseconds(500)) }
             }
         }
         mediaPollTask?.cancel()
@@ -949,6 +950,7 @@ enum SmokeStatus {
         case .recovering: phase = "recovering"
         case .failed: phase = "failed"
         }
+        if connection.isUsable { startChecks(environment) }
         let supervisor = DaemonSupervisor.shared
         let resources = Bundle.main.resourceURL
         let status: [String: Any] = [
@@ -962,10 +964,46 @@ enum SmokeStatus {
                 "ffmpeg": DownloadService.ffmpegBinaryPath() != nil,
                 "libmpv": resources.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Binaries/libmpv.dylib").path) } ?? false,
             ],
+            "checks": checks,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]) else { return }
         try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
         publishEndpoint(connection, environment: environment)
+    }
+
+    private static var checks: [String: Any] = [:]
+    private static var webView: WKWebView?
+
+    /// Plays the video named by `CS_SMOKE_PLAY` and runs a page's script, so
+    /// the launch also proves that a signed app may do both: only there do
+    /// its entitlements and the Hardened Runtime apply.
+    private static func startChecks(_ environment: [String: String]) {
+        guard checks.isEmpty, let path = environment["CS_SMOKE_PLAY"], path.hasPrefix("/") else { return }
+        checks = ["played": 0.0, "script": false]
+        let app = AppState.shared
+        Task {
+            let details = DetailsDto(provider: "Smoke", url: path, name: "Smoke", type: "Download")
+            await app.player.play(details: details, episode: nil, resumeAt: nil, preferences: app.preferences,
+                                  localMediaURL: URL(fileURLWithPath: path))
+            // A few seconds of video at most: how far it got, not where it is.
+            var furthest = 0.0
+            for _ in 0..<600 where furthest < 1 {
+                try? await Task.sleep(for: .milliseconds(100))
+                furthest = max(furthest, app.player.elapsed)
+            }
+            checks["played"] = furthest
+            checks["playError"] = app.player.errorDetail
+            publish(app.connection)
+        }
+        Task {
+            let page = WKWebView(frame: .zero)
+            webView = page
+            // Long enough that WebKit compiles it.
+            let sum = try? await page.evaluateJavaScript("(() => { let s = 0; for (let i = 0; i < 3e7; i++) s = (s + i) % 1000003; return s })()")
+            checks["script"] = (sum as? NSNumber).map { $0.intValue > 0 } ?? false
+            webView = nil
+            publish(app.connection)
+        }
     }
 
     /// Live checks only (`scripts/live_extension_run.py --app`): an isolated

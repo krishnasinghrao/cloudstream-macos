@@ -75,6 +75,8 @@ struct PlaybackSettingsView: View {
                         Button("Edit…") { showSourceEditor = true }
                     }
                 }
+                Toggle("Use more connections when a source is slow", isOn: $preferences.usesMoreConnections)
+                    .help("Some servers limit how fast each connection is. When that is too slow for the video, CloudStream opens a few more. Servers that refuse are left at one")
                 Picker("When a source keeps buffering", selection: $preferences.stallAction) {
                     ForEach(StallAction.allCases) { action in
                         Text(action.label).tag(action)
@@ -83,7 +85,7 @@ struct PlaybackSettingsView: View {
             } header: {
                 Text("Sources")
             } footer: {
-                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order. A source keeps buffering when playback waits 30 seconds within two minutes, or 25 seconds at once, while the stream downloads slower than it plays. When other sources have been faster on this connection, another source plays; when the connection itself is too slow for the stream, a lower quality of it plays instead.")
+                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order. A source keeps buffering when playback waits 30 seconds within two minutes, or 25 seconds at once, while the stream downloads slower than it plays. When other sources have been faster on this connection, another source plays, sooner if it proves faster while this one stands still. When the connection itself is too slow for the stream, a lower quality of it plays instead.")
                     .foregroundStyle(.secondary)
             }
 
@@ -449,6 +451,10 @@ struct SubtitleSettingsView: View {
             } footer: {
                 Text("The first language available is selected. Downloads save subtitles in the first language. A show's own choice (remembered per title) wins.")
                     .foregroundStyle(.secondary)
+            }
+
+            if SubtitleFinder.shared.isAvailable {
+                OpenSubtitlesSettingsSection(preferences: preferences)
             }
 
             Section("Appearance") {

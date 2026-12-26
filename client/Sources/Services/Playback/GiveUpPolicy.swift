@@ -19,9 +19,20 @@ struct GiveUpPolicy: Sendable {
     /// After a start, a higher-ranked link that arrives within this time,
     /// before the first frame, replaces the one loading.
     var startSwitchWindow: Duration = .seconds(3)
+    /// A link whose stream has not opened by now gets company: another source
+    /// loads beside it, and whichever shows a picture first plays.
+    var companionAfter: Duration = .seconds(4)
+    /// The first source sends data, only the stream isn't open yet: loading a
+    /// second one would take from the same line. It gets this long.
+    var companionAfterData: Duration = .seconds(8)
+    /// A host that has not answered at all by now gives way to a companion of
+    /// another quality too.
+    var unansweredSource: Duration = .seconds(6)
     /// A link whose stream has not opened by now gives way to the next one
     /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
+    /// How many sources one start may try beside the first.
+    var companions = 3
     /// How long one load may stay without a first frame before it counts as
     /// failed. Longer than the engine's own 20 s network timeout, so that
     /// timeout normally reports first. Extended once while buffering.
@@ -29,13 +40,22 @@ struct GiveUpPolicy: Sendable {
     /// One fresh search's budget, within the engine's 45 s maximum.
     var linksRefreshBudgetMs = 30_000
 
+    /// A search that found nothing this quickly is asked once more, after
+    /// `emptyLookupWait`: in the maintainer's logs of December 2026 most
+    /// such answers came within 4 s, often just after another title had
+    /// played, and passed by themselves.
+    var quickEmptyLookup: Duration = .seconds(10)
+    var emptyLookupWait: Duration = .seconds(3)
+
     // MARK: Trying the same link again
 
     /// A load that fails just after the Mac woke is tried again after this, once.
     var wakeRetryDelay: Duration = .seconds(3)
     /// A site that answered "too many requests" is left alone this long
     /// before the same link is tried once more.
+    /// A site that says how long is left alone that long, up to `longestBusyWait`.
     var rateLimitRetryDelay: Duration = .seconds(3)
+    var longestBusyWait: Duration = .seconds(30)
     /// The first pause before a live stream reconnects; it doubles twice.
     var liveRecoveryDelay: Duration = .seconds(1)
     /// Paused this long, a stream's links are fetched again, since they may
@@ -66,6 +86,16 @@ struct GiveUpPolicy: Sendable {
         var starvedTotal: Duration = .seconds(30)
         var window: Duration = .seconds(120)
         var long: Duration = .seconds(25)
+        /// From here on the next source gets ready behind this one. It takes
+        /// over at the limits above, or sooner when it has proven faster than
+        /// the video plays while this one still stands still.
+        var prepareTotal: Duration = .seconds(8)
+        var prepareLong: Duration = .seconds(5)
+    }
+
+    /// How long to leave a busy site alone, which may have asked for a time.
+    func busyWait(asked: Duration?) -> Duration {
+        max(rateLimitRetryDelay, min(asked ?? .zero, longestBusyWait))
     }
 
     // MARK: A failed link
@@ -176,14 +206,48 @@ struct GiveUpPolicy: Sendable {
         let counts = facts.kind != .rateLimited && !facts.kind.isRefusal && !facts.handPicked
         return .moveOn(countsAgainstSource: counts)
     }
+}
 
-    /// The link to move on to after `current`: the next one in rank order
-    /// that has not failed. After a busy site, another site comes first.
-    /// Links before `current` were tried already, after a return to an
-    /// earlier source, and each would cost a load deadline to fail again.
-    static func nextLink(after current: Int, in links: [StreamLinkDto], failed: Set<String>, busyHost: String?) -> Int? {
-        let untried = links.indices.filter { $0 > current && !failed.contains(links[$0].url) }
-        guard let busyHost else { return untried.first }
-        return untried.first { SourceLearning.host(of: links[$0]) != busyHost } ?? untried.first
+/// A search for a title's sources that ended without one.
+struct EmptyLookup: Equatable, Sendable {
+    /// What went wrong, for the log.
+    var detail: String
+    /// The engine's code for it; nil when nobody said why.
+    var code: String?
+    /// What the provider's site answered, when that was the reason.
+    var status: Int?
+    /// The engine says that it may work the next time.
+    var mayPass = false
+
+    init(detail: String) { self.detail = detail }
+
+    init(_ failure: OperationFailureDto) {
+        detail = failure.publicMessage
+        code = failure.code
+        status = failure.remoteStatus
+        mayPass = failure.retryable
+    }
+
+    /// Some sites turn a lookup away for a moment, and the extension then
+    /// reports that it found nothing. One that said "too many requests" is
+    /// left alone, and a search that took long already had its chance.
+    func isWorthAnotherLook(after took: Duration, within limit: Duration) -> Bool {
+        took < limit && status != 429 && (mayPass || code == "provider_no_data")
+    }
+
+    /// The error card's one line, when the reason is plain enough to say;
+    /// nil says no more than that the video can't play.
+    var message: String? {
+        switch code {
+        case "provider_no_data":
+            // The engine's own words when it knows more than that.
+            detail == "The provider returned no data for this operation." ? "The provider has nothing to play here right now." : detail
+        case "unsupported_sources": detail
+        case "remote_http_failure": status.map { "The provider’s site answered with an error (\($0))." }
+        case "timeout", "network_timeout": "The provider took too long to answer."
+        case "dns_failure": "The provider’s site couldn’t be found."
+        case "tls_failure", "connection_refused", "connection_reset", "network_failure": "The provider’s site couldn’t be reached."
+        default: nil
+        }
     }
 }

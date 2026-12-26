@@ -106,12 +106,13 @@ PY
 echo "==> Running every client and UI test"
 mkdir -p "$repo/client/build/test-results"
 result_dir="$(mktemp -d "$repo/client/build/test-results/full.XXXXXX")"
-selection=()
+# The player test set needs its own servers and clips: run_player_set.sh.
+selection=("-skip-testing:CloudStreamMacTests/PlayerSetTests")
 for name in ${CS_FULL_ONLY_TESTING:-}; do selection+=("-only-testing:$name"); done
 status=0
 "$repo/scripts/run_logged.sh" "$result_dir/xcodebuild.log" \
     xcodebuild -xctestrun "$xctestrun" -derivedDataPath "$derived" \
-    -destination 'platform=macOS,arch=arm64' test-without-building ${selection[@]+"${selection[@]}"} \
+    -destination 'platform=macOS,arch=arm64' test-without-building "${selection[@]}" \
     -resultBundlePath "$result_dir/tests.xcresult" || status=$?
 
 summary="$(xcrun xcresulttool get test-results summary --path "$result_dir/tests.xcresult")"

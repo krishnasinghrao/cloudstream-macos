@@ -117,7 +117,7 @@ class TranslationGuardTest {
         assertEquals("ResourcePlugin.load", oversized.single().label)
         val out = kotlin.io.path.createTempFile(suffix = ".jar")
         try {
-            java.nio.file.Files.write(out, com.lagradost.macos.dex.DexTranslator.translate(TranslationGuard.guard(dex, oversized)) { it.name }.jar)
+            java.nio.file.Files.write(out, com.lagradost.macos.dex.DexTranslator.translate(TranslationGuard.guard(dex, oversized), { _, _ -> "java/lang/Object" }) { it.name }.jar)
             val loader = java.net.URLClassLoader(arrayOf(out.toUri().toURL()), javaClass.classLoader)
             val plugin = loader.loadClass("fixture.ResourcePlugin").getDeclaredConstructor().newInstance()
             val failure = assertFailsWith<java.lang.reflect.InvocationTargetException> {

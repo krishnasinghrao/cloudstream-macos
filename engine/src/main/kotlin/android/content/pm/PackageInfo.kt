@@ -13,3 +13,13 @@ open class PackageInfo {
     open fun getLongVersionCode(): Long = versionCode.toLong()
     open fun setLongVersionCode(longVersionCode: Long) { versionCode = longVersionCode.toInt() }
 }
+
+/** Which app answers an intent. None does on the Mac, so there is never one ([PackageManager.queryIntentActivities]). */
+open class ResolveInfo {
+    @JvmField var activityInfo: ActivityInfo? = null
+}
+
+open class ActivityInfo {
+    @JvmField var packageName: String? = null
+    @JvmField var name: String? = null
+}

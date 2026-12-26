@@ -8,8 +8,8 @@ import java.io.InputStream
  * An extension's own compiled resources, read from the verified
  * archive's `resources.arsc`. Values, names and identifiers work as on
  * Android. Layouts and drawables are Android UI, which the Mac engine does not
- * render: those methods are absent, so such code fails where it runs (only
- * Android settings screens use them) instead of receiving fake objects.
+ * render: those methods are absent here, and answer null where an extension
+ * calls them (StandIns).
  */
 open class Resources internal constructor(
     private val table: ResourceTable?,
@@ -22,6 +22,11 @@ open class Resources internal constructor(
     }
 
     fun getAssets(): AssetManager = assets
+
+    private val metrics by lazy { android.util.DisplayMetrics() }
+    private val device by lazy { Configuration() }
+    open fun getDisplayMetrics(): android.util.DisplayMetrics = metrics
+    open fun getConfiguration(): Configuration = device
 
     fun getIdentifier(name: String, defType: String?, defPackage: String?): Int = table?.identifier(name, defType, defPackage) ?: 0
 

@@ -189,7 +189,9 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
         _ = mpv_set_property_string(mpv, "user-agent", split.userAgent ?? defaultUserAgent ?? "")
         let demuxer = MetalVideoView.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent,
                                                     decryption: source.decryption)
-        var args = ["loadfile", source.resource.url, "replace"]
+        // Through the video's own loader where there is one: it has the file's
+        // index already, and the video comes first there.
+        var args = ["loadfile", MediaLoaderStream.playing(source.resource.url) ?? source.resource.url, "replace"]
         if demuxer != MetalVideoView.demuxerOptions {
             args += ["-1", MetalVideoView.lengthPrefixed("demuxer-lavf-o", demuxer)]
         }
@@ -245,6 +247,7 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
             defaultUserAgent = String(cString: raw)
             mpv_free(raw)
         }
+        MediaLoaderStream.attach(to: mpv, as: .preview)
         handle = mpv
         return mpv
     }
@@ -276,7 +279,7 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
         ("cache", "no"), ("demuxer-max-bytes", "8MiB"), ("demuxer-max-back-bytes", "0"),
         ("demuxer-readahead-secs", "0"), ("network-timeout", "10"),
         ("input-default-bindings", "no"), ("media-controls", "no"),
-    ]
+    ] + MetalVideoView.keptBehaviour
 
     /// A NULL-terminated C argument vector, valid for the closure only.
     private static func withArgv<T>(_ args: [String], _ body: (inout [UnsafePointer<CChar>?]) -> T) -> T {

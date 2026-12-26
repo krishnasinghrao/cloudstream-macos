@@ -19,6 +19,7 @@ is refused, because GitHub links it to that account and shows its avatar on
 the release page; write it in backticks instead.
 """
 import argparse
+import difflib
 import os
 import re
 import sys
@@ -29,6 +30,8 @@ PROJECT_YML = Path("client/project.yml")
 PBXPROJ = Path("client/CloudStreamMac.xcodeproj/project.pbxproj")
 CHANGELOG = Path("CHANGELOG.md")
 UNRELEASED = "## Unreleased"
+# How much of a released entry must stay for a change to count as rewording.
+REWORDED = 0.6
 
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 YML_VERSION = re.compile(r'^(\s*MARKETING_VERSION:\s*")([^"]*)(")', re.M)
@@ -153,6 +156,11 @@ def without_code(text: str) -> str:
     return re.sub(r"`[^`\n]*`", "", text)
 
 
+def bare_names(text: str) -> list:
+    """Every `@name` in text whose code was taken out."""
+    return re.findall(r"(?<![\w.@/`-])@[A-Za-z0-9][A-Za-z0-9-]*", text)
+
+
 def check_anonymous(text: str, repo: str = "") -> None:
     """Refuses notes that name a person: a bare @handle, GitHub's generated
     notes, or the repository owner's login (a github.com/<owner>/... link
@@ -161,8 +169,8 @@ def check_anonymous(text: str, repo: str = "") -> None:
     owner = repo.split("/", 1)[0] if "/" in repo else ""
     if owner and re.search(rf"(?<![\w-]){re.escape(owner)}(?![\w-])", text, flags=re.I):
         problems.append(f"the repository owner's login '{owner}' (a link or mention names them)")
-    for match in re.finditer(r"(?<![\w.@/`-])@[A-Za-z0-9][A-Za-z0-9-]*", without_code(text)):
-        problems.append(f"bare {match.group(0)} (GitHub links it to that account; put it in backticks)")
+    for name in bare_names(without_code(text)):
+        problems.append(f"bare {name} (GitHub links it to that account; put it in backticks)")
     for phrase in GENERATED_NOTES:
         if phrase.lower() in text.lower():
             problems.append(f"'{phrase}' (GitHub's generated notes, which name contributors)")
@@ -194,15 +202,40 @@ def released_sections(text: str) -> dict:
     return found
 
 
-def check_released(released: str, head: str) -> None:
-    """Refuses a changelog that changes a version already released. An entry
-    added while a release is cut can merge under the new version's heading
-    without a conflict, and would then be missing from the next release."""
+def blocks(section: str) -> list:
+    """A section's headings, entries and paragraphs in order, each as words."""
+    parts = re.split(r"\n(?=\s*- |#|\s*\n)", section)
+    return [part.split() for part in parts if part.strip()]
+
+
+def reworded(before: list, after: list) -> bool:
+    """Whether two blocks are one entry in other words. A heading stays as it
+    is. Two different entries share less than half of their words in order."""
+    if before == after:
+        return True
+    if before[0].startswith("#") or (before[0] == "-") != (after[0] == "-"):
+        return False
+    return difflib.SequenceMatcher(None, before, after, autojunk=False).ratio() >= REWORDED
+
+
+def check_released(released: str, head: str) -> list:
+    """Refuses a changelog that adds, removes, moves or replaces an entry of a
+    version already released. An entry added while a release is cut can merge
+    under the new version's heading without a conflict, and would then be
+    missing from the next release. Rewording an entry is allowed, so a mistake
+    in it can be corrected. Returns the versions that were reworded."""
     now = released_sections(head)
-    changed = [v for v, body in released_sections(released).items() if now.get(v) != body]
+    changed, rewordings = [], []
+    for version, body in released_sections(released).items():
+        before, after = blocks(body), blocks(now.get(version, ""))
+        if version not in now or len(before) != len(after) or not all(map(reworded, before, after)):
+            changed.append(version)
+        elif before != after:
+            rewordings.append(version)
     if changed:
-        raise ReleaseError("CHANGELOG.md changes released versions: " + ", ".join(changed)
-                           + f" (new entries go under '{UNRELEASED}')")
+        raise ReleaseError("CHANGELOG.md adds, removes or replaces entries of released versions: " + ", ".join(changed)
+                           + f" (new entries go under '{UNRELEASED}'; only rewording is allowed here)")
+    return rewordings
 
 
 def main(argv=None) -> int:
@@ -234,8 +267,8 @@ def main(argv=None) -> int:
             check_anonymous(args.file.read_text(encoding="utf-8"), args.repo)
             print("release notes name no one")
         elif args.command == "check-released":
-            check_released(args.released.read_text(encoding="utf-8"), read(args.root, CHANGELOG))
-            print("released versions unchanged")
+            rewordings = check_released(args.released.read_text(encoding="utf-8"), read(args.root, CHANGELOG))
+            print("released versions keep their entries" + (f"; reworded: {', '.join(rewordings)}" if rewordings else ""))
     except ReleaseError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

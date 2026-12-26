@@ -21,6 +21,8 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Green button / F / double-click fullscreen; controls adapt.
 - [ ] Resume: start an episode mid-way, close, reopen — playback resumes (no silent restart at 0:00).
 - [ ] Multi-subtitle episode: all subtitle tracks appear in the captions menu.
+- [ ] Find Subtitles… in the captions menu, windowed and in full screen: finds subtitles for a film and an episode, the picked one shows at once, and playing the episode again brings it back. On a downloaded video the file lands beside it.
+- [ ] Settings ▸ Subtitles: signing in to OpenSubtitles.com shows the downloads left today; signing out clears it.
 - [ ] Subtitle color Yellow/Cyan/Green render visibly and correctly.
 - [ ] No PiP button in the HUD.
 - [ ] Continuous Playback OFF (Settings ▸ Playback): episode end closes the player. ON: next episode auto-starts.
@@ -30,7 +32,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Live seeking: ←/→ and the scrubber move only inside the drawn (downloaded) part; pausing or seeking shows **Replay** and **Go Live**, which returns to the broadcast.
 - [ ] Live reconnect: cut the network for a few seconds, then for a minute. The first reconnects by itself; the second ends in an error with **Try Again**. Pausing during a reconnect stops it; play resumes it.
 - [ ] Live history: the channel is in History with no percentage and not in Continue Watching.
-- [ ] Error card: one plain line, **Try Again** and **Close**. Try Again plays a source that has not failed yet, else the same one again; Close closes the player.
+- [ ] Error card: one plain line, which names the reason when a search for sources found none (a site that answers with an error or can't be reached), **Try Again** and **Close**. Try Again plays a source that has not failed yet, else the same one again; Close closes the player.
 - [ ] Quiet player: while a video loads or re-buffers only the spinner shows; a failed source, fresh links or a reconnect put no note on screen; a source that keeps buffering is left without a question.
 
 ## Library & Home
@@ -56,6 +58,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Settings ▸ Library ▸ Suggest titles from my library off: no hero, no suggestion rows, and More Like This is the provider's list alone.
 - [ ] More Like This on a title whose provider lists nothing shows the user's own similar titles, or no row at all.
 - [ ] Open the app several times, also right after deleting its window settings: the sidebar never changes its width or cuts its names, and the hero appears once, with its picture.
+- [ ] On macOS 27 every sidebar row keeps its icon, also in Mission Control: blue, white on a blue selection, grey when another app is in front.
 - [ ] The Home library shelf remembers its collection across relaunch and shows it in that collection's sort, custom order included.
 - [ ] A source picked in the player's Quality & Sources menu is tried first the next time that title plays; automatic failover does not change it.
 - [ ] Sort menu is a single picker (no nested blue "Sort By ›" submenu).
@@ -198,6 +201,7 @@ logic behind each; none of the items below has been performed yet.
 - [ ] Restore: import a backup while the engine is starting — the library restores, Settings shows "Finish Restoring Extensions", and finishing adds the repositories without changing the library again.
 - [ ] Restore: choose a backup, switch profile before confirming — nothing is restored into the other profile.
 - [ ] Android import with two accounts: the dialog offers all accounts or one; conflicts are listed.
+- [ ] History: right-click a row, choose Change Poster…, and the new poster shows there and in the library.
 - [ ] History: play a movie, see it in History and in "Movies watched"; remove its row; relaunch — it stays removed and Continue Watching no longer offers it.
 - [ ] Player: start a dub episode of an anime; Next/Previous and autoplay stay within dub and in season/episode order.
 - [ ] Player: take a screenshot into a folder that cannot be written — the notice says it could not be saved.

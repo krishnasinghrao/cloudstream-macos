@@ -38,13 +38,31 @@ internal object TranslationGuard {
     /** A translated DEX: the JAR, and the methods in it that throw instead of running. */
     class Translated(val jar: ByteArray, val untranslated: List<Oversized>)
 
-    fun translate(dex: ByteArray): Translated {
+    /** [parents] gives the parent class of each of the extension's own classes, from all its DEX files ([parents]). */
+    fun translate(dex: ByteArray, parents: Map<String, String> = parents(listOf(dex))): Translated {
         val oversized = scan(dex)
-        val result = DexTranslator.translate(guard(dex, oversized), ::stubMessage)
+        val result = DexTranslator.translate(guard(dex, oversized),
+            { first, second -> HostTypes.commonParent(first, second, parents) }, ::stubMessage)
         // Only the finished code shows whether it is over the JVM's limit.
         val failed = result.failed.map { Oversized(it.owner, it.name, it.desc, statements = 0, registers = 0) }
             .filter { method -> oversized.none { it.owner == method.owner && it.name == method.name && it.descriptor == method.descriptor } }
         return Translated(result.jar, oversized + failed)
+    }
+
+    /** Each class in [dexes] and its parent, under their translated names. */
+    fun parents(dexes: Collection<ByteArray>): Map<String, String> {
+        val parents = HashMap<String, String>()
+        // As dex2jar names classes: a hyphen isn't allowed in one.
+        fun name(type: String) = type.removePrefix("L").removeSuffix(";").replace('-', '_')
+        for (dex in dexes) MultiDexFileReader.open(dex).accept(object : DexFileVisitor() {
+            override fun visit(access: Int, className: String, superClass: String?, interfaceNames: Array<out String>?): DexClassVisitor? {
+                // An interface has none the verifier could use.
+                val parent = if (access and ACC_INTERFACE != 0) null else superClass
+                parents.putIfAbsent(name(className), parent?.let(::name) ?: HostTypes.OBJECT)
+                return null
+            }
+        }, SKIP or com.googlecode.d2j.reader.DexFileReader.SKIP_CODE)
+        return parents
     }
 
     /** What a method that was not translated throws. */
@@ -157,6 +175,7 @@ internal object TranslationGuard {
 
     private const val EXCEPTION = "Ljava/lang/UnsupportedOperationException;"
     private const val ACC_STATIC = 0x0008
+    private const val ACC_INTERFACE = 0x0200
     /** The scan needs only code. */
     private const val SKIP = com.googlecode.d2j.reader.DexFileReader.SKIP_DEBUG or com.googlecode.d2j.reader.DexFileReader.SKIP_ANNOTATION
 }

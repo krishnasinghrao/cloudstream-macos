@@ -131,7 +131,7 @@ replacement's reservation. Retirement cancels an unpublished startup and
 prevents it from publishing or launching after preparation resumes.
 
 Past the 8-worker soft cap, the least recently used idle worker is stopped and
-admission waits for its confirmed exit. Callers awaiting startup are counted before obtaining a worker, and call
+admission waits for its confirmed exit (amended for searches, below). Callers awaiting startup are counted before obtaining a worker, and call
 leases are acquired under the same pool lock as eviction. This closes the gap
 between startup publication and sending the request. A provider waiting on routed extraction remains busy.
 When all reservations are busy, starting or stopping, up to 4 overflow slots
@@ -169,3 +169,29 @@ in its own state folder, which no extension can write to.
 identity and private data, not the caller's; the caller receives only
 sanitized links and subtitles. Extensions still cannot read each other's files
 or cookies.
+
+## Amendment (26 December 2026): a search doesn't restart what it still needs
+
+A day's log on an 8 GB Mac held 549 worker starts, 296 of them within 5 s of the
+same extension's stop. Typing replaces the search with every letter, and each
+search asks all extensions. A worker is idle between two of them, so admission
+stopped it although its next call was already queued. Now:
+
+- A search says which extensions it will ask (`WorkerHandle.expectCall`) before
+  any of them runs. An idle worker with such a call is not stopped for another
+  one, unless a start has waited 2 s for a place or can't wait at all.
+- Below 8 regular places (Macs under 24 GB), two of the overflow places are
+  also used rather than stop a worker used in the last two minutes
+  (`WorkerPool.burst`). The most that can run is unchanged: 6 on 8 GB, 9 on
+  16 GB. The extra ones stop once unused for two minutes, where they used to
+  stay for five.
+- Among idle workers, those unused for two minutes go first, then the least
+  recently used; the extension whose title is open and the ones worth keeping
+  warm go last.
+- A start that has no place yet is dropped once nobody waits for it.
+
+`WorkerChurnTest` runs the scripted search with an 8 GB Mac's limits. Three
+searches over 8 extensions took 22 starts and now take 12, the fewest possible
+with 6 places; over 6 extensions 9 became 6, one each. `worker.started` carries
+`sinceStopMs`, `worker.evicted` carries `idleMs`, and `search.finished` says how
+many extensions a search had to start.

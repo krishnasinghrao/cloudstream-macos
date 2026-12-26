@@ -406,6 +406,9 @@ struct PlayerTrackMenuContent: View {
         Button("Add Subtitle File…") {
             Self.chooseSubtitleFile(for: player)
         }
+        if SubtitleFinder.shared.isAvailable, !player.isLive {
+            Button("Find Subtitles…") { FindSubtitlesWindow.present(for: player) }
+        }
 
         Section("Subtitle Delay: \(PlayerTrackMenuContent.delayLabel(player.subtitleDelay))") {
             Button("Earlier by 0.1 s (Z)") { player.adjustSubtitleDelay(by: -0.1) }
@@ -532,6 +535,19 @@ struct PlayerMirrorPicker: View {
             }
         }
         .pickerStyle(.inline)
+        if player.streamQualities.count > 1 {
+            Divider()
+            Picker("Quality of This Source", selection: Binding(
+                get: { player.pickedQuality },
+                set: { player.selectQuality($0) },
+            )) {
+                let playing = player.streamQualities.first { $0.bandwidth == player.playingQuality }
+                Text(playing.map { "Automatic (\($0.label))" } ?? "Automatic").tag(Int?.none)
+                ForEach(player.streamQualities) { quality in
+                    Text(player.label(of: quality)).tag(Int?.some(quality.bandwidth))
+                }
+            }
+        }
         if player.hasLearnedSources {
             Divider()
             Button("Reset Learned Sources for This Title") { player.resetLearnedSources() }

@@ -110,19 +110,47 @@ applies. Another local process
 would have to guess an id to read a resource the user is already playing; it
 gains no way to make the engine fetch anything else.
 
+## Keys of encrypted downloads
+
+Some sources send a stream encrypted (ClearKey) and hand its key to the player.
+The app uses only such a key: it fetches none from a licence server and refuses
+every other kind of protection (`LinkIntake.clearKey`). A download stays
+encrypted with that key ([ADR-0031](adr/0031-keyed-downloads.md)), and nothing
+unscrambled is written, not even for a moment.
+
+- **On disk:** `~/Library/Application Support/CloudStream/DownloadKeys.noindex/<download id>/key`,
+  owner-only (0600 in a 0700 folder). An extension's sandbox can't read it.
+  It is removed with the download and with a cancelled or failed one. A launch
+  removes what a crash left, once the downloads list has an entry again.
+- **Never in an argument,** which any program of the user can read: ffmpeg gets
+  the name of the file (`-/decryption_key <file>`, a small patch in
+  `scripts/media-patches`). ffmpeg's own output, which could quote a key, is
+  only read for the kind of error and never logged.
+- **Nowhere else:** not in the downloads list, logs, the diagnostics export,
+  or backups (`KeyedDownloadTests`). Nothing passes it to Spotlight or to an AI
+  client.
+- **No part left open:** ffmpeg marks a track as encrypted even where its MP4
+  writer doesn't encrypt it, as with AC-3 sound. A second patch closes that and
+  refuses the formats that have the same gap.
+
+This keeps the file from being copied and watched elsewhere by accident. It is
+no protection from the user or from programs running as the user, which can read
+the key file.
+
 ## Entitlements
 
 | File | Entitlement | Why it is there |
 |---|---|---|
 | App | `cs.disable-library-validation` | Development builds are ad-hoc signed, so libmpv and the bundled libraries carry no team identity to validate against. A Developer ID build signs every nested library with one identity and may not need it; unverified without such a build |
-| App | `cs.allow-jit`, `cs.allow-unsigned-executable-memory` | Historical. The app process itself runs no JIT: the JVM has its own entitlements and WebKit's JIT runs in its own processes. A copy of the development build re-signed without these two launched, started its engine and passed the smoke launch (2 October 2026); playback and the anti-bot web view were not exercised that way, so the file is unchanged |
 | App | `network.client`, `network.server` | App Sandbox entitlements; inert because the app is not sandboxed (Hardened Runtime only) |
 | `java` | `cs.allow-jit`, `cs.allow-unsigned-executable-memory`, `cs.disable-library-validation` | HotSpot's JIT, and Netty's native libraries extracted at run time. `allow-dyld-environment-variables` is not granted |
 | ffmpeg, `jspawnhelper` (ad-hoc builds only) | `cs.disable-library-validation` (`client/adhoc-tool.entitlements`) | Every build runs under the Hardened Runtime. Ad-hoc libraries carry no team identity, so library validation would refuse them. Developer ID builds sign every library with one team, so these tools get no entitlements there |
 
-Removing the app's two JIT entitlements and the two inert sandbox keys is a
-candidate change. It needs playback, the web-view solver and a notarized
-Developer ID build checked first, so it is recorded here rather than made.
+The app has no JIT entitlements since 1.7.0. It compiles no code at run time:
+the JVM has its own entitlements and WebKit's JIT runs in WebKit's processes. The
+smoke launch of every packaged build plays a video and runs a web page's script
+in the signed app, so a library that starts to need them fails the build. The two
+inert sandbox keys are kept until a Developer ID build can be checked.
 
 ## Managed configuration
 
@@ -143,19 +171,28 @@ Organizations deploy a configuration profile for the app's preference domain. On
 
 ## Anti-bot bridge
 
-Challenges are detected by an OkHttp interceptor (`SolveInterceptor`), the request parks in `SolveBridge` (bounded 90 s), the client solves it in an offscreen WKWebView with a fresh nonpersistent store and returns only root-scoped `cf_clearance` cookies. Daemon clearance cookies are scoped to HTTPS origin, held in memory for at most five minutes and capped at 128 origins. A challenge a worker asked for is answered to that worker only; its cookies never enter the engine's shared cache.
+Challenges are detected by an OkHttp interceptor (`SolveInterceptor`), the request parks in `SolveBridge` (bounded 90 s), the client solves it in an offscreen WKWebView with a fresh nonpersistent store and returns only root-scoped `cf_clearance` cookies. A check that needs a person is shown to them on request, in a page with the same store, proxy and navigation rules, where links can't be followed; the banner and the sheet name the site it belongs to. Daemon clearance cookies are scoped to HTTPS origin, held in memory for at most five minutes and capped at 128 origins. A challenge a worker asked for is answered to that worker only; its cookies never enter the engine's shared cache.
 
 Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirects, public-address DNS validation, no proxy or cookie jar, bounded concurrency and byte limits (manifest 2 MiB, lists 8 MiB, artifacts 32 MiB), strict JSON validation.
+
+## OpenSubtitles
+
+[ADR-0032](adr/0032-opensubtitles.md). Nothing is sent before the user opens Find Subtitles…, signs in, or turns on the automatic search.
+
+- **What is sent**, to `opensubtitles.com` and its subdomains over HTTPS only: a title's IMDb or TMDB number, or its name and a film's year; season and episode; the wanted languages; the picked file's number; the app's key and version. Never the source, its address, the extension, or anything from the library. The service sees the Mac's IP address, by which it counts downloads.
+- **The account is optional.** Name, password and token are one Keychain item; the name alone also stands in the preferences. The password goes to the sign-in address only, the token to the API only, the file's own address gets neither, nor the key. Signing out deletes the item and ends the token there. A password that is refused later is deleted and never tried again.
+- **The way there** is the engine's web-content proxy, or macOS's own networking when that isn't up. Redirects and file addresses outside their domain are refused, and an answer is cut off at 4 MiB, a file at 5 MiB, while it arrives.
+- **A file is a stranger's.** It is asked for as SRT and kept only if it is text with timed lines; then it is opened like a file the user added. The files for streamed titles are kept in `Application Support/CloudStream/Subtitles`, named after their release.
 
 ## Residual risks
 
 1. **Extensions are arbitrary code.** Workers confine them to their own directory and to public internet hosts reached through the engine's egress proxy; a signature gives key continuity only (trust on first use), so every repository whose key no policy pins needs the user's consent.
 2. **Loopback authentication** — local processes of the same user can reach the listener; routes require the bearer token except `/health` and reads of a relay resource by its id. Web pages cannot use it through DNS rebinding (Host check).
-3. **ffmpeg/libmpv** execute remote-controlled URLs; protocol whitelists, scheme checks and header sanitization apply. ffmpeg and external players receive only Referer and User-Agent as arguments; any other header (credentials, custom tokens), and every header for QuickTime, sends the stream through the relay instead, and a relayed external player gets a `127.0.0.1` URL and no headers at all.
+3. **ffmpeg/libmpv** execute remote-controlled URLs; protocol whitelists, scheme checks and header sanitization apply. ffmpeg and external players receive only Referer and User-Agent as arguments; any other header (credentials, custom tokens), and every header for QuickTime, sends the stream through the relay instead, and a relayed external player gets a `127.0.0.1` URL and no headers at all. The player does not check the certificates of video hosts ([ADR-0028](adr/0028-player-base.md)), so whoever controls the network can replace a video, as with one that comes over plain HTTP; the relay checks them. Single files load through the app's own loader ([ADR-0030](adr/0030-media-loader.md)): request headers other than User-Agent, Referer, Origin and Accept stay with the file's own origin, and it follows no redirect to this Mac or the local network. What a playing video keeps on disk (`Caches/…/ReadAhead`, readable by this account only) has no name from the start and is gone when it closes; streams with a key are never kept there.
 4. **Sandbox launcher** — `sandbox-exec` is deprecated by Apple but present on supported macOS versions; without it extensions are refused unless policy allows them unsandboxed. The engine process itself is not sandboxed (ADR-0016).
 5. **Logs** — extension stderr is not persisted unless `-Dcs.extensionLogs=verbose`; every engine log value is redacted at write time, and logs and engine folders are owner-only.
 6. **Keychain** — items use the data protection keychain where the build has an access group; the file-keychain fallback (ad-hoc builds) never writes into an item another process created.
-7. **Blind requests from native media consumers.** libmpv, ffmpeg and external players open the stream URLs an extension returns directly. Their protocol whitelists keep them on HTTP(S), but they can still be pointed at a LAN address; a request is sent and its answer is played or discarded, never returned to the extension. Engine-side relayed fetches and the app's artwork loader refuse local addresses.
+7. **Blind requests from native media consumers.** libmpv, ffmpeg and external players open the stream URLs an extension returns directly. Their protocol whitelists keep them on HTTP(S), but they can still be pointed at a LAN address; a request is sent and its answer is played or discarded, never returned to the extension. (The app's loader leaves such addresses to libmpv, so a media server at home plays.) Engine-side relayed fetches and the app's artwork loader refuse local addresses.
 8. **Updates trust the GitHub repository.** An update must match GitHub's checksum and be validly signed for this app's identifier; a Developer ID build also requires the same signing team. Ad-hoc builds have no identity to pin, so anyone able to publish a release on the repository can ship them an update (ADR-0007).
 9. **Service names on the local network.** Name lookups need mDNSResponder, which a worker may therefore talk to; it also answers Bonjour queries. An extension can so learn the names of devices and services on the local network, though it can connect to none of them. Narrowing this needs a trial on a Mac: without mDNSResponder, some extensions' own lookups may fail.
 10. **JitPack modules are pinned by version, not by content.** NiceHttp, NewPipeExtractor and nanojson come from JitPack, which builds them from their repositories and signs nothing. Only those three are taken from it (`settings.gradle.kts`) and their updates always wait for a maintainer, but a rebuilt artifact under the same version would not be noticed.
@@ -166,6 +203,7 @@ Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirec
 Noted by the October 2026 audit and kept on purpose:
 
 - **TMDB API key in `Info.plist`.** A client key for public metadata (search suggestions, release dates, posters and title logos), so anyone can extract it. Abuse costs only request quota; proxy it through a server if that ever matters. Release builds take it from the `TMDB_API_KEY` repository secret (`package.yml`); requests carry only a title's name or its IMDb/TMDB ID, never anything about the user, and the answers are not cached on disk.
+- **OpenSubtitles API key in `Info.plist`.** Their terms want one key for the app, inside the app, so anyone can extract it. Without a user's own account it only opens the public search and the few downloads a day each address gets. Release builds take it from the `OPENSUBTITLES_API_KEY` repository secret.
 - **`NSAllowsArbitraryLoads`.** Provider artwork and direct downloads are often plain HTTP, so App Transport Security is relaxed app-wide. That content is untrusted anyway: images go through the bounded decoder, downloads through the protocol whitelist, and anything carrying credentials through the relay. Engine IPC is loopback only and authenticated.
 - **Development builds are ad-hoc signed.** They carry the Hardened Runtime like a release, but no Developer ID or notarization, and library validation is disabled (see Entitlements). Never distribute a development DMG.
 

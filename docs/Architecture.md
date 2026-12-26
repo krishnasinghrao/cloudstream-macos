@@ -95,7 +95,7 @@ graph TD
         Auth["Bearer Token Auth (In-Memory Cryptographic Secret)"]
     end
 
-    subgraph "Headless Scraper Daemon (Kotlin JVM 17+)"
+    subgraph "Headless Scraper Daemon (Kotlin JVM 17)"
         Ktor["Ktor Embedded Server (Netty Engine)"]
         CSCore["CloudStream :library Engine"]
         AndroidStubs["Android API Mock Layer (Context, Base64, Log, Uri)"]
@@ -140,44 +140,26 @@ The frontend is a 100% native macOS application compiled in **Swift 6** using **
 
 ### 2.1 Responsibilities
 * **Process Supervision:** Launches the Kotlin daemon on application startup on a randomized loopback port; manages health pings (`/health`) and handles graceful shutdown (`SIGTERM`) on quit.
-* **CloudStream Native macOS Interface:** 
-  - Translucent frosted sidebar with `.ultraThinMaterial` implementing CloudStream's 5 core destinations: `Home` (with provider switcher & dynamic homepage sections), `Search` (with `TvType` filters & search history), `Library` (with official `WatchType` statuses: Watching, Plan to Watch, Completed, On Hold, Dropped), `Downloads` (downloaded items & active queue), and `Settings` (Extensions, Providers, Player, Downloads, Sync).
-  - Media Details view preserving CloudStream's exact buttons: Play/Resume, Watch Status dropdown, Dub/Sub toggle, Season selector, and Episode rows (Play, Download, Mirrors).
-  - Clean, unadorned unified titlebar with provider switcher accessory on Home screen.
-  - "Resume Watching" shelf using `.scrollClipDisabled()` and `.scrollTargetBehavior(.viewAligned)` with 16:9 widescreen landscape cards, interactive scrubber bar, and remaining time badges.
-* **Media Playback & Metal 3:** Hosts the `libmpv` viewport via an `NSViewRepresentable` backed by `CAMetalLayer` and `mpv_render_context` with `MPV_RENDER_API_TYPE_METAL`, wiring native zero-copy Metal rendering, floating glass HUD, and keyboard shortcuts.
-* **macOS System Media Integration:**
-  - `MPNowPlayingInfoCenter` & `MPRemoteCommandCenter`: Exposes playback status, show titles, and episode backdrops to macOS Control Center and responds to hardware media keyboard keys.
-  - `AVPictureInPictureController`: Native macOS Picture-in-Picture window support.
+* **Interface:** Home, Search, Library, Downloads, Gallery, Extensions and Settings in a native sidebar window, and a title page with its episodes; [Design.md](Design.md) describes each.
+* **Playback:** hosts `libmpv` in an AppKit view on a `CAMetalLayer` (§4.1), with the controls drawn over it.
+* **System media:** `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` show what plays in Control Center and answer the media keys. Picture in Picture is a floating window of the app's own ([ADR-0004](adr/0004-pip-scope.md)).
 * **Just-In-Time Download Execution:** Resolves stream links dynamically at the moment of download, invoking the bundled `ffmpeg` binary with custom headers and lossless `-c copy` muxing.
 * **Security & Challenge Bridge:** Hosts an offscreen `WKWebView` to execute Cloudflare clearance / anti-bot scripts on behalf of the Kotlin daemon.
 
 ### 2.2 Core Modules in Swift
-```
-App/
-├── Application/
-│   ├── CloudStreamMacApp.swift       # App lifecycle entry point & SwiftData ModelContainer
-│   ├── DaemonSupervisor.swift       # Subprocess lifecycle & heartbeat monitor
-│   └── SecurityVault.swift          # In-memory ephemeral token generator
-├── UI/
-│   ├── Navigation/SidebarView.swift # Apple TV sidebar navigation
-│   ├── Home/HomeView.swift          # Provider Switcher & Dynamic MainPage carousels
-│   ├── Search/SearchView.swift      # Search bar, MeshGradient category cards, and results grid
-│   ├── Library/LibraryView.swift    # WatchType segmented filter (Watching, Plan, Done)
-│   ├── Details/MediaDetailView.swift# Apple TV Hero backdrop, Action Pills, Episode List
-│   ├── Player/MpvPlayerView.swift   # Embedded CAMetalLayer libmpv viewport
-│   ├── Player/PlayerHUDView.swift   # Floating glass transport and subtitle controls
-│   ├── Downloads/DownloadsView.swift# Active and completed downloads table
-│   └── Settings/SettingsView.swift  # Repository URLs and paths
-├── Services/
-│   ├── DaemonClient.swift           # Actor-isolated HTTP client to localhost daemon
-│   ├── DownloadService.swift        # JIT link resolver & ffmpeg process manager
-│   ├── NowPlayingService.swift      # MPNowPlayingInfoCenter & MPRemoteCommandCenter
-│   ├── PipService.swift             # AVPictureInPictureController bridge
-│   └── WebViewSolverService.swift   # WKWebView anti-bot execution bridge
-└── Storage/
-    └── LibraryDatabase.swift        # SwiftData local persistence for history/bookmarks
-```
+
+`client/Sources/`, by folder; [Maintenance.md](Maintenance.md) says which type owns what.
+
+| Folder | What is in it |
+| :--- | :--- |
+| `App/` | The app's entry point, engine launch and recovery (`DaemonSupervisor`, `EngineConnection`), shutdown |
+| `Models/` | What is stored (SwiftData) and shown; `Models/IPC` mirrors the engine's messages |
+| `Services/` | Work without a view: library, downloads, playback decisions, backup, metadata, subtitles, the local MCP server, updates |
+| `ViewModels/` | State shared by views: `AppState`, `WindowSession` for each window, `PlayerViewModel` |
+| `UI/` | One folder for each screen; `UI/Components` holds the shared parts and colours |
+| `PlayerSupport/` | The C bridge to mpv's render API |
+
+`client/MCPServer/` is the small program AI apps start to reach the local MCP server.
 
 ### 2.3 Local Data & Offline Features
 
@@ -229,7 +211,7 @@ repository. All routes are parsed by `DeepLinkRouter` and executed by
 The backend is a lightweight Kotlin JVM daemon that embeds the CloudStream extension API, built here as the Kotlin/JVM [`:library`](../library) module.
 
 ### 3.1 Responsibilities
-* **Android API Mock Layer:** Provides pure Java stub implementations of `android.content.Context`, `android.util.Base64`, `android.util.Log`, and `android.net.Uri` so that community `.cs3` plugins run seamlessly on OpenJDK without Android runtime dependencies.
+* **Android API Mock Layer:** Provides pure Java stub implementations of `android.content.Context`, `android.util.Base64`, `android.util.Log`, and `android.net.Uri` so that community `.cs3` plugins run seamlessly on OpenJDK without Android runtime dependencies. Any other Android part an extension names is filled in when it is translated ([ADR 0029](adr/0029-stand-ins.md)).
 * **Extension Lifecycle:** `InstallationManager` is the only authority for installing, updating, rolling back, enabling and removing extensions. Committed installation receipts (repository + internal name → installation ID, artifact SHA-256, content-addressed catalog evidence, trust tier) are the only execution authority; see [`repository-signing.md`](repository-signing.md) for the Verified and Community tiers.
 * **Search & Extractor Execution:** Executes searches across multiple providers in parallel using Kotlin Coroutines (`Dispatchers.IO`), returning structured metadata.
 * **Stream Resolution:** Executes `loadLinks()` for selected media items, resolving direct video URLs, HLS streams, required HTTP request headers, and subtitle tracks.
@@ -271,13 +253,18 @@ The contract is [`ipc-api.md`](ipc-api.md).
 * **Resource boundary:** `MediaResourcePolicy` accepts provider HTTP(S) URLs with a host and no userinfo/control characters, preserving their original URI spelling. It validates root, playlist, audio and subtitle resources plus request-header syntax before native requests. `PlaybackResource` distinguishes remote resources, closed application-generated EDL plans and explicitly authorized local files. Providers cannot supply pseudo-protocols or claim local authority; selected/downloaded local media and selected subtitle sidecars retain their explicit authorization through reloads. The daemon applies the same validation before URL cleanup and returns terminal `rejected_media_resource` failures without secret URL/header values.
 * **Nested access:** libmpv disables configuration/scripts, file autoload and unsafe playlists, and passes a remote protocol whitelist to both lavf demuxing and streaming. Setup fails if a required boundary option is rejected. Local fixtures verify valid HLS, generated playlists/split tracks, local playback, and rejection of remote manifests/redirects referencing local files. External-player recursive confinement and final packaged validation remain remediation gates.
 * **Header forwarding:** headers are rejected as a whole if names, control characters, case-insensitive duplicates or connection/framing fields are unsafe. Native HTTP header lists preserve commas using mpv's list API; Referer/User-Agent use their dedicated options. Reload clears previous resource headers. Split streams whose audio needs other headers than the video are read through the engine's relay (see Split streams); downloader inputs carry separate scoped headers.
-* **Subtitles:** validated remote `.vtt`/`.srt` resources and explicitly authorized local subtitle files attach after file load, with the existing ASS appearance settings. At most 16 provider subtitles are opened per file, the title's remembered language and the preferred ones first (`SubtitleSelection`); up to 4 more in those languages may join late, and files the user adds don't count.
+* **Subtitles:** validated remote `.vtt`/`.srt` resources and explicitly authorized local subtitle files attach after file load, with the existing ASS appearance settings. At most 16 provider subtitles are opened per file, the title's remembered language and the preferred ones first (`SubtitleSelection`); up to 4 more in those languages may join late, and files the user adds don't count. Find Subtitles… searches OpenSubtitles.com (`Services/Subtitles`, [ADR-0032](adr/0032-opensubtitles.md)); a picked file is kept for its film or episode and opened with it again.
 * **Sequence:** `PlaybackSequence` is the episode order and edition of one session: the sub/dub edition of the episode that started it, then season/episode, with provider order kept for episodes without coordinates. The details screen builds its order with the same type; next/previous, Up Next, autoplay and prefetch read the session's sequence, never the provider's raw list. An episode opened from a downloaded one, or without a network, plays from its downloaded file when there is one; a stream otherwise goes on streaming.
 * **Saved position:** a source that cannot seek to the saved position plays from the start, and nothing is saved until it has played 5 minutes, passed that position, or the user seeks. Moving on from the credits saves the episode as finished, and so does every later save of that session from there on.
 * **Split streams:** video and separate audio are merged into one EDL request, and the native player has one request-header set for all of it. A split link is loaded directly only when every audio track would receive the same headers anyway and the video's credentials cannot reach another audio origin. Otherwise the player registers the video and each audio track with the engine's relay (`MediaRelay`, `/media/relay`), each with its own headers, and loads the same EDL with the relay's loopback addresses: the engine fetches every resource with exactly its headers, forwards only the player's byte range, and the player's own header set never leaves this Mac. An audio track without headers of its own inherits the video's, minus credentials when it lives on another origin. The relay belongs to one load: a mirror switch, a new episode, a failure and closing the player revoke it, and a registration that returns after its load was replaced is revoked instead of used. It serves progressive media and rewritten HLS/DASH manifests; if it cannot be set up (no usable engine, capacity) or a manifest cannot be expressed through it, the mirror is skipped and the reason is shown when no other mirror is left. A link that carries credentials (a cookie the provider's session holds for the stream's host, an authorization header) always goes through it, a segment list included. An upstream request belongs to the read that started it and is cancelled when the player disconnects or the session is revoked. After an engine restart the stream is registered again and resumes where it was. Proven end to end with the real engine jar and mpv 0.41 (`scripts/tests/test_media_relay_playback.py`): two files behind different cookies play from a seek, and the audio origin never sees the video's cookie. External players are handed one address, so they are not offered split or encrypted streams.
 * **Outcomes:** engine start failures (core, initialization, renderer) are reported separately from a failed file and end the attempt without consuming mirrors. Seek and screenshot commands carry a reply tag: a rejected seek stops the pending-position wait, and a screenshot is announced only after a successful reply and an existing file. A load that produces no first frame within 45 s (extended once while buffering) fails over like any failed mirror.
-* **Starting and requests:** a load with a position starts there exactly. That shows nothing until everything from the keyframe before it is downloaded, 30 s on a source that sends 2 Mbit/s, so a file that is open for 1.5 s without a picture starts at that keyframe instead (`armNearStart`). A file is read in one open request; only the servers that slow long requests down are read in 4 MiB requests (`httpStreamOptions(for:)`), because other hosts answer the many requests with 429.
-* **Timeline previews:** they read over a connection of their own, so `updatePreviewPace` fits them to the video in hand: at once from 10 s buffered or with a full buffer, below that only where the pointer rests (0.4 s, or 2 s with under 3 s buffered), and not before the first frame or while the video buffers. Frames already loaded always show.
+* **Starting and requests:** a load with a position starts there exactly. That shows nothing until everything from the keyframe before it is downloaded, 30 s on a source that sends 2 Mbit/s, so a file that is open for 1.5 s without a picture starts at that keyframe instead (`armNearStart`). What loads through FFmpeg is read in one open request; only the servers that slow long requests down are read in 4 MiB requests (`httpStreamOptions(for:)`), because other hosts answer the many requests with 429.
+* **Loading single files (ADR-0030):** `MediaLoader` (Services/Playback/Loader) reads MP4, MKV and the like through `URLSession` and hands them to mpv as `csmedia://` streams (`MediaLoaderStream`). `MediaLoader.canRead` says which; the rest, and whatever the loader can't read (`Outcome.stepsAside`), loads through FFmpeg (`MetalVideoView.handleFileError`). mpv's thread waits in `Reader.read`, the transport's queue delivers, one lock guards both. `MediaHosts` keeps what each host allowed. Its rules are tested against a make-believe host (`MediaLoaderTests`), the whole path by the player test set.
+* **Ahead on disk (ADR-0030):** `ReadAheadDisk` says how much disk a video may use, `StreamFit.bufferPlan` how many seconds ahead that is worth, `MetalVideoView.applyBufferPlan` tells mpv. `DownloadPace` holds what mpv reports about the download of one load.
+* **Standby player (ADR-0033):** the window holds a `PlayerStageView`: the `MetalVideoView` that plays and, when needed, a second one behind it that loads another source or quality and waits paused. `PlayerReportLog` keeps what the second one reports; on a takeover the view model hears it as if it had been a load of its own. `PlayerViewModel` decides when through `PlayerStage`, `StandbySource` says when it is ready, and tests use a stand-in for the stage.
+* **Which source, and when to leave it:** `SourceChoice` picks the link (first, beside a silent one, after a failure, after a slow one), `GiveUpPolicy` holds every limit, `StarvationWatch` counts how long a stream waited. A host that didn't deliver is set aside for five minutes (`SetAsideHosts`): its links come last, none is left out.
+* **Qualities of an HLS stream (ADR-0033):** `HLSScout` reads the playlist, `HLSLadder` picks a quality that needs at most 70% of the measured speed and writes a playlist with only that one for mpv, `QualityWatch` says when to go up or down. The change goes through the standby player.
+* **Timeline previews:** they read through the video's loader, or over a connection of their own where there is none. Either way they need the line, so `updatePreviewPace` fits them to the video in hand: at once from 10 s buffered or with a full buffer, below that only where the pointer rests (0.4 s, or 2 s with under 3 s buffered), and not before the first frame or while the video buffers. Frames already loaded always show.
 * **Keep-alive:** links carrying `extractorData` start the engine's verifier for the active link; it is stopped on mirror switch, new play, close and failure, and a start that returns after its link was replaced is stopped instead of attached. Start failures retry twice, then the user is told the stream may stop early. Trailers and local files have none.
 * **External players:** mpv and IINA receive the same nested-protocol whitelist and `load-unsafe-playlists=no` for remote streams; VLC and QuickTime Player accept no equivalent arguments and apply their own policy to nested resources.
 
@@ -289,10 +276,11 @@ The contract is [`ipc-api.md`](ipc-api.md).
 * **Engine down:** an engine that can't be started is not the item's failure. Items waiting for it go back to the queue ("The engine isn’t running"), nothing queued starts, and `AppState` drains the queue when an engine is usable again. Transfers already running need no engine: `DaemonSupervisor` stops them only when the app itself ends. An engine that restarts behind the lock screen becomes usable only after the unlock, because provider credentials are sent back only then; queued downloads wait until that moment, and the restore deadline doesn't run while locked.
 * **Queue model:** one structured task per item run (`DownloadService.runItem`), keyed by a generation token. Every completion path checks its token, so a superseded run (cancel → retry, app quit) can never touch a newer attempt. A cancelled run is fully torn down before the item may start again. Concurrency is bounded globally and per provider (Settings ▸ Downloads; defaults 3 and 2). "Download Next" reorders waiting items.
 * **Just-In-Time Link Resolution:** links are resolved immediately before the first attempt and **re-resolved** before any retry or mirror failover once older than 2 minutes, so late failovers never start on an expired token. Only an item's first resolution may be answered from the engine's short-lived memory of links; retries, failovers, Retry and stale links ask with `refresh`. Resolution waits for the engine to be bootstrapped (queue restored at launch) and retries transient daemon errors with backoff; `422` (provider missing/disabled) is terminal.
-* **Mirror selection:** candidates exclude playlists, torrents/magnets, non-http(s) URLs and encrypted (ClearKey) streams, whose saved file would stay scrambled, and are ordered by the preferred download quality. Mirrors are identified by source/name/quality (stable across token rotation). A partial direct file names its mirror, which goes first while it is offered and no other is better.
-* **Failure disposition** (`DownloadPolicy`, Android `DownloadStatus` parity): local problems (disk full, permission, unavailable folder, missing provider) and a title with only encrypted sources fail immediately; transient ones (network, stall, truncation, 5xx/429) retry the same mirror once after re-resolving; mirror-specific ones (403/404, bad media, unsupported protocol, live streams) move to the next mirror. An interruption after at least 1 MiB more of a direct file doesn't use up the retry (at most 20 times in a row). Streams MP4 can't hold are retried once as Matroska.
+* **Mirror selection:** candidates exclude playlists, torrents/magnets and non-http(s) URLs, and are ordered by the preferred download quality. Encrypted (ClearKey) streams come after all others, because their files play only in CloudStream; one that the user picks goes first. Mirrors are identified by source/name/quality (stable across token rotation). A partial direct file names its mirror, which goes first while it is offered and no other is better.
+* **Failure disposition** (`DownloadPolicy`, Android `DownloadStatus` parity): local problems (disk full, permission, unavailable folder, missing provider) and a title whose encrypted sources can't be saved fail immediately; transient ones (network, stall, truncation, 5xx/429) retry the same mirror once after re-resolving; mirror-specific ones (403/404, bad media, unsupported protocol, live streams) move to the next mirror. An interruption after at least 1 MiB more of a direct file doesn't use up the retry (at most 20 times in a row). Streams MP4 can't hold are retried once as Matroska.
 * **Transfers:**
   - *Direct files* (`VIDEO`, without separate audio) use `DirectFileJob`: HTTP download into `<base>.part`. Resume requires the same mirror/total and a strong ETag or a date validator with sufficient saved clock evidence; the returned validator and complete remaining byte range must match. Missing, weak, ambiguous or changed validators restart. The request forces identity encoding; content-coded bodies are rejected because decoded bytes cannot be spliced by representation offsets. Invalid ranges are cancelled before at most one fresh request, with the prior writer closed before another opens. Streamed bytes cannot exceed the declared total and completion requires exact length plus successful file synchronization. Sidecars retain ownership metadata even when resume is unavailable; recovering an already complete partial requires a validated completion marker. A "direct" link that serves a playlist or manifest is handed to ffmpeg, with `-f hls` for a playlist. Validator semantics follow [RFC 9110 §13.1.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5); old insufficient sidecars safely refetch.
+  - *Encrypted streams* ([ADR-0031](adr/0031-keyed-downloads.md)) always go through `FFmpegJob`, never `DirectFileJob`. One run reads them with the key that the source gave and writes them encrypted again with the same key (`KeyedDownload`), into MP4 only, so nothing unscrambled reaches the disk. The arguments name files that hold the key. Before the video counts as finished, every track must be encrypted and one picture must open with the key. The key stays in `DownloadKeys` and goes with the download; the player gets it through `DownloadService.savedKey(for:)`.
   - *HLS/DASH and direct video with separate audio* use `FFmpegJob` (bundled ffmpeg, `-c copy`, no re-encode). Each input has its own request headers:
   ```bash
   ffmpeg -hide_banner -nostdin -y -loglevel info -progress pipe:1 -nostats \
@@ -318,11 +306,11 @@ The contract is [`ipc-api.md`](ipc-api.md).
 1. **Localhost Isolation:** The Ktor server listens strictly on `127.0.0.1`. It never binds to `0.0.0.0` or public network interfaces.
 2. **Ephemeral Cryptographic Token:**
    * When the Swift app launches, it generates a 32-byte cryptographically secure random token (via `SecRandomCopyBytes`).
-   * It passes this token to the daemon process via standard input (`stdin`) or environment variable.
+   * It passes this token to the daemon process on its standard input, never as an argument or in the environment.
    * Every HTTP call from the frontend must include this bearer token; any rogue request from local system processes without the token is rejected with `401 Unauthorized`.
 3. **Hardened Runtime Entitlements:**
-   * Distributed outside the Mac App Store via Developer ID Notarization.
-   * `com.apple.security.cs.allow-jit`: Allowed for JVM runtime execution.
+   * Distributed outside the Mac App Store, as ad-hoc signed community builds that are not notarized.
+   * `com.apple.security.cs.allow-jit`: Only the bundled `java` has it. The app itself compiles no code at run time.
    * `com.apple.security.network.client`: Allowed (outbound scraping/streaming).
    * The app and the engine are not App Sandboxed. Each extension runs in its own worker under a deny-by-default sandbox profile that allows writes only to that extension's directory and no reads of user files, engine state or other extensions' data (ADR-0016, [`Security.md`](Security.md)).
 
@@ -332,6 +320,8 @@ When a scraper encounters a Cloudflare Turnstile or anti-bot challenge (which th
 2. The Swift app instantiates an offscreen `WKWebView` with a real Safari/WebKit user agent.
 3. Once the page successfully executes its scripts and receives the clearance cookie (`cf_clearance`), Swift extracts `WKHTTPCookieStore` cookies.
 4. Swift calls `/solve-callback` on the daemon, which injects the cookies into `OkHttp` and completes the scrape seamlessly.
+
+Requests to one site share one attempt, whichever extensions they come from. An attempt whose requests were withdrawn (each letter typed replaces the search) goes on until it is 10 s old, so the next search joins it. An ordinary page without a check ends the attempt after 5 s. A page that still says it is a check (`cf-mitigated: challenge`) after 12 s needs a person: the window offers it (`SiteCheckBanner`), and Answer opens the site's page in a sheet. The app never answers a check for them. Once they pass, `/solve-passed` ends the site's back-off and the clearance is reused for up to 30 minutes. `solve.finished` records what the page was (`check`, `refused`, `ordinary`, `none`).
 
 
 Provider reassignment for unresolved library entries is an explicit Library card or History row action.
@@ -548,8 +538,9 @@ Diagnostics shows and exports them with the same redaction as the other logs.
 root. The app itself publishes which engine process it owns and how far that
 engine's verified connection has come (`CS_SMOKE_STATUS_FILE`, honoured only in
 an isolated launch). The script requires a usable engine that is a child of the
-launched app, the player prerequisites, a bounded quit of both processes and
-the launch markers, and exits nonzero otherwise. It signals only the app it
+launched app, the player prerequisites, a second of a small video played by the
+app's own player, a page's script run by its web view, a bounded quit of both
+processes and the launch markers, and exits nonzero otherwise. It signals only the app it
 started and that app's children.
 
 ## Build and publication

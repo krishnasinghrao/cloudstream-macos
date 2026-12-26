@@ -4,6 +4,7 @@ name: ci
 # them, so each change is tested on the way in. Docs-only changes skip the
 # engine and Mac jobs. Branch rules require only the final `ci-ok` check,
 # which always reports, so a skipped job never leaves a pull request waiting.
+# The player test set runs only for changes to the player (player-tests.yml).
 # "Run workflow" in the Actions tab runs everything, including the live
 # repository check. Packaging and releases are separate workflows
 # (package.yml, prepare-release.yml, release.yml); a passing run on main is
@@ -34,6 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      player: ${{ steps.filter.outputs.player }}
+      base: ${{ steps.filter.outputs.base }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -51,6 +54,11 @@ jobs:
           if [[ "$EVENT" == "workflow_dispatch" || -z "$BASE" || "$BASE" =~ ^0+$ ]] \
               || ! base="$(git merge-base "$BASE" "$HEAD" 2>/dev/null)"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            # The player test set compares with the branch's start, if it has one.
+            base="$(git merge-base origin/Development "$HEAD" 2>/dev/null || true)"
+            [[ "$base" != "$HEAD" ]] || base=""
+            echo "player=$([[ "$EVENT" == workflow_dispatch ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+            echo "base=$base" >> "$GITHUB_OUTPUT"
             echo "Testing everything ($EVENT)"
             exit 0
           fi
@@ -59,10 +67,14 @@ jobs:
           git diff --no-renames --name-only "$base" "$HEAD" | tee "$RUNNER_TEMP/changed.txt"
           code="$(python3 scripts/ci_changes.py < "$RUNNER_TEMP/changed.txt")"
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          # The player test set ran on the pull request; not again on its merge.
+          player=false
+          if [[ "$EVENT" == pull_request ]]; then player="$(python3 scripts/ci_changes.py --player < "$RUNNER_TEMP/changed.txt")"; fi
+          { echo "player=$player"; echo "base=$base"; } >> "$GITHUB_OUTPUT"
           if [[ "$code" == true ]]; then echo "Code changed: the build and test jobs run"; else echo "Docs only: the build and test jobs are skipped"; fi
 
   changelog:
-    name: Changelog — released versions unchanged
+    name: Changelog — released versions keep their entries
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -73,11 +85,46 @@ jobs:
       # being released without a conflict; it would then ship in no release.
       # Compared with main as this branch last took it in, so changes waiting
       # for a release's back-merge are fine until that merge.
-      - name: Check no released version's section changed
+      - name: Check no released version gained or lost an entry
         run: |
           set -euo pipefail
           git show "$(git merge-base HEAD origin/main)":CHANGELOG.md > "$RUNNER_TEMP/released.md"
           python3 scripts/release_version.py check-released "$RUNNER_TEMP/released.md"
+
+  # The rules of AGENTS.md a program can check, on what the pull request adds.
+  # A push to Development or main was judged on its pull request. A pull
+  # request can change the script itself, so this keeps mistakes out, not an
+  # attacker; such a change shows in the diff.
+  rules:
+    name: Rules — commits, names and versions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name != 'push'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the new commits, the changelog and the version
+        if: github.event_name != 'push'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/Development' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          OPENED_BY: ${{ github.event.pull_request.user.login }}
+        run: python3 scripts/check_contribution.py range --base "$BASE" --head "$HEAD" --branch "$BRANCH" --opened-by "$OPENED_BY"
+      # Read from GitHub, not from the event, so that a re-run sees an edit.
+      - name: Check the title and description
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > "$RUNNER_TEMP/pull.json"
+          python3 scripts/check_contribution.py pull-request < "$RUNNER_TEMP/pull.json"
 
   engine:
     name: Engine — ABI, tests + fat jar
@@ -207,6 +254,16 @@ jobs:
             client/Resources/tools/runtime-provenance.json
             client/Resources/tools/sbom.cdx.json
 
+  # The same clips, bad connections and starts through the player as it was
+  # and as it is now. Only when the player or its media stack changes.
+  player:
+    name: Player test set
+    needs: changes
+    if: needs.changes.outputs.player == 'true'
+    uses: ./.github/workflows/player-tests.yml
+    with:
+      before: ${{ needs.changes.outputs.base }}
+
   live-repositories:
     name: Live community repositories (run by hand)
     if: github.event_name == 'workflow_dispatch'
@@ -236,7 +293,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, engine, client]
+    needs: [changes, changelog, rules, engine, client, player]
     runs-on: ubuntu-latest
     steps:
       - name: Every build and test job passed
@@ -244,13 +301,17 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           CHANGES: ${{ needs.changes.result }}
           CHANGELOG: ${{ needs.changelog.result }}
+          RULES: ${{ needs.rules.result }}
           ENGINE: ${{ needs.engine.result }}
           CLIENT: ${{ needs.client.result }}
+          PLAYER: ${{ needs.player.result }}
+          PLAYER_CHANGED: ${{ needs.changes.outputs.player }}
         run: |
           set -euo pipefail
-          echo "changes=$CHANGES engine=$ENGINE client=$CLIENT (code changed: ${CODE:-unknown})"
+          echo "changes=$CHANGES engine=$ENGINE client=$CLIENT player=$PLAYER (code changed: ${CODE:-unknown}, player changed: ${PLAYER_CHANGED:-unknown})"
           [[ "$CHANGES" == success ]] || { echo "::error::Could not tell what changed"; exit 1; }
           [[ "$CHANGELOG" == success ]] || { echo "::error::The changelog check did not pass ($CHANGELOG)"; exit 1; }
+          [[ "$RULES" == success ]] || { echo "::error::A rule of AGENTS.md is broken; the rules job says which ($RULES)"; exit 1; }
           for job in "engine:$ENGINE" "client:$CLIENT"; do
             result="${job#*:}"
             if [[ "$result" == success ]]; then continue; fi
@@ -258,4 +319,8 @@ jobs:
             echo "::error::The ${job%%:*} job did not pass ($result)"
             exit 1
           done
+          if [[ "$PLAYER" != success && ! ( "$PLAYER" == skipped && "$PLAYER_CHANGED" == false ) ]]; then
+            echo "::error::The player test set did not pass ($PLAYER)"
+            exit 1
+          fi
 

@@ -22,7 +22,7 @@ class DexTranslatorTest {
         val method = LargeMethod(blocks = 300, padding = 18, registers = 90)
         // Far past the old bound of 1,000,000, and like the largest extension methods.
         assertTrue(method.statements.toLong() * method.blocks > 2_000_000L, "${method.statements} statements")
-        val result = DexTranslator.translate(method.reader()) { "${it.name} is too large" }
+        val result = DexTranslator.translate(method.reader(), { _, _ -> "java/lang/Object" }) { "${it.name} is too large" }
         assertEquals(emptyList(), result.failed)
         val run = load(result.jar)
         for (seed in listOf(0, 1, 7, -3, 1_000_003)) assertEquals(method.expected(seed), run(seed), "seed $seed")
@@ -39,7 +39,7 @@ class DexTranslatorTest {
 
     @Test fun `a method over the JVM's code limit throws and the rest of its class runs`() {
         val method = LargeMethod(blocks = 60, padding = 400, registers = 40)
-        val result = DexTranslator.translate(method.reader()) { "${it.name} is too large" }
+        val result = DexTranslator.translate(method.reader(), { _, _ -> "java/lang/Object" }) { "${it.name} is too large" }
         assertEquals(listOf("run"), result.failed.map { it.name })
         val type = type(result.jar)
         val failure = assertFailsWith<java.lang.reflect.InvocationTargetException> {
@@ -102,7 +102,7 @@ private fun translate(reader: BaseDexFileReader, registers: Transformer) {
 /** Translates the large method in a JVM of its own. */
 internal object LargeMethodProcess {
     @JvmStatic fun main(args: Array<String>) {
-        val failed = DexTranslator.translate(LargeMethod(blocks = 300, padding = 18, registers = 90).reader()) { "stub" }.failed
+        val failed = DexTranslator.translate(LargeMethod(blocks = 300, padding = 18, registers = 90).reader(), { _, _ -> "java/lang/Object" }) { "stub" }.failed
         exitProcess(if (failed.isEmpty()) 0 else 2)
     }
 }

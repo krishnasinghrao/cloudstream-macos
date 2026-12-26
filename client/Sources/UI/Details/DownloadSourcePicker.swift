@@ -53,7 +53,7 @@ struct DownloadSourcePicker: View {
                 }
                 // A ScrollView has no intrinsic height and collapses inside a
                 // popover: size it to its rows, capped.
-                .frame(height: min(CGFloat(links.count) * 50, 360))
+                .frame(height: min(links.reduce(0) { $0 + ($1.drm == nil ? 50 : 66) }, 360))
             }
 
             if let footnote {
@@ -109,6 +109,12 @@ struct DownloadSourcePicker: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                        if link.drm != nil {
+                            Text("Encrypted. The download plays only in CloudStream.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 8)
                     Text(link.quality > 0 ? link.qualityLabel : "Unknown quality")
@@ -116,7 +122,7 @@ struct DownloadSourcePicker: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: link.drm == nil ? 48 : 64, alignment: .leading)
                 .background(hovering ? Color.hoverFill : .clear, in: .rect(cornerRadius: 6, style: .continuous))
                 .contentShape(.rect)
             }

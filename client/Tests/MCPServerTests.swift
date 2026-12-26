@@ -1111,7 +1111,8 @@ final class MCPBridgeToolTests: XCTestCase {
         XCTAssertEqual(analytics["byDecade"]?.objectValue?["2010s"]?.intValue, 1)
         XCTAssertEqual(analytics["byDecade"]?.objectValue?["2020s"]?.intValue, 1)
         XCTAssertEqual(analytics["ratingDistribution"]?.objectValue?["0"]?.intValue, 2)
-        XCTAssertEqual(analytics["unlinkedPageEntryCount"]?.intValue, 1, "Heat is on a page but in no collection")
+        XCTAssertEqual(analytics["pageOnlyEntryCount"]?.intValue, 1, "Heat is on a page but in no collection")
+        XCTAssertEqual(analytics["unlinkedPageEntryCount"]?.intValue, 0, "a title on a page is a saved title")
     }
 
     func testPlayerOpenPicksTheEpisodeAndResumes() async throws {

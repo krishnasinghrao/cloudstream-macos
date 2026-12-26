@@ -15,7 +15,8 @@ here; those written until December 2026 are under `docs/archive/` at the tag
 | [Architecture](Architecture.md) | The three tiers (client, engine, workers), process lifetimes, data flow |
 | [Design](Design.md) | Visual and interaction design system |
 | [Security](Security.md) | Assets, trust boundaries, threat model |
-| [Rules](Rules.md) | Engineering and AI-policy rules for contributions |
+| [AGENTS](../AGENTS.md) | The rules for every change, for people and AI tools: setup, commands, branches, commits, names |
+| [Rules](Rules.md) | Engineering rules, security invariants and performance budgets |
 | [Dependency-Review](Dependency-Review.md) | Licence and advisory decisions for the engine's packed dependencies |
 
 ## Contracts
@@ -32,8 +33,7 @@ here; those written until December 2026 are under `docs/archive/` at the tag
 ## Decisions
 
 Architecture decision records live in [adr/](adr/), numbered in the order they
-were taken (0001 mpv render backend … 0027 on-device recommendations). Add a new
-record rather than editing an accepted one.
+were taken. Add a new record rather than editing an accepted one.
 
 ## Open work
 

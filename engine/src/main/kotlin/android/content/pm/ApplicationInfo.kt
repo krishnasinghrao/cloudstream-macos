@@ -9,4 +9,7 @@ open class ApplicationInfo {
     @JvmField var packageName: String? = null
     @JvmField var dataDir: String? = null
     @JvmField var flags: Int = 0
+
+    /** Only the host app is ever asked about ([PackageManager]). */
+    open fun loadLabel(pm: PackageManager): CharSequence = pm.getApplicationLabel(this)
 }

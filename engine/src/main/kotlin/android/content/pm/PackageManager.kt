@@ -22,6 +22,10 @@ abstract class PackageManager {
     abstract fun hasSystemFeature(featureName: String): Boolean
     abstract fun hasSystemFeature(featureName: String, version: Int): Boolean
     abstract fun getApplicationLabel(info: ApplicationInfo): CharSequence
+    /** No other app can be asked, and no file is an Android package here. */
+    open fun queryIntentActivities(@Suppress("UNUSED_PARAMETER") intent: Intent, @Suppress("UNUSED_PARAMETER") flags: Int): List<ResolveInfo> = emptyList()
+    open fun resolveActivity(@Suppress("UNUSED_PARAMETER") intent: Intent, @Suppress("UNUSED_PARAMETER") flags: Int): ResolveInfo? = null
+    open fun getPackageArchiveInfo(@Suppress("UNUSED_PARAMETER") archiveFilePath: String, @Suppress("UNUSED_PARAMETER") flags: Int): PackageInfo? = null
     abstract fun checkPermission(permName: String, packageName: String): Int
 
     open class NameNotFoundException : android.util.AndroidException {
@@ -75,10 +79,10 @@ internal class HostPackageManager(private val context: android.content.Context) 
     companion object {
         /**
          * The upstream CloudStream release whose extension behaviour this engine
-         * follows (docs/Security.md cites 4.8.0). Android version codes aren't
+         * follows, the one library/ is brought up to (docs/Maintenance.md). Android version codes aren't
          * comparable across builds, so none is claimed.
          */
-        const val HOST_VERSION_NAME: String = "4.8.0"
+        const val HOST_VERSION_NAME: String = "4.9.1"
         const val HOST_VERSION_CODE: Int = 0
     }
 }

@@ -79,6 +79,7 @@ Easily add community repository URLs, browse extensions, and configure playback 
 * **🎥 Metal + libmpv GPU Pipeline:** Hardware-accelerated decoding via Apple VideoToolbox directly to IOSurfaces with seamless SDR tone-mapping for 4K HDR streams.
 * **🛡️ Sandboxed Extensions:** Third-party extensions run inside their own isolated JVM processes, confined by macOS native `sandbox-exec` profiles with restricted file and network access. See [docs/Security.md](docs/Security.md) for the threat model and its limits.
 * **📥 Built-in Downloader:** Direct-to-disk automated HLS segment-stitching (`.m3u8` and `.mp4`) via bundled native `ffmpeg`.
+* **💬 Subtitle Search:** Finds subtitles for what you watch or have downloaded on [OpenSubtitles.com](https://www.opensubtitles.com), your languages and your release first.
 * **🔄 Zero Mobile Tooling Needed:** The Kotlin engine runs on standard Java 17 and translates Android DEX bytecode to JVM bytecode dynamically—no Android SDK or emulators required.
 * **🍎 Native macOS Integration:** Built with Swift 6 strict concurrency, fluid SwiftUI shelves, macOS Control Center / `NowPlaying` media key support, and local SwiftData offline library tracking.
 
@@ -170,12 +171,18 @@ For detailed specifications, see [docs/Architecture.md](docs/Architecture.md) an
   ```bash
   brew install xcodegen
   ```
-* JDK 17 to build the engine (e.g., Homebrew OpenJDK 17). The runtime bundled into the app is linked from Eclipse Temurin 17, which `make build` and `make package` fetch once into `client/build/vendor-jdk` (checksum-pinned, `scripts/fetch_vendor_jdk.sh`), so the app runs on every supported Mac.
-* For a disk image: the media stack built from pinned sources (`scripts/build_media_stack.sh`, once; needs `pip install -r scripts/media-build-requirements.txt` in a virtualenv). `make package` refuses to make a DMG that would only run on the build Mac.
+* mpv and FFmpeg: `make media` builds the ones the app ships from pinned sources, once (needs `brew install cmake`). To only build and run the app, `brew install mpv ffmpeg` is enough.
+* Java: nothing to install. The build fetches Eclipse Temurin 17 once into `client/build/vendor-jdk` (checksum-pinned, `scripts/fetch_vendor_jdk.sh`) and links the app's own runtime from it, so the app runs on every supported Mac.
+* For a disk image: the ones from `make media`. `make package` refuses to make a DMG that would only run on the build Mac.
+
+`make doctor` says which of these are missing and how to get them, on a Mac or on Linux.
 
 ### Build and Run
 
 ```bash
+# Once per clone: the project's anonymous commit identity and the hooks that check commits
+make setup
+
 # Full build: compiles daemon fat jar, bundles JRE, stages media, and builds Swift client
 make build
 
@@ -188,7 +195,8 @@ make run
 | Command | Action |
 | :--- | :--- |
 | `make test` | Runs the complete test suite (Swift unit tests, engine tests, ABI check) |
-| `make test-client` | Runs Xcode client unit and UI tests |
+| `make test-scripts` | Tests the build and packaging tools; runs on any machine |
+| `make test-client` | Runs Xcode client unit and UI tests (`ONLY=CloudStreamMacTests` for the unit tests) |
 | `make test-engine` | Runs daemon unit, ABI, and sandbox isolation tests |
 | `make test-library` | Verifies library ABI stability against `library/api/library.api` |
 | `make package` | Builds and packages a portable disk image (`dist/CloudStream.dmg`) |
@@ -204,7 +212,7 @@ cd client && xcodegen generate && open CloudStreamMac.xcodeproj
 
 ## Contributing & Community
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening pull requests. See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+Contributions are welcome, by hand or with any AI coding tool. [AGENTS.md](AGENTS.md) holds the rules for both, and [CONTRIBUTING.md](CONTRIBUTING.md) explains the setup. See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 * **Sponsor:** If you find this project valuable and would like to support ongoing development, consider [sponsoring the project on GitHub](https://github.com/sponsors/krishnasinghrao)!
 * **AI Policy:** All automated or AI-assisted contributions must adhere to [AI-POLICY.md](AI-POLICY.md).
@@ -217,4 +225,5 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
 
 * The extension library and scraper engine derive from the [recloudstream/cloudstream](https://github.com/recloudstream/cloudstream) project by Lagradost and contributors.
+* Subtitles provided by [OpenSubtitles.com](https://www.opensubtitles.com).
 * CloudStream for macOS is an independent, community-driven desktop companion application and is not officially affiliated with or endorsed by the original Android CloudStream team.

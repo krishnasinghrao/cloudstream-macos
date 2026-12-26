@@ -223,7 +223,7 @@ final class UpdatePreparationTests: XCTestCase {
     /// A tool that writes more than a pipe buffer (64 KiB) before exiting
     /// must not deadlock: its output is drained while it runs.
     func testToolOutputLargerThanThePipeBufferIsReadWithoutHanging() async throws {
-        let result = try await withThrowingTaskGroup(of: (status: Int32, output: Data)?.self) { group in
+        let result = try await withThrowingTaskGroup(of: (status: Int32, output: Data, errors: Data)?.self) { group in
             group.addTask { try await UpdateInstaller.run("/bin/sh", ["-c", "head -c 1048576 /dev/zero"]) }
             group.addTask { try await Task.sleep(for: .seconds(20)); return nil }
             let first = try await group.next() ?? nil
@@ -239,7 +239,7 @@ final class UpdatePreparationTests: XCTestCase {
     /// its stdout open for as long as the image is mounted. The result must
     /// arrive when the tool exits, not when every inheritor closes stdout.
     func testToolWhoseChildKeepsStdoutOpenStillReturnsWhenItExits() async throws {
-        let result = try await withThrowingTaskGroup(of: (status: Int32, output: Data)?.self) { group in
+        let result = try await withThrowingTaskGroup(of: (status: Int32, output: Data, errors: Data)?.self) { group in
             group.addTask { try await UpdateInstaller.run("/bin/sh", ["-c", "sleep 60 & echo attached"]) }
             group.addTask { try await Task.sleep(for: .seconds(10)); return nil }
             let first = try await group.next() ?? nil
@@ -330,6 +330,53 @@ final class UpdatePreparationTests: XCTestCase {
 
     private func mountedVolumes() -> [String] {
         (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? []).map { $0.resolvingSymlinksInPath().path }
+    }
+
+    /// hdiutil's stand-in: refuses with `reason` the first `refusals` times,
+    /// then says where the image is, and counts how often it was asked.
+    private func imageTool(refusals: Int, reason: String) throws -> (path: String, asked: () -> Int) {
+        let tool = root.appendingPathComponent("tool-\(UUID().uuidString)"), count = tool.appendingPathExtension("count")
+        let answer = try PropertyListSerialization.data(fromPropertyList: ["system-entities": [["dev-entry": "/dev/disk9"], ["mount-point": "/tmp/mounted"]]],
+                                                        format: .xml, options: 0)
+        try answer.write(to: tool.appendingPathExtension("plist"))
+        try Data("""
+            #!/bin/sh
+            echo x >> '\(count.path)'
+            if [ "$(wc -l < '\(count.path)')" -le \(refusals) ]; then echo 'hdiutil: attach failed - \(reason)' >&2; exit 1; fi
+            cat '\(tool.path).plist'
+            """.utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        return (tool.path, { ((try? String(contentsOf: count, encoding: .utf8)) ?? "").filter { $0 == "x" }.count })
+    }
+
+    func testAnImageThatMacOSRefusesForAWhileIsOpenedInTheEnd() async throws {
+        let image = root.appendingPathComponent("image.dmg")
+        let waits = [Duration](repeating: .milliseconds(10), count: UpdateInstaller.mountRetryWaits.count)
+        let busy = try imageTool(refusals: 4, reason: "Resource temporarily unavailable")
+        let mounted = try await UpdateInstaller.attach(image, under: root, tool: busy.path, waits: waits)
+        XCTAssertEqual(mounted.path, "/tmp/mounted")
+        XCTAssertEqual(busy.asked(), 5)
+
+        let never = try imageTool(refusals: 99, reason: "Resource temporarily unavailable")
+        await assertMountFails(image, tool: never.path, waits: waits)
+        XCTAssertEqual(never.asked(), 1 + waits.count, "it gives up")
+        let noImage = try imageTool(refusals: 99, reason: "image not recognized")
+        await assertMountFails(image, tool: noImage.path, waits: waits)
+        XCTAssertEqual(noImage.asked(), 1, "a file that is no image is not asked about again")
+    }
+
+    private func assertMountFails(_ image: URL, tool: String, waits: [Duration], line: UInt = #line) async {
+        do {
+            _ = try await UpdateInstaller.attach(image, under: root, tool: tool, waits: waits)
+            XCTFail("expected a refusal", line: line)
+        } catch { XCTAssertEqual(error as? UpdateInstaller.InstallError, .mountFailed, line: line) }
+    }
+
+    func testTheRefusalInTheLogNamesNoFile() {
+        func reason(_ text: String) -> String { UpdateInstaller.mountRefusal(Data(text.utf8)) }
+        XCTAssertEqual(reason("some warning\nhdiutil: attach failed - Resource busy\n"), "Resource busy")
+        XCTAssertEqual(reason("hdiutil: attach: /Users/someone/x.dmg"), "-")
+        XCTAssertEqual(reason(""), "")
     }
 
     func testAVerifiedImageIsStagedAsAValidlySignedApp() async throws {

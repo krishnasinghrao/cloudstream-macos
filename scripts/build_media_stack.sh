@@ -46,15 +46,15 @@ JOBS="$(sysctl -n hw.ncpu)"
 
 # name | git url | tag | expected commit (tags can be moved; commits can't)
 SOURCES=(
-    "ffmpeg|https://github.com/FFmpeg/FFmpeg.git|n9.0.3|76c070aa057b590b75343e848f8b98b03c496572"
+    "ffmpeg|https://github.com/FFmpeg/FFmpeg.git|n9.1|74e4393595cf2b5857f0da925c4e0dd74ea306e5"
     "dav1d|https://code.videolan.org/videolan/dav1d.git|1.5.4|54706fc6bc0cdecab7e9593974a4039cc038fca7"
     "freetype|https://gitlab.freedesktop.org/freetype/freetype.git|VER-2-14-3|0a0221a1347e2f1e07c395263540026e9a0aa7c7"
     "fribidi|https://github.com/fribidi/fribidi.git|v1.0.18|15393e4937aa95bcf865d92143735746aeb654fa"
     "harfbuzz|https://github.com/harfbuzz/harfbuzz.git|14.6.0|c7a7457b7385f33178e8cf87615ca077a810bbe7"
     "libass|https://github.com/libass/libass.git|0.17.5|4a05d8127f525943ebf45fdc6497c9e665947f0d"
     "uchardet|https://gitlab.freedesktop.org/uchardet/uchardet.git|v0.0.8|ae6302a016088ad07177f86d417b20010053632b"
-    "libplacebo|https://code.videolan.org/videolan/libplacebo.git|v7.360.1|cee9b076f2c63104ccfd497fa79c39a867293ec4"
-    "mpv|https://github.com/mpv-player/mpv.git|v0.41.0|41f6a645068483470267271e1d09966ca3b9f413"
+    "libplacebo|https://code.videolan.org/videolan/libplacebo.git|v7.387.0|275f7dea27924cdd34ab2e6c20e448b6bc4fab65"
+    "mpv|https://github.com/mpv-player/mpv.git|v0.42.0|b0841e8c4d156b8403dc1876c4cbd9011eb583f3"
 )
 
 step() { echo "==> $*"; }
@@ -184,7 +184,7 @@ FFMPEG_SRC="$(source_dir ffmpeg)"
         --enable-videotoolbox --enable-audiotoolbox \
         --enable-securetransport --enable-zlib \
         --enable-libdav1d --enable-libxml2 \
-        --disable-encoders --enable-encoder=png,mjpeg \
+        --disable-encoders --enable-encoder=png,mjpeg,pcm_s16le \
         --disable-devices --disable-indevs --disable-outdevs \
         --disable-programs --enable-ffmpeg \
         --disable-doc --disable-debug \
@@ -197,9 +197,13 @@ meson_build libplacebo -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled \
     -Dglslang=disabled -Dshaderc=disabled -Dlcms=disabled -Ddovi=enabled \
     -Dlibdovi=disabled -Ddemos=false -Dtests=false -Dbench=false -Dfuzz=false
 
+# libcurl stays out: mpv would load through it instead of FFmpeg, past the
+# app's retry rules and, on a redirect, past its list of allowed protocols
+# (docs/adr/0028-player-base.md).
 meson_build mpv -Dlibmpv=true -Dcplayer=false -Dtests=false \
     -Dlua=disabled -Djavascript=disabled -Dlibarchive=disabled \
-    -Dlibbluray=disabled -Ddvdnav=disabled -Dcdda=disabled -Drubberband=disabled \
+    -Dlibbluray=disabled -Ddvda=disabled -Ddvdnav=disabled -Dcdda=disabled -Drubberband=disabled \
+    -Dlibcurl=disabled -Dsubrandr=disabled \
     -Dlcms2=disabled -Dvapoursynth=disabled -Dzimg=disabled -Djpeg=disabled \
     -Duchardet=enabled -Dlibavdevice=disabled \
     -Dgl=enabled -Dgl-cocoa=enabled -Dcocoa=enabled -Dswift-build=enabled -Dvulkan=disabled \

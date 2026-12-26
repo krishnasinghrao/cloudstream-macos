@@ -57,6 +57,15 @@ also call them. Use the descriptor, fixture and worker tests before removing
 or changing a shim. Preserve legacy durable keys and backup readers for the
 same reason.
 
+`library/` is the Android app's extension library at the release named by
+`HOST_VERSION_NAME` in `PackageManager.kt`, plus this port's own changes.
+`python3 scripts/upstream_drift.py` lists what a newer release changed; the
+prepare-release workflow shows the same as a notice. To follow it, carry those
+changes over, keep `:library:checkKotlinAbi` green and raise
+`HOST_VERSION_NAME`. What Android itself offers and the Mac doesn't is filled
+in when an extension is converted ([ADR 0029](adr/0029-stand-ins.md)); raise
+`TRANSLATION_PROFILE` and `RuntimeProfile.VERSION` when that changes.
+
 Engine dependencies are locked in `engine/gradle.lockfile`; media versions
 are pinned in `scripts/build_media_stack.sh`, which also applies the fixes in
 `scripts/media-patches/`; each file there names the release that makes it
@@ -117,6 +126,10 @@ workflow refuses notes with a bare `@name` and checks the draft's text after
 creating it. To try a DMG without releasing, run the **package** workflow by
 hand and download its `CloudStream-DMG` artifact.
 
+CI keeps the entries of released versions as they are: it refuses one that is
+added, removed, moved or replaced, because an entry that merges in under a
+version already cut would ship in no release. Rewording an entry is fine.
+
 Never move or reuse a published tag; if a release is wrong, delete it and ship
 the next version.
 
@@ -124,6 +137,31 @@ The app icon set in `client/Resources/Assets.xcassets/AppIcon.appiconset` is
 generated from `Icons/Cloudstream MacOS icon.png`; after changing the artwork,
 run `swift scripts/generate-app-icon.swift` from the repository root and commit
 the regenerated images.
+
+## The rules CI checks
+
+[AGENTS.md](../AGENTS.md) is the one source of rules, and every AI tool reads it.
+Claude Code reads `CLAUDE.md` where there is one, so that file only imports it.
+Keep it under 24,000 bytes, where Antigravity cuts a rules file, and make no
+copy for another tool; `scripts/tests/test_documents.py` checks both, and that
+the commands and paths it names exist.
+
+`scripts/check_contribution.py` refuses what a program can recognise: another
+author or committer, a credit line, a bare `@name`, a raised version. The `rules`
+job of `ci.yml` runs it on the commits a pull request adds, on its title and on
+its description, and `ci-ok` needs that job. `make setup` installs the same
+checks as Git hooks. History before a pull request is never judged: old commits
+keep some names and are not rewritten. Dependabot's own pull requests, the
+release workflows' branches and GitHub's merge commits pass as they are. An edit
+made on github.com doesn't, because GitHub puts the account's name on it.
+
+After a refused commit, commit the same work again on a new branch and open a new
+pull request, since a published branch is never force-pushed. After an edited
+title or description, re-run the failed job.
+
+The **fresh-clone** workflow follows AGENTS.md on a new Mac and a new Linux
+machine once a month and whenever a setup step changes. When it fails, a step
+that nobody wrote down has crept in.
 
 ## Local checks
 
@@ -133,6 +171,7 @@ From the repository root:
 make test-scripts    # build, staging, publication and smoke tooling
 make test-library    # extension library tests and ABI check (api/library.api)
 make test-engine     # engine, ABI, worker and repository tests
+make doctor          # what this machine can build and test, and what is missing
 make test-client     # app-hosted XCTest and GUI tests (builds the engine jar its end-to-end tests launch)
 make test-live-player # live libmpv rendering tests; generates /tmp fixtures (scripts/make_player_fixtures.sh)
 shellcheck -S warning *.sh scripts/*.sh scripts/tests/*.sh
@@ -167,7 +206,7 @@ these to app-hosted tests as `TEST_RUNNER_<NAME>=1` on the `xcodebuild`
 command line. A successful default suite does not certify these skipped
 paths or macOS 15 behavior. For a built candidate, run
 `scripts/smoke_launch.sh /absolute/path/CloudStream.app` to verify isolated engine
-startup, prerequisites and bounded shutdown. Use
+startup, prerequisites, playback of a small video and bounded shutdown. Use
 `scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
 for the independently compiled legacy-store and process-kill fixtures.
 
@@ -188,3 +227,36 @@ media into `/tmp/cs-bench`, serves it from two local CDN simulators (with and
 without range support, `scripts/bench_cdn.py`) and runs
 `PlayerStartupBenchmarkTests` against them, including the split-track
 YouTube-style inputs. The servers are stopped on exit.
+
+## Player test set
+
+The same videos through the player as it was and as it is now, so a change to
+the player or to mpv and FFmpeg shows what it does. CI runs it on every pull
+request that changes one of the files in `PLAYER` (`scripts/ci_changes.py`):
+one of GitHub's Macs plays the set with the app from before the change, another
+with the app from the change, and the job summary shows both numbers
+(`.github/workflows/player-tests.yml`). `ci-ok` fails when something that
+should play doesn't, or when the change is clearly worse.
+
+| Part | What it measures |
+|---|---|
+| 46 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
+| 6 bad connections | A 15 Mbit/s video for 45 s from servers that are slow, refuse, hang up or fail: how much played, how long it waited |
+| 5 changes | In the app's own window: a first source that never answers, a source that stops while it plays, and a stream with two qualities on a line that is slow, gets faster or gets slower: first picture, how long the picture stood still, the longest gap |
+| Ahead | Five minutes of 4K from a fast server: how much is held ready, the memory that takes, files left once it closes |
+| Previews | Timeline previews while a video loads, from a fast and from a slow server |
+| 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |
+| Closing | Ten videos opened and closed: memory each leaves taken, players never let go |
+| Encryption | TLS 1.2, TLS 1.3 alone, and a certificate that no Mac trusts; reported, never a failure by itself |
+
+`scripts/player-set/` holds it: `clips.json` says what is played and what must
+come of it, `make_clips.sh` generates every clip, `server.py` is the bad
+servers, `report.py` the comparison. To try a change to a player option without
+changing the app, set `CS_PLAYER_SET_OPTIONS="name=value"`. `make
+test-player-set` runs it on your own Mac (a quarter of an hour, about 2 GB in
+`/tmp/cs-player-set`), without the sound and the encryption: those need a
+loopback device and a certificate that the Mac is told to trust.
+
+GitHub's Macs have no graphics chip for the app's drawing, so the numbers for
+4K are those of the software renderer, and two runs of the same player differ:
+the limits in `report.py` leave room for that.

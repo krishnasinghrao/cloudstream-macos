@@ -135,6 +135,11 @@ final class UserPreferences {
         didSet { defaults.set(playbackMaxQuality, forKey: "playbackMaxQuality") }
     }
 
+    /// Open more connections to a source when one is slower than the video.
+    var usesMoreConnections: Bool {
+        didSet { defaults.set(usesMoreConnections, forKey: "usesMoreConnections") }
+    }
+
     /// What playback does when a source keeps buffering.
     var stallAction: StallAction {
         didSet { defaults.set(stallAction.rawValue, forKey: "stallAction") }
@@ -167,6 +172,12 @@ final class UserPreferences {
     /// `preferredSubtitleLanguages`.
     var autoSelectSubtitles: Bool {
         didSet { defaults.set(autoSelectSubtitles, forKey: "autoSelectSubtitles") }
+    }
+
+    /// Fetch subtitles from OpenSubtitles.com when a source has none in the
+    /// wanted languages. Works only with the user's own account there.
+    var findSubtitlesAutomatically: Bool {
+        didSet { defaults.set(findSubtitlesAutomatically, forKey: "findSubtitlesAutomatically") }
     }
 
     /// Ordered language codes (ISO 639-1), most wanted first.
@@ -435,6 +446,7 @@ final class UserPreferences {
         self.seekStepSeconds = (defaults.object(forKey: "seekStepSeconds") as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 10
         self.manualSkipSeconds = (defaults.object(forKey: "manualSkipSeconds") as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 85
         self.rememberPlaybackPerTitle = defaults.object(forKey: "rememberPlaybackPerTitle") as? Bool ?? true
+        self.usesMoreConnections = defaults.object(forKey: "usesMoreConnections") as? Bool ?? true
         self.learnSourceRanking = defaults.object(forKey: "learnSourceRanking") as? Bool ?? true
         self.showScrubPreviews = defaults.object(forKey: "showScrubPreviews") as? Bool ?? true
         self.lastVolume = min(100, max(0, defaults.object(forKey: "lastVolume") as? Double ?? 100))
@@ -463,6 +475,7 @@ final class UserPreferences {
         self.posterSize = (defaults.object(forKey: "posterSize") as? Int)
             .flatMap { Self.posterSizeRange.contains($0) ? $0 : nil } ?? Self.standardPosterSize
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
+        self.findSubtitlesAutomatically = defaults.bool(forKey: "findSubtitlesAutomatically")
         let legacyLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
         self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages") ?? [legacyLanguage]
         self.subtitleFont = defaults.string(forKey: "subtitleFont")
@@ -574,6 +587,7 @@ final class UserPreferences {
         if let v = double("seekStepSeconds"), v > 0, v <= 300 { seekStepSeconds = v }
         if let v = double("manualSkipSeconds"), v > 0, v <= 600 { manualSkipSeconds = v }
         if let v = bool("rememberPlaybackPerTitle") { rememberPlaybackPerTitle = v }
+        if let v = bool("usesMoreConnections") { usesMoreConnections = v }
         if let v = bool("learnSourceRanking") { learnSourceRanking = v }
         if let v = bool("showScrubPreviews") { showScrubPreviews = v }
         if let v = int("playbackMaxQuality"), v >= 0 { playbackMaxQuality = v }
@@ -586,6 +600,7 @@ final class UserPreferences {
             knownSources = Self.mergingSources(knownSources, Self.sourcesFromNames(v, seen: Date()))
         }
         if let v = bool("autoSelectSubtitles") { autoSelectSubtitles = v }
+        if let v = bool("findSubtitlesAutomatically") { findSubtitlesAutomatically = v }
         if let v = strings("preferredSubtitleLanguages") { preferredSubtitleLanguages = v }
         if let v = string("subtitleFont") { subtitleFont = v }
         if let v = bool("subtitleBold") { subtitleBold = v }

@@ -6,7 +6,13 @@ it is in the commit history and the [changelog](../CHANGELOG.md).
 ## Parked
 
 - macOS 14 and Intel support.
-- The larger library updates (mpv, FFmpeg, jsoup, Gson, Ktor).
+- The larger library updates (jsoup, Gson, Ktor).
+
+## Licences
+
+- **`fuzzywuzzy`** is under GPL 2 without "or later", which doesn't fit the app's
+  GPL-3.0. Only extensions call it. The maintainer decides whether to write its
+  classes anew: see [Dependency-Review.md](Dependency-Review.md#licences).
 
 ## Needs the maintainer's Mac or network
 
@@ -27,14 +33,12 @@ it is in the commit history and the [changelog](../CHANGELOG.md).
   target is 2 to 4 s; before 1.2.0 the median was 15.3 s.
 - **Why challenges fail.** Read the `solve.finished` outcomes on a current
   build: 120 of 122 attempts timed out on 8 to 10 December, against 119 of 123
-  cleared in October.
+  cleared in October. Since 1.7.0 the `page` field says whether the site showed
+  a check at all.
 - **TLS handshake failures on some hosts.** The failure's causes are recorded;
   finding the reason needs the maintainer's network.
 - **Mac-only checks.** The stall policy under Network Link Conditioner, the
   keychain lock check, and the UI tests once with the Mac idle.
-- **App entitlements.** The app process has `allow-jit` and
-  `allow-unsigned-executable-memory`, which nothing in it appears to need. Try
-  removing them on a notarized build.
 - The interactive list in [qa-ui-checklist.md](qa-ui-checklist.md), as you come
   across those screens.
 

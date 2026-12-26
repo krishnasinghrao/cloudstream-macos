@@ -33,7 +33,7 @@ xcuserdata/
 /client/Resources/Frameworks
 /client/Resources/media-manifest.json
 
-# Local secrets (TMDB_API_KEY etc.); Secrets.xcconfig includes it optionally
+# Local secrets (TMDB_API_KEY, OPENSUBTITLES_API_KEY); Secrets.xcconfig includes it optionally
 /client/LocalSecrets.xcconfig
 *.p12
 *.p8

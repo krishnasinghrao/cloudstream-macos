@@ -7,6 +7,101 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 
 ## Unreleased
 
+## 1.7.0
+
+### Added
+
+- **4K from servers that slow each connection down**: many video servers limit
+  how fast one connection is. When that is too slow for the video, CloudStream
+  now opens a few more and puts the pieces together. It measures each server by
+  itself, stays at one connection where one is enough, and leaves a server that
+  refuses alone. You can switch it off in Settings ▸ Playback.
+- **Minutes of video ready**: on a Mac with enough free space, a video that is a
+  single file loads five minutes ahead or more, on disk instead of in memory, so a
+  connection that drops for a moment goes unnoticed. The space is given back as
+  you watch, and nothing stays when the video closes.
+- **How long to wait**: when a source is a little too slow for a video, the
+  player says how long to pause so that the rest plays without stops.
+- **A silent source gives way sooner**: when the first source hasn't opened
+  after four seconds, a second one loads beside it, in the same quality where
+  there is one, and whichever shows a picture first plays. A source you picked
+  yourself is left alone.
+- **Streams that come in several qualities fit your line**: such a stream now
+  starts in the best quality your connection carries with room to spare, goes up
+  when the line proves faster and down before the video would stop, without a
+  reload you can see. Pick one yourself under Quality of This Source and it stays.
+- **Save encrypted streams**: some sources send a video encrypted and give the
+  player its key. Such a title could only be streamed. Now it can be
+  downloaded too. The file stays encrypted and plays only in CloudStream, with
+  timeline previews and without a connection, and it is used only when there is
+  no other source or you pick it.
+- **Find subtitles**: when a source has none in your language, choose Find
+  Subtitles… in the player's subtitle menu, or in the menu of a downloaded
+  video. CloudStream searches OpenSubtitles.com and lists first what is in your
+  languages and made for a video like yours. The one you pick is turned on at
+  once, or saved beside the download, and is there the next time too. You can
+  download 5 a day, and about 20 with a free account of your own, which you can
+  add in Settings ▸ Subtitles. With an account, CloudStream can also look by
+  itself when a source has no subtitles in your languages. That is off until
+  you switch it on.
+- **Answer a site's check yourself**: some sites want to know that a person is
+  there, and their videos were simply missing. CloudStream now tells you and
+  opens the site's own check when you press Answer. If you'd rather not, it
+  stops asking about that site.
+- **Open Source Licenses**: the Help menu shows the licenses of all the software
+  inside CloudStream.
+
+### Changed
+
+- **Timeline previews and the video share one download**: previews of single
+  files use what the video already loaded and no longer get in its way.
+- **Many more extensions work**: an extension could stop, or find no videos,
+  because it mentioned a part of Android that the Mac doesn't have, often only
+  for a settings screen the app never shows. Those parts are now filled in. Of
+  the extensions in the best-known list, a third had such a fault. Now it is
+  about one in a hundred. A site can still be down or refuse the app.
+- **Extensions keep up with the Android app**: the library that extensions are
+  built on now matches the Android app's newest version, 4.9.1.
+- **Extensions you already have are converted again** the first time they start
+  after this update. That first start can take a few seconds longer.
+- **Newer video libraries**: videos play with mpv 0.42 and FFmpeg 9.1, which
+  bring a year of fixes for unusual and damaged files. Pictures, sound and
+  formats stay as they were.
+- **Changing the source no longer interrupts the video**: the next source gets
+  ready behind the one that plays and takes over at the same place. When a
+  source may be changed is still up to "When a source keeps buffering" in
+  Settings ▸ Playback. A server that just failed is tried last for five minutes.
+- **Searches run steadier with many extensions**: on a Mac with 8 or 16 GB,
+  each letter you typed could stop extensions and start the same ones again a
+  moment later. They now stay running while a search still needs them, within
+  the same amount of memory as before.
+
+### Fixed
+
+- **A search that comes back empty is tried once more**: some sites turn a
+  request away for a moment, often right after another title played. The player
+  now asks again after three seconds before it gives up, and the error says why
+  when there is a plain reason, such as a site that can't be reached.
+- **Titles on your pages are sorted by date too**: a title that is only on a
+  page, not in your library, had no release date and came last. It is now looked
+  up like the rest.
+- **Change Poster in History**: right-click a title there, as everywhere else.
+- **In-app updates give macOS more time**: when it refuses to open the downloaded
+  disk image at first, the update tries for longer before it reports a failure.
+- **The sidebar keeps its icons**: they sometimes disappeared until you opened
+  CloudStream again, while the names beside them stayed. macOS mixed them with
+  what is behind the sidebar. They are now drawn in a colour of their own.
+- **Busy servers and expired links cost less time**: when a server asks to wait,
+  CloudStream waits as long as it asks and tries again before it moves on. A
+  link that expired since you opened the title is asked for again at once,
+  without a full search for sources first.
+- **Site checks waste less time**: extensions that ask the same site share one
+  check, a check under way is no longer started over with each letter you type,
+  and a page that turns out to have no check ends the wait early.
+- **An extension that needs a missing part stops less often**: only the step
+  that needs the part fails, the rest carries on, and the exported log names
+  what is missing.
+
 ## 1.6.2
 
 ### Fixed
@@ -70,9 +165,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   before your place, usually a few seconds earlier. On a fast source it still
   starts at the exact spot.
 - **Fewer "too many requests" refusals**: the player asked for each video in
-  many small pieces, which some servers refuse after a while, and the video
-  then stopped. It now asks once, except on YouTube's servers, which need the
-  pieces.
+  many small pieces, which some servers refuse after a while, and the video then
+  stopped. It now asks once, except on servers that need the pieces.
 - **Timeline previews no longer hold up the video**: they load over a connection
   of their own, and on a slow source they took the data the video was waiting
   for. The video now comes first: previews load as you move once it has 10
@@ -82,13 +176,12 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   could stay on a source far too slow for the picture.
 - **Diagnostics show why a video buffers**: the exported log says how long each
   stop took, how fast the source was and how much the video needs.
-- **MovieBox, 4K HDHUB, Movies4u and other large extensions work again**: they
-  had grown past a size limit, so the app left out the parts that open titles
-  and find sources. Extensions now convert whole, in far less memory, and have
-  room to keep growing. Ones you already have are converted again the first time
-  they start.
-- **StreamPlay installs**: an extension that runs out of memory while loading is
-  started again right away with more, and the app remembers that.
+- **Large extensions work again**: some had grown past a size limit, so the app
+  left out the parts that open titles and find sources. Extensions now convert
+  whole, in far less memory, and have room to keep growing. Ones you already
+  have are converted again the first time they start.
+- **Extensions that need more memory**: one that runs out of memory while
+  loading is started again right away with more, and the app remembers that.
 - **More extensions load**: extensions that use Android's own JSON reader
   (`android.util.JsonReader`) no longer stop with an error when you install
   them.
@@ -244,10 +337,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   freezes the rest of the app. Changes to a title with several sources reach
   the title itself, notes are added instead of replaced, and searches say which
   providers failed.
-- **More sources on some titles**: Supervideo, Maxstream, Userload and Vidnest
-  links and players with very long addresses work, a title with many mirrors no
-  longer loses some of them, and one host that fails no longer costs a title
-  its other sources.
+- **More sources on some titles**: more kinds of video links and players with
+  very long addresses work, a title with many mirrors no longer loses some of
+  them, and one host that fails no longer costs a title its other sources.
 - **Continue Watching** no longer offers a film or episode that you stopped in
   its credits, and keeps a title you are watching when you add a second source
   of it. When a source can't resume and plays from the start, your saved
@@ -256,19 +348,18 @@ version's notes (see "Releasing" in docs/Maintenance.md).
   stopped them, pause at once, and finish behind the lock when a site needs a
   hidden page. After a downloaded episode the next one plays from disk too,
   also without a connection.
-- **One title, once**: a provider that answers from changing mirror addresses
-  (MovieBox) no longer makes a saved title look new, with **Add to Library**
-  and its history on a second entry. Entries already doubled that way are
-  joined when your library opens, after a recovery copy, with their status,
-  favorite, rating, notes, pages and history.
+- **One title, once**: a provider that answers from changing mirror addresses no
+  longer makes a saved title look new, with **Add to Library** and its history
+  on a second entry. Entries already doubled that way are joined when your
+  library opens, after a recovery copy, with their status, favorite, rating,
+  notes, pages and history.
 - **Watched episodes stay marked** when a provider changes how it writes its
   episodes, and a title with several sources shows what you watched at any of
   them. History lists each episode once. **Clear Watch History** clears every
   source of the title.
 - **Extension updates that can't run on your Mac** say why on the Extensions
   screen, and automatic updates stop trying the same file over and over.
-  Extensions that ask for the Android version, such as Eclipsia's update, no
-  longer stop there.
+  Extensions that ask for the Android version no longer stop there.
 - **Pages follow merged titles**: an entry moves to the title that is shown,
   and a title is on a page once, whichever source you added it from.
 - **AI assistants (MCP)**: duplicates are found by address, TMDB or IMDb ID
@@ -385,10 +476,9 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 - **Library:** a library database that another app or a restore left
   without its `-wal` and `-shm` files opens again. It used to fail at
   launch with "SQLite 14".
-- **Extensions:** Eclipsia, EclipsiaAnime, NetMirror, UHDmovies, StreamPlay
-  and other extensions that stopped on missing Android types (`Typeface`,
-  `ViewGroup`, `TextView`, `PackageManager`) get further. Extensions that
-  draw their own Android screens may still stop on other missing types.
+- **Extensions:** extensions that stopped on missing Android types (`Typeface`,
+  `ViewGroup`, `TextView`, `PackageManager`) get further. Extensions that draw
+  their own Android screens may still stop on other missing types.
 
 ## 1.4.0
 

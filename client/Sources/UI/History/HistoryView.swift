@@ -46,6 +46,8 @@ struct HistoryView: View {
         let watched: Bool
         let updatedAt: Date
         var isDownload = false
+        /// What Change Poster works on.
+        var details: DetailsDto?
     }
 
     var body: some View {
@@ -148,6 +150,7 @@ struct HistoryView: View {
                         profileID: ProfileStore.shared.activeID, owner: LibraryStore.shared.identityOwnerToken)
                 }
             }
+            if let details = row.details { ChangePosterMenuItems(details: details) }
             Divider()
             Button("Remove from History", role: .destructive) { LibraryStore.shared.perform { try LibraryStore.shared.deleteHistoryEntry(id: row.id) } }
             Button("Clear History for “\(row.title)”", role: .destructive) { LibraryStore.shared.perform { try LibraryStore.shared.clearWatchHistory(itemID: row.itemID) } }
@@ -184,6 +187,7 @@ struct HistoryView: View {
                 watched: entry.watched,
                 updatedAt: entry.updatedAt,
                 isDownload: item.mediaType == "Download",
+                details: store.detailsPreview(for: item),
             )
         }
     }

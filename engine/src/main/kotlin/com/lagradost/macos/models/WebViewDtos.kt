@@ -13,6 +13,10 @@ data class SolveCallbackRequestDto(
 @Serializable
 data class SolveFailedRequestDto(val taskId: String)
 
+/** POST /solve-passed: the person answered this site's check in the app. */
+@Serializable
+data class SolvePassedRequestDto(val targetUrl: String)
+
 /** GET /solve/pending entry. */
 @Serializable
 data class SolvePendingDto(

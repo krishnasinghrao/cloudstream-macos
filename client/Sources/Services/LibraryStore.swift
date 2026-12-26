@@ -339,6 +339,7 @@ final class LibraryStore {
             movePageEntriesToTitlesLogged()
             removeDownloadOrphansLogged()
             clearLegacyLearnedSourcesLogged()
+            addRowsOfPageTitlesLogged()
             repairPageArtworkLogged()
             tidyCustomPosters()
             tidyGalleryFiles()
@@ -1381,6 +1382,21 @@ final class LibraryStore {
         return details
     }
 
+    /// The same from the values the library keeps, without reading the row.
+    func detailsPreview(for title: SavedTitle) -> DetailsDto {
+        var details = DetailsDto(
+            provider: title.providerName,
+            providerId: title.providerID,
+            url: title.providerURL,
+            name: title.title,
+            type: title.mediaType,
+            posterUrl: title.posterURL,
+            backgroundPosterUrl: title.bannerURL
+        )
+        details.localDownloadID = title.mediaType == "Download" ? LibraryIdentity.downloadID(from: title.id) : nil
+        return details
+    }
+
     /// Minimal details for filing a search/browse result into the library
     /// without loading its page first.
     func detailsPreview(for result: SearchResultDto) -> DetailsDto {
@@ -1940,12 +1956,18 @@ final class LibraryStore {
     /// history must leave its row: the user's own data, a chosen poster, the
     /// link to its other sources, or a place on a page.
     private func retainsIndependentUserData(_ item: StoredMediaItem, in context: ModelContext) throws -> Bool {
+        if try hasIndependentUserData(item, in: context) { return true }
+        let id = item.id
+        return try context.fetchCount(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.itemID == id })) > 0
+    }
+
+    /// The same without the pages.
+    private func hasIndependentUserData(_ item: StoredMediaItem, in context: ModelContext) throws -> Bool {
         if item.watchType != nil || item.isFavorite || item.userNote != nil || item.userRating > 0 || item.mediaType == "Download"
             || !item.sceneNotesData.isEmpty || item.customPosterRef != nil || item.mergedIntoID != nil
             || item.noteUpdatedAt != nil || item.ratingUpdatedAt != nil || item.favoriteUpdatedAt != nil || item.watchTypeUpdatedAt != nil { return true }
         let id = item.id
         if try context.fetchCount(FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == id })) > 0 { return true }
-        if try context.fetchCount(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.itemID == id })) > 0 { return true }
         return try context.fetchCount(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID == id })) > 0
     }
 
@@ -3594,6 +3616,7 @@ final class LibraryStore {
         // A restored backup or an Android import follows the same rule as the library (ADR-0020).
         mergeStrongMatchesLogged()
         movePageEntriesToTitlesLogged()
+        addRowsOfPageTitlesLogged()
         tidyCustomPosters()
     }
 
@@ -4198,6 +4221,34 @@ extension LibraryStore {
         } catch { DaemonLog.client("library.page_entries_failed", fields: ["error": error.localizedDescription]) }
     }
 
+    /// A title on a page has a row like any other title, outside every watch
+    /// list, for its release date and the other facts the background fill
+    /// learns (`setPageMembership` makes it). Pages of an earlier version, or
+    /// of a backup, get theirs here.
+    private func addRowsOfPageTitlesLogged() {
+        do {
+            try withMutation(shared: false) { context in
+                let entries = try context.fetch(FetchDescriptor<LibraryPageEntry>())
+                let ids = Array(Set(entries.map(\.itemID)))
+                guard !ids.isEmpty else { return }
+                var known = Set(try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { ids.contains($0.id) })).map(\.id))
+                var added = 0
+                for entry in entries where !known.contains(entry.itemID) && entry.mediaType != "Download" {
+                    let details = detailsPreview(for: entry)
+                    // An ID from before provider identities may be another
+                    // row's title now: a second row would be in its way.
+                    guard try resolvedItemID(for: details, in: context) == entry.itemID else { continue }
+                    known.insert(entry.itemID)
+                    _ = newItem(id: entry.itemID, from: details, in: context)
+                    added += 1
+                }
+                guard added > 0 else { return }
+                try save(context: context)
+                DaemonLog.client("library.page_titles_added", fields: ["count": String(added)])
+            }
+        } catch { DaemonLog.client("library.page_titles_failed", fields: ["error": error.localizedDescription]) }
+    }
+
     /// Conflict rules of ADR-0020: the most active status, favourite if any
     /// source is, the most recently changed rating, both notes.
     nonisolated static func absorbTitleState(of source: StoredMediaItem, into primary: StoredMediaItem) {
@@ -4528,9 +4579,7 @@ extension LibraryStore {
     func deletePage(id: String) throws {
         try withMutation(shared: false) { context in
             guard let page = try pageRow(id: id, in: context) else { return }
-            for entry in try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.pageID == id })) {
-                context.delete(entry)
-            }
+            try remove(context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.pageID == id })), in: context)
             context.delete(page)
             try save(context: context)
         }
@@ -4582,11 +4631,12 @@ extension LibraryStore {
             if isMember {
                 let entry = LibraryPageEntry(pageID: pageID, itemID: itemID, details: details, episode: episode)
                 context.insert(entry)
-                if let item = try mutationItem(id: itemID, in: context), item.mergedIntoID != nil {
+                let item = try ensureItem(for: details, in: context)
+                if item.mergedIntoID != nil {
                     try move(entry, to: try titleEntry(item, in: context), in: context)
                 }
             } else {
-                for entry in existing { context.delete(entry) }
+                try remove(existing, in: context)
             }
             try save(context: context)
         }
@@ -4595,9 +4645,29 @@ extension LibraryStore {
     func removePageEntry(id: String) throws {
         try withMutation(shared: false) { context in
             guard let entry = try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.id == id })).first else { return }
-            context.delete(entry)
+            try remove([entry], in: context)
             try save(context: context)
         }
+    }
+
+    /// Takes entries off their pages, and the rows of titles that nothing
+    /// else keeps: only their place on a page put them in the store.
+    private func remove(_ entries: [LibraryPageEntry], in context: ModelContext) throws {
+        let removed = Set(entries.map(\.id))
+        let titles = Array(Set(entries.map(\.itemID)))
+        let staying = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { titles.contains($0.itemID) }))
+            .filter { !removed.contains($0.id) }.map(\.itemID))
+        for item in try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { titles.contains($0.id) }))
+        where !staying.contains(item.id) && item.progressUpdatedAt == nil && item.progressSeconds == 0 && item.lastEpisodeData == nil {
+            let id = item.id
+            guard try !hasIndependentUserData(item, in: context),
+                  try context.fetchCount(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.itemID == id })) == 0 else { continue }
+            // What its page said stays only for a title that was opened.
+            if try context.fetchCount(FetchDescriptor<TitleSignal>(predicate: #Predicate { $0.itemID == id })) == 0,
+               let facts = try facts(itemID: id, in: context) { context.delete(facts) }
+            context.delete(item)
+        }
+        for entry in entries { context.delete(entry) }
     }
 
     /// The details a page entry opens and plays: its saved title, without
@@ -5723,6 +5793,23 @@ extension LibraryStore {
             imdbID = imdbID ?? item.imdbID
         }
         return TMDbTitleQuery(title: details.name, mediaType: details.type, year: year, tmdbID: tmdbID, imdbID: imdbID)
+    }
+
+    /// What subtitles are searched by (ADR-0032). A downloaded video keeps only
+    /// its name and provider, so the library's title of that name helps out.
+    func subtitleFacts(for details: DetailsDto) -> SubtitleTarget.Facts {
+        if details.type == "Download" {
+            let (title, provider) = (details.name, details.provider)
+            let item = context.flatMap { context in
+                try? context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
+                    $0.title == title && $0.providerName == provider && $0.mediaType != "Download"
+                })).first
+            }
+            return .init(mediaType: item?.mediaType ?? details.type, year: item?.releaseYear, tmdbID: item?.tmdbID, imdbID: item?.imdbID)
+        }
+        let ids = TitleMetadata.externalIDs(from: details.syncIds)
+        let known = posterQuery(for: details)
+        return .init(mediaType: details.type, year: known?.year ?? details.year, tmdbID: known?.tmdbID ?? ids.tmdb, imdbID: known?.imdbID ?? ids.imdb)
     }
 
     /// The default posters of a title's other sources (ADR-0020), for the

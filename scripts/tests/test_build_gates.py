@@ -92,6 +92,15 @@ class WorkflowTests(unittest.TestCase):
         merged = job.split('/merges"', 1)[1].split("\n            else\n", 1)[0]
         self.assertIn('gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"', merged)
 
+    def test_ci_ok_needs_every_job_that_guards_a_rule(self):
+        ci = self.workflow("ci.yml")
+        gate = ci.split("\n  ci-ok:\n", 1)[1]
+        needed = re.search(r"needs: \[(.*)\]", gate).group(1).split(", ")
+        jobs = re.findall(r"^  ([a-z-]+):$", ci.split("\njobs:\n", 1)[1], re.M)
+        self.assertEqual(sorted(needed), sorted(set(jobs) - {"ci-ok", "live-repositories"}))
+        for job in needed:
+            self.assertIn("${{ needs.%s.result }}" % job, gate)
+
     def test_packaging_runs_for_every_file_the_package_is_made_with(self):
         listed = re.search(r"\n    paths:\n((?:      - .*\n)+)", self.workflow("package.yml")).group(1)
         patterns = [line.strip()[2:] for line in listed.splitlines()]
@@ -108,6 +117,14 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
                 self.assertTrue(any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns))
+
+    def test_only_java_may_compile_code_at_run_time(self):
+        import plistlib
+        jit = {"com.apple.security.cs.allow-jit", "com.apple.security.cs.allow-unsigned-executable-memory"}
+        for path in sorted((ROOT / "client").glob("*.entitlements")):
+            with self.subTest(path=path.name):
+                granted = {key for key, value in plistlib.loads(path.read_bytes()).items() if value}
+                self.assertEqual(granted & jit, jit if path.name == "java.entitlements" else set())
 
     def test_jitpack_serves_only_its_own_modules_and_they_wait_for_a_maintainer(self):
         lock = (ROOT / "engine/gradle.lockfile").read_text()

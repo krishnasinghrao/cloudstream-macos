@@ -19,27 +19,34 @@ final class FakeTransport: PlayerTransport {
     func setSubtitleDelay(_ seconds: Double) { delays.append(seconds) }
     func setSpeed(_ speed: Double) { speeds.append(speed) }
     func toggleMute() {}
-    func setVolume(_ volume: Double) {}
-    func setMuted(_ muted: Bool) {}
-    func selectAudioTrack(_ id: Int64) {}
+    var volumes: [Double] = []
+    var mutes: [Bool] = []
+    var selectedSounds: [Int64] = []
+    func setVolume(_ volume: Double) { volumes.append(volume) }
+    func setMuted(_ muted: Bool) { mutes.append(muted) }
+    func selectAudioTrack(_ id: Int64) { selectedSounds.append(id) }
     func selectSubtitleTrack(_ id: Int64) { selectedSubtitles.append(id) }
     func setSubtitleStyle(fontSize: Double?, outlineWidth: Double?, textColor: String?, backgroundColor: String?) {}
     func setSubtitleLayout(font: String?, bold: Bool?, shadowOffset: Double?, position: Int?) {}
     var aspectRatios: [String] = []
     func setAspectRatio(_ ratio: String) { aspectRatios.append(ratio) }
     func setFillsScreen(_ fills: Bool) {}
-    func addSubtitles(_ subtitles: [PlaybackSubtitle]) {}
+    var addedSubtitles: [PlaybackSubtitle] = []
+    func addSubtitles(_ subtitles: [PlaybackSubtitle]) { addedSubtitles += subtitles }
     func takeScreenshot(to url: URL) { screenshots.append(url) }
     var stills: [URL] = []
     func takeStill(to url: URL) { stills.append(url) }
     func frameStep(forward: Bool) { frameSteps.append(forward) }
     var queued: [String] = []
     var queueCancels = 0
-    func queueNext(url: String) { queued.append(url) }
+    func queueNext(url: String, isFile: Bool) { queued.append(url) }
     func cancelQueuedNext() { queueCancels += 1 }
     func shutdown() {}
     var bufferPlans: [StreamFit.BufferPlan] = []
     func setBufferPlan(_ plan: StreamFit.BufferPlan) { bufferPlans.append(plan) }
+    var hasAnswered: Bool?
+    var receivedBytes: Int64 = 0
+    var askedToWait: Duration?
 }
 
 /// Skip, Up Next and trailer isolation,
@@ -98,6 +105,7 @@ final class PlayerFeatureTests: XCTestCase {
 
     private func startWithMirrors() -> (PlayerViewModel, FakeTransport) {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         let fake = FakeTransport()
         vm.playResolved(details: series(), episode: episode(1), links: [
             StreamLinkDto(url: "https://cdn/a.mp4", name: "A", source: "a", quality: 1080, type: "video"),
@@ -237,6 +245,7 @@ final class PlayerFeatureTests: XCTestCase {
 
     func testAfterTwoStarvedSourcesTheConnectionIsBlamed() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         let fake = FakeTransport()
         defer { vm.close() }
         vm.playResolved(details: series(), episode: episode(1), links: ["a", "b", "c", "d"].map { link($0) }, persistsProgress: false)
@@ -257,6 +266,7 @@ final class PlayerFeatureTests: XCTestCase {
     /// and hopping on through every source only adds waits.
     func testAfterTwoStarvedSourcesAnOldFastRateNoLongerSendsItOn() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         let fake = FakeTransport()
         defer { vm.close() }
         vm.playResolved(details: series(), episode: episode(1), links: ["a", "b", "c", "d"].map { link($0) }, persistsProgress: false)
@@ -292,9 +302,9 @@ final class PlayerFeatureTests: XCTestCase {
     func testAStarvedSourceIsLeftForAnotherHostWhenThereIsOne() {
         func hostLink(_ url: String) -> StreamLinkDto { StreamLinkDto(url: url, name: url, source: "s", quality: 1080, type: "video") }
         let links = [hostLink("https://one.example/a"), hostLink("https://one.example/b"), hostLink("https://two.example/c")]
-        XCTAssertEqual(PlayerViewModel.stallFailoverIndex(in: links, after: 0), 2)
-        XCTAssertEqual(PlayerViewModel.stallFailoverIndex(in: Array(links.prefix(2)), after: 0), 1, "else simply the next one")
-        XCTAssertNil(PlayerViewModel.stallFailoverIndex(in: links, after: 2))
+        XCTAssertEqual(SourceChoice.afterStarving(in: links, current: 0), 2)
+        XCTAssertEqual(SourceChoice.afterStarving(in: Array(links.prefix(2)), current: 0), 1, "else simply the next one")
+        XCTAssertNil(SourceChoice.afterStarving(in: links, current: 2))
     }
 
     // MARK: A stream that breaks off mid-file is not the end
@@ -637,29 +647,29 @@ final class PlayerFeatureTests: XCTestCase {
         // Any source not avoided, at or below the quality cap.
         let link = StreamLinkDto(url: "https://cdn/x", name: "Fast 1080p", source: "Fast", quality: 1080, type: "video")
         let none = SourcePreferences.none
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: none))
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "other", quality: nil), preferences: none),
+        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: nil, preferences: none))
+        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "other", quality: nil), preferences: none),
                       "the remembered source replaces it if it arrives before the first frame")
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 720), preferences: none))
+        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 720), preferences: none))
         var capped = SourcePreferences()
         capped.maxQuality = 720
-        XCTAssertFalse(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: capped), "above the cap")
+        XCTAssertFalse(SourceChoice.startsImmediately(link, remembered: nil, preferences: capped), "above the cap")
         let hd = StreamLinkDto(url: "https://cdn/y", name: "Fast 720p", source: "Fast", quality: 720, type: "video")
         let unknown = StreamLinkDto(url: "https://cdn/u", name: "Fast", source: "Fast", quality: 0, type: "video")
-        XCTAssertTrue(PlayerViewModel.startsImmediately(hd, remembered: nil, preferences: capped))
-        XCTAssertTrue(PlayerViewModel.startsImmediately(unknown, remembered: nil, preferences: capped), "an unknown quality is not above the cap")
+        XCTAssertTrue(SourceChoice.startsImmediately(hd, remembered: nil, preferences: capped))
+        XCTAssertTrue(SourceChoice.startsImmediately(unknown, remembered: nil, preferences: capped), "an unknown quality is not above the cap")
         var avoided = SourcePreferences()
         avoided.avoided = ["fast"]
-        XCTAssertFalse(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: avoided), "an avoided source waits")
+        XCTAssertFalse(SourceChoice.startsImmediately(link, remembered: nil, preferences: avoided), "an avoided source waits")
         // The title's own pick and the first-priority source start at once
         // whatever the cap or the avoided list says.
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 1080), preferences: capped))
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: nil), preferences: avoided))
+        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 1080), preferences: capped))
+        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: nil), preferences: avoided))
         var preferred = capped
         preferred.priority = ["fast"]
-        XCTAssertTrue(PlayerViewModel.startsImmediately(link, remembered: nil, preferences: preferred))
+        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: nil, preferences: preferred))
         let dolbyVision = StreamLinkDto(url: "https://cdn/z", name: "Fast 1080p DV", source: "Fast", quality: 1080, type: "video")
-        XCTAssertFalse(PlayerViewModel.startsImmediately(dolbyVision, remembered: nil, preferences: none), "every other stream ranks above it")
+        XCTAssertFalse(SourceChoice.startsImmediately(dolbyVision, remembered: nil, preferences: none), "every other stream ranks above it")
     }
 
     func testSkipIntroChapterJumpsToItsEnd() {
@@ -1545,6 +1555,7 @@ final class PlayerFeatureTests: XCTestCase {
     /// a lower quality plays instead of more sources.
     func testAConnectionTooSlowForTheStreamStepsDownInsteadOfLeavingTheSource() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         defer { vm.close() }
         let links = [
             StreamLinkDto(url: "https://one.example/a.mp4", name: "A", source: "a", quality: 1080, type: "video"),
@@ -1632,6 +1643,7 @@ final class PlayerFeatureTests: XCTestCase {
 
     func testWithNoLowerQualityASlowConnectionHoldsAndSaysWhy() async throws {
         let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
         defer { vm.close() }
         vm.playResolved(details: series(), episode: episode(1), links: [link("a"), link("b")], persistsProgress: false)
         vm.videoView = FakeTransport()
@@ -1871,6 +1883,99 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.error, "This video can't play right now.")
         XCTAssertNotNil(vm.errorDetail)
         XCTAssertTrue(vm.canRetry)
+    }
+
+    private func foundNothing(_ code: String = "provider_no_data", retryable: Bool = false, status: Int? = nil,
+                              message: String = "The provider returned no data for this operation.") -> LinksStreamEventDto {
+        var event = LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil)
+        event.failures = [OperationFailureDto(code: code, stage: "extraction", requestId: "r", publicMessage: message, retryable: retryable,
+                                              installationId: nil, providerId: nil, redactedCause: nil, remoteStatus: status, elapsedMs: 1)]
+        return event
+    }
+
+    /// A site that turns a lookup away for a moment gets a second one before
+    /// the error card, which then says why in its one line.
+    func testAQuickSearchThatFoundNothingIsAskedOnceMore() async {
+        for playsAfterwards in [true, false] {
+            let vm = PlayerViewModel()
+            defer { vm.close() }
+            vm.isOnline = { true }
+            vm.giveUp.emptyLookupWait = .milliseconds(50)
+            var searches = 0
+            let nothing = foundNothing(), found = link("a")
+            vm.linksStream = { _, _ in
+                searches += 1
+                let plays = playsAfterwards && searches == 2
+                return AsyncThrowingStream { feed in
+                    if plays { feed.yield(LinksStreamEventDto(type: "link", link: found, subtitle: nil, error: nil)) }
+                    else { feed.yield(nothing) }
+                    feed.finish()
+                }
+            }
+            let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+            defer { play.cancel() }
+            await settle { vm.session != nil || vm.phase == .failed }
+            XCTAssertEqual(searches, 2)
+            XCTAssertEqual(vm.session != nil, playsAfterwards)
+            if !playsAfterwards { XCTAssertEqual(vm.error, "The provider has nothing to play here right now.") }
+        }
+    }
+
+    func testASearchThatWouldFailTheSameWayIsNotRepeated() async {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.isOnline = { true }
+        vm.giveUp.emptyLookupWait = .milliseconds(50)
+        var searches = 0
+        let message = "This provider only offered torrent sources, which aren't supported on Mac."
+        let unsupported = foundNothing("unsupported_sources", message: message)
+        vm.linksStream = { _, _ in
+            searches += 1
+            return AsyncThrowingStream { $0.yield(unsupported); $0.finish() }
+        }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { vm.phase == .failed }
+        XCTAssertEqual(searches, 1)
+        XCTAssertEqual(vm.error, message)
+    }
+
+    func testClosingWhileItWaitsToAskAgainEndsTheSearch() async throws {
+        let vm = PlayerViewModel()
+        vm.isOnline = { true }
+        vm.giveUp.emptyLookupWait = .milliseconds(300)
+        var searches = 0
+        let nothing = foundNothing()
+        vm.linksStream = { _, _ in
+            searches += 1
+            return AsyncThrowingStream { $0.yield(nothing); $0.finish() }
+        }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { searches == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        vm.close()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(searches, 1)
+        XCTAssertEqual(vm.phase, .idle)
+        XCTAssertNil(vm.error)
+    }
+
+    func testWhichEmptySearchesAreAskedAgainAndWhatTheCardSays() {
+        func lookup(_ code: String, retryable: Bool = false, status: Int? = nil) -> EmptyLookup {
+            EmptyLookup(foundNothing(code, retryable: retryable, status: status).failures![0])
+        }
+        func again(_ lookup: EmptyLookup, after seconds: Int = 2) -> Bool { lookup.isWorthAnotherLook(after: .seconds(seconds), within: .seconds(10)) }
+        XCTAssertTrue(again(lookup("provider_no_data")))
+        XCTAssertFalse(again(lookup("provider_no_data"), after: 12), "it had its time")
+        XCTAssertTrue(again(lookup("remote_http_failure", retryable: true, status: 503)))
+        XCTAssertFalse(again(lookup("remote_http_failure", retryable: true, status: 429)), "a busy site is left alone")
+        XCTAssertFalse(again(lookup("remote_http_failure", status: 404)))
+        XCTAssertFalse(again(EmptyLookup(detail: "Unknown")))
+        XCTAssertEqual(lookup("remote_http_failure", status: 503).message, "The provider’s site answered with an error (503).")
+        XCTAssertEqual(lookup("dns_failure").message, "The provider’s site couldn’t be found.")
+        XCTAssertNil(lookup("worker_terminated").message, "nothing the person can make sense of")
+        XCTAssertNil(EmptyLookup(detail: "Unknown").message)
     }
 
     /// Try Again goes to a source that has not had its turn before it loads

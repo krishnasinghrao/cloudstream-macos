@@ -47,6 +47,11 @@ first full lookup of this set.
 | softprops/action-gh-release | 3.0.4 | 3.0.5 | Bug fixes; still pinned by commit |
 | gradle/actions/setup-gradle | 6.4.1 | 6.5.0 | The action's own vulnerable npm dependencies; still pinned by commit |
 
+25 December 2026: mpv 0.41.0 → 0.42.0, FFmpeg 9.0.3 → 9.1 and libplacebo
+7.360.1 → 7.387.0 (which mpv 0.42 needs), compared with the player test set
+([ADR-0028](adr/0028-player-base.md)). libcurl, which mpv 0.42 can use, is not
+linked.
+
 Left as they are, on purpose:
 
 - **Ktor 3.6.x:** adds server auth, sessions, OpenAPI, HTTP/3 with a native
@@ -86,12 +91,20 @@ Under the SEC-09 architectural audit, these advisories are triaged as
 The product is GPL-3.0. Of 99 components, 91 declare a permissive licence, 3
 a weak-copyleft one (Rhino: MPL-2.0; juniversalchardet: MPL-1.1 / GPL-3.0 /
 LGPL-3.0), and 3 are GPL-3.0 and compatible (the in-repository engine library,
-NewPipeExtractor, NiceHttp). Two need a person:
+NewPipeExtractor, NiceHttp). One needs a person:
 
 | Component | Finding |
 |---|---|
-| `me.xdrop:fuzzywuzzy:1.4.0` | Its POM says "GPL 2" without "or later". GPL-2.0-only is not compatible with GPL-3.0. The Android app ships the same library; whether upstream permits "or later" has to be confirmed from its sources, or the library replaced |
-| `com.github.TeamNewPipe:nanojson` (JitPack build) | Publishes no licence in its POM or jar. The upstream repository's licence has to be confirmed |
+| `me.xdrop:fuzzywuzzy:1.4.0` | Its POM says "GPL 2" and its repository holds the GPL 2 text; neither those nor its 26 source files say "or later". GPL-2.0-only is not compatible with GPL-3.0. The Android app ships the same library. Nothing here calls it, only extensions do, so removing it would break them. The way out is to write its classes anew under the same names, on the MIT-licensed `Levenshtein` in `library/` |
+
+`com.github.TeamNewPipe:nanojson` publishes no licence in its POM, but every
+source file carries an Apache-2.0 header, which is compatible.
+
+The app shows the licence and copyright lines of everything inside it under Help
+▸ Open Source Licenses, from `client/Resources/Licenses.txt`. A new library needs
+an entry there: `scripts/tests/test_licenses.py` compares the file with the pinned
+media sources and the engine's lockfile. The Java runtime brings its own texts in
+its `legal` folder.
 
 `org.json` (8 October 2026): NiceHttp's `org.json:json` (JSON-java,
 "Public Domain") is excluded from the engine. Extensions are compiled

@@ -149,6 +149,52 @@ final class LibraryPagesTests: XCTestCase {
                        ["Beta", "Gamma", "Alpha"])
     }
 
+    /// A title that is only on a page is dated by the background fill like
+    /// the rest, and leaves nothing behind when it is taken off again.
+    func testATitleOnlyOnAPageGetsItsReleaseDate() async throws {
+        let store = LibraryStore(inMemory: true)
+        let page = try store.createPage(named: "By Date"), other = try store.createPage(named: "Rewatch")
+        for name in ["Alpha", "Beta"] { try store.setPageMembership(pageID: page, details: show(name), isMember: true) }
+        try store.setPageMembership(pageID: other, details: show("Alpha"), episode: episode(1), isMember: true)
+        XCTAssertEqual(Set(try store.titlesNeedingMetadata(includeTMDb: false).map(\.title)), ["Alpha", "Beta"])
+        XCTAssertTrue(try store.items(withWatchType: nil).isEmpty, "pages never put a title into a watch list")
+
+        let years = ["Alpha": 1999, "Beta": 2020]
+        let hydrator = LibraryMetadataHydrator(library: store, backoff: ProviderBackoff(), tmdb: TMDbMetadataClient(apiKey: "", fetch: TMDbStub([:]).fetch),
+                                               spacing: .zero, tmdbSpacing: .zero, authorization: { 1 }) { _, url in
+            let name = String(url.split(separator: "/").last ?? "")
+            return self.show(name, year: years[name])
+        }
+        let filled = await hydrator.runOnce(canUseProviders: { true }, engineGeneration: { 1 })
+        XCTAssertEqual(filled, 2)
+        var options = LibraryViewOptions()
+        options.sort = .releaseYear
+        XCTAssertEqual(LibraryPageView.load(pageID: page, query: "", options: options, store: store).titles.map(\.title), ["Beta", "Alpha"])
+
+        try store.setPageMembership(pageID: page, details: show("Beta"), isMember: false)
+        XCTAssertNil(try store.item(id: show("Beta").id))
+        try store.deletePage(id: page)
+        XCTAssertNotNil(try store.item(id: show("Alpha").id), "still on the other page")
+        try store.recordProgress(details: show("Alpha"), episode: episode(1), progressSeconds: 300, totalDurationSeconds: 1320)
+        try store.removePageEntry(id: XCTUnwrap(store.pageEntries(pageID: other).first).id)
+        XCTAssertNotNil(try store.item(id: show("Alpha").id), "it was played")
+    }
+
+    /// Pages of a backup from before their titles had rows.
+    func testTitlesOnAnOlderBackupsPagesAreDatedToo() throws {
+        let store = LibraryStore(inMemory: true)
+        let page = try store.createPage(named: "Rewatch")
+        try store.setPageMembership(pageID: page, details: show("Alpha"), isMember: true)
+        try store.setPageMembership(pageID: page, details: show("Beta"), episode: episode(2), isMember: true)
+        var snapshot = try store.exportSnapshot()
+        XCTAssertEqual(Set(snapshot.items.map(\.title)), ["Alpha", "Beta"], "a backup keeps what is known about them")
+        snapshot.items = []
+        let restored = LibraryStore(inMemory: true)
+        _ = try restored.importSnapshot(snapshot, mode: .replace)
+        XCTAssertEqual(Set(try restored.titlesNeedingMetadata(includeTMDb: false).map(\.id)), [show("Alpha").id, show("Beta").id])
+        XCTAssertTrue(try restored.items(withWatchType: nil).isEmpty)
+    }
+
     func testTheTitlePageKeepsCopiesOfItsLibraryEntries() throws {
         let store = LibraryStore(inMemory: true)
         let details = show(), first = episode(1)
