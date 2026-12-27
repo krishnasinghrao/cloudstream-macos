@@ -87,15 +87,17 @@ class Host:
             self.stats["errors"] += 1
             return True
 
-    def line_wait(self, size):
-        """Seconds until the shared line has carried `size` more bytes; None once it carries nothing."""
+    def line_wait(self, size, first=False):
+        """Seconds until the shared line has carried `size` more bytes; None once it carries nothing.
+        `first`: these are the first bytes of a reply. A line that was idle has nothing in hand,
+        but one that is busy loses nothing when this program is woken late."""
         with self.lock:
             now = time.monotonic()
             changed = self.change and self.began and now - self.began >= self.change[0]
             line = self.change[1] if changed else self.line
             if not line:
                 return None
-            self.line_free_at = max(self.line_free_at, now - 0.05) + size / line
+            self.line_free_at = max(self.line_free_at, now - (0 if first else 0.5)) + size / line
             return max(0.0, self.line_free_at - now)
 
 
@@ -151,6 +153,9 @@ def make_handler(root, hosts):
             if host is None or not full.startswith(root + os.sep) or not os.path.isfile(full):
                 return self.plain_status(404)
             time.sleep(host.trip * (1 if self.met else 4) + host.thinks)
+            if not self.met:
+                with host.lock:
+                    host.stats["connections"] += 1
             self.met = True
             if host.needs and not self.headers.get(host.needs):
                 return self.plain_status(403)
@@ -199,22 +204,26 @@ def make_handler(root, hosts):
             with open(full, "rb") as source:
                 source.seek(start)
                 left, sent, due = end - start + 1, 0, time.monotonic()
+                began = due
                 while left > 0:
                     chunk = source.read(min(16384, left))
                     if not chunk:
                         return
                     self.wfile.write(chunk)
                     left, sent = left - len(chunk), sent + len(chunk)
-                    with host.lock:
-                        host.stats["bytes"] += len(chunk)
                     if host.connection:
                         due = max(due, time.monotonic() - 0.2) + len(chunk) / host.connection
                         time.sleep(max(0.0, due - time.monotonic()))
                     if host.line:
-                        wait = host.line_wait(len(chunk))
+                        wait = host.line_wait(len(chunk), first=sent == len(chunk))
                         if wait is None:
                             return self.wait_for_the_end()
                         time.sleep(wait)
+                    with host.lock:
+                        host.stats["bytes"] += len(chunk)
+                        now = time.monotonic()
+                        host.stats["sending_ms"] += int((now - began) * 1000)
+                        began = began + int((now - began) * 1000) / 1000
                     if host.cut and sent >= host.cut and left > 0:
                         with host.lock:
                             host.stats["cut"] += 1

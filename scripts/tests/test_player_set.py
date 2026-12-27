@@ -185,7 +185,8 @@ class ReportTests(unittest.TestCase):
             ("hls-languages/index.m3u8", {"sounds": 1}, "hls-languages/index.m3u8: sounds is 1, not 2"),
             ("hevc-hlg.mkv", {"seekMs": None}, "hevc-hlg.mkv: a jump didn't arrive"),
             ("24 Mbit/s line", {"played": False}, "24 Mbit/s line: no picture (unknown)"),
-            ("DASH from far away, then a fast source", {"source": 2}, "DASH from far away, then a fast source: source 2 plays, not 1"),
+            ("DASH from far away, another source on the same line", {"source": 2},
+             "DASH from far away, another source on the same line: source 2 plays, not 1"),
         ):
             with self.subTest(name=name):
                 self.assertEqual(report.compare(PLAN, changed(good, name, **fields))[1], [words] if words else [])
