@@ -8,6 +8,8 @@ published: what it lists came out with 1.6.2.
 
 ## Unreleased
 
+## 1.7.1
+
 ### Added
 
 - **Choose the audio language you want**: Settings ▸ Playback ▸ Audio is a list,
