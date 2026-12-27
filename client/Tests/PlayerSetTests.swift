@@ -168,7 +168,9 @@ final class PlayerSetTests: XCTestCase {
         var line = (one.fps ?? 0) >= (other.fps ?? 0) ? one : other
         line.firstMs = [one.firstMs, other.firstMs].compactMap { $0 }.min()
         line.seekMs = [one.seekMs, other.seekMs].compactMap { $0 }.min()
-        line.memoryMB = [one.memoryMB, other.memoryMB].compactMap { $0 }.min()
+        // A second play fills pools that are still there. The first is what a
+        // player that was quick enough is measured by too.
+        line.memoryMB = one.memoryMB
         return line
     }
 
