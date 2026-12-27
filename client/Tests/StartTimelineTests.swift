@@ -62,11 +62,10 @@ final class StartTimelineTests: XCTestCase {
         defer { play.cancel() }
         await settle { feed != nil }
         func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
-        // Good enough to show at once: a poorer one's picture waits for better links.
-        send(link("other", quality: 1080))
+        send(link("other", quality: 720))
         await settle { vm.session != nil }
         try? await Task.sleep(for: .milliseconds(20))
-        send(link("wanted", quality: 1080))
+        send(link("wanted", quality: 720))
         await settle { vm.session?.links.count == 2 }
         vm.handleStreamStarted()
         vm.handleStreamOpened()

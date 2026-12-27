@@ -3,34 +3,50 @@
 The single list of what is left, open items only. A finished item is removed; the
 record of it is in the commit history and the [changelog](../CHANGELOG.md).
 
-Version 1.7.1 is a resting point: nothing here is urgent or half done, and every
-item can wait for months. The one date to know is 2 August 2027 (item 12).
+The release after 1.7.0 is a resting point: nothing here is urgent or half done, and
+every item can wait for months. The one date to know is 2 August 2027 (item 9).
 
 ## The list, best first
 
-Ranked by what people get from it against the work and the risk. Each is cut so
-that one sitting can finish it, or its first step. **Mac** means that only a real
-Mac with real sources can prove it.
+Speed and reliability on real sources come first. New features wait for the
+maintainer's word (next part). Each item is cut so that one sitting can finish it,
+or its first step. **Mac** means that only a real Mac with real sources can prove it.
 
 | # | What | Why | Where, and when it is done |
 |---|---|---|---|
-| 1 | **Read a log from a week of real use** (Mac: needs an exported log) | Everything about starts was measured on test servers. This decides whether items 7 and 10 are worth doing | `scripts/start_report.py` on `client.log`, against the goal in [Rules](Rules.md) §3: half of the starts within 4 s, 9 of 10 within 8 s. Also count the `solve.finished` outcomes: why site checks fail, and whether the site showed one (`page`). Done when the table in Rules holds the new numbers |
-| 2 | **Player pictures in the README, and TMDB's logo in About** (Mac) | The README has no picture of the player, because the old ones showed films that aren't free. TMDB asks for its logo beside the notice that About already shows | Play an openly licensed film (Big Buck Bunny, Sintel) and take two pictures for `docs/screenshots/`. Use one of TMDB's approved logos, smaller than the app's own |
-| 3 | **Know a title's original language** | "Original" is chosen when a source says so. A source that says "Korean" for a Korean title isn't recognised as the original yet, so English can come first | `original_language` from TMDB, stored with `TitleFacts` and read by `LinkRanker` ([ADR 0035](adr/0035-audio-and-quality.md)). Done when a test shows the film's own language winning without the word "original" |
-| 4 | **Change the audio without a stop** | A pick in the audio menu that needs another link loads the video again for a moment | A new purpose for the second player (`StandbySource`, [ADR 0033](adr/0033-standby-player.md)): same place, same quality, old picture until the new one is ready. Done when the player test set shows a gap under 1 s and the right sound |
-| 5 | **The audio choice for downloads** | Downloads follow the quality you set, not the language | `DownloadService.sourcePreferences` and the download picker. A season keeps one language, and an episode that lacks it waits and says so instead of coming in another |
-| 6 | **One browser identity, matching the Mac's Safari** | Three places name three Safari versions, and they age. A site that checks can refuse an old one | `MediaResolverService`, `DownloadService`, `SolveBridge.kt`. The app reads the version from WebKit and tells the engine. Done when no version number is written down |
-| 7 | **Jump inside loaded 4K** | Takes about 0.7 s, 0.2 s before 1.7.0 | `ReadAheadDisk` and `MediaLoader` ([ADR 0030](adr/0030-media-loader.md)). The player test set measures it |
-| 8 | **Follow the Android app** | Extensions are built against its library and its versions of jsoup, Gson and Ktor. Going first gains nothing and can break them; falling behind does too | `python3 scripts/upstream_drift.py`, then [Maintenance](Maintenance.md), "Compatibility constraints". jsoup 1.24, Gson 2.15, Ktor 3.6 and kotlinx-datetime 0.9 wait until the Android app has them or a security fault asks for them |
-| 9 | **The first start after installing extensions** | Uses 13 to 24 s of processor time in the background, later starts 5 s | Find what it is first (artwork colours, metadata, suggestions). The `client.log` of a first start has the times |
-| 10 | **A line barely faster than the lowest quality** | A stream with several qualities can stop once, for about 1.6 s, at its start | `StreamFit`, `HLSLadder`. Waiting longer at the start cost 2 s on every such stream, so that isn't the answer |
-| 11 | **Memory of running extensions** (Mac) | Each takes 260 to 360 MB with real extensions | Measure on a Mac with 8 GB, then stop idle ones sooner (`WorkerPool`) or give each less |
-| 12 | **Build on macOS 26** | GitHub takes the `macos-15` machines away: warnings from 2 August 2027, gone on 29 November 2027 | `runs-on` in `ci.yml`, `package.yml`, `player-tests.yml`, `fresh-clone.yml`, and the Xcode version in `.github/actions/mac-toolchain`. The app itself still has to be tested on macOS 15, its oldest version |
-| 13 | **Split the player's model** | `PlayerViewModel.swift` has almost 5,000 lines, so every change there is slow and risky | One part per sitting, moved with its tests and without a change in behaviour: subtitles, up next, then source changes |
-| 14 | **Sources behind a captcha window** | An extension that opens one finds nothing. It loads, and the error says why | First step: count how many extensions it would help (`scripts/catalog_compat_run.py`). Then decide |
-| 15 | **Real HDR** (Mac with an HDR screen) | HDR video is converted to standard range today | mpv 0.42 can't hand an HDR picture to an app that draws for itself. First step: see whether a newer mpv can (its `gpu-next` renderer for libmpv), with a small test program. `MetalVideoView`, [ADR 0019](adr/0019-gpu-render-bridge.md) |
-| 16 | **macOS 14** | A few more people could install it | Everything newer in the app needs a second path, and the engine's runtime, mpv and FFmpeg need another build. First step: lower the target and count what the compiler refuses |
-| 17 | **Intel Macs** ([issue 17](https://github.com/krishnasinghrao/cloudstream-macos/issues/17)) | Asked for | Needs an Intel Mac to try it on. A second DMG ([ADR 0003](adr/0003-per-arch-dmg.md)) with its own runtime, mpv and FFmpeg |
+| 1 | **Read a log from a week of real use** (Mac: needs an exported log) | Speed was only ever measured on test servers, and they were wrong once: work that passed every test was slow on real sources ([ADR 0035](adr/0035-audio-and-quality.md)). This decides whether items 2 to 4 are worth doing | `scripts/start_report.py` on `client.log`, against the goal in [Rules](Rules.md) §3: half of the starts within 4 s, 9 of 10 within 8 s. Also count the `solve.finished` outcomes: why site checks fail, and whether the site showed one (`page`). Done when the table in Rules holds the new numbers |
+| 2 | **What a stream in pieces waits for before it starts** | The app reads the list of qualities, one quality's own list and a first piece, one after another, before the player opens the address. A host that answers slowly makes each of them longer | `HLSScout` ([ADR 0033](adr/0033-standby-player.md)). First step: find such starts in the log of item 1. Done when a slow host costs no more than one of the three |
+| 3 | **Jump inside loaded 4K** | Takes about 0.7 s, 0.2 s before 1.7.0 | `ReadAheadDisk` and `MediaLoader` ([ADR 0030](adr/0030-media-loader.md)). The player test set measures it |
+| 4 | **A line barely faster than the lowest quality** | A stream with several qualities can stop once, for about 1.6 s, at its start | `StreamFit`, `HLSLadder`. Waiting longer at the start cost 2 s on every such stream, so that isn't the answer |
+| 5 | **One browser identity, matching the Mac's Safari** | Three places name three Safari versions, and they age. A site that checks can refuse an old one | `MediaResolverService`, `DownloadService`, `SolveBridge.kt`. The app reads the version from WebKit and tells the engine. Done when no version number is written down |
+| 6 | **Follow the Android app** | Extensions are built against its library and its versions of jsoup, Gson and Ktor. Going first gains nothing and can break them; falling behind does too | `python3 scripts/upstream_drift.py`, then [Maintenance](Maintenance.md), "Compatibility constraints". jsoup 1.24, Gson 2.15, Ktor 3.6 and kotlinx-datetime 0.9 wait until the Android app has them or a security fault asks for them |
+| 7 | **The first start after installing extensions** | Uses 13 to 24 s of processor time in the background, later starts 5 s | Find what it is first (artwork colours, metadata, suggestions). The `client.log` of a first start has the times |
+| 8 | **Memory of running extensions** (Mac) | Each takes 260 to 360 MB with real extensions | Measure on a Mac with 8 GB, then stop idle ones sooner (`WorkerPool`) or give each less |
+| 9 | **Build on macOS 26** | GitHub takes the `macos-15` machines away: warnings from 2 August 2027, gone on 29 November 2027 | `runs-on` in `ci.yml`, `package.yml`, `player-tests.yml`, `fresh-clone.yml`, and the Xcode version in `.github/actions/mac-toolchain`. The app itself still has to be tested on macOS 15, its oldest version |
+| 10 | **Split the player's model** | `PlayerViewModel.swift` has almost 5,000 lines, so every change there is slow and risky | One part per sitting, moved with its tests and without a change in behaviour: subtitles, up next, then source changes |
+| 11 | **Player pictures in the README, and TMDB's logo in About** (Mac) | The README has no picture of the player, because the old ones showed films that aren't free. TMDB asks for its logo beside the notice that About already shows | Play an openly licensed film (Big Buck Bunny, Sintel) and take two pictures for `docs/screenshots/`. Use one of TMDB's approved logos, smaller than the app's own |
+
+## New features, only when the maintainer asks
+
+- **Sound and quality of links that name them.** Sources with a link for each
+  language still list every one of them under Quality & Sources, and the first to
+  arrive can be a low quality or another language. A first attempt was withdrawn
+  ([ADR 0035](adr/0035-audio-and-quality.md)). Only after item 1, and each step
+  tried on real sources. Changing the audio without a stop, a title's original
+  language and the audio of downloads belong to it.
+- **Sources behind a captcha window.** An extension that opens one finds nothing. It
+  loads, and the error says why. First step: count how many extensions it would help
+  (`scripts/catalog_compat_run.py`).
+- **Real HDR** (Mac with an HDR screen). HDR video is converted to standard range
+  today: mpv 0.42 can't hand an HDR picture to an app that draws for itself. First
+  step: see whether a newer mpv can (its `gpu-next` renderer for libmpv), with a
+  small test program. `MetalVideoView`, [ADR 0019](adr/0019-gpu-render-bridge.md).
+- **macOS 14.** Everything newer in the app needs a second path, and the engine's
+  runtime, mpv and FFmpeg need another build. First step: lower the target and count
+  what the compiler refuses.
+- **Intel Macs** ([issue 17](https://github.com/krishnasinghrao/cloudstream-macos/issues/17)).
+  Needs an Intel Mac to try it on. A second DMG ([ADR 0003](adr/0003-per-arch-dmg.md))
+  with its own runtime, mpv and FFmpeg.
 
 ## Only on a real Mac, whenever it suits
 
@@ -97,11 +113,13 @@ After weeks or months away, in this order:
 version keeps working without it: updates come from GitHub's releases, titles
 from TMDB, subtitles from OpenSubtitles.com, and each of these can be missing
 without stopping the app. What does age is outside: sites change, and extensions
-follow the Android app. If many extensions stop at once, start with item 8.
+follow the Android app. If many extensions stop at once, start with item 6.
 
 ## How to check a change
 
-- Build the app (`make build`) and use it, not only the tests.
+- Build the app (`make build`) and use it, not only the tests. A change to starts,
+  sources or streaming isn't done before it played on real sources: the test servers
+  can't show what a real site does.
 - Search, open a title and load links on two or three extensions you use.
 - Look in `~/Library/Logs/CloudStreamMac/daemon-stdout.log` for `worker.killed`,
   `worker.crashed` or `daemon.recovery` from that session.

@@ -26,7 +26,7 @@ enum BackupPreferencePolicy {
                     "knownSourceRecords"] {
             result[key] = .string
         }
-        for key in ["sourcePriority", "avoidedSources", "knownSources", "preferredSubtitleLanguages", "preferredAudioLanguages"] {
+        for key in ["sourcePriority", "avoidedSources", "knownSources", "preferredSubtitleLanguages"] {
             result[key] = .strings
         }
         result["maxConcurrentDownloads"] = .integer(downloadConcurrencyRange)

@@ -4,9 +4,23 @@ All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org). Add each change under
 `## Unreleased`; the prepare-release workflow turns that section into the next
 version's notes (see "Releasing" in docs/Maintenance.md). 1.6.1 was never
-published: what it lists came out with 1.6.2.
+published: what it lists came out with 1.6.2. Neither was 1.7.1: it didn't hold up
+on real sources, and only its fixes came out, with the version after it.
 
 ## Unreleased
+
+Everything since 1.7.0. The player and the choice of sources are those of 1.7.0.
+
+### Changed
+
+- **Comparing titles**: the code extensions use to find the closest title is now
+  CloudStream's own, because the library's licence didn't fit the app's.
+  Matches stay the same.
+
+### Fixed
+
+- An in-app update waits longer when macOS is busy and won't open the downloaded
+  disk image yet.
 
 ## 1.7.1
 
