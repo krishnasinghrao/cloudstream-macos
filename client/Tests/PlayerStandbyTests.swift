@@ -353,7 +353,7 @@ final class PlayerStandbyTests: XCTestCase {
         defer { vm.close() }
         vm.handleBuffering(true)
         await settle { stage.requests.count == 1 }
-        vm.handleStandby(.engineFailed)
+        vm.handleStandby(.engineFailed("no_second_player"))
         XCTAssertNil(vm.standby)
         vm.handleBuffering(false)
         vm.handleBuffering(true)
