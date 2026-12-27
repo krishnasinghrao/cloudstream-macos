@@ -203,14 +203,14 @@ class App:
             with opener.open(request, timeout=120) as answer:
                 return json.loads(answer.read() or b"null")
 
-        print("  settings", call("extensions/settings", {"developerMode": True}), flush=True)
+        call("extensions/settings", {"developerMode": True})
         for file in files:
-            print("  installed", str(call("extensions/developer/install", {"path": str(file.resolve())}))[:1500], flush=True)
-        print("  providers", str(call("providers"))[:1500], flush=True)
+            installed = call("extensions/developer/install", {"path": str(file.resolve())})
+            call("plugins/setEnabled", {"installationId": installed["id"], "enabled": True})
         # A search asks every extension, which starts its process.
         with opener.open(urllib.request.Request(f"http://127.0.0.1:{endpoint['port']}/search/stream?q=anything",
                                                 headers={"Authorization": f"Bearer {endpoint['token']}"}), timeout=120) as answer:
-            print("  search", answer.read(1500), flush=True)
+            answer.read()
 
     def quit(self):
         self.process.send_signal(signal.SIGTERM)

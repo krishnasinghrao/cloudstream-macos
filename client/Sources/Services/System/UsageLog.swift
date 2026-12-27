@@ -53,7 +53,7 @@ final class UsageLog {
     /// What the app was doing at the end of the ten minutes.
     private static var state: [String: String] {
         let player = AppState.shared.player
-        let isSeen = NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+        let isSeen = NSApp.windows.contains { $0.styleMask.contains(.titled) && $0.isVisible && $0.occlusionState.contains(.visible) }
         return ["window": NSApp.isActive ? "front" : isSeen ? "behind" : "out_of_sight",
                 "video": player.session == nil ? "none" : player.isPlaying ? "playing" : "paused"]
     }
