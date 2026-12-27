@@ -1453,7 +1453,7 @@ final class PlayerViewModel {
             DaemonLog.client("player.links_refreshed", fields: ["reason": "silent_source", "outcome": fresh.isEmpty ? "none" : "ok",
                                                                 "links": String(fresh.count)])
             if !fresh.isEmpty {
-                self.session?.links = self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+                self.setLinks(self.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex))
             }
             if let awaitedLoad {
                 // The load failed while these were on their way: they decide the start.
@@ -2039,7 +2039,7 @@ final class PlayerViewModel {
             if next > following {
                 var links = session.links
                 links.insert(links.remove(at: next), at: following)
-                self.session?.links = links
+                self.setLinks(links)
             }
             if failover(to: following) { noteAnotherSound(than: activeLink(before: session), now: link, wishes) }
         } else if let pending = silentRefresh, pending.matches(SilentRefresh(generation: playGeneration, url: activeLink?.url)) {
@@ -2313,7 +2313,7 @@ final class PlayerViewModel {
             return
         }
         let all = withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
-        session?.links = all
+        setLinks(all)
         let target = wanted.flatMap { SourceChoice.sameSourceIndex(as: $0, in: all, after: current.selectedLinkIndex) }
             ?? current.selectedLinkIndex + 1
         guard failover(to: target, startAt: position) else { return }
@@ -2368,7 +2368,7 @@ final class PlayerViewModel {
             DaemonLog.client("player.links_refreshed", fields: ["reason": "pause", "outcome": fresh.isEmpty ? "none" : "ok",
                                                                 "links": String(fresh.count)])
             guard !fresh.isEmpty else { return }
-            model.session?.links = model.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex)
+            model.setLinks(model.withFreshLinks(fresh, in: current.links, after: current.selectedLinkIndex))
             // These are the fresh links a failure soon after resuming walks to.
             model.lastLinksRefresh = (generation: generation, position: position)
         }
@@ -3144,6 +3144,11 @@ final class PlayerViewModel {
     func rankLinks(_ links: [StreamLinkDto], for wanted: SourcePreferences? = nil) -> [StreamLinkDto] {
         LinkRanker.rank(links, wanted ?? currentWishes, remembered: titlePrefs?.rememberedSource, learned: learnedScores(for: links))
     }
+
+    /// The new links are made before the session is changed: ranking reads the
+    /// session, and Swift stops the app when both happen at once, as in
+    /// `session?.links = rankLinks(…)`.
+    private func setLinks(_ links: [StreamLinkDto]) { session?.links = links }
 
     func linkFacts(_ link: StreamLinkDto) -> LinkFacts { LinkFacts(link, title: session?.details.name ?? "") }
 
@@ -4557,11 +4562,11 @@ extension PlayerViewModel {
             // The one it replaces still works, and stays as a mirror.
             index = current.selectedLinkIndex
             links.insert(links.remove(at: found), at: index)
-            session?.links = Array(links[...index]) + rankLinks(Array(links[(index + 1)...]))
+            setLinks(Array(links[...index]) + rankLinks(Array(links[(index + 1)...])))
         } else if found > current.selectedLinkIndex + 1 {
             index = current.selectedLinkIndex + 1
             links.insert(links.remove(at: found), at: index)
-            session?.links = links
+            setLinks(links)
         }
         session?.selectedLinkIndex = index
         holdPictureIfPoor(next.link)
@@ -4655,7 +4660,7 @@ extension PlayerViewModel {
         let current = session.selectedLinkIndex
         var links = session.links
         links.insert(links.remove(at: found), at: current)
-        self.session?.links = Array(links[...current]) + rankLinks(Array(links[(current + 1)...]))
+        self.setLinks(Array(links[...current]) + rankLinks(Array(links[(current + 1)...])))
         if let since = startGate?.firstLinkAt {
             DaemonLog.client("player.start_switched", fields: ["ms": String(Int((ContinuousClock.now - since) / .milliseconds(1)))])
         }
@@ -4819,7 +4824,7 @@ extension PlayerViewModel {
         guard let session, !session.links.contains(link) else { return }
         let split = min(session.selectedLinkIndex + 1, session.links.count)
         let untried = rankLinks(Array(session.links[split...]) + [link])
-        self.session?.links = Array(session.links[..<split]) + untried
+        self.setLinks(Array(session.links[..<split]) + untried)
         if startGate != nil, let playing = activeLink, rankLinks([playing, link]).first == link { startGate?.betterLinkArrived() }
         if let best = startChoice?.best, rankLinks([best, link]).first == link { startChoice?.found(link) }
         defer { reviewStart() }
@@ -4955,7 +4960,7 @@ extension PlayerViewModel {
             guard model.recoveryBudget.takeLoad() else { expire(model); return }
             var index = model.session?.selectedLinkIndex ?? 0
             if !fresh.isEmpty {
-                model.session?.links = model.rankLinks(fresh)
+                model.setLinks(model.rankLinks(fresh))
                 index = 0
             } else if attempt > 0, model.hasNextMirror {
                 index += 1
