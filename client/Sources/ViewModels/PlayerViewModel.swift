@@ -242,6 +242,11 @@ final class PlayerViewModel {
     /// Mirrors the player window's fullscreen state (set by the controller's
     /// delegate callbacks) so the HUD can adapt its chrome.
     var isFullScreen = false
+    /// The player window is minimized, hidden, on another Space or covered
+    /// (set by the controller's delegate callbacks).
+    var isOutOfSight = false {
+        didSet { if isOutOfSight != oldValue { updateDisplaySleepAssertion(anew: true) } }
+    }
     private(set) var isFloatingOnTop = false
 
     /// Cached at session start — the HUD reads these on every render, and
@@ -4265,6 +4270,7 @@ final class PlayerViewModel {
         // belonged to the engine that goes with it.
         isInteractingWithHUD = false
         isFullScreen = false
+        isOutOfSight = false
         aspectRatio = "-1"
         hudHideTask?.cancel()
         hudHideTask = nil
@@ -4455,21 +4461,26 @@ final class PlayerViewModel {
 
     // MARK: - Display sleep
 
-    /// Whether playback keeps the display and the Mac awake now.
-    var holdsDisplayAwake: Bool { displaySleepActivity != nil }
+    /// Whether playback keeps the Mac awake now.
+    var holdsMacAwake: Bool { displaySleepActivity != nil }
+    /// Whether it keeps the display on as well: only while there is a picture to see.
+    var holdsDisplayAwake: Bool { holdsMacAwake && !isOutOfSight }
 
     /// vo=libmpv cannot inhibit display sleep itself; hold an activity while
-    /// a session is actually playing.
-    private func updateDisplaySleepAssertion() {
+    /// a session is actually playing. Its sound goes on when the player is
+    /// minimized or covered, but the display may turn off then: it used to
+    /// stay on for a picture nobody saw.
+    private func updateDisplaySleepAssertion(anew: Bool = false) {
         let shouldHold = isPlaying && session != nil
-        if shouldHold, displaySleepActivity == nil {
-            displaySleepActivity = ProcessInfo.processInfo.beginActivity(
-                options: [.idleDisplaySleepDisabled, .userInitiated],
-                reason: "Video playback",
-            )
-        } else if !shouldHold, let activity = displaySleepActivity {
+        if anew || !shouldHold, let activity = displaySleepActivity {
             ProcessInfo.processInfo.endActivity(activity)
             displaySleepActivity = nil
+        }
+        if shouldHold, displaySleepActivity == nil {
+            displaySleepActivity = ProcessInfo.processInfo.beginActivity(
+                options: isOutOfSight ? .userInitiated : [.idleDisplaySleepDisabled, .userInitiated],
+                reason: "Video playback",
+            )
         }
     }
 

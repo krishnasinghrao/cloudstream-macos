@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         version: [v1.7.0]
-        part: [extensions, player]
+        part: [extensions]
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -36,7 +36,7 @@ jobs:
           csrutil status || true
           extensions=engine/src/test/resources/extensions
           python3 scripts/idle_cost.py "$RUNNER_TEMP/CloudStream.app" long.mp4 out --part ${{ matrix.part }} --seconds 60 --settle 20 --threads \
-            --extension "$extensions/fixture.cs3" --extension "$extensions/consumer.cs3"
+            --extension "$PWD/$extensions/local-media.cs3" --extension "$PWD/$extensions/kotlin-abi.cs3"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

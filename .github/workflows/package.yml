@@ -45,6 +45,7 @@ on:
       - scripts/verify_macho_closure.py
       - scripts/check_package_size.py
       - scripts/smoke_launch.sh
+      - scripts/idle_cost.py
       - scripts/run_logged.sh
       - scripts/record_cds.py
       - scripts/check_min_os.sh
@@ -167,6 +168,15 @@ jobs:
         env:
           APP: ${{ steps.from-dmg.outputs.app }}
         run: scripts/smoke_launch.sh "$APP"
+      # What the app costs while nobody uses it: on Home, minimized, hidden,
+      # with a paused or minimized video and after one. Fails when that grows.
+      - name: Idle cost of the packaged app
+        env:
+          APP: ${{ steps.from-dmg.outputs.app }}
+        run: |
+          set -euo pipefail
+          "$APP/Contents/Resources/Binaries/ffmpeg" -v error -stream_loop 5000 -i scripts/tests/fixtures/small-clip.mp4 -c copy "$RUNNER_TEMP/long-clip.mp4"
+          python3 scripts/idle_cost.py "$APP" "$RUNNER_TEMP/long-clip.mp4" "$RUNNER_TEMP/idle" --check --seconds 40 --settle 15
       - name: Upload build metadata and inventory
         if: always() && steps.package.outputs.generation != ''
         uses: actions/upload-artifact@v7

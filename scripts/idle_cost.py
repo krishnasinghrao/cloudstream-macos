@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Measures what one built CloudStream.app costs while nobody uses it.
 
-    scripts/idle_cost.py <CloudStream.app> <long video> <output folder> [--seconds N] [--settle N]
+    scripts/idle_cost.py <CloudStream.app> <long video> <output folder> [--seconds N] [--settle N] [--check]
 
 Launches the app twice with a private temporary root: once on Home, once with
 the video, and brings each into the states a person leaves it in (in front,
 minimized, hidden, paused, playing out of sight, closed). For every state it
 records the processor time and the wake-ups of the app and of each process it
-started, and the processor time of the screen drawing (WindowServer). Needs a
-Mac whose System Events may be scripted, such as GitHub's.
+started, the processor time of the screen drawing (WindowServer), and whether
+the app keeps the display on. Needs a Mac whose System Events may be scripted,
+such as GitHub's; it shows no heat and no battery use, and GitHub's Macs have no
+real graphics chip.
+
+`--check` fails when a state costs more than LIMITS: the package workflow runs
+it on every build people get. The video must be longer than the measuring.
 """
 import argparse
 import ctypes
@@ -23,6 +28,35 @@ import sys
 import tempfile
 import time
 import urllib.request
+
+
+# Percent of one core and wake-ups a second for the app, and whether it may keep
+# the display on. Idle, it uses about 0.1 % and wakes once in two seconds.
+IDLE = (1.5, 8, False)
+LIMITS = {"home-front": IDLE, "home-minimized": IDLE, "home-hidden": IDLE, "paused": IDLE, "paused-minimized": IDLE,
+          "closed": IDLE, "closed-minimized": IDLE, "playing-minimized": (25, 80, False)}
+# The engine runs without a window of its own: the same in every state.
+ENGINE = (1.5, 40)
+
+
+def over_limit(name, result):
+    """What a state costs too much of, as sentences."""
+    if name not in LIMITS:
+        return []
+    cpu, wakeups, display = LIMITS[name]
+    found = []
+    for who, (most, often) in {"app": (cpu, wakeups), "engine": ENGINE}.items():
+        row = result["processes"].get(who)
+        if not row:
+            found.append(f"{name}: the {who} wasn't there to measure")
+            continue
+        if row["cpu_percent"] > most:
+            found.append(f"{name}: the {who} used {row['cpu_percent']:.2f} % of a core, more than {most} %")
+        if row["wakeups_per_second"] > often:
+            found.append(f"{name}: the {who} woke the processor {row['wakeups_per_second']:.0f} times a second, more than {often}")
+    if result["display_on"] and not display:
+        found.append(f"{name}: the app keeps the display on")
+    return found
 
 
 class Usage(ctypes.Structure):
@@ -109,7 +143,9 @@ def measure(app, seconds):
     others = sorted(((100 * (spent - before[pid][1]) / took, command.split(" -")[0].rsplit("/", 1)[-1][:50])
                      for pid, (_, spent, command) in after.items() if pid in before), reverse=True)
     screen = sum(share for share, name in others if name.startswith("WindowServer"))
-    return {"seconds": round(took), "processes": rows, "window_server_percent": screen, "busiest": others[:10]}
+    held = subprocess.run(["pmset", "-g", "assertions"], capture_output=True, text=True).stdout
+    display_on = any(f"pid {app}(" in line and "PreventUserIdleDisplaySleep" in line for line in held.splitlines())
+    return {"seconds": round(took), "processes": rows, "display_on": display_on, "window_server_percent": screen, "busiest": others[:10]}
 
 
 def script(text):
@@ -167,9 +203,10 @@ class App:
             with opener.open(request, timeout=120) as answer:
                 return json.loads(answer.read() or b"null")
 
-        call("extensions/settings", {"developerMode": True})
+        print("  settings", call("extensions/settings", {"developerMode": True}), flush=True)
         for file in files:
-            call("extensions/developer/install", {"path": str(file.resolve())})
+            print("  installed", str(call("extensions/developer/install", {"path": str(file.resolve())}))[:1500], flush=True)
+        print("  providers", str(call("providers"))[:1500], flush=True)
         # A search asks every extension, which starts its process.
         with opener.open(urllib.request.Request(f"http://127.0.0.1:{endpoint['port']}/search/stream?q=anything",
                                                 headers={"Authorization": f"Bearer {endpoint['token']}"}), timeout=120) as answer:
@@ -192,6 +229,16 @@ def windows(pid):
     done = subprocess.run(["osascript", "-e", f'tell application "System Events" to tell (first process whose unix id is {pid}) '
                            'to get {name, value of attribute "AXMinimized", size} of every window'], capture_output=True, text=True)
     return done.stdout.strip()
+
+
+def placed(name, listed):
+    """Whether the state was reached: a quiet app proves nothing if the video had closed. `listed` is `windows`' answer."""
+    titles = listed.split(", ")
+    count = len(titles) // 4
+    out_of_sight = dict(zip(titles[:count], titles[count:2 * count]))
+    if name.startswith(("playing", "paused")):
+        return out_of_sight.get("Smoke") == ("true" if name.endswith("minimized") else "false")
+    return "Smoke" not in out_of_sight and out_of_sight.get("Home") == ("true" if name.endswith("minimized") else "false")
 
 
 def threads(app, seconds=20):
@@ -219,25 +266,31 @@ def main():
     parser.add_argument("--settle", type=int, default=30)
     parser.add_argument("--part", choices=["home", "extensions", "player"], help="only these states")
     parser.add_argument("--extension", type=pathlib.Path, action="append", default=[], help="an extension file to have running")
+    parser.add_argument("--check", action="store_true", help="fail when a state costs more than LIMITS")
     parser.add_argument("--threads", action="store_true", help="also name what wakes up (needs sudo and dtrace)")
     options = parser.parse_args()
     options.output.mkdir(parents=True, exist_ok=True)
     version = plistlib.loads((options.app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
-    results = {}
+    results, astray = {}, []
 
     def state(app, name, *steps, why=False):
         for step in steps:
             step()
             time.sleep(1)
         time.sleep(options.settle)
-        results[name] = result = measure(app.pid, options.seconds)
+        result = measure(app.pid, options.seconds)
+        if options.check and over_limit(name, result):
+            print(f"  again: {over_limit(name, result)}", flush=True)  # GitHub's Macs are busy with their own work at times
+            time.sleep(options.settle)
+            result = measure(app.pid, options.seconds)
+        results[name] = result
         parts = [f"{who} x{row['count']} {row['cpu_percent']:.2f} % {row['wakeups_per_second']:.1f}/s {row['memory_mb']} MB"
                  for who, row in result["processes"].items()]
-        print(f"IDLE {version} {name}: " + ", ".join(parts) + f", screen {result['window_server_percent']:.2f} %", flush=True)
-        print(f"  windows {windows(app.pid)}; busiest {[(round(share, 1), who) for share, who in result['busiest'][:5]]}", flush=True)
-        kept = [line.strip() for line in subprocess.run(["pmset", "-g", "assertions"], capture_output=True, text=True).stdout.splitlines()
-                if "loud" in line or "coreaudio" in line]
-        print(f"  kept awake by {kept}", flush=True)
+        print(f"IDLE {version} {name}: " + ", ".join(parts) + f", screen {result['window_server_percent']:.2f} %, display kept on: {'yes' if result['display_on'] else 'no'}", flush=True)
+        there = windows(app.pid)
+        if not placed(name, there):
+            astray.append(f"{name}: the windows are not as they should be ({there})")
+        print(f"  windows {there}; busiest {[(round(share, 1), who) for share, who in result['busiest'][:5]]}", flush=True)
         if why and options.threads:
             threads(app)
 
@@ -275,6 +328,10 @@ def main():
         state(player, "closed-minimized", lambda: minimized(pid, True))
         player.quit()
     (options.output / "idle.json").write_text(json.dumps({"version": version, "states": results}, indent=1))
+    if options.check:
+        found = astray + [line for name, result in results.items() for line in over_limit(name, result)]
+        print("\n".join(["idle cost: FAILED", *found]) if found else "idle cost: PASSED", flush=True)
+        sys.exit(1 if found else 0)
 
 
 if __name__ == "__main__":

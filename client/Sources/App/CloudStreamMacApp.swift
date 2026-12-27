@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SpotlightIndexer.shared.scheduleReindex()
             SoftwareUpdater.shared.start()
             MCPBridgeService.shared.startIfEnabled()
+            UsageLog.shared.start()
         }
     }
 

@@ -178,14 +178,14 @@ class WorkerAdmissionTest {
         val call = async { busy.call("gated-call", JsonNull, Boolean.serializer(), 10_000) }
         until { File(home(2), "call-active").isFile }
         WorkerPool.maxIdleResidentBytes = 1024
-        WorkerPool.residentBytes = { pids -> pids.associateWith { 10L * 1024 * 1024 * 1024 } } // Every worker "uses" 10 GB.
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(10L * 1024 * 1024 * 1024) } } // Every worker "uses" 10 GB.
         WorkerPool.reapIdle(inThreeMinutes()) // past the grace after its last call
         until { !alive(1) }
         assertTrue(alive(2), "a worker with a call in progress is never recycled")
         File(home(2), "allow-call").writeText("ready")
         assertTrue(call.await())
         // The recycled worker starts again on its next use.
-        WorkerPool.residentBytes = { pids -> pids.associateWith { 1L } }
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(1L) } }
         idle.ensure()
         until { alive(1) }
     }
@@ -197,9 +197,9 @@ class WorkerAdmissionTest {
         allow(1)
         val worker = handle(1)
         worker.ensure()
-        WorkerPool.residentBytes = { pids -> pids.associateWith { mb(400) } } // what a JVM worker holds once it has done some work
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(mb(400)) } } // what a JVM worker holds once it has done some work
         assertEquals(emptyList(), WorkerPool.reapIdle(inThreeMinutes()), "400 MB is under the threshold")
-        WorkerPool.residentBytes = { pids -> pids.associateWith { mb(600) } }
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(mb(600)) } }
         assertEquals(emptyList(), WorkerPool.reapIdle(System.currentTimeMillis() + 60_000), "over it, but used a minute ago")
         assertEquals(listOf(worker.installationId), WorkerPool.reapIdle(inThreeMinutes()), "over it and unused for two minutes")
         until { !alive(1) }
@@ -211,7 +211,7 @@ class WorkerAdmissionTest {
         val playback = handle(1)
         playback.ensure()
         val pin = assertNotNull(WorkerPool.pin(playback))
-        WorkerPool.residentBytes = { pids -> pids.associateWith { mb(10_000) } }
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(mb(10_000)) } }
         val pastIdleStop = System.currentTimeMillis() + WorkerPool.idleStopMs + 60_000
         assertEquals(emptyList(), WorkerPool.reapIdle(pastIdleStop), "pinned: neither idle-stopped nor recycled")
         handle(2).ensure() // the pool is full: another worker runs beside it instead of evicting it
@@ -229,13 +229,53 @@ class WorkerAdmissionTest {
         delay(20)
         val recent = handle(2)
         recent.ensure()
-        WorkerPool.residentBytes = { pids -> pids.associateWith { 1L } }
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(1L) } }
         val pastIdleStop = System.currentTimeMillis() + WorkerPool.idleStopMs + 60_000
         assertEquals(listOf(older.installationId), WorkerPool.reapIdle(pastIdleStop), "only the older one stops")
         assertTrue(alive(2), "the one just used stays")
         val pastWarm = System.currentTimeMillis() + WorkerPool.warmIdleStopMs + 60_000
         assertEquals(listOf(recent.installationId), WorkerPool.reapIdle(pastWarm), "and stops after the longer wait")
         until { !alive(1) && !alive(2) }
+    }
+
+    @Test fun `nothing is kept warm while nobody uses the app, and the first call brings it back`() = runBlocking<Unit> {
+        WorkerPool.keepWarm = 2
+        allow(1); allow(2)
+        val (asked, other) = handle(1) to handle(2)
+        listOf(asked, other).forEach { it.ensure() }
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(1L) } }
+        val used = System.currentTimeMillis() + WorkerPool.restAfterMs - 60_000
+        assertEquals(emptyList(), WorkerPool.reapIdle(used), "both are kept warm while the app is used")
+        val unused = System.currentTimeMillis() + WorkerPool.restAfterMs + 60_000
+        assertEquals(setOf(asked.installationId, other.installationId), WorkerPool.reapIdle(unused).toSet(), "both stop once it isn't")
+        until { !alive(1) && !alive(2) }
+    }
+
+    @Test fun `an idle extension that keeps a processor busy is stopped and not started ahead until it is asked again`() = runBlocking<Unit> {
+        WorkerPool.keepWarm = 2
+        allow(1); allow(2)
+        val (busy, quiet) = handle(1) to handle(2)
+        listOf(busy, quiet).forEach { it.ensure() }
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(1L) } }
+        val started = inThreeMinutes()
+        var minutes = 0L
+        // 12 s of work in a minute, and 1 s.
+        WorkerPool.processUsage = { pids -> pids.associateWith { WorkerPool.ProcessUsage(1L, minutes * if (it == busy.pid) 12_000 else 1_000) } }
+        assertEquals(emptyList(), WorkerPool.reapIdle(started), "the first look has nothing to compare with")
+        minutes = 1
+        assertEquals(listOf(busy.installationId), WorkerPool.reapIdle(started + 60_000), "a fifth of a core for nothing")
+        assertTrue(alive(2), "a second a minute is no reason")
+        assertTrue(busy.restless)
+        until { !alive(1) }
+        assertFalse(busy in WorkerWarmth.toWarm(listOf(busy, quiet), keep = 2, running = 1, maxRunning = 8), "not started ahead")
+    }
+
+    @Test fun `processor time is read as ps prints it on a Mac and on Linux`() {
+        assertEquals(12_340, WorkerPool.cpuMsOf("0:12.34"))
+        assertEquals(75 * 60_000L + 5_000, WorkerPool.cpuMsOf("75:05.00"))
+        assertEquals(3_723_000, WorkerPool.cpuMsOf("01:02:03"))
+        assertEquals(2 * 86_400_000L + 1_000, WorkerPool.cpuMsOf("2-00:00:01"))
+        assertNull(WorkerPool.cpuMsOf("-"))
     }
 
     @Test fun `an extension counts as in use while recently used or pinned, which holds its automatic update`() = runBlocking<Unit> {
@@ -294,12 +334,14 @@ class WorkerAdmissionTest {
         try {
             val self = ProcessHandle.current().pid()
             val gone = ProcessBuilder("/usr/bin/true").start().also { it.waitFor() }.pid()
-            val sizes = WorkerPool.residentBytes(listOf(self, child.pid(), gone))
+            val usage = WorkerPool.processUsage(listOf(self, child.pid(), gone))
+            assertTrue(assertNotNull(usage[self]).cpuMs > 0, "a JVM has used a processor: $usage")
+            val sizes = usage.mapValues { it.value.residentBytes }
             assertTrue(assertNotNull(sizes[self]) > 1024 * 1024, "a JVM uses more than a megabyte: $sizes")
             assertNotNull(sizes[child.pid()], "both live processes are measured by the one call")
             assertNull(sizes[gone], "an exited process is absent")
-            assertEquals(emptyMap(), WorkerPool.residentBytes(listOf(gone)))
-            assertEquals(emptyMap(), WorkerPool.residentBytes(listOf(Long.MAX_VALUE / 2)), "a PID ps can't take")
+            assertEquals(emptyMap(), WorkerPool.processUsage(listOf(gone)))
+            assertEquals(emptyMap(), WorkerPool.processUsage(listOf(Long.MAX_VALUE / 2)), "a PID ps can't take")
         } finally {
             child.destroyForcibly()
         }
@@ -310,7 +352,7 @@ class WorkerAdmissionTest {
         allow(1); allow(2)
         val workers = listOf(handle(1), handle(2)).onEach { it.ensure() }
         val probes = java.util.Collections.synchronizedList(mutableListOf<List<Long>>())
-        WorkerPool.residentBytes = { pids -> probes += pids; pids.associateWith { mb(100) } }
+        WorkerPool.processUsage = { pids -> probes += pids; pids.associateWith { WorkerPool.ProcessUsage(mb(100)) } }
         assertEquals(emptyList(), WorkerPool.reapIdle(inThreeMinutes()))
         assertEquals(1, probes.size, "one probe: $probes")
         assertEquals(workers.mapNotNull { it.pid }.toSet(), probes.single().toSet())
