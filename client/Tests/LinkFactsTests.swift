@@ -127,4 +127,10 @@ final class LinkFactsTests: XCTestCase {
         let took = clock.measure { for index in 0..<2_000 { _ = facts("Server \(index) [NP] MP4 (H264) (Russian sub Audio)", title: "A Title Of Six Words Here") } }
         XCTAssertLessThan(took, .seconds(2))
     }
+
+    /// A name comes from an extension, which can send anything.
+    func testANameWithoutEndIsNoWork() {
+        let took = ContinuousClock().measure { _ = facts("[" + String(repeating: "en ", count: 30_000) + "]") }
+        XCTAssertLessThan(took, .seconds(3))
+    }
 }

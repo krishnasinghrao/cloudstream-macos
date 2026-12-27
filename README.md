@@ -5,7 +5,7 @@
 <h1 align="center">CloudStream for macOS</h1>
 
 <p align="center">
-  <strong>A high-performance, native media workstation for Apple Silicon Macs — bringing the CloudStream extension ecosystem to macOS without emulators.</strong>
+  <strong>A native media player and library for Apple silicon Macs that runs CloudStream extensions without an Android emulator.</strong>
 </p>
 
 <p align="center">
@@ -18,28 +18,22 @@
 
 ---
 
-> **⚠️ Legal Notice:** CloudStream for macOS is a neutral indexing framework and media player. By default, it contains **zero video sources, media streams, or scraper providers**. All scraping logic is executed through optional, third-party community extensions installed solely at the user's discretion. See [DISCLAIMER.md](DISCLAIMER.md).
+> **⚠️ Legal Notice:** CloudStream for macOS is a media player and library. It comes with **no video sources and hosts none**. What it can show comes only from third-party extensions that you choose to install. Use it only for what you have the right to watch. See [DISCLAIMER.md](DISCLAIMER.md).
 
 ---
 
 ## Why CloudStream for macOS?
 
-CloudStream is one of the most versatile, community-driven media aggregator tools on Android. Its true strength lies in its decentralized extension ecosystem: contributors constantly maintain providers, adjust to changing layouts, and resolve links effortlessly.
+CloudStream is an open-source Android app whose sources come from extensions written by its community. On a Mac, the way to use them was an Android emulator: a second operating system in memory, and an interface made for touch.
 
-However, Mac users have historically been forced into a frustrating compromise:
-* Running **heavyweight Android emulators** (BlueStacks, Android Studio AVD) that consume gigabytes of RAM, cause thermal throttling, drain laptop batteries, and introduce sluggish touch-oriented interfaces.
-* Dealing with browser-based video hosts littered with intrusive popups, dropped frames, and poor subtitle rendering.
-
-**My goal in building CloudStream for macOS was simple: to bring this fantastic tool to the Mac natively.**
-
-By decoupling the engine into a headless background daemon that translates Android `.cs3` extension bytecode to Java 17, and pairing it with a native **Swift 6 / SwiftUI** desktop client with **Metal + libmpv** rendering, CloudStream for macOS provides an ultra-responsive, distraction-free workstation experience tailored for modern Apple Silicon hardware.
+**CloudStream for macOS runs the same extensions natively.** A local engine translates an Android `.cs3` extension into Java 17 bytecode and runs it in a sandboxed process of its own. In front of it is a Mac app in **Swift 6 and SwiftUI**, with a player built on **mpv and Metal**.
 
 ---
 
 ## App Showcase
 
 ### 🏠 Home & Library
-The interface follows Apple’s modern desktop design language with fluid shelves, swift navigation, and local SwiftData persistence:
+Shelves, pages and lists of your own, kept only on your Mac:
 
 <p align="center">
   <img src="docs/screenshots/Home%20Page.png" width="95%" alt="CloudStream macOS Home Screen" />
@@ -47,23 +41,13 @@ The interface follows Apple’s modern desktop design language with fluid shelve
 
 ---
 
-### 🎬 Cinema-Grade Playback Engine
-Embedded `libmpv` renders VideoToolbox-decoded frames into pooled IOSurfaces that Metal presents on a `CAMetalLayer` with full BT.2020 HDR10/HLG tone-mapping, stream diagnostics, audio-track selection, and styled subtitle rendering:
-
-<p align="center">
-  <img src="docs/screenshots/Full%20Screen%20Video%20Player.png" width="95%" alt="Full Screen Video Player" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/Video%20Player%20Image%201.png" width="48%" alt="Video Player Controls" />
-  &nbsp;
-  <img src="docs/screenshots/Video%20Player%20Image%202.png" width="48%" alt="Stream Info and Diagnostics" />
-</p>
+### 🎬 Player
+mpv decodes with VideoToolbox, on the Mac's own video hardware where it can, and Metal draws the picture. HDR10 and HLG video is converted to standard range. The player has audio-track and subtitle menus, styled subtitles, timeline previews and a stream info panel.
 
 ---
 
-### 🧩 Decentralized Extensions & Native Settings
-Easily add community repository URLs, browse extensions, and configure playback settings. Every extension runs in an isolated, sandboxed child JVM worker:
+### 🧩 Extensions & Settings
+Add a repository by its address, choose extensions, and set how videos play. Every extension runs in a sandboxed process of its own:
 
 <p align="center">
   <img src="docs/screenshots/Extensions%20Page.png" width="55%" alt="Extensions Page" />
@@ -75,13 +59,15 @@ Easily add community repository URLs, browse extensions, and configure playback 
 
 ## Key Features
 
-* **⚡ Lightweight & Fast to Start:** Built to a 160 MB idle-memory budget and a 1.2 s engine-ready target (see [docs/Rules.md](docs/Rules.md)), a fraction of an Android emulator's footprint.
-* **🎥 Metal + libmpv GPU Pipeline:** Hardware-accelerated decoding via Apple VideoToolbox directly to IOSurfaces with seamless SDR tone-mapping for 4K HDR streams.
+* **⚡ Small:** A download of under 95 MB, with everything it needs inside. The budgets for size, speed and memory, and what was measured, are in [docs/Rules.md](docs/Rules.md).
+* **🎥 mpv + Metal Player:** Hardware decoding through VideoToolbox, up to 4K, with HDR converted to standard range.
 * **🛡️ Sandboxed Extensions:** Third-party extensions run inside their own isolated JVM processes, confined by macOS native `sandbox-exec` profiles with restricted file and network access. See [docs/Security.md](docs/Security.md) for the threat model and its limits.
-* **📥 Built-in Downloader:** Direct-to-disk automated HLS segment-stitching (`.m3u8` and `.mp4`) via bundled native `ffmpeg`.
+* **📥 Built-in Downloader:** Saves single files and HLS streams with the bundled `ffmpeg`.
 * **💬 Subtitle Search:** Finds subtitles for what you watch or have downloaded on [OpenSubtitles.com](https://www.opensubtitles.com), your languages and your release first.
-* **🔄 Zero Mobile Tooling Needed:** The Kotlin engine runs on standard Java 17 and translates Android DEX bytecode to JVM bytecode dynamically—no Android SDK or emulators required.
-* **🍎 Native macOS Integration:** Built with Swift 6 strict concurrency, fluid SwiftUI shelves, macOS Control Center / `NowPlaying` media key support, and local SwiftData offline library tracking.
+* **🏠 Suggestions From Your Own Library:** Worked out on your Mac, without an account or a recommendation service.
+* **🤖 AI Assistants, If You Want:** A local MCP server lets an assistant look through your library and ask to change it. It is off until you switch it on ([docs/mcp-api.md](docs/mcp-api.md)).
+* **🔄 No Android Tools Needed:** The engine brings its own Java 17 runtime and translates Android bytecode itself. No Android SDK, no emulator, no Java to install.
+* **🍎 At Home on the Mac:** Media keys and Now Playing in Control Center, Spotlight, window tabs, an app lock with Touch ID, and a library that works offline.
 
 ---
 
@@ -124,21 +110,21 @@ Version 1.0.0 doesn't have this option. To remove it by hand, quit CloudStream, 
 ## Adding Extensions
 
 1. Launch **CloudStream**.
-2. Open **Settings** ($\text{Cmd} + ,$) $\rightarrow$ **Extensions** $\rightarrow$ **Add Repository**.
-3. Paste a community repository manifest URL (standard CloudStream 3 / 4 repository links).
-4. Install your desired providers. Each extension is sandboxed into an isolated worker process.
+2. Choose **Extensions** in the sidebar, then **Add Repository**.
+3. Paste the address of a CloudStream repository.
+4. Install the extensions you want.
 
 ---
 
 ## Architecture Overview
 
-CloudStream for macOS is engineered across three decoupled tiers:
+CloudStream for macOS has three parts, each in processes of its own:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                   Native Client Tier (Swift 6)                         │
-│  • Pure SwiftUI + SwiftData                                            │
-│  • Metal + libmpv for 4K HDR hardware-accelerated playback             │
+│  • SwiftUI + SwiftData                                                 │
+│  • Metal + libmpv player with hardware decoding                        │
 │  • Control Center & NowPlaying media integration                       │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ Authenticated Loopback (HTTP/NDJSON)
@@ -146,8 +132,8 @@ CloudStream for macOS is engineered across three decoupled tiers:
 │              Engine Control Plane (Headless Kotlin/JVM 17)             │
 │  • Bundled minimal JRE (jlink OpenJDK 17 — no Java install required)   │
 │  • Dynamic Android DEX -> JVM bytecode translation                     │
-│  • Clean-room Android stubs (Context, SharedPreferences, org.json)     │
-│  • Egress proxy, link resolver, and challenge solver                   │
+│  • Stand-ins for the Android classes extensions use                    │
+│  • Egress proxy, link resolver and site checks                         │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ Stdin / Stdout Frame Pipes
 ┌───────────────────────────────────▼────────────────────────────────────┐
@@ -205,7 +191,7 @@ make run
 ### Working in Xcode
 The Xcode project is generated from `client/project.yml`:
 ```bash
-cd client && xcodegen generate && open CloudStreamMac.xcodeproj
+make project && open client/CloudStreamMac.xcodeproj
 ```
 
 ---
@@ -224,6 +210,8 @@ Contributions are welcome, by hand or with any AI coding tool. [AGENTS.md](AGENT
 
 This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
 
-* The extension library and scraper engine derive from the [recloudstream/cloudstream](https://github.com/recloudstream/cloudstream) project by Lagradost and contributors.
+* The extension library derives from the [recloudstream/cloudstream](https://github.com/recloudstream/cloudstream) project by Lagradost and contributors.
+* Release dates, posters, logos and search suggestions come from [TMDB](https://www.themoviedb.org). This product uses the TMDB API but is not endorsed or certified by TMDB.
 * Subtitles provided by [OpenSubtitles.com](https://www.opensubtitles.com).
+* The licences of everything inside the app are under **Help ▸ Open Source Licenses** and in [client/Resources/Licenses.txt](client/Resources/Licenses.txt).
 * CloudStream for macOS is an independent, community-driven desktop companion application and is not officially affiliated with or endorsed by the original Android CloudStream team.

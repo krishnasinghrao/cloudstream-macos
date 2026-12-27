@@ -3,7 +3,8 @@
 All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org). Add each change under
 `## Unreleased`; the prepare-release workflow turns that section into the next
-version's notes (see "Releasing" in docs/Maintenance.md).
+version's notes (see "Releasing" in docs/Maintenance.md). 1.6.1 was never
+published: what it lists came out with 1.6.2.
 
 ## Unreleased
 
@@ -36,6 +37,8 @@ version's notes (see "Releasing" in docs/Maintenance.md).
 ### Fixed
 
 - A source of unknown quality no longer plays before a 360p one.
+- An in-app update waits longer when macOS is busy and won't open the downloaded
+  disk image yet.
 
 ## 1.7.0
 

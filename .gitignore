@@ -17,6 +17,8 @@ local.properties
 # toolchain inputs media-stack/ and vendor-jdk/, which are machine-local.
 /client/build/
 /client/.build/
+# Generated from client/project.yml
+/client/CloudStreamMac.xcodeproj/
 /.build/
 DerivedData/
 *.xcuserstate

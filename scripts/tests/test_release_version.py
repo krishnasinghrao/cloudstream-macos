@@ -34,9 +34,8 @@ class ReleaseVersionTests(unittest.TestCase):
     def setUp(self):
         self.work = tempfile.TemporaryDirectory()
         self.root = Path(self.work.name)
-        for path in (rv.PROJECT_YML, rv.PBXPROJ):
-            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / path, self.root / path)
+        (self.root / rv.PROJECT_YML).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rv.PROJECT_YML, self.root / rv.PROJECT_YML)
         (self.root / rv.CHANGELOG).write_text(CHANGELOG)
         self.version = rv.current_version(self.root)
         self.build = int(rv.YML_BUILD.search(rv.read(self.root, rv.PROJECT_YML)).group(2))
@@ -56,7 +55,7 @@ class ReleaseVersionTests(unittest.TestCase):
         with self.assertRaises(rv.ReleaseError):
             rv.next_version("1.2", "patch")
 
-    def test_bump_updates_project_pbxproj_and_changelog(self):
+    def test_bump_updates_project_and_changelog(self):
         result = self.run_cli("bump", "minor")
         self.assertEqual(result.returncode, 0, result.stderr)
         new = rv.next_version(self.version, "minor")
@@ -64,27 +63,24 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertEqual(rv.current_version(self.root), new)
         yml = rv.read(self.root, rv.PROJECT_YML)
         self.assertIn(f'CURRENT_PROJECT_VERSION: "{self.build + 1}"', yml)
-        pbx = rv.read(self.root, rv.PBXPROJ)
-        self.assertEqual(pbx.count(f"MARKETING_VERSION = {new};"), 2)
-        self.assertEqual(pbx.count(f"CURRENT_PROJECT_VERSION = {self.build + 1};"), 2)
         changelog = rv.read(self.root, rv.CHANGELOG)
         self.assertIn(f"## Unreleased\n\n## {new}\n\n### Fixed\n\n- **Player:**", changelog)
         self.assertIn("## 1.2.0", changelog)
 
     def test_empty_unreleased_changes_nothing(self):
         (self.root / rv.CHANGELOG).write_text("# Changelog\n\n## Unreleased\n\n## 1.2.0\n\n- Old.\n")
-        before = {p: rv.read(self.root, p) for p in (rv.PROJECT_YML, rv.PBXPROJ, rv.CHANGELOG)}
+        before = {p: rv.read(self.root, p) for p in (rv.PROJECT_YML, rv.CHANGELOG)}
         result = self.run_cli("bump", "patch")
         self.assertEqual(result.returncode, 1)
         self.assertIn("nothing to release", result.stderr)
         self.assertEqual(before, {p: rv.read(self.root, p) for p in before})
 
-    def test_mismatched_pbxproj_changes_nothing(self):
-        pbx = self.root / rv.PBXPROJ
-        pbx.write_text(pbx.read_text().replace(f"MARKETING_VERSION = {self.version};", "MARKETING_VERSION = 9.9.9;", 1))
-        before = rv.read(self.root, rv.PROJECT_YML)
+    def test_a_second_version_field_changes_nothing(self):
+        yml = self.root / rv.PROJECT_YML
+        yml.write_text(yml.read_text() + '\n    MARKETING_VERSION: "9.9.9"\n')
+        before = {p: rv.read(self.root, p) for p in (rv.PROJECT_YML, rv.CHANGELOG)}
         self.assertEqual(self.run_cli("bump", "patch").returncode, 1)
-        self.assertEqual(before, rv.read(self.root, rv.PROJECT_YML))
+        self.assertEqual(before, {p: rv.read(self.root, p) for p in before})
 
     def test_notes_hold_the_section_and_first_launch_steps_only(self):
         result = self.run_cli("notes", "1.2.0")

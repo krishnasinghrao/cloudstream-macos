@@ -212,8 +212,8 @@ enum UpdateInstaller {
 
     /// The waits before each further try to open a disk image. macOS now and
     /// then refuses a good one while its disk image service is busy, and that
-    /// can last longer than three tries a second apart.
-    static let mountRetryWaits: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8)]
+    /// was seen to last longer than 15 seconds.
+    static let mountRetryWaits: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)]
 
     /// Opens the image under `directory` and returns where. A refusal is
     /// tried again after each of `waits`, except for a file that is no image.

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Which sound a link says it has. Extensions have no field for it: one link
 /// for each language carries it only in its name.
@@ -44,6 +45,25 @@ struct LinkFacts: Hashable, Sendable {
     /// - Parameter title: the title's own name. Its words say nothing about
     ///   the link: a film can have a language or a people in its name.
     init(_ link: StreamLinkDto, title: String = "") {
+        let text = Text(name: link.name, source: link.source, quality: link.quality, title: title)
+        if let known = Self.known.withLock({ $0[text] }) {
+            self = known
+            return
+        }
+        self.init(reading: link, title: title)
+        let facts = self
+        Self.known.withLock {
+            if $0.count >= 2000 { $0.removeAll(keepingCapacity: true) }
+            $0[text] = facts
+        }
+    }
+
+    private struct Text: Hashable { let name, source: String, quality: Int, title: String }
+    /// The links are ranked again with each one that arrives, and a name says
+    /// the same every time.
+    private static let known = Mutex<[Text: LinkFacts]>([:])
+
+    private init(reading link: StreamLinkDto, title: String) {
         let source = link.source.isEmpty ? link.name : link.source
         let titleWords = Set(LinkWords.split(title).map(\.text))
         var name = LinkWords(link.name.isEmpty ? source : link.name, title: titleWords)
@@ -104,9 +124,12 @@ private struct LinkWords {
         return words
     }
 
+    /// No name needs more; an extension could send one without end.
+    private static let mostWords = 100
+
     init(_ text: String, title: Set<String>) {
         self.text = text
-        words = Self.split(text)
+        words = Array(Self.split(text).prefix(Self.mostWords))
         for index in words.indices {
             if let height = Self.height(words[index].text) {
                 quality = max(quality, height)

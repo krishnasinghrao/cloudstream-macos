@@ -15,7 +15,7 @@ Users come first: a change must not lose a feature, picture quality or speed.
 | Folder | What it is |
 |---|---|
 | `client/` | The Mac app: Swift 6 with strict concurrency, SwiftUI, SwiftData, mpv. `Sources/App` launch and engine supervision, `Services` work without a view, `UI` one folder per screen, `ViewModels`, `Tests`, `UITests` |
-| `client/project.yml` | The Xcode project's source. Never edit the `.xcodeproj` by hand; run `xcodegen generate --spec client/project.yml` after adding a file, and commit the result |
+| `client/project.yml` | The Xcode project's source. The `.xcodeproj` is generated from it and not in Git: every `make` target that needs it makes it, `make project` does so alone |
 | `engine/` | The local engine: Kotlin on JVM 17, runs each extension in a sandboxed process of its own |
 | `library/` | The Android app's extension library. Its public API is what extensions are compiled against (`library/api/library.api`) |
 | `scripts/` | Build, packaging and test tools, with tests in `scripts/tests/` |
