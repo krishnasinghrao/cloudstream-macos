@@ -195,3 +195,25 @@ searches over 8 extensions took 22 starts and now take 12, the fewest possible
 with 6 places; over 6 extensions 9 became 6, one each. `worker.started` carries
 `sinceStopMs`, `worker.evicted` carries `idleMs`, and `search.finished` says how
 many extensions a search had to start.
+
+## Amendment (27 December 2026): nothing is kept warm for nobody
+
+A user reported heat and an empty battery with the app minimized. The two or more
+best-ranked extensions stayed up for three hours after their last call and were
+started again within ten minutes of their stop, whether or not anyone used the app.
+Each holds 260 to 360 MB, and its own timers and threads go on. Two idle test
+extensions use 0.04 % of a core together, so one that behaves costs memory, which an
+8 GB Mac is short of, and not processor time. What real ones do was never measured:
+the log had no figures. Now:
+
+- After 15 minutes without a call to any extension (`WorkerPool.restAfterMs`) none
+  counts as warm and none is started ahead. The next call brings the best-ranked
+  ones back. A worker the player holds stays.
+- An idle worker that uses more than 5 % of a core between two looks, a minute
+  apart, is stopped (`worker.idle_stop` with `reason: busy` and `cpuPercent`), and
+  isn't started ahead again until it is asked for something.
+- `client.log` has an `app.usage` line for ten minutes in which the app, the engine
+  and the extensions used more than 3 % of a core together.
+
+In that user's log the median start took 0.8 to 1.4 seconds, which is what a return after
+a rest costs once.

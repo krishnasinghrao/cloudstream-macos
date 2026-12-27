@@ -83,6 +83,8 @@ final class WebViewSolverService: NSObject, WKNavigationDelegate {
     private var attempts: [UUID: Attempt] = [:]
     /// True while any attempt runs.
     var isSolving: Bool { !attempts.isEmpty }
+    /// Web pages this service has loaded now.
+    var pageCount: Int { attempts.count + (openCheck == nil ? 0 : 1) }
     /// Whether another attempt may start now. One that nobody waits for gives way.
     var canStartAnother: Bool { attempts.values.count(where: { !$0.tasks.isEmpty }) < maxConcurrent }
     /// Whether `taskId` is being solved now (the engine keeps listing it).

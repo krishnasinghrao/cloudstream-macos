@@ -23,7 +23,8 @@ import kotlin.math.pow
  * - how many library titles come from it, which the app reports;
  * - whether it was used in the last hour.
  *
- * How many are kept warm follows the Mac's memory ([keepWarmCount]), and never
+ * Only while the app is used: after [WorkerPool.restAfterMs] without a call
+ * nothing is kept or started. How many are kept warm follows the Mac's memory ([keepWarmCount]), and never
  * crowds the pool: warming stops while few running slots are left. An
  * extension that has never been used and has no library titles is never
  * started ahead.
@@ -120,7 +121,7 @@ internal object WorkerWarmth {
     fun toWarm(handles: Collection<WorkerHandle>, keep: Int, running: Int, maxRunning: Int, at: Long = now()): List<WorkerHandle> {
         val room = (maxRunning - 1 - running).coerceAtLeast(0)
         return ranked(handles.filter { !it.retired }, at).take(keep)
-            .filter { !it.running && score(it.installationId, it.record.providerNames, at) >= MIN_WARM_SCORE }
+            .filter { !it.running && !it.restless && score(it.installationId, it.record.providerNames, at) >= MIN_WARM_SCORE }
             .take(room)
     }
 
@@ -161,6 +162,7 @@ internal object WorkerWarmth {
      */
     fun start(scope: CoroutineScope, handles: () -> Collection<WorkerHandle>, startDelayMs: Long = 20_000, intervalMs: Long = 10 * 60_000L) {
         load()
+        installed = handles
         scope.launch {
             delay(startDelayMs)
             while (true) {
@@ -171,9 +173,16 @@ internal object WorkerWarmth {
         }
     }
 
+    @Volatile private var installed: () -> Collection<WorkerHandle> = { emptyList() }
+
+    /** The app is used again after a rest ([WorkerPool.isResting]): what it leans on starts now, not at the next interval. */
+    internal suspend fun wake() {
+        runCatching { warmNow(installed()) }
+    }
+
     private suspend fun warmNow(handles: Collection<WorkerHandle>) {
         val pool = WorkerPool
-        if (pool.isShuttingDown) return
+        if (pool.isShuttingDown || pool.isResting()) return
         for (handle in toWarm(handles, pool.keepWarm, pool.runningCount(), pool.maxRunning)) {
             if (pool.runningCount() >= pool.maxRunning - 1) break
             DaemonLog.info("worker.warm_ranked", mapOf("installation" to handle.installationId))
@@ -188,5 +197,6 @@ internal object WorkerWarmth {
         libraryTitles = emptyMap()
         dirty = false
         now = System::currentTimeMillis
+        installed = { emptyList() }
     }
 }

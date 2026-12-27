@@ -76,6 +76,9 @@ None of these is known to be broken. They were never proven outside tests.
 - Libraries of 5,000 titles and more: the first letter in a filter takes 2 to 3 s.
 - The Gallery inside backups. Exporting it already works.
 - Fewer wake-ups while idle: the engine has about 18 a second, a bare Java runtime 8.
+- A minimized video is still decoded, for about 7 % of a core on GitHub's Mac. mpv
+  can leave the picture out (`vid=no`), but then has to load it again when the window
+  comes back, which takes seconds on a slow source.
 
 ## Decided against
 

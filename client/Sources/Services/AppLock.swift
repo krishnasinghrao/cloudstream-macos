@@ -25,7 +25,7 @@ final class AppLock {
     /// Whether a video is playing right now. Not `isPlaying` alone: that can
     /// be set with no video open, and would then hold the lock off for good.
     /// Tests replace it.
-    @ObservationIgnored var isPlaybackActive: @MainActor () -> Bool = { AppState.shared.player.holdsDisplayAwake }
+    @ObservationIgnored var isPlaybackActive: @MainActor () -> Bool = { AppState.shared.player.holdsMacAwake }
 
     /// Whether a lock applies right now (global setting or locked profile).
     var isLockEnabled: Bool {

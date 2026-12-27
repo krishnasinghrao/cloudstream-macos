@@ -2452,6 +2452,22 @@ final class PlayerIntentTests: XCTestCase {
         XCTAssertTrue(vm.holdsDisplayAwake)
     }
 
+    func testTheDisplayMayTurnOffWhileThePlayerIsOutOfSight() {
+        let (vm, _) = start(series(), persists: false)
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        XCTAssertTrue(vm.holdsDisplayAwake)
+        vm.isOutOfSight = true
+        XCTAssertFalse(vm.holdsDisplayAwake, "minimized: nobody looks at the picture")
+        XCTAssertTrue(vm.holdsMacAwake, "its sound goes on")
+        vm.isOutOfSight = false
+        XCTAssertTrue(vm.holdsDisplayAwake)
+        vm.togglePlayPause()
+        XCTAssertFalse(vm.holdsMacAwake)
+        vm.isOutOfSight = true
+        XCTAssertFalse(vm.holdsMacAwake, "a paused player keeps nothing awake")
+    }
+
     func testALateSourcePlaysAfterTheErrorCard() async {
         let vm = PlayerViewModel()
         defer { vm.close() }
