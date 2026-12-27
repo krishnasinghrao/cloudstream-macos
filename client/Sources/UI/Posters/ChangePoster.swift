@@ -82,7 +82,7 @@ struct ChangePosterSheet: View {
     @Environment(AppState.self) private var appState
 
     enum Source: String, CaseIterable, Identifiable {
-        case tmdb = "TMDb"
+        case tmdb = "TMDB"
         case sources = "Sources"
         case gallery = "Gallery"
         var id: String { rawValue }
@@ -235,10 +235,10 @@ struct ChangePosterSheet: View {
     private var tmdbGrid: some View {
         switch tmdbState {
         case .idle, .loading:
-            ProgressView("Looking on TMDb…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView("Looking on TMDB…").frame(maxWidth: .infinity, maxHeight: .infinity)
         case let .unavailable(message, canRetry):
             ContentUnavailableView {
-                Label("No TMDb Posters", systemImage: "photo.on.rectangle")
+                Label("No TMDB Posters", systemImage: "photo.on.rectangle")
             } description: {
                 Text(message)
             } actions: {
@@ -339,18 +339,18 @@ struct ChangePosterSheet: View {
         tmdbState = .loading
         let client = TMDbMetadataClient.live
         guard client.isEnabled else {
-            tmdbState = .unavailable("This build of CloudStream can’t reach TMDb. Use another source, a file or a link.")
+            tmdbState = .unavailable("This build of CloudStream can’t reach TMDB. Use another source, a file or a link.")
             return
         }
         guard let query = LibraryStore.shared.posterQuery(for: details) else {
-            tmdbState = .unavailable("TMDb lists only films and TV shows.")
+            tmdbState = .unavailable("TMDB lists only films and TV shows.")
             return
         }
         do {
             let options = try await client.posters(query)
             tmdbOptions = options
             tmdbState = options.isEmpty
-                ? .unavailable("TMDb has no posters it can match to this title for certain.") : .loaded
+                ? .unavailable("TMDB has no posters it can match to this title for certain.") : .loaded
         } catch is CancellationError {
             // The next appearance or Try Again asks again.
             tmdbState = .idle
@@ -363,14 +363,14 @@ struct ChangePosterSheet: View {
     static func tmdbFailureState(_ error: Error) -> LoadState {
         switch error as? TMDbLookupError {
         case .unreachable?:
-            .unavailable("TMDb didn’t answer. Some internet providers block TMDb; another network or a VPN usually helps. "
+            .unavailable("TMDB didn’t answer. Some internet providers block TMDB; another network or a VPN usually helps. "
                          + "You can also use another source, a file or a link.", canRetry: true)
         case .rateLimited?:
-            .unavailable("TMDb is busy. Try again in a minute.", canRetry: true)
+            .unavailable("TMDB is busy. Try again in a minute.", canRetry: true)
         case .unauthorized?:
-            .unavailable("TMDb refused this build’s key. Use another source, a file or a link.")
+            .unavailable("TMDB refused this build’s key. Use another source, a file or a link.")
         default:
-            .unavailable("TMDb couldn’t be reached. Check your connection and try again later.", canRetry: true)
+            .unavailable("TMDB couldn’t be reached. Check your connection and try again later.", canRetry: true)
         }
     }
 

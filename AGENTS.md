@@ -15,7 +15,7 @@ Users come first: a change must not lose a feature, picture quality or speed.
 | Folder | What it is |
 |---|---|
 | `client/` | The Mac app: Swift 6 with strict concurrency, SwiftUI, SwiftData, mpv. `Sources/App` launch and engine supervision, `Services` work without a view, `UI` one folder per screen, `ViewModels`, `Tests`, `UITests` |
-| `client/project.yml` | The Xcode project's source. Never edit the `.xcodeproj` by hand; run `xcodegen generate --spec client/project.yml` after adding a file, and commit the result |
+| `client/project.yml` | The Xcode project's source. The `.xcodeproj` is generated from it and not in Git: every `make` target that needs it makes it, `make project` does so alone |
 | `engine/` | The local engine: Kotlin on JVM 17, runs each extension in a sandboxed process of its own |
 | `library/` | The Android app's extension library. Its public API is what extensions are compiled against (`library/api/library.api`) |
 | `scripts/` | Build, packaging and test tools, with tests in `scripts/tests/` |
@@ -91,10 +91,11 @@ push.
    prepare-release workflow raises `MARKETING_VERSION` and
    `CURRENT_PROJECT_VERSION`.
 5. **Never name an extension, its provider or a video host**: not in code, tests,
-   documents, commits, pull requests or issues. Say what the change does instead.
-   The one exception is `library/`, whose classes carry the Android app's names
-   because extensions call them by those. No program checks this rule, so read
-   your change for it.
+   documents, pictures, commits, pull requests or issues. Say what the change
+   does instead. The one exception is `library/` and the engine's
+   `com.lagradost.cloudstream3` package, whose classes carry the Android app's
+   names because extensions call them by those. No program checks this rule, so
+   read your change for it.
 6. **A change that a user would notice gets a line** under `## Unreleased` at the top
    of `CHANGELOG.md`, in plain words, like the entries below it. Release notes are
    made from that section alone.
@@ -111,7 +112,7 @@ push.
 - Send anything about the user to any service, or add analytics. The engine
   listens on `127.0.0.1` only and every request needs its token.
 - Change or drop an entry point of `library/`, or of the engine's `android.*`
-  classes, that nothing here calls: downloaded extensions may.
+  and `me.xdrop.*` classes, that nothing here calls: downloaded extensions may.
 - Put a key, password or token in the repository. Local keys live in
   `client/LocalSecrets.xcconfig`, which Git ignores.
 

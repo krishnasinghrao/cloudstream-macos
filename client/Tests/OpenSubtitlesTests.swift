@@ -739,6 +739,12 @@ final class OpenSubtitlesPlayerTests: XCTestCase {
             let before = server.asked("subtitles").count
             let player = play("u/\(UUID().uuidString)")
             defer { player.close() }
+            // The window's own player can't open this address. On a slow Mac it
+            // says so late, and its empty list would replace the tracks below.
+            for _ in 0..<200 where player.videoView == nil { try? await Task.sleep(for: .milliseconds(10)) }
+            guard let engine = player.videoView as? MetalVideoView else { XCTFail("no player in the window"); return -1 }
+            engine.onTracksChanged = nil
+            engine.onPlaybackFailed = nil
             player.handlePlaybackRestart()
             XCTAssertEqual(player.phase, .ready)
             player.updateTracks(tracks)

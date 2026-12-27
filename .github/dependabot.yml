@@ -1,16 +1,23 @@
 version: 2
-# Pull requests go to Development, where all work lands. Patch updates come
-# as one grouped pull request per ecosystem each week and merge themselves
-# once ci-ok passes (.github/workflows/dependabot-auto-merge.yml). Minor and
-# major updates, and every update of a JitPack module, come one per pull
-# request and wait for a maintainer.
+# Version updates are paused while nobody works on the project, so that
+# Development stays as it was released and no pull requests pile up: that is
+# `open-pull-requests-limit: 0`. To take them up again, set both limits to 5
+# (docs/Remaining-Work.md, "Picking the project up again"). Security updates
+# don't count against the limit; they come only while the repository's
+# Dependabot settings are on.
+#
+# When they run: pull requests go to Development, where all work lands. Patch
+# updates come as one grouped pull request per ecosystem each week and merge
+# themselves once ci-ok passes (.github/workflows/dependabot-auto-merge.yml).
+# Minor and major updates, and every update of a JitPack module, come one per
+# pull request and wait for a maintainer.
 updates:
   - package-ecosystem: gradle
     directory: /
     target-branch: Development
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     groups:
       gradle-patch:
         update-types: [patch]
@@ -43,7 +50,7 @@ updates:
     target-branch: Development
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     groups:
       actions-patch:
         update-types: [patch]

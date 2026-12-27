@@ -42,6 +42,10 @@ class BuildGateTests(unittest.TestCase):
             fake = root / "xcodebuild"
             fake.write_text("#!/bin/bash\necho XCTest-failed\nexit 71\n")
             fake.chmod(0o755)
+            generator = root / "xcodegen"
+            generator.write_text("#!/bin/bash\n")
+            generator.chmod(0o755)
+            (root / "client").mkdir()
             result = subprocess.run(
                 ["make", "test-client"], cwd=root,
                 env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"},

@@ -11,7 +11,7 @@
 #   make setup    - Sets the project's commit identity and hooks in this clone
 #   make info     - Displays the current build manifest in dist/
 
-.PHONY: all help doctor setup media build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-player-set test-scripts package clean info
+.PHONY: all help doctor setup media build run test test-library test-engine test-client test-client-full test-live-player test-player-bench test-player-set test-scripts project package clean info
 
 SHELL := /bin/bash
 .SHELLFLAGS := -e -o pipefail -c
@@ -90,7 +90,11 @@ test-engine:
 	@echo "==> Running Kotlin engine test suite..."
 	@./gradlew :engine:test --console=plain
 
-test-client:
+# The Xcode project is made from client/project.yml, never kept in Git.
+project:
+	@cd client && xcodegen generate --quiet
+
+test-client: project
 	@# The client's end-to-end tests launch the real engine jar; a missing jar fails them.
 	@if [ -x ./gradlew ]; then echo "==> Building the engine jar the client's end-to-end tests launch..."; ./gradlew :engine:jar --console=plain -q; fi
 	@echo "==> Running Swift client test suite..."
@@ -107,12 +111,12 @@ test-client:
 		$(addprefix -only-testing:,$(ONLY))
 
 # The whole client suite with every gated tier provisioned; a skip fails it.
-test-client-full:
+test-client-full: project
 	@./scripts/run_full_client_tests.sh
 
 # Live libmpv pipeline tests: real decoding and rendering
 # on this Mac's GPU, with media fixtures generated into /tmp.
-test-live-player:
+test-live-player: project
 	@./scripts/make_player_fixtures.sh
 	@mkdir -p client/build/test-results
 	@result_dir=$$(mktemp -d client/build/test-results/live.XXXXXX); \
@@ -129,11 +133,11 @@ test-live-player:
 		-derivedDataPath client/build/DerivedData
 
 # Player startup benchmarks against local CDN simulators (media in /tmp/cs-bench).
-test-player-bench:
+test-player-bench: project
 	@./scripts/run_player_benchmarks.sh
 
 # The player test set (docs/Maintenance.md). CI compares it with the player before a change.
-test-player-set:
+test-player-set: project
 	@./scripts/run_player_set.sh
 
 package:

@@ -172,6 +172,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-metadata
+          retention-days: 30
           path: |
             ${{ steps.package.outputs.generation }}/BUILD_INFO.json
             ${{ steps.package.outputs.generation }}/native-inventory.json
@@ -191,6 +192,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: CloudStream-DMG
+          retention-days: 30
           if-no-files-found: error
           path: |
             ${{ steps.package.outputs.dmg }}

@@ -6,7 +6,7 @@ We take the security of CloudStream for macOS seriously. Because this applicatio
 
 If you believe you have found a security vulnerability (such as a sandbox escape, IPC token leak, credential disclosure, or denial of service), please **do not report it in public GitHub issues**.
 
-Instead, please report security vulnerabilities via **GitHub Private Vulnerability Reporting** on this repository, or contact the maintainers directly through private channels.
+Instead, please report security vulnerabilities via [**GitHub private vulnerability reporting**](https://github.com/krishnasinghrao/cloudstream-macos/security/advisories/new). Only the maintainers can read such a report.
 
 ## Supported Versions
 

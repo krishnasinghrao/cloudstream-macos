@@ -8,7 +8,7 @@ CloudStream for macOS is an open-source native media workstation designed for Ap
 
 ## 1. Rules
 
-Treat everyone here with respect. The rules for every change, for people and AI
+Treat everyone here with respect: see the [code of conduct](CODE_OF_CONDUCT.md). The rules for every change, for people and AI
 tools alike, are in [AGENTS.md](AGENTS.md): branches, commits, what is never
 named, tests and the changelog. This page explains the setup in more words.
 
@@ -101,11 +101,11 @@ make clean
   allows once. CI runs only the unit tests.
 
 ### Working in Xcode
-The Xcode project is generated from `client/project.yml`. Do not edit `.xcodeproj` files directly:
+The Xcode project is generated from `client/project.yml` and isn't in Git. Make it
+again after pulling or adding a file:
 ```bash
-cd client
-xcodegen generate
-open CloudStreamMac.xcodeproj
+make project
+open client/CloudStreamMac.xcodeproj
 ```
 
 ---

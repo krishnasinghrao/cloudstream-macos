@@ -3,9 +3,44 @@
 All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org). Add each change under
 `## Unreleased`; the prepare-release workflow turns that section into the next
-version's notes (see "Releasing" in docs/Maintenance.md).
+version's notes (see "Releasing" in docs/Maintenance.md). 1.6.1 was never
+published: what it lists came out with 1.6.2.
 
 ## Unreleased
+
+## 1.7.1
+
+### Added
+
+- **Choose the audio language you want**: Settings ▸ Playback ▸ Audio is a list,
+  the original language and then English at first. It decides which source plays,
+  and which track in a file with several.
+- **Every language under Audio**: some sources have a link for each language. They
+  all stood under Quality & Sources, thirty rows and more. Now each language is
+  one row in the audio menu, whether it is a track in the file or another source.
+  Pick one and it plays at the same place, in the same quality where there is one.
+
+### Changed
+
+- **The best source plays, not the first to arrive**: the first link used to win
+  even when much better ones came right behind it. Now your audio language comes
+  first, then the quality. A video in the wrong language or in a low quality waits
+  up to three seconds for a better source, and one found in the first 20 seconds
+  can still take over without a stop. What you pick yourself always stays.
+- **A shorter Quality & Sources menu**: one row for each quality, and the sources
+  in a menu below. Automatic gives the choice back to CloudStream.
+- **The language stays when a source fails**: the same language in a lower quality
+  plays before another language, and the player tells you when there is no other
+  way. A slow connection never changes the language.
+- **Comparing titles**: the code extensions use to find the closest title is now
+  CloudStream's own, because the library's licence didn't fit the app's.
+  Matches stay the same.
+
+### Fixed
+
+- A source of unknown quality no longer plays before a 360p one.
+- An in-app update waits longer when macOS is busy and won't open the downloaded
+  disk image yet.
 
 ## 1.7.0
 
