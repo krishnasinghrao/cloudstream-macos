@@ -270,23 +270,6 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(plan, .init(audioTrack: 2, subtitleTrack: 4, isComplete: true))
     }
 
-    func testThePreferredAudioPicksAmongAFilesTracks() {
-        func audio(_ wishes: [String], _ tracks: [MpvTrack], remembered: TitlePlaybackSnapshot? = nil) -> Int64? {
-            TrackSelectionPolicy.plan(audio: tracks, subtitles: [], remembered: remembered, preferredSubtitleLanguages: [],
-                                      autoSelectSubtitles: false, preferredAudio: wishes).audioTrack
-        }
-        let tracks = [track(1, "audio", lang: "hin"), track(2, "audio", lang: "eng")]
-        XCTAssertEqual(audio(["en"], tracks), 2)
-        XCTAssertEqual(audio(["fr", "hi"], tracks), 1)
-        XCTAssertNil(audio(["original", "en"], tracks), "nobody says which one is the original: the file's own choice stays")
-        XCTAssertEqual(audio(["original"], [tracks[0], track(3, "audio", lang: nil, title: "Original audio")]), 3)
-        XCTAssertNil(audio(["en"], [track(1, "audio", lang: "eng")]), "one track needs no choice")
-        var remembered = TitlePlaybackSnapshot()
-        remembered.audioLanguage = "hi"
-        XCTAssertEqual(audio(["en"], tracks, remembered: remembered), 1, "the title's own choice wins")
-        XCTAssertEqual(TrackSelectionPolicy.languages(remembered: nil, preferredSubtitleLanguages: [], autoSelectSubtitles: false, preferredAudio: ["fr", "original", "en"]).audio, ["fr"])
-    }
-
     func testAFileOpensWithTheLanguagesThePlanWillPick() {
         var remembered = TitlePlaybackSnapshot()
         XCTAssertEqual(TrackSelectionPolicy.languages(remembered: nil, preferredSubtitleLanguages: ["en"], autoSelectSubtitles: false), .init(),

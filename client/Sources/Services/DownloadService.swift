@@ -1383,16 +1383,8 @@ final class DownloadService {
         return DownloadPolicy.orderedCandidates(
             response.links,
             preferredQuality: UserPreferences.shared.preferredQuality,
-            sources: Self.sourcePreferences,
+            sources: UserPreferences.shared.sourcePreferences,
         )
-    }
-
-    /// The audio setting is the player's: a download takes the best quality,
-    /// or the source that was picked.
-    private static var sourcePreferences: SourcePreferences {
-        var preferences = UserPreferences.shared.sourcePreferences
-        preferences.audio = []
-        return preferences
     }
 
     enum ResolutionError: Equatable {
@@ -1426,7 +1418,7 @@ final class DownloadService {
                 let ordered = DownloadPolicy.orderedCandidates(
                     response.links,
                     preferredQuality: UserPreferences.shared.preferredQuality,
-                    sources: Self.sourcePreferences,
+                    sources: UserPreferences.shared.sourcePreferences,
                     choice: item.preferredSource,
                 )
                 if ordered.isEmpty {

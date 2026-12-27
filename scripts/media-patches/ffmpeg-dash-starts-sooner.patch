@@ -1,0 +1,253 @@
+ffmpeg: open a DASH stream with one picture quality and keep its connections
+
+FFmpeg opens every quality and every sound of a DASH stream one after the
+other before the first picture, and makes a new connection for every piece.
+Six representations on a line with 200 ms to the server took 16 seconds.
+
+- `best_only`: open only the video with the highest bandwidth, which is the
+  one that plays anyway, and the best version of the sound of each adaptation
+  set. Versions within a set are the same sound in other qualities.
+- The connection of a piece that was read to its end carries the next request,
+  as in the HLS demuxer.
+
+Not in FFmpeg as of 9.1. Remove this file with the first pinned release that
+opens the parts of a DASH stream only when they are played.
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+index c8a6d47c..d457f0c5 100644
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -21,6 +21,8 @@
+  */
+ #include <libxml/parser.h>
+ #include <time.h>
++#include "config_components.h"
++
+ #include "libavutil/avassert.h"
+ #include "libavutil/bprint.h"
+ #include "libavutil/mem.h"
+@@ -31,6 +33,7 @@
+ #include "avio_internal.h"
+ #include "dash.h"
+ #include "demux.h"
++#include "http.h"
+ #include "url.h"
+ 
+ #define INITIAL_BUFFER_SIZE 32768
+@@ -82,6 +85,8 @@ struct representation {
+     char *url_template;
+     FFIOContext pb;
+     AVIOContext *input;
++    int input_read_done; /* the reply was read to its end: its connection can carry the next request */
++    AVIOContext *idle;   /* that connection, until the next request */
+     AVFormatContext *parent;
+     AVFormatContext *ctx;
+     int stream_index;
+@@ -89,6 +94,7 @@ struct representation {
+     char *id;
+     char *lang;
+     int bandwidth;
++    int adaptationset; /* its place in the manifest */
+     char *dependencyid;
+     char *codecs;
+     AVRational framerate;
+@@ -153,6 +159,7 @@ typedef struct DASHContext {
+ 
+     /* AdaptationSet Attribute */
+     char *adaptionset_lang;
++    int n_adaptationsets;
+ 
+     int is_live;
+     AVIOInterruptCB *interrupt_callback;
+@@ -160,6 +167,7 @@ typedef struct DASHContext {
+     AVDictionary *avio_opts;
+     int max_url_size;
+     int max_reload;
++    int best_only;
+     char *cenc_decryption_key;
+     char *cenc_decryption_keys;
+ 
+@@ -369,6 +377,7 @@ static void free_representation(struct representation *pls)
+     av_freep(&pls->init_sec_buf);
+     av_freep(&pls->pb.pub.buffer);
+     ff_format_io_close(pls->parent, &pls->input);
++    ff_format_io_close(pls->parent, &pls->idle);
+     if (pls->ctx) {
+         pls->ctx->pb = NULL;
+         avformat_close_input(&pls->ctx);
+@@ -416,7 +425,29 @@ static void free_subtitle_list(DASHContext *c)
+     c->n_subtitles = 0;
+ }
+ 
+-static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
++static int is_native_http(AVIOContext *pb)
++{
++#if CONFIG_HTTP_PROTOCOL
++    URLContext *uc = ffio_geturlcontext(pb);
++    return uc && (!strcmp(uc->prot->name, "http") || !strcmp(uc->prot->name, "https"));
++#else
++    return 0;
++#endif
++}
++
++/* Close a finished request, but keep its connection for the next one where the
++ * reply was read to its end. */
++static void close_input(struct representation *pls)
++{
++    if (pls->input && pls->input_read_done && pls->init_section && is_native_http(pls->input)) {
++        ff_format_io_close(pls->parent, &pls->idle);
++        FFSWAP(AVIOContext *, pls->idle, pls->input);
++    }
++    ff_format_io_close(pls->parent, &pls->input);
++    pls->input_read_done = 0;
++}
++
++static int open_url(AVFormatContext *s, AVIOContext **pb, AVIOContext **idle, const char *url,
+                     AVDictionary **opts, AVDictionary *opts2, int *is_http)
+ {
+     DASHContext *c = s->priv_data;
+@@ -459,6 +490,20 @@ static int open_url(AVFormatContext *s, AVIOContext **pb, const char *url,
+         return AVERROR_INVALIDDATA;
+ 
+     av_freep(pb);
++    if (*idle) {
++        FFSWAP(AVIOContext *, *pb, *idle);
++        av_dict_copy(&tmp, *opts, 0);
++        av_dict_copy(&tmp, opts2, 0);
++        (*pb)->eof_reached = 0;
++        ret = ff_http_do_new_request2(ffio_geturlcontext(*pb), url, &tmp);
++        av_dict_free(&tmp);
++        if (ret >= 0)
++            return ret;
++        /* Another host, or the server has closed the connection. */
++        ff_format_io_close(s, pb);
++        if (ret == AVERROR_EXIT)
++            return ret;
++    }
+     av_dict_copy(&tmp, *opts, 0);
+     av_dict_copy(&tmp, opts2, 0);
+     ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
+@@ -959,6 +1004,7 @@ static int parse_manifest_representation(AVFormatContext *s, const char *url,
+         }
+     }
+     rep->parent = s;
++    rep->adaptationset = c->n_adaptationsets;
+     representation_segmenttemplate_node = find_child_node_by_name(representation_node, "SegmentTemplate");
+     representation_baseurl_node = find_child_node_by_name(representation_node, "BaseURL");
+     representation_segmentlist_node = find_child_node_by_name(representation_node, "SegmentList");
+@@ -1203,6 +1249,7 @@ static int parse_manifest_adaptationset_attr(AVFormatContext *s, xmlNodePtr adap
+         return AVERROR(EINVAL);
+     }
+     c->adaptionset_lang = xmlGetProp(adaptionset_node, "lang");
++    c->n_adaptationsets++;
+ 
+     return 0;
+ }
+@@ -1292,6 +1339,31 @@ static int parse_programinformation(AVFormatContext *s, xmlNodePtr node)
+     return 0;
+ }
+ 
++/* Of every group of representations that are the same content in other
++ * qualities, keep the one with the highest bandwidth. */
++static void keep_best(struct representation **reps, int *n_reps, int by_adaptationset)
++{
++    int n = 0;
++
++    for (int i = 0; i < *n_reps; i++) {
++        struct representation *rep = reps[i];
++        int j;
++
++        for (j = 0; j < n; j++)
++            if (!by_adaptationset || reps[j]->adaptationset == rep->adaptationset)
++                break;
++        if (j == n) {
++            reps[n++] = rep;
++        } else if (!rep->dependencyid && (reps[j]->dependencyid || rep->bandwidth > reps[j]->bandwidth)) {
++            free_representation(reps[j]);
++            reps[j] = rep;
++        } else {
++            free_representation(rep);
++        }
++    }
++    *n_reps = n;
++}
++
+ static int parse_manifest(AVFormatContext *s, const char *url, AVIOContext *in)
+ {
+     DASHContext *c = s->priv_data;
+@@ -1466,6 +1538,10 @@ static int parse_manifest(AVFormatContext *s, const char *url, AVIOContext *in)
+             }
+             adaptionset_node = xmlNextElementSibling(adaptionset_node);
+         }
++        if (c->best_only) {
++            keep_best(c->videos, &c->n_videos, 0);
++            keep_best(c->audios, &c->n_audios, 1);
++        }
+ cleanup:
+         /*free the document */
+         xmlFreeDoc(doc);
+@@ -1815,12 +1891,18 @@ static int open_input(DASHContext *c, struct representation *pls, struct fragmen
+          * (if this is in fact a HTTP request) */
+         av_dict_set_int(&opts, "offset", seg->url_offset, 0);
+         av_dict_set_int(&opts, "end_offset", seg->url_offset + seg->size, 0);
++    } else {
++        /* A kept connection still has the range of its last request. */
++        av_dict_set_int(&opts, "offset", 0, 0);
++        av_dict_set_int(&opts, "end_offset", 0, 0);
+     }
++    av_dict_set(&opts, "multiple_requests", "1", 0);
++    pls->input_read_done = 0;
+ 
+     ff_make_absolute_url(url, c->max_url_size, c->base_url, seg->url);
+     av_log(pls->parent, AV_LOG_VERBOSE, "DASH request for url '%s', offset %"PRId64"\n",
+            url, seg->url_offset);
+-    ret = open_url(pls->parent, &pls->input, url, &c->avio_opts, opts, NULL);
++    ret = open_url(pls->parent, &pls->input, &pls->idle, url, &c->avio_opts, opts, NULL);
+ 
+ cleanup:
+     av_free(url);
+@@ -1865,7 +1947,9 @@ static int update_init_section(struct representation *pls)
+ 
+     ret = read_from_url(pls, pls->init_section, pls->init_sec_buf,
+                         pls->init_sec_buf_size);
+-    ff_format_io_close(pls->parent, &pls->input);
++    pls->input_read_done = pls->init_section->size >= 0 ? ret == pls->init_section->size
++                                                        : ret >= 0 && ret < pls->init_sec_buf_size;
++    close_input(pls);
+ 
+     if (ret < 0)
+         return ret;
+@@ -1946,6 +2030,7 @@ restart:
+     ret = read_from_url(v, v->cur_seg, buf, buf_size);
+     if (ret > 0)
+         goto end;
++    v->input_read_done = ret == AVERROR_EOF;
+ 
+     if (c->is_live || v->cur_seq_no < v->last_seq_no) {
+         if (!v->is_restart_needed)
+@@ -2381,6 +2466,7 @@ static void recheck_discard_flags(AVFormatContext *s, struct representation **p,
+         } else if (!needed && pls->ctx) {
+             close_demux_for_component(pls);
+             ff_format_io_close(pls->parent, &pls->input);
++            ff_format_io_close(pls->parent, &pls->idle);
+             av_log(s, AV_LOG_INFO, "No longer receiving stream_index %d\n", pls->stream_index);
+         }
+     }
+@@ -2442,7 +2528,7 @@ static int dash_read_packet(AVFormatContext *s, AVPacket *pkt)
+             cur->cur_seg_offset = 0;
+             cur->init_sec_buf_read_offset = 0;
+             cur->is_restart_needed = 0;
+-            ff_format_io_close(cur->parent, &cur->input);
++            close_input(cur);
+             ret = reopen_demux_for_component(s, cur);
+         } else if (ret == AVERROR_EOF) {
+             close_demux_for_component(cur);
+@@ -2591,6 +2677,8 @@ static const AVOption dash_options[] = {
+     { "cenc_decryption_keys", "Media decryption keys by KID (hex)", OFFSET(cenc_decryption_keys), AV_OPT_TYPE_STRING, {.str = NULL}, INT_MIN, INT_MAX, .flags = FLAGS },
+     { "max_reload", "Maximum number of manifest reloads in get_current_fragment() before giving up",
+         OFFSET(max_reload), AV_OPT_TYPE_INT, { .i64 = 100 }, 0, INT_MAX, FLAGS },
++    { "best_only", "Open only the best video and the best version of every sound",
++        OFFSET(best_only), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, FLAGS },
+     {NULL}
+ };
+ 

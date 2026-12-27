@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import CloudStream
 
-/// The player test set: every clip of scripts/player-set/clips.json, six bad
+/// The player test set: every clip of scripts/player-set/clips.json, eight bad
 /// connections, the first seconds of a video and three kinds of encryption,
 /// through the app's own player view. The tests measure and print one JSON
 /// line for each; scripts/player-set/report.py says what was wrong and what
@@ -24,11 +24,13 @@ final class PlayerSetTests: XCTestCase {
             let name: String
             let path: String
             var from: Double?
+            var headers: [String: String]?
         }
 
         struct Change: Decodable {
             let name: String
             let links: [String]
+            var headers: [String: String]?
         }
 
         struct Encryption: Decodable {
@@ -75,6 +77,10 @@ final class PlayerSetTests: XCTestCase {
         var ffmpeg: String?
         var files: Int?
         var pictures: Int?
+        var requests: Int?
+        var connections: Int?
+        /// What the server sent while it had something to send.
+        var sentMbps: Double?
     }
 
     private struct Setup {
@@ -166,7 +172,9 @@ final class PlayerSetTests: XCTestCase {
         var line = (one.fps ?? 0) >= (other.fps ?? 0) ? one : other
         line.firstMs = [one.firstMs, other.firstMs].compactMap { $0 }.min()
         line.seekMs = [one.seekMs, other.seekMs].compactMap { $0 }.min()
-        line.memoryMB = [one.memoryMB, other.memoryMB].compactMap { $0 }.min()
+        // A second play fills pools that are still there. The first is what a
+        // player that was quick enough is measured by too.
+        line.memoryMB = one.memoryMB
         return line
     }
 
@@ -223,8 +231,9 @@ final class PlayerSetTests: XCTestCase {
         for connection in setup.plan.connections {
             let stage = makeStage(width: 1280, height: 720), view = stage.view
             let events = Events(view)
+            let asked = try await serverStats(setup, connection.path)
             let start = Date()
-            view.setup(resource: try .remote(try setup.url(connection.path)), headers: [:], subtitles: [], startAt: connection.from)
+            view.setup(resource: try .remote(try setup.url(connection.path)), headers: connection.headers ?? [:], subtitles: [], startAt: connection.from)
             var line = Line(kind: "connection", name: connection.name)
             var waited = 0.0, waits = 0, waiting = false, last = Date()
             while Date().timeIntervalSince(start) < 45, !events.failed {
@@ -244,9 +253,21 @@ final class PlayerSetTests: XCTestCase {
             line.heldSeconds = number(view, "demuxer-cache-duration").map(Self.rounded)
             line.height = number(view, "video-params/h").map { Int($0) }
             line.memoryMB = Self.memoryMB
+            let answered = try await serverStats(setup, connection.path)
+            func more(_ name: String) -> Int { answered[name, default: 0] - asked[name, default: 0] }
+            line.requests = more("requests")
+            line.connections = more("connections")
+            line.sentMbps = more("sending_ms") > 0 ? Self.rounded(Double(more("bytes")) * 8 / 1000 / Double(more("sending_ms"))) : nil
             Self.write(line)
             try await stage.close()
         }
+    }
+
+    /// What the server behind a path was asked for so far.
+    private func serverStats(_ setup: Setup, _ path: String) async throws -> [String: Int] {
+        let host = path.prefix { $0 != "/" }
+        let url = try XCTUnwrap(URL(string: try setup.url("stats/\(host)")))
+        return try JSONDecoder().decode([String: Int].self, from: try await URLSession.shared.data(from: url).0)
     }
 
     /// Sources and qualities that change, in the app's own window: when the
@@ -259,7 +280,7 @@ final class PlayerSetTests: XCTestCase {
             // Two names for this Mac: the player takes them for two hosts.
             let links = try change.links.enumerated().map { index, path in
                 StreamLinkDto(url: try setup.url(path, host: index == 0 ? "127.0.0.1" : "localhost"), name: "Source \(index + 1)", source: "source-\(index + 1)",
-                              quality: 1080, type: path.hasSuffix(".m3u8") ? "M3U8" : "VIDEO")
+                              quality: 1080, type: path.hasSuffix(".m3u8") ? "M3U8" : path.hasSuffix(".mpd") ? "DASH" : "VIDEO", headers: change.headers ?? [:])
             }
             let player = PlayerViewModel()
             player.connectionSpeed = ConnectionSpeed()

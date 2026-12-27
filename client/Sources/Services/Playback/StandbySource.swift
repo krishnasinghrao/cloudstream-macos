@@ -75,8 +75,6 @@ final class StandbySource {
         case reserve
         /// The playing source keeps stopping.
         case rescue
-        /// A better link, found just after the start.
-        case upgrade
         /// Another quality of the stream that plays.
         case quality(Int)
 
@@ -85,7 +83,6 @@ final class StandbySource {
             case .race: "race"
             case .reserve: "reserve"
             case .rescue: "rescue"
-            case .upgrade: "upgrade"
             case .quality: "quality"
             }
         }
@@ -116,9 +113,6 @@ final class StandbySource {
     /// It plays the track that the user hears, and shows the subtitles they see.
     var hasSound = false
     var hasSubtitles = false
-    /// It has the same sound as the one that plays: tracks are matched to what
-    /// the user hears. Otherwise they are chosen as for a new file.
-    var carriesTracks = true
 
     /// Where its picture is, or will be after the jump under way.
     private(set) var position: Double

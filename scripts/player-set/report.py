@@ -162,6 +162,8 @@ def expected_problems(plan, results):
                 problems.append(f"{entry['name']}: no result")
             elif not got.get("played"):
                 problems.append(f"{entry['name']}: no picture ({got.get('reason', 'unknown')})")
+            elif got.get("source") != entry.get("source", got.get("source")):
+                problems.append(f"{entry['name']}: source {got.get('source')} plays, not {entry['source']}")
     return problems
 
 
@@ -256,7 +258,8 @@ def compare(plan, after, before=None):
     text += f"Before: {versions(before)}. Two numbers mean before → now.\n\n" if before else "There is no run of the older player to compare with.\n\n"
     text += ("**Worse or wrong:**\n\n" + "".join(f"- {problem}\n" for problem in problems) + "\n") if problems else "Nothing is missing or clearly worse.\n\n"
     text += table("Bad connections, 45 s each", after, before, "connection",
-                  [("firstMs", "First picture, ms"), ("playedSeconds", "Played, s"), ("waitedSeconds", "Waited, s"), ("waits", "Stops"), ("height", "Lines")])
+                  [("firstMs", "First picture, ms"), ("playedSeconds", "Played, s"), ("waitedSeconds", "Waited, s"), ("waits", "Stops"), ("height", "Lines"),
+                   ("requests", "Requests"), ("connections", "Connections"), ("sentMbps", "Sent while asked, Mbit/s")])
     text += table("Changes of source and quality, 45 s each", after, before, "change",
                   [("firstMs", "First picture, ms"), ("playedSeconds", "Played, s"), ("waitedSeconds", "Stood still, s"), ("gapMs", "Longest gap, ms"),
                    ("source", "Source"), ("height", "Lines")])
