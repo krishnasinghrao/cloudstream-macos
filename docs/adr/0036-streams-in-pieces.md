@@ -46,13 +46,14 @@ insists on.
 
 - The rebuilt DASH stream shows its picture after 4.6 seconds and doesn't stop. A
   minute of HLS at 2 Mbit/s loads in 16 seconds instead of 35 at 20 Mbit/s, in 31
-  instead of 44 at 5. In the player test set, on a Mac at 4 Mbit/s, DASH went from
-  15 seconds to 6.5, and what either stream stood still in 45 seconds from 13 and
-  16 to 6 and 7.
-- Both still stop once near the start there. At 0.4 seconds a request, pieces of
-  two seconds arrive hardly faster than they play. FFmpeg could ask for the next
-  piece early (`http_multiple`), but that takes from the piece that is needed first
-  and doubles the requests a host sees at once.
+  instead of 44 at 5.
+- In the player test set, on a Mac and at 4 Mbit/s, the DASH stream starts after 6.6
+  seconds instead of 15.5, and in 45 seconds neither stream stops any more: 4.3
+  seconds of standing still before for DASH, 4.7 for HLS. Four connections and three
+  do what 30 and 14 did.
+- FFmpeg could also ask for the next piece early (`http_multiple`). That takes from
+  the piece that is needed first and doubles the requests a host sees at once, so it
+  stays off.
 - Every sound of a DASH stream is still opened before the first picture. Each costs
   a connection and two requests, and mpv has no way to add one later.
 - A dead DASH link costs 20 seconds instead of 10 when nothing else is ready.
