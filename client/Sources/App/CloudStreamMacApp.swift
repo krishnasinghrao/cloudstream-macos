@@ -442,9 +442,9 @@ private struct PlaybackCommands: View {
         }
         .disabled(!hasSession)
 
-        if player.hasSourceMenu {
+        if let session = player.session, session.links.count > 1 {
             Menu("Quality & Sources") {
-                PlayerSourcePicker(player: player)
+                PlayerMirrorPicker(session: session, player: player)
             }
         } else {
             Menu("Quality & Sources") {}

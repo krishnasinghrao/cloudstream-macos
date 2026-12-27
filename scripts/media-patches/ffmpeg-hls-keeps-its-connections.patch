@@ -1,0 +1,47 @@
+ffmpeg: keep the connection between the pieces of an HLS stream
+
+mpv reads the playlist itself. FFmpeg 9.0 takes that for a sign that every
+connection is the player's own and gives up reusing them, so each piece costs a
+new connection. The pieces are still FFmpeg's connections, and the code checks
+that again before each reuse. With 200 ms to the server and 20 Mbit/s, a minute of
+video at 2 Mbit/s loads in 16 seconds instead of 35.
+
+And don't leave a piece out where a reload of the playlist failed between two
+pieces: the finished connection was read once more and counted as the next one.
+
+Not in FFmpeg as of 9.1. Remove this file with the first pinned release that no
+longer writes "Disabling http_persistent" when mpv plays an HLS stream.
+
+diff --git a/libavformat/hls.c b/libavformat/hls.c
+index c68b5e88..3606cada 100644
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1903,13 +1903,10 @@ static int read_data_continuous(void *opaque, uint8_t *buf, int buf_size)
+     int segment_retries = 0;
+     struct segment *seg;
+ 
+-    if (c->http_persistent && v->input_read_done) {
+-        av_assert0(v->input);
+-        ret = reload_playlist(v, c);
+-        if (ret < 0)
+-            return ret;
+-    }
+-
++    /* The last call ended between two segments. Reading on from the finished
++     * one would count as its end once more and leave the next one out. */
++    if (v->input_read_done)
++        ff_format_io_close(v->parent, &v->input);
+     v->input_read_done = 0;
+ 
+ restart:
+@@ -2491,10 +2488,6 @@ static int hls_read_header(AVFormatContext *s)
+      * AVIOContext being backed by the builtin URLContext. Neither works
+      * when io_open is overridden with a custom callback. */
+     if (!ffio_geturlcontext(s->pb)) {
+-        if (c->http_persistent) {
+-            av_log(s, AV_LOG_WARNING, "Disabling http_persistent due to custom io_open.\n");
+-            c->http_persistent = 0;
+-        }
+         /* Only auto-detection is disabled, enabling http_multiple can still work
+          * with custom io_open. */
+         if (c->http_multiple == -1) {

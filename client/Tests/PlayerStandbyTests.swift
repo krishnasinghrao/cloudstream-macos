@@ -155,6 +155,45 @@ final class PlayerStandbyTests: XCTestCase {
         XCTAssertTrue(stage.requests.isEmpty)
     }
 
+    /// A stream in pieces, given 40 ms like any source and 600 when it is on
+    /// its way.
+    private func startStream(_ stream: StreamLinkDto, answered: Bool?) -> (PlayerViewModel, FakeStage) {
+        let vm = PlayerViewModel()
+        vm.showWindow = { _, _ in }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.giveUp.companionAfter = .milliseconds(20)
+        vm.giveUp.companionAfterData = .milliseconds(400)
+        vm.giveUp.silentSource = .milliseconds(40)
+        vm.giveUp.silentStream = .milliseconds(600)
+        vm.playResolved(details: series(), episode: episode, links: [stream, link("b")], persistsProgress: false)
+        let stage = FakeStage(vm)
+        stage.first.hasAnswered = answered
+        return (vm, stage)
+    }
+
+    func testAStreamOnItsWayIsNeitherLeftNorGivenCompanySoon() async {
+        for (type, address, answered) in [("DASH", "manifest", nil), ("VIDEO", "index.mpd", nil), ("M3U8", "index.m3u8", true)] as [(String, String, Bool?)] {
+            let stream = StreamLinkDto(url: "https://a.example/\(address)", name: "a", source: "src-a", quality: 1080, type: type)
+            let (vm, stage) = startStream(stream, answered: answered)
+            try? await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(vm.activeLink?.name, "a", type)
+            XCTAssertTrue(stage.requests.isEmpty, "\(type): a second load would only slow it down")
+            await settle { stage.requests.count == 1 }
+            XCTAssertEqual(vm.activeLink?.name, "a", type)
+            await settle { vm.activeLink?.name == "b" }
+            vm.close()
+        }
+    }
+
+    func testAStreamWhoseHostNeverAnsweredIsLeftAsSoonAsAFile() async {
+        let stream = StreamLinkDto(url: "https://a.example/index.m3u8", name: "a", source: "src-a", quality: 1080, type: "M3U8")
+        let (vm, _) = startStream(stream, answered: false)
+        defer { vm.close() }
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(vm.activeLink?.name, "b")
+    }
+
     func testAnotherQualityWaitsUntilTheFirstSourceIsGivenUp() async {
         let (vm, stage) = start([link("a"), link("low", quality: 480)])
         defer { vm.close() }
@@ -289,6 +328,38 @@ final class PlayerStandbyTests: XCTestCase {
         XCTAssertEqual(vm.loadRequest?.startAt, 300)
         XCTAssertNil(vm.notice, "the switch is silent")
         XCTAssertNil(vm.untriedLinkIndex, "the starved source counts as failed")
+    }
+
+    /// Another source would take from the same line.
+    func testNothingLoadsBesideASourceThatStillSends() async {
+        for (name, playing, sent, elsewhere, expected) in [
+            ("three quarters of what it plays", 4_000_000, 375_000, 5_000_000, 0),
+            ("a tenth, and others were fast", 4_000_000, 50_000, 5_000_000, 1),
+            ("a tenth, and nothing here was faster", 4_000_000, 50_000, 100_000, 0),
+        ] as [(String, Double, Double, Double, Int)] {
+            let (vm, stage) = startStarving([link("a"), link("b")], long: .seconds(60))
+            vm.connectionSpeed.record(host: "elsewhere.example", bytesPerSecond: elsewhere)
+            vm.handleBitrate("video-bitrate", playing)
+            vm.handleCacheSpeed(sent)
+            vm.handleBuffering(true)
+            try? await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(stage.requests.count, expected, name)
+            vm.close()
+        }
+    }
+
+    func testASourceThatDidNotGetReadyInTimeIsNotLoadedAgain() async {
+        let (vm, stage) = startStarving([link("a"), link("b"), link("c")], long: .seconds(60))
+        defer { vm.close() }
+        vm.handleBuffering(true)
+        await settle { stage.requests.count == 1 }
+        vm.handleStandby(.engineFailed("no_second_player"))
+        XCTAssertNil(vm.standby)
+        vm.handleBuffering(false)
+        vm.handleBuffering(true)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(stage.requests.count, 1)
+        XCTAssertEqual(vm.activeLink?.name, "a")
     }
 
     func testAProvenFasterSourceNeedNotWaitForTheLimits() async {

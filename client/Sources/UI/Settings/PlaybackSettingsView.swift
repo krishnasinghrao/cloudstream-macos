@@ -62,15 +62,6 @@ struct PlaybackSettingsView: View {
             }
 
             Section {
-                LanguageOrderRows(languages: $preferences.preferredAudioLanguages, offersOriginal: true)
-            } header: {
-                Text("Audio")
-            } footer: {
-                Text("The first one available plays, and it comes before the quality. A source that doesn't name its language counts as original. A show's own choice (remembered per title) wins.")
-                    .foregroundStyle(.secondary)
-            }
-
-            Section {
                 Picker("Maximum quality", selection: $preferences.playbackMaxQuality) {
                     ForEach(Self.qualities, id: \.self) { quality in
                         Text(quality == 0 ? "Best available" : "\(quality)p").tag(quality)
@@ -411,6 +402,8 @@ struct SourceCleanupSheet: View {
 /// Settings ▸ Subtitles.
 struct SubtitleSettingsView: View {
     @Environment(AppState.self) private var appState
+    @State private var newLanguage = ""
+
     private static let fonts: [String] = ["sans-serif"] + NSFontManager.shared.availableFontFamilies
 
     var body: some View {
@@ -419,7 +412,40 @@ struct SubtitleSettingsView: View {
         Form {
             Section {
                 Toggle("Turn on subtitles automatically", isOn: $preferences.autoSelectSubtitles)
-                LanguageOrderRows(languages: $preferences.preferredSubtitleLanguages)
+                ForEach(Array(preferences.preferredSubtitleLanguages.enumerated()), id: \.offset) { index, code in
+                    HStack {
+                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                        Text(Self.languageName(code))
+                        Text(code).font(.caption.monospaced()).foregroundStyle(.tertiary)
+                        Spacer()
+                        Button {
+                            guard index > 0 else { return }
+                            preferences.preferredSubtitleLanguages.swapAt(index, index - 1)
+                        } label: { Image(systemName: "arrow.up") }
+                            .buttonStyle(.borderless)
+                            .disabled(index == 0)
+                            .accessibilityLabel("Move \(Self.languageName(code)) up")
+                        Button(role: .destructive) {
+                            preferences.preferredSubtitleLanguages.remove(at: index)
+                        } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(Self.languageName(code))")
+                    }
+                }
+                HStack {
+                    Picker("Add language", selection: $newLanguage) {
+                        Text("Choose…").tag("")
+                        ForEach(Self.languageOptions, id: \.code) { option in
+                            Text(option.name).tag(option.code)
+                        }
+                    }
+                    Button("Add") {
+                        guard !newLanguage.isEmpty, !preferences.preferredSubtitleLanguages.contains(newLanguage) else { return }
+                        preferences.preferredSubtitleLanguages.append(newLanguage)
+                        newLanguage = ""
+                    }
+                    .disabled(newLanguage.isEmpty)
+                }
             } header: {
                 Text("Languages")
             } footer: {
@@ -528,59 +554,5 @@ struct SubtitleSettingsView: View {
 
     static func languageName(_ code: String) -> String {
         Locale.current.localizedString(forLanguageCode: code) ?? code
-    }
-}
-
-/// Languages in the user's order: move one up, remove it, add another.
-private struct LanguageOrderRows: View {
-    @Binding var languages: [String]
-    /// "Original language" is one of them.
-    var offersOriginal = false
-    @State private var added = ""
-
-    var body: some View {
-        ForEach(Array(languages.enumerated()), id: \.offset) { index, code in
-            HStack {
-                Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                Text(name(code))
-                if code != SourcePreferences.originalAudio {
-                    Text(code).font(.caption.monospaced()).foregroundStyle(.tertiary)
-                }
-                Spacer()
-                Button {
-                    guard index > 0 else { return }
-                    languages.swapAt(index, index - 1)
-                } label: { Image(systemName: "arrow.up") }
-                    .buttonStyle(.borderless)
-                    .disabled(index == 0)
-                    .accessibilityLabel("Move \(name(code)) up")
-                Button(role: .destructive) {
-                    languages.remove(at: index)
-                } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove \(name(code))")
-            }
-        }
-        HStack {
-            Picker("Add language", selection: $added) {
-                Text("Choose…").tag("")
-                if offersOriginal, !languages.contains(SourcePreferences.originalAudio) {
-                    Text(name(SourcePreferences.originalAudio)).tag(SourcePreferences.originalAudio)
-                }
-                ForEach(SubtitleSettingsView.languageOptions, id: \.code) { option in
-                    Text(option.name).tag(option.code)
-                }
-            }
-            Button("Add") {
-                guard !added.isEmpty, !languages.contains(added) else { return }
-                languages.append(added)
-                added = ""
-            }
-            .disabled(added.isEmpty)
-        }
-    }
-
-    private func name(_ code: String) -> String {
-        code == SourcePreferences.originalAudio ? "Original language" : SubtitleSettingsView.languageName(code)
     }
 }
