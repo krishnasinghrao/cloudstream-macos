@@ -12,7 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [v1.7.0, v1.5.0]
+        version: [v1.7.0]
+        part: [home, extensions, player]
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -31,10 +32,14 @@ jobs:
           ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=24 -f lavfi -i sine=f=200 -t 60 -c:v libx264 -preset veryfast -b:v 5M -pix_fmt yuv420p -g 48 -c:a aac one.mp4
           ffmpeg -v error -stream_loop 59 -i one.mp4 -c copy long.mp4
       - name: Measure
-        run: python3 scripts/idle_cost.py "$RUNNER_TEMP/CloudStream.app" long.mp4 out
+        run: |
+          csrutil status || true
+          extensions=engine/src/test/resources/extensions
+          python3 scripts/idle_cost.py "$RUNNER_TEMP/CloudStream.app" long.mp4 out --part ${{ matrix.part }} --seconds 60 --settle 20 --threads \
+            --extension "$extensions/fixture.cs3" --extension "$extensions/consumer.cs3"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: idle-${{ matrix.version }}
+          name: idle-${{ matrix.version }}-${{ matrix.part }}
           path: out/
           retention-days: 14

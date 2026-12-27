@@ -10,7 +10,19 @@ records the processor time and the wake-ups of the app and of each process it
 started, and the processor time of the screen drawing (WindowServer). Needs a
 Mac whose System Events may be scripted, such as GitHub's.
 """
-import argparse, ctypes, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, time
+import argparse
+import ctypes
+import json
+import os
+import pathlib
+import plistlib
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
 
 
 class Usage(ctypes.Structure):
@@ -115,8 +127,9 @@ class App:
     def __init__(self, bundle, output, name, video=None):
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="cloudstream-idle."))
         self.status = self.root / "status.json"
-        self.output, self.name = output, name
-        environment = dict(os.environ, CS_IN_MEMORY_DB="1", CS_TEST_ROOT=str(self.root), CS_SMOKE_STATUS_FILE=str(self.status))
+        self.endpoint = self.root / "endpoint.json"
+        environment = dict(os.environ, CS_IN_MEMORY_DB="1", CS_TEST_ROOT=str(self.root), CS_SMOKE_STATUS_FILE=str(self.status),
+                           CS_LIVE_ENDPOINT_FILE=str(self.endpoint))
         if video:
             environment["CS_SMOKE_PLAY"] = str(video)
         log = open(output / f"{name}.log", "w")
@@ -139,13 +152,27 @@ class App:
             time.sleep(0.5)
         sys.exit(f"no sign of {what} after {limit} s")
 
-    def picture(self, state):
-        subprocess.run(["screencapture", "-x", self.output / f"{self.name}-{state}.png"])
+    def install(self, files):
+        """Has extension files installed and their processes running, through the engine's own address."""
+        end = time.monotonic() + 30
+        while not self.endpoint.exists() and time.monotonic() < end:
+            time.sleep(0.5)
+        endpoint = json.loads(self.endpoint.read_text())
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def profile(self, state):
-        for pid in sorted(family(self.pid, processes())):
-            subprocess.run(["sample", str(pid), "10", "-file", self.output / f"{self.name}-{state}-{pid}.sample.txt"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def call(path, body=None):
+            request = urllib.request.Request(f"http://127.0.0.1:{endpoint['port']}/{path}",
+                data=None if body is None else json.dumps(body).encode(),
+                headers={"Authorization": f"Bearer {endpoint['token']}", "Content-Type": "application/json"})
+            with opener.open(request, timeout=120) as answer:
+                return json.loads(answer.read() or b"null")
+
+        call("extensions/settings", {"developerMode": True})
+        for file in files:
+            call("extensions/developer/install", {"path": str(file.resolve())})
+        for plugin in call("plugins"):
+            for provider in plugin.get("providerIds") or plugin.get("providers") or []:
+                print("  warm", plugin.get("name"), call("workers/warm", {"provider": provider}), flush=True)
 
     def quit(self):
         self.process.send_signal(signal.SIGTERM)
@@ -160,6 +187,28 @@ def minimized(pid, yes, window="window 1"):
     return events(pid, f'set value of attribute "AXMinimized" of {window} to {str(yes).lower()}')
 
 
+def windows(pid):
+    done = subprocess.run(["osascript", "-e", f'tell application "System Events" to tell (first process whose unix id is {pid}) '
+                           'to get {name, value of attribute "AXMinimized", size} of every window'], capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def threads(app, seconds=20):
+    """Which threads wake up, by name where the thread has one."""
+    table = processes()
+    for pid in sorted(family(app.pid, table)):
+        name = label(table[pid][2])
+        if name in ("engine", "worker"):
+            os.kill(pid, signal.SIGQUIT)  # a Java thread dump, with each thread's number, into the engine's log
+        done = subprocess.run(["sudo", "-n", "dtrace", "-q", "-x", "ustackframes=12", "-n",
+                               f"sched:::on-cpu /pid == {pid}/ {{ @[tid] = count(); @s[ustack()] = count(); }} "
+                               f"tick-{seconds}s {{ trunc(@, 12); printa(@); trunc(@s, 8); printa(@s); exit(0); }}"], capture_output=True, text=True)
+        print(f"THREADS {name} {pid} in {seconds} s\n{done.stdout or done.stderr}", flush=True)
+    for log in sorted((app.root / "Logs").glob("*stdout*")):
+        named = [line for line in log.read_text(errors="replace").splitlines() if "nid=0x" in line]
+        print("\n".join("JAVA " + line[:170] for line in named), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=pathlib.Path)
@@ -167,51 +216,55 @@ def main():
     parser.add_argument("output", type=pathlib.Path)
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--settle", type=int, default=30)
+    parser.add_argument("--part", choices=["home", "extensions", "player"], help="only these states")
+    parser.add_argument("--extension", type=pathlib.Path, action="append", default=[], help="an extension file to have running")
+    parser.add_argument("--threads", action="store_true", help="also name what wakes up (needs sudo and dtrace)")
     options = parser.parse_args()
     options.output.mkdir(parents=True, exist_ok=True)
     version = plistlib.loads((options.app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
     results = {}
 
-    def state(app, name, *steps):
+    def state(app, name, *steps, why=False):
         for step in steps:
             step()
             time.sleep(1)
         time.sleep(options.settle)
-        app.picture(name)
         results[name] = result = measure(app.pid, options.seconds)
-        parts = [f"{who} {row['cpu_percent']:.2f} % {row['wakeups_per_second']:.1f}/s" for who, row in result["processes"].items()]
+        parts = [f"{who} x{row['count']} {row['cpu_percent']:.2f} % {row['wakeups_per_second']:.1f}/s {row['memory_mb']} MB"
+                 for who, row in result["processes"].items()]
         print(f"IDLE {version} {name}: " + ", ".join(parts) + f", screen {result['window_server_percent']:.2f} %", flush=True)
-        app.profile(name)
+        print(f"  windows {windows(app.pid)}; busiest {[(round(share, 1), who) for share, who in result['busiest'][:5]]}", flush=True)
+        if why and options.threads:
+            threads(app)
 
-    def menu(app, item):
-        return lambda: events(app.pid, f'click menu item "{item}" of menu "Playback" of menu bar 1')
+    if options.part in (None, "home", "extensions"):
+        home = App(options.app, options.output, "home")
+        pid = home.pid
+        time.sleep(5)
+        script('tell application "System Events" to key code 53')
+        kind = "home"
+        if options.part == "extensions":
+            kind = "extensions"
+            home.install(options.extension)
+        time.sleep(45)
+        state(home, f"{kind}-front", lambda: events(pid, "set frontmost to true"))
+        state(home, f"{kind}-minimized", lambda: minimized(pid, True), why=True)
+        state(home, f"{kind}-hidden", lambda: minimized(pid, False), lambda: events(pid, "set visible to false"))
+        home.quit()
 
-    home = App(options.app, options.output, "home")
-    pid = home.pid
-    time.sleep(5)
-    # The welcome sheet of a first launch.
-    script('tell application "System Events" to key code 53')
-    events(pid, 'click button "Set Up Later" of sheet 1 of window 1')
-    time.sleep(60)
-    state(home, "home-front", lambda: events(pid, "set frontmost to true"))
-    state(home, "home-behind", lambda: script('tell application "Finder" to activate'))
-    state(home, "home-minimized", lambda: minimized(pid, True))
-    state(home, "home-hidden", lambda: minimized(pid, False), lambda: events(pid, "set visible to false"))
-    home.quit()
-
-    player = App(options.app, options.output, "player", options.video.resolve())
-    pid = player.pid
-    events(pid, "set frontmost to true")
-    print(subprocess.run(["osascript", "-e", f'tell application "System Events" to tell (first process whose unix id is {pid}) to get name of every window'],
-                         capture_output=True, text=True).stdout, flush=True)
-    state(player, "playing")
-    state(player, "playing-minimized", lambda: minimized(pid, True))
-    state(player, "paused-minimized", menu(player, "Pause"))
-    state(player, "paused", lambda: minimized(pid, False), lambda: events(pid, "set frontmost to true"))
-    state(player, "closed", lambda: script('tell application "System Events" to key code 53'),
-          lambda: events(pid, 'click button 1 of window 1'))
-    state(player, "closed-minimized", lambda: minimized(pid, True))
-    player.quit()
+    if options.part in (None, "player"):
+        player = App(options.app, options.output, "player", options.video.resolve())
+        pid = player.pid
+        def press(code):
+            return lambda: script(f'tell application "System Events" to key code {code}')
+        # The player's window is in front, so window 1 is the player.
+        state(player, "playing", lambda: events(pid, "set frontmost to true"), why=True)
+        state(player, "playing-minimized", lambda: minimized(pid, True), why=True)
+        state(player, "paused", lambda: minimized(pid, False), lambda: events(pid, "set frontmost to true"), press(49), why=True)
+        state(player, "paused-minimized", lambda: minimized(pid, True), why=True)
+        state(player, "closed", lambda: minimized(pid, False), lambda: events(pid, "set frontmost to true"), press(53), why=True)
+        state(player, "closed-minimized", lambda: minimized(pid, True))
+        player.quit()
     (options.output / "idle.json").write_text(json.dumps({"version": version, "states": results}, indent=1))
 
 
