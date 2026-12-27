@@ -1,5 +1,6 @@
 """The player test set's servers and report (scripts/player-set)."""
 import array
+import http.client
 import importlib.util
 import json
 import math
@@ -91,6 +92,21 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             urllib.request.urlopen(base + "/silent/clip.mkv", timeout=0.5)
 
+    def test_a_far_host_takes_its_time_and_wants_its_header(self):
+        base = self.serve({"far": server.Host(trip=0.1, thinks=0.05, needs="Referer")})
+        connection = http.client.HTTPConnection(base.removeprefix("http://"), timeout=20)
+        self.addCleanup(connection.close)
+        took = []
+        for headers, status in (({}, 403), ({"Referer": "https://player.test/"}, 200)):
+            start = time.monotonic()
+            connection.request("GET", "/far/clip.mkv", headers=headers)
+            reply = connection.getresponse()
+            took.append(time.monotonic() - start)
+            reply.read()
+            self.assertEqual(reply.status, status)
+        self.assertTrue(took[0] > 0.44, "a new connection takes three round trips more")
+        self.assertTrue(0.14 < took[1] < 0.4, "a kept one doesn't")
+
     def test_a_line_that_changes(self):
         base = self.serve({"rising": server.Host(line=300_000, change=(0.5, 30_000_000)), "stops": server.Host(line=300_000, change=(0.5, 0))})
         start = time.monotonic()
@@ -140,7 +156,7 @@ def good_run():
     results += [{"kind": "connection", "name": entry["name"], "played": True, "firstMs": 500, "playedSeconds": 40.0, "waitedSeconds": 2.0}
                 for entry in PLAN["connections"]]
     results += [{"kind": "change", "name": entry["name"], "played": True, "firstMs": 500, "playedSeconds": 44.0, "waitedSeconds": 0.0, "gapMs": 300,
-                 "source": len(entry["links"]), "height": 1080}
+                 "source": entry.get("source", len(entry["links"])), "height": 1080}
                 for entry in PLAN["changes"]]
     results += [{"kind": "start", "name": entry["name"], "played": True, "firstMs": 300, "aheadMs": 5, "longestGapMs": 50, "skipped": 0}
                 for entry in PLAN["starts"]]
@@ -169,6 +185,7 @@ class ReportTests(unittest.TestCase):
             ("hls-languages/index.m3u8", {"sounds": 1}, "hls-languages/index.m3u8: sounds is 1, not 2"),
             ("hevc-hlg.mkv", {"seekMs": None}, "hevc-hlg.mkv: a jump didn't arrive"),
             ("24 Mbit/s line", {"played": False}, "24 Mbit/s line: no picture (unknown)"),
+            ("DASH from far away, then a fast source", {"source": 2}, "DASH from far away, then a fast source: source 2 plays, not 1"),
         ):
             with self.subTest(name=name):
                 self.assertEqual(report.compare(PLAN, changed(good, name, **fields))[1], [words] if words else [])

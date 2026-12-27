@@ -134,7 +134,7 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
     /// arguments; they apply their own policy to nested resources.
     static let mpvConfinement = [
         "load-unsafe-playlists=no",
-        "demuxer-lavf-o=" + MetalVideoView.demuxerOptions,
+        "demuxer-lavf-o=" + MetalVideoView.standardDemuxerOptions,
     ]
 
     enum LaunchError: LocalizedError {

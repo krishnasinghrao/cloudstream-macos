@@ -1961,8 +1961,12 @@ final class MetalVideoView: NSView {
     /// `demuxer-lavf-o`: the protocol confinement plus the HLS options
     /// (``DownloadPolicy/hlsDemuxerOptions``). Demuxers other than HLS ignore
     /// the HLS keys; mpv only logs that they were unused.
-    nonisolated static let demuxerOptions = ([remoteProtocolOptions]
+    nonisolated static let standardDemuxerOptions = ([remoteProtocolOptions]
         + DownloadPolicy.hlsDemuxerOptions.map { "\($0.0)=\($0.1)" }).joined(separator: ",")
+
+    /// The same for the app's own player, whose DASH demuxer can leave the
+    /// qualities closed that don't play (scripts/media-patches/ffmpeg-dash-starts-sooner.patch).
+    nonisolated static let demuxerOptions = standardDemuxerOptions + ",best_only=1"
 
     /// ``demuxerOptions`` plus a ClearKey content key for FFmpeg's CENC
     /// decryption: `cenc_decryption_key(s)` for DASH (passed on to each

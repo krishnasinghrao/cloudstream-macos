@@ -1550,8 +1550,12 @@ final class PlayerViewModel {
     private func armSilentSourceDeadline(for requestID: Int, after age: Duration) {
         silentSourceTask?.cancel()
         let deadline = max(.zero, silentSourceDeadline - age)
+        let more = max(.zero, giveUp.silentStream - max(silentSourceDeadline, age))
         silentSourceTask = Task { [weak self] in
-            do { try await Task.sleep(for: deadline) } catch { return }
+            do {
+                try await Task.sleep(for: deadline)
+                if self?.isStreamOnItsWay == true { try await Task.sleep(for: more) }
+            } catch { return }
             guard let self, self.phase == .loading, self.loadRequestCounter == requestID, self.openedLoad != requestID,
                   let session = self.session else { return }
             guard session.links.indices.contains(session.selectedLinkIndex + 1) else {
@@ -1561,6 +1565,13 @@ final class PlayerViewModel {
             DaemonLog.client("player.silent_source", fields: ["mirror": String(session.selectedLinkIndex + 1)])
             self.handlePlaybackError(reason: "silent_source")
         }
+    }
+
+    /// The loading link is a stream in pieces that may well be opening: see
+    /// ``GiveUpPolicy/silentStream``.
+    private var isStreamOnItsWay: Bool {
+        guard let activeLink, !StreamFit.isSingleFile(activeLink) else { return false }
+        return StreamFit.isDASH(activeLink) || videoView?.hasAnswered == true
     }
 
     // MARK: - A second source beside a silent one
@@ -1581,7 +1592,7 @@ final class PlayerViewModel {
             }
             guard await reached(alone) else { return }
             // Its data is on the way: a second load would only slow it down.
-            if let self, self.videoView?.receivedBytes ?? 0 > 512 << 10 {
+            if let self, self.videoView?.receivedBytes ?? 0 > 512 << 10 || self.isStreamOnItsWay {
                 try? await Task.sleep(for: policy.companionAfterData - alone)
                 guard await reached(.zero) else { return }
             }
@@ -3013,7 +3024,9 @@ final class PlayerViewModel {
             next: SourceChoice.afterStarving(in: session.links, current: session.selectedLinkIndex, failed: failedLinkURLs, setAside: setAside), action: preferences.stallAction)
         guard case .leave(let reason) = level else {
             // Not yet, but another source may get ready.
-            if case .change(let target) = step, standby == nil { prepareRescue(with: target, at: elapsed, verdict: fit.verdict) }
+            if case .change(let target) = step, standby == nil, lateRescue != loadRequestCounter, fit.leavesRoomForAnother {
+                prepareRescue(with: target, at: elapsed, verdict: fit.verdict)
+            }
             return
         }
         var fields = ["reason": reason, "stalledSeconds": String(Int(starvation.starved(now: now).total / .seconds(1))),
@@ -3043,13 +3056,16 @@ final class PlayerViewModel {
             fit.verdict, isOnline: isOnline(), starvedSources: starvedSources.generation == playGeneration ? starvedSources.count : 0,
             next: SourceChoice.afterStarving(in: session.links, current: session.selectedLinkIndex, failed: failedLinkURLs, setAside: setAside),
             action: preferences.stallAction)
-        guard case .change(let target) = step else { return }
+        guard case .change(let target) = step, fit.verdict != .connectionSlow else { return }
         dryLoad = loadRequestCounter
         prepareRescue(with: target, at: elapsed + bufferedAhead, verdict: fit.verdict)
     }
 
     /// The load for which another source got ready before it ran dry.
     @ObservationIgnored private var dryLoad = -1
+    /// The load beside which another source did not get ready in time. One
+    /// more would only take from the same line again.
+    @ObservationIgnored private var lateRescue = -1
 
     private func prepareRescue(with index: Int, at position: Double, verdict: StreamFit.Verdict) {
         guard standBy(with: index, for: .rescue, at: position) else { return }
@@ -4532,6 +4548,7 @@ extension PlayerViewModel {
             // Picked by hand, but it can't be had.
             pickedQuality = nil
         }
+        if standby?.purpose == .rescue { lateRescue = loadRequestCounter }
         dropStandby()
     }
 

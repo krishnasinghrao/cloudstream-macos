@@ -23,7 +23,8 @@ struct GiveUpPolicy: Sendable {
     /// loads beside it, and whichever shows a picture first plays.
     var companionAfter: Duration = .seconds(4)
     /// The first source sends data, only the stream isn't open yet: loading a
-    /// second one would take from the same line. It gets this long.
+    /// second one would take from the same line. It gets this long, and so
+    /// does a stream in pieces (`silentStream`).
     var companionAfterData: Duration = .seconds(8)
     /// A host that has not answered at all by now gives way to a companion of
     /// another quality too.
@@ -31,6 +32,12 @@ struct GiveUpPolicy: Sendable {
     /// A link whose stream has not opened by now gives way to the next one
     /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
+    /// The same for a stream in pieces that is on its way: its host answered,
+    /// or it is a DASH stream, where nobody can tell. Those need several
+    /// requests in a row before they open. All seven in the maintainer's log
+    /// of 25 to 27 December 2026 were given up at `silentSource`, and the last
+    /// two that did open had needed 7.6 and 8.2 s.
+    var silentStream: Duration = .seconds(20)
     /// How many sources one start may try beside the first.
     var companions = 3
     /// How long one load may stay without a first frame before it counts as

@@ -9,7 +9,8 @@ on real sources, and only its fixes came out, with the version after it.
 
 ## Unreleased
 
-Everything since 1.7.0. The player and the choice of sources are those of 1.7.0.
+Everything since 1.7.0: that version's player and choice of sources, with fixes for
+links that didn't start and streams that loaded slowly.
 
 ### Changed
 
@@ -19,6 +20,17 @@ Everything since 1.7.0. The player and the choice of sources are those of 1.7.0.
 
 ### Fixed
 
+- **DASH links start**: the player opened every quality of such a link, one after
+  the other, before it showed a picture. That could take longer than the ten
+  seconds the app waited, so the link looked broken. Now only the best quality
+  and its sound are opened.
+- **Streams load faster from far-away servers**: each piece of a stream was
+  fetched over a new connection. One connection now serves all of them.
+- **More patience with a stream that is on its way**: once its server has
+  answered, it gets 20 seconds instead of 10 before another source is tried.
+- **A second source no longer slows the first one down**: on a slow line, the app
+  loads another source beside the playing one only when that one sends hardly
+  anything any more.
 - An in-app update waits longer when macOS is busy and won't open the downloaded
   disk image yet.
 

@@ -80,6 +80,15 @@ struct StreamFit: Equatable {
         return networkRate * 8 >= bitrate * Self.headroom ? .sourceSlow : .connectionSlow
     }
 
+    /// Whether another source may load beside this one. It takes from the same
+    /// line, so not where the line is what is slow, nor while this source still
+    /// sends half of what it plays.
+    var leavesRoomForAnother: Bool {
+        guard verdict != .connectionSlow else { return false }
+        guard let bitrate, bitrate > 0, let sourceRate else { return true }
+        return sourceRate * 8 < bitrate / 2
+    }
+
     /// Download speed over playback speed; below 1 the buffer drains.
     var margin: Double? {
         guard let bitrate, bitrate > 0, let sourceRate, sourceRate > 0 else { return nil }
@@ -200,8 +209,11 @@ struct StreamFit: Equatable {
 
     /// One file, not a list of pieces: what ``MediaLoader`` reads.
     static func isSingleFile(_ link: StreamLinkDto) -> Bool {
-        guard link.type.uppercased() == "VIDEO", link.audioTracks.isEmpty, !link.isPlaylist, !isAdaptive(link) else { return false }
-        return !(URL(string: link.url)?.path ?? link.url).lowercased().hasSuffix(".mpd")
+        link.type.uppercased() == "VIDEO" && link.audioTracks.isEmpty && !link.isPlaylist && !isAdaptive(link) && !isDASH(link)
+    }
+
+    static func isDASH(_ link: StreamLinkDto) -> Bool {
+        link.type.uppercased() == "DASH" || (URL(string: link.url)?.path ?? link.url).lowercased().hasSuffix(".mpd")
     }
 
     /// The `hls-bitrate` cap that steps an HLS stream playing at `bitrate`

@@ -162,6 +162,8 @@ def expected_problems(plan, results):
                 problems.append(f"{entry['name']}: no result")
             elif not got.get("played"):
                 problems.append(f"{entry['name']}: no picture ({got.get('reason', 'unknown')})")
+            elif got.get("source") != entry.get("source", got.get("source")):
+                problems.append(f"{entry['name']}: source {got.get('source')} plays, not {entry['source']}")
     return problems
 
 
