@@ -259,4 +259,7 @@ loopback device and a certificate that the Mac is told to trust.
 
 GitHub's Macs have no graphics chip for the app's drawing, so the numbers for
 4K are those of the software renderer, and two runs of the same player differ:
-the limits in `report.py` leave room for that.
+the limits in `report.py` leave room for that. In twenty runs one 4K clip came to
+anything from 13.5 to 24 pictures a second, whichever player it was. So a clip
+that plays too slowly is played twice, by both players, and the better numbers
+count.
