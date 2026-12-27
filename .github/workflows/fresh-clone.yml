@@ -4,8 +4,10 @@ name: fresh-clone
 # nothing about this project: a clone, `make setup`, `make doctor`, what the
 # doctor says is missing, then the documented commands. ci.yml prepares its
 # machines in its own way and so wouldn't notice a step that nobody wrote
-# down. Runs when one of those steps changes, once a month (a tool may have
-# changed under us), and by hand. `ci-ok` doesn't wait for it.
+# down. Runs when one of those steps changes, and by hand: first of all after a
+# long break, because GitHub's machines and tools change under us. It has no
+# schedule, since GitHub switches a workflow with one off after 60 days without
+# activity in the repository. `ci-ok` doesn't wait for it.
 on:
   pull_request:
     branches: [Development]
@@ -17,8 +19,6 @@ on:
       - scripts/doctor.py
       - scripts/fetch_vendor_jdk.sh
       - .github/workflows/fresh-clone.yml
-  schedule:
-    - cron: "17 4 1 * *"
   workflow_dispatch:
 
 concurrency:

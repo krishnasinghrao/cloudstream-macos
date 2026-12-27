@@ -1,56 +1,107 @@
 # Remaining work
 
-What is left to do, open items only. A finished item is removed; the record of
-it is in the commit history and the [changelog](../CHANGELOG.md).
+The single list of what is left, open items only. A finished item is removed; the
+record of it is in the commit history and the [changelog](../CHANGELOG.md).
 
-## Parked
+Version 1.7.1 is a resting point: nothing here is urgent or half done, and every
+item can wait for months. The one date to know is 2 August 2027 (item 12).
 
-- macOS 14 and Intel support.
-- The larger library updates (jsoup, Gson, Ktor).
+## The list, best first
 
-## Needs the maintainer's Mac or network
+Ranked by what people get from it against the work and the risk. Each is cut so
+that one sitting can finish it, or its first step. **Mac** means that only a real
+Mac with real sources can prove it.
 
-- **Live channels.** Play two or three real live channels for at least an hour
-  each, one of them through the relay (a provider whose links carry cookies),
-  pull the network once, and check the log for `player.live_recovery`
-  ([ADR-0022](adr/0022-live-playback.md)).
-- **Links that carry the provider's cookies** play through the engine's relay.
-  Confirm playback and seeking on two or three extensions;
-  `relay.manifest_refused` or `relay.upstream_failed` in `daemon-stdout.log`
-  would point at it.
-- **Delete CloudStream.** One real run on a spare macOS account: install the
-  DMG, use it briefly, run Settings ▸ General ▸ Delete CloudStream…, then check
-  that the README's list of locations is gone
-  ([ADR-0023](adr/0023-delete-cloudstream.md)).
-- **First frame on cold starts.** Take the numbers after a few days' use with
-  `scripts/start_report.py`, which reads `player.start` in `client.log`. The
-  target is 2 to 4 s; before 1.2.0 the median was 15.3 s.
-- **Why challenges fail.** Read the `solve.finished` outcomes on a current
-  build: 120 of 122 attempts timed out on 8 to 10 December, against 119 of 123
-  cleared in October. Since 1.7.0 the `page` field says whether the site showed
-  a check at all.
-- **TLS handshake failures on some hosts.** The failure's causes are recorded;
-  finding the reason needs the maintainer's network.
-- **Mac-only checks.** The stall policy under Network Link Conditioner, the
-  keychain lock check, and the UI tests once with the Mac idle.
-- The interactive list in [qa-ui-checklist.md](qa-ui-checklist.md), as you come
-  across those screens.
+| # | What | Why | Where, and when it is done |
+|---|---|---|---|
+| 1 | **Read a log from a week of real use** (Mac: needs an exported log) | Everything about starts was measured on test servers. This decides whether items 7 and 10 are worth doing | `scripts/start_report.py` on `client.log`, against the goal in [Rules](Rules.md) §3: half of the starts within 4 s, 9 of 10 within 8 s. Also count the `solve.finished` outcomes: why site checks fail, and whether the site showed one (`page`). Done when the table in Rules holds the new numbers |
+| 2 | **Player pictures in the README, and TMDB's logo in About** (Mac) | The README has no picture of the player, because the old ones showed films that aren't free. TMDB asks for its logo beside the notice that About already shows | Play an openly licensed film (Big Buck Bunny, Sintel) and take two pictures for `docs/screenshots/`. Use one of TMDB's approved logos, smaller than the app's own |
+| 3 | **Know a title's original language** | "Original" is chosen when a source says so. A source that says "Korean" for a Korean title isn't recognised as the original yet, so English can come first | `original_language` from TMDB, stored with `TitleFacts` and read by `LinkRanker` ([ADR 0035](adr/0035-audio-and-quality.md)). Done when a test shows the film's own language winning without the word "original" |
+| 4 | **Change the audio without a stop** | A pick in the audio menu that needs another link loads the video again for a moment | A new purpose for the second player (`StandbySource`, [ADR 0033](adr/0033-standby-player.md)): same place, same quality, old picture until the new one is ready. Done when the player test set shows a gap under 1 s and the right sound |
+| 5 | **The audio choice for downloads** | Downloads follow the quality you set, not the language | `DownloadService.sourcePreferences` and the download picker. A season keeps one language, and an episode that lacks it waits and says so instead of coming in another |
+| 6 | **One browser identity, matching the Mac's Safari** | Three places name three Safari versions, and they age. A site that checks can refuse an old one | `MediaResolverService`, `DownloadService`, `SolveBridge.kt`. The app reads the version from WebKit and tells the engine. Done when no version number is written down |
+| 7 | **Jump inside loaded 4K** | Takes about 0.7 s, 0.2 s before 1.7.0 | `ReadAheadDisk` and `MediaLoader` ([ADR 0030](adr/0030-media-loader.md)). The player test set measures it |
+| 8 | **Follow the Android app** | Extensions are built against its library and its versions of jsoup, Gson and Ktor. Going first gains nothing and can break them; falling behind does too | `python3 scripts/upstream_drift.py`, then [Maintenance](Maintenance.md), "Compatibility constraints". jsoup 1.24, Gson 2.15, Ktor 3.6 and kotlinx-datetime 0.9 wait until the Android app has them or a security fault asks for them |
+| 9 | **The first start after installing extensions** | Uses 13 to 24 s of processor time in the background, later starts 5 s | Find what it is first (artwork colours, metadata, suggestions). The `client.log` of a first start has the times |
+| 10 | **A line barely faster than the lowest quality** | A stream with several qualities can stop once, for about 1.6 s, at its start | `StreamFit`, `HLSLadder`. Waiting longer at the start cost 2 s on every such stream, so that isn't the answer |
+| 11 | **Memory of running extensions** (Mac) | Each takes 260 to 360 MB with real extensions | Measure on a Mac with 8 GB, then stop idle ones sooner (`WorkerPool`) or give each less |
+| 12 | **Build on macOS 26** | GitHub takes the `macos-15` machines away: warnings from 2 August 2027, gone on 29 November 2027 | `runs-on` in `ci.yml`, `package.yml`, `player-tests.yml`, `fresh-clone.yml`, and the Xcode version in `.github/actions/mac-toolchain`. The app itself still has to be tested on macOS 15, its oldest version |
+| 13 | **Split the player's model** | `PlayerViewModel.swift` has almost 5,000 lines, so every change there is slow and risky | One part per sitting, moved with its tests and without a change in behaviour: subtitles, up next, then source changes |
+| 14 | **Sources behind a captcha window** | An extension that opens one finds nothing. It loads, and the error says why | First step: count how many extensions it would help (`scripts/catalog_compat_run.py`). Then decide |
+| 15 | **Real HDR** (Mac with an HDR screen) | HDR video is converted to standard range today | mpv 0.42 can't hand an HDR picture to an app that draws for itself. First step: see whether a newer mpv can (its `gpu-next` renderer for libmpv), with a small test program. `MetalVideoView`, [ADR 0019](adr/0019-gpu-render-bridge.md) |
+| 16 | **macOS 14** | A few more people could install it | Everything newer in the app needs a second path, and the engine's runtime, mpv and FFmpeg need another build. First step: lower the target and count what the compiler refuses |
+| 17 | **Intel Macs** ([issue 17](https://github.com/krishnasinghrao/cloudstream-macos/issues/17)) | Asked for | Needs an Intel Mac to try it on. A second DMG ([ADR 0003](adr/0003-per-arch-dmg.md)) with its own runtime, mpv and FFmpeg |
 
-## Extension compatibility, only if an extension needs it
+## Only on a real Mac, whenever it suits
 
-- Decide which missing Android UI classes to provide, from the numbers of
-  `scripts/catalog_compat_run.py --wiki` (11 December: of 765 extensions 537
-  install, 219 searches answer, 113 link requests return links).
-- A native adapter for configuration the Extension Settings sheet cannot
-  handle: sign-in, custom servers, or settings stored outside
-  SharedPreferences.
-- Page-resolved links on a real JavaScript-heavy site have not been confirmed.
-- Method handles and inherited value-class members, APIs reached only by
-  reflection, and extensions that look up another extension's providers.
+None of these is known to be broken. They were never proven outside tests.
 
-## How to verify a change
+- **Live channels.** Play two or three for an hour each, one through the relay (a
+  source whose links carry cookies), pull the network once, and look for
+  `player.live_recovery` in the log ([ADR 0022](adr/0022-live-playback.md)).
+- **Links that carry a source's cookies.** Playing and jumping on two or three
+  extensions; `relay.manifest_refused` or `relay.upstream_failed` in
+  `daemon-stdout.log` would point at a fault.
+- **Delete CloudStream.** One run on a spare macOS account: afterwards the places
+  the README lists are gone ([ADR 0023](adr/0023-delete-cloudstream.md)).
+- **Secure connections that some hosts refuse.** The log records the cause;
+  finding the reason needs the network where it happens.
+- **A slow line under Network Link Conditioner, the Keychain lock check**, and the
+  UI tests once with the Mac idle (`make test`).
+- The list in [qa-ui-checklist.md](qa-ui-checklist.md), as you come across those
+  screens.
 
-- Build the app (`make build`) and use the built app, not only the test suites.
+## Only if someone needs it
+
+- Settings of an extension that its sheet can't show: signing in, servers of
+  one's own, settings kept outside SharedPreferences.
+- Extensions that look up another extension's sources, or reach Android only by
+  reflection.
+- Libraries of 5,000 titles and more: the first letter in a filter takes 2 to 3 s.
+- The Gallery inside backups. Exporting it already works.
+- Fewer wake-ups while idle: the engine has about 18 a second, a bare Java runtime 8.
+
+## Decided against
+
+- **Signing with an Apple Developer ID:** it costs money each year and shows a
+  legal name.
+- **A plain copy of an encrypted stream,** and Dolby Vision without an HDR10 layer.
+- **Rewriting the Git history:** it breaks every clone, tag and pull request.
+- **Other subtitle services:** they need a key from each user or have no clear
+  terms.
+
+## Picking the project up again
+
+After weeks or months away, in this order:
+
+1. `git switch Development && git pull`, then `make setup` and `make doctor`
+   ([AGENTS](../AGENTS.md)). `make doctor` names what the machine lacks.
+2. In the Actions tab, run **fresh-clone** by hand on `Development`, then **ci**.
+   Together they show what moved while nobody looked:
+
+   | What fails | What to do |
+   |---|---|
+   | "Xcode … is not installed on this runner image" | Take a version from the list it prints: the default in `.github/actions/mac-toolchain/action.yml`, and the path in `fresh-clone.yml` |
+   | "Advisories for the packed dependency versions" | A new advisory was published. Update the library or record a decision in `engine/advisory-triage.json` ([Dependency-Review](Dependency-Review.md)) |
+   | "Build media stack" takes 20 minutes | Normal: GitHub drops caches after 7 days without use. If a source can't be fetched, take the same tag and commit from another copy (`scripts/build_media_stack.sh`) |
+   | An update test says "mountFailed" | GitHub's Mac was busy. Run the failed job again |
+
+3. Switch library updates on again: both limits in `.github/dependabot.yml` from 0
+   to 5. Take the ones for GitHub's own actions first.
+4. `python3 scripts/upstream_drift.py` shows what the Android app changed.
+5. Run **package** by hand with "Also search OpenSubtitles.com" ticked. It builds a
+   disk image, starts it and shows that the keys still work. Nothing is published.
+6. Read the open issues, then take the first item of the list above.
+
+**While nobody looks**, nothing in the repository runs by itself, and a published
+version keeps working without it: updates come from GitHub's releases, titles
+from TMDB, subtitles from OpenSubtitles.com, and each of these can be missing
+without stopping the app. What does age is outside: sites change, and extensions
+follow the Android app. If many extensions stop at once, start with item 8.
+
+## How to check a change
+
+- Build the app (`make build`) and use it, not only the tests.
 - Search, open a title and load links on two or three extensions you use.
-- Check `~/Library/Logs/CloudStreamMac/daemon-stdout.log` for `worker.killed`,
+- Look in `~/Library/Logs/CloudStreamMac/daemon-stdout.log` for `worker.killed`,
   `worker.crashed` or `daemon.recovery` from that session.
