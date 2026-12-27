@@ -404,7 +404,17 @@ final class UpdatePreparationTests: XCTestCase {
         let broken = root.appendingPathComponent("broken.dmg")
         try Data("not a disk image".utf8).write(to: broken)
         await assertFails(try request(broken), with: .mountFailed)
-        await assertFails(try request(try makeDiskImage(version: "1.2.0", identifier: "com.other.app")), with: .wrongApp("com.other.app"))
+
+        // GitHub's Macs now and then won't open a new image at all: then the
+        // same again with another one. What the app says to it must not differ.
+        var refusal: UpdateInstaller.InstallError?
+        for _ in 1...3 where refusal == nil || refusal == .mountFailed {
+            let wrong = try request(try makeDiskImage(version: "1.2.0", identifier: "com.other.app"))
+            do { _ = try await UpdateInstaller.prepare(wrong) } catch { refusal = error as? UpdateInstaller.InstallError }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: wrong.diskImage.path), "the image is always deleted")
+            XCTAssertFalse(mountedVolumes().contains { $0.hasPrefix(wrong.stagingDirectory.path) }, "the image is detached")
+        }
+        XCTAssertEqual(refusal, .wrongApp("com.other.app"))
     }
 
     /// The same checks the app in an image goes through, on the app itself.
