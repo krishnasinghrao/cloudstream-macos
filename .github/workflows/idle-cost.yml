@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         version: [v1.7.0]
-        part: [home, extensions, player]
+        part: [extensions, player]
     runs-on: macos-15
     timeout-minutes: 75
     steps:

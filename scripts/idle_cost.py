@@ -170,9 +170,10 @@ class App:
         call("extensions/settings", {"developerMode": True})
         for file in files:
             call("extensions/developer/install", {"path": str(file.resolve())})
-        for plugin in call("plugins"):
-            for provider in plugin.get("providerIds") or plugin.get("providers") or []:
-                print("  warm", plugin.get("name"), call("workers/warm", {"provider": provider}), flush=True)
+        # A search asks every extension, which starts its process.
+        with opener.open(urllib.request.Request(f"http://127.0.0.1:{endpoint['port']}/search/stream?q=anything",
+                                                headers={"Authorization": f"Bearer {endpoint['token']}"}), timeout=120) as answer:
+            print("  search", answer.read(1500), flush=True)
 
     def quit(self):
         self.process.send_signal(signal.SIGTERM)
@@ -234,6 +235,9 @@ def main():
                  for who, row in result["processes"].items()]
         print(f"IDLE {version} {name}: " + ", ".join(parts) + f", screen {result['window_server_percent']:.2f} %", flush=True)
         print(f"  windows {windows(app.pid)}; busiest {[(round(share, 1), who) for share, who in result['busiest'][:5]]}", flush=True)
+        kept = [line.strip() for line in subprocess.run(["pmset", "-g", "assertions"], capture_output=True, text=True).stdout.splitlines()
+                if "loud" in line or "coreaudio" in line]
+        print(f"  kept awake by {kept}", flush=True)
         if why and options.threads:
             threads(app)
 
@@ -255,14 +259,19 @@ def main():
     if options.part in (None, "player"):
         player = App(options.app, options.output, "player", options.video.resolve())
         pid = player.pid
+        player_window = 'window "Smoke"'
+        front = lambda: events(pid, "set frontmost to true")  # noqa: E731
+        show = lambda: minimized(pid, False, player_window)  # noqa: E731
+        hide = lambda: minimized(pid, True, player_window)  # noqa: E731
+        raised = lambda: events(pid, f'perform action "AXRaise" of {player_window}')  # noqa: E731
+
         def press(code):
             return lambda: script(f'tell application "System Events" to key code {code}')
-        # The player's window is in front, so window 1 is the player.
-        state(player, "playing", lambda: events(pid, "set frontmost to true"), why=True)
-        state(player, "playing-minimized", lambda: minimized(pid, True), why=True)
-        state(player, "paused", lambda: minimized(pid, False), lambda: events(pid, "set frontmost to true"), press(49), why=True)
-        state(player, "paused-minimized", lambda: minimized(pid, True), why=True)
-        state(player, "closed", lambda: minimized(pid, False), lambda: events(pid, "set frontmost to true"), press(53), why=True)
+        state(player, "playing", front, raised, why=True)
+        state(player, "playing-minimized", hide, why=True)
+        state(player, "paused", show, front, raised, press(49), why=True)
+        state(player, "paused-minimized", hide)
+        state(player, "closed", show, front, raised, press(53), why=True)
         state(player, "closed-minimized", lambda: minimized(pid, True))
         player.quit()
     (options.output / "idle.json").write_text(json.dumps({"version": version, "states": results}, indent=1))
