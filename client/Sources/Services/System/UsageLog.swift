@@ -4,7 +4,9 @@ import Darwin
 /// Writes to the diagnostics log what the app costs the processor, so that a
 /// report of heat or an empty battery can be followed up: one `app.usage` line
 /// for ten minutes in which the app, its engine and the extensions together
-/// used more than `share` of one core. A quiet app writes nothing.
+/// used more than `share` of one core. A quiet app writes nothing. Hidden web
+/// pages (site checks, extensions' own) run in macOS's processes, whose time the
+/// app can't read: they are counted, and one still there is reason for a line.
 @MainActor
 final class UsageLog {
     static let shared = UsageLog()
@@ -29,7 +31,7 @@ final class UsageLog {
                 do { try await Task.sleep(for: Self.interval, tolerance: .seconds(60)) } catch { return }
                 // A Mac that slept in between says nothing about the app.
                 let (now, time) = (Self.reading(), ContinuousClock.now)
-                if time - at < Self.interval * 2, let fields = Self.fields(from: last, to: now, over: time - at) {
+                if time - at < Self.interval * 2, let fields = Self.fields(from: last, to: now, over: time - at, pages: Self.pages) {
                     DaemonLog.client("app.usage", fields: fields.merging(Self.state) { first, _ in first })
                 }
                 (last, at) = (now, time)
@@ -38,7 +40,7 @@ final class UsageLog {
     }
 
     /// Percent of one core for each part, or nil when they used next to nothing.
-    static func fields(from last: Reading, to now: Reading, over time: Duration) -> [String: String]? {
+    static func fields(from last: Reading, to now: Reading, over time: Duration, pages: Int = 0) -> [String: String]? {
         let seconds = time / .seconds(1)
         guard seconds > 0 else { return nil }
         // A process that began in between counts from its beginning.
@@ -46,8 +48,13 @@ final class UsageLog {
             now.reduce(0) { $0 + max(0, $1.value - (then[$1.key] ?? 0)) }
         }
         let parts = ["app": max(0, now.app - last.app), "engine": used(last.engine, now.engine), "extensions": used(last.extensions, now.extensions)]
-        guard parts.values.reduce(0, +) / seconds >= share else { return nil }
-        return parts.mapValues { String(format: "%.1f", 100 * $0 / seconds) }.merging(["running": String(now.extensions.count)]) { first, _ in first }
+        guard parts.values.reduce(0, +) / seconds >= share || pages > 0 else { return nil }
+        return parts.mapValues { String(format: "%.1f", 100 * $0 / seconds) }
+            .merging(["running": String(now.extensions.count), "pages": String(pages)]) { first, _ in first }
+    }
+
+    private static var pages: Int {
+        WebViewSolverService.shared.pageCount + MediaResolverService.shared.activeTaskIds.count + WebViewSessionService.shared.sessionCount
     }
 
     /// What the app was doing at the end of the ten minutes.

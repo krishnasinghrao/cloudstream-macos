@@ -31,9 +31,9 @@ links that didn't start and streams that loaded slowly.
 - **A second source no longer slows the first one down**: on a slow line, the app
   loads another source beside the playing one only when that one sends hardly
   anything any more.
-- **Less battery use when you aren't using the app**: extensions used to keep
-  running for hours after you last needed them. Now they stop after 15 minutes
-  without use and start again when you come back. One that keeps the processor busy
+- **Extensions rest when you do**: they used to keep running, with their memory, for
+  hours after you last needed them. Now they stop after 15 minutes without use and
+  start again when you come back. One that keeps the processor busy
   for nothing is stopped within minutes.
 - **The screen may turn off while a playing video is minimized or covered.** Its
   sound goes on.

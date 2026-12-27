@@ -38,7 +38,7 @@ rather than claiming it.
 | **App bundle** | `< 180 MB` | 160.6 MB (26 December 2026). CI fails a package over the goal |
 | **DMG** | `< 95 MB` | 85.7 MB (26 December 2026). CI fails a package over the goal |
 | **First picture of a stream** | half within 4 s, 9 of 10 within 8 s | Before 1.7.0: half within 6.2 s, a quarter over 12.1 s, and 30 % of starts without a picture (one user's log, 16 to 25 December 2026). Not yet measured with 1.7.0: `scripts/start_report.py` reads it from `client.log` |
-| **Idle CPU** | `< 0.5%` for each process | About 0.1 % (app) and 0.2 % (engine), without extensions: on Home, minimized, hidden, with a paused video and after one (1.7.0, GitHub's Mac, 27 December 2026). CI fails a package that is far over it (`scripts/idle_cost.py`) |
+| **Idle CPU** | `< 0.5%` for each process | About 0.1 % (app) and 0.2 % (engine), without extensions: on Home, minimized, hidden, with a paused video and after one (the build of 27 December 2026 on GitHub's Mac). CI fails a package that is far over it (`scripts/idle_cost.py`) |
 | **Idle memory** | `< 160 MB`, app and engine together, without extensions | Not settled: 51 or 150 MB for the app in two samples, 73 MB for the engine. A running extension adds a process of 260 to 360 MB, which is why few run at once on a Mac with 8 GB |
 | **App window** | `< 200 ms` to the first window with the saved library | Not measured from the click |
 | **Engine ready** | `< 1,200 ms` to the first `/health` answer | Not measured on a user's Mac |

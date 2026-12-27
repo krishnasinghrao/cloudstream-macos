@@ -55,7 +55,8 @@ final class DiagnosticsTests: XCTestCase {
         // One extension kept on working, one ended, one began.
         let busy = UsageLog.Reading(app: 12, engine: [1: 11], extensions: [2: 340, 4: 60])
         let fields = try XCTUnwrap(UsageLog.fields(from: before, to: busy, over: .seconds(600)))
-        XCTAssertEqual(fields, ["app": "0.3", "engine": "1.0", "extensions": "50.0", "running": "2"])
+        XCTAssertEqual(fields, ["app": "0.3", "engine": "1.0", "extensions": "50.0", "running": "2", "pages": "0"])
+        XCTAssertEqual(UsageLog.fields(from: before, to: quiet, over: .seconds(600), pages: 1)?["pages"], "1", "a page left open is worth a line")
         // A new engine starts from nothing.
         XCTAssertNil(UsageLog.fields(from: before, to: .init(app: 12, engine: [9: 3]), over: .seconds(600)))
 

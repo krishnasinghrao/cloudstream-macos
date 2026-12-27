@@ -201,8 +201,10 @@ many extensions a search had to start.
 A user reported heat and an empty battery with the app minimized. The two or more
 best-ranked extensions stayed up for three hours after their last call and were
 started again within ten minutes of their stop, whether or not anyone used the app.
-Each holds 260 to 360 MB, and its own timers and threads go on. What those cost with
-real extensions was never measured: the log had no figures. Now:
+Each holds 260 to 360 MB, and its own timers and threads go on. Two idle test
+extensions use 0.04 % of a core together, so one that behaves costs memory, which an
+8 GB Mac is short of, and not processor time. What real ones do was never measured:
+the log had no figures. Now:
 
 - After 15 minutes without a call to any extension (`WorkerPool.restAfterMs`) none
   counts as warm and none is started ahead. The next call brings the best-ranked
