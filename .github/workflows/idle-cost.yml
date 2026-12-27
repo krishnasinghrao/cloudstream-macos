@@ -1,0 +1,40 @@
+name: idle-cost
+on:
+  push:
+    branches: [claude/quiet-when-idle]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  published:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v1.7.0, v1.5.0]
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: App and video
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o app.dmg "https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/CloudStream.dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" app.dmg >/dev/null
+          ditto "$RUNNER_TEMP/dmg/CloudStream.app" "$RUNNER_TEMP/CloudStream.app"
+          command -v ffmpeg >/dev/null || brew install -q ffmpeg >/dev/null
+          ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=24 -f lavfi -i sine=f=200 -t 60 -c:v libx264 -preset veryfast -b:v 5M -pix_fmt yuv420p -g 48 -c:a aac one.mp4
+          ffmpeg -v error -stream_loop 59 -i one.mp4 -c copy long.mp4
+      - name: Measure
+        run: python3 scripts/idle_cost.py "$RUNNER_TEMP/CloudStream.app" long.mp4 out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: idle-${{ matrix.version }}
+          path: out/
+          retention-days: 14
