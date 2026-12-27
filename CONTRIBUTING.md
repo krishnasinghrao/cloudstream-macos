@@ -101,11 +101,11 @@ make clean
   allows once. CI runs only the unit tests.
 
 ### Working in Xcode
-The Xcode project is generated from `client/project.yml`. Do not edit `.xcodeproj` files directly:
+The Xcode project is generated from `client/project.yml` and isn't in Git. Make it
+again after pulling or adding a file:
 ```bash
-cd client
-xcodegen generate
-open CloudStreamMac.xcodeproj
+make project
+open client/CloudStreamMac.xcodeproj
 ```
 
 ---

@@ -100,7 +100,7 @@ jobs:
             exit 1
           fi
           git switch -c "$branch"
-          git add client/project.yml client/CloudStreamMac.xcodeproj/project.pbxproj CHANGELOG.md
+          git add client/project.yml CHANGELOG.md
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Release: version $VERSION build $BUILD" \
             -m "Sets MARKETING_VERSION to $VERSION and CURRENT_PROJECT_VERSION to $BUILD, and moves the Unreleased changelog entries under $VERSION. Made by the prepare-release workflow."

@@ -7,10 +7,10 @@
     release_version.py check-notes <file>      refuse notes that name anyone
 
 `bump` sets MARKETING_VERSION and raises CURRENT_PROJECT_VERSION by one in
-client/project.yml and in the committed project.pbxproj, and turns the
-"## Unreleased" section of CHANGELOG.md into the new version's section, with
-a fresh empty "## Unreleased" above it. It refuses to release an empty
-Unreleased section, and changes no file unless every file can be changed.
+client/project.yml, and turns the "## Unreleased" section of CHANGELOG.md
+into the new version's section, with a fresh empty "## Unreleased" above it.
+It refuses to release an empty Unreleased section, and changes no file unless
+every file can be changed.
 
 `notes` builds the GitHub Release text from that version's CHANGELOG section
 and the first-launch steps for builds that aren't notarized. Nothing else
@@ -27,7 +27,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_YML = Path("client/project.yml")
-PBXPROJ = Path("client/CloudStreamMac.xcodeproj/project.pbxproj")
 CHANGELOG = Path("CHANGELOG.md")
 UNRELEASED = "## Unreleased"
 # How much of a released entry must stay for a change to count as rewording.
@@ -36,8 +35,6 @@ REWORDED = 0.6
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 YML_VERSION = re.compile(r'^(\s*MARKETING_VERSION:\s*")([^"]*)(")', re.M)
 YML_BUILD = re.compile(r'^(\s*CURRENT_PROJECT_VERSION:\s*")([^"]*)(")', re.M)
-PBX_VERSION = re.compile(r"(\bMARKETING_VERSION = )([^;]+)(;)")
-PBX_BUILD = re.compile(r"(\bCURRENT_PROJECT_VERSION = )([^;]+)(;)")
 
 # Phrases only GitHub's generated release notes add.
 GENERATED_NOTES = ("What's Changed", "New Contributors", "Full Changelog", "made their first contribution")
@@ -129,9 +126,6 @@ def bump(root: Path, part: str) -> str:
 
     yml = replace_all(YML_VERSION, yml, new, old, 1, str(PROJECT_YML))
     yml = replace_all(YML_BUILD, yml, new_build, old_build, 1, str(PROJECT_YML))
-    pbx = read(root, PBXPROJ)
-    pbx = replace_all(PBX_VERSION, pbx, new, old, 2, str(PBXPROJ))
-    pbx = replace_all(PBX_BUILD, pbx, new_build, old_build, 2, str(PBXPROJ))
 
     changelog = read(root, CHANGELOG)
     if section_bounds(changelog, f"## {new}") is not None:
@@ -146,7 +140,6 @@ def bump(root: Path, part: str) -> str:
     check_anonymous(changelog_section(changelog, new))
 
     (root / PROJECT_YML).write_text(yml, encoding="utf-8")
-    (root / PBXPROJ).write_text(pbx, encoding="utf-8")
     (root / CHANGELOG).write_text(changelog, encoding="utf-8")
     return new
 

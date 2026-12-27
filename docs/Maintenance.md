@@ -74,12 +74,11 @@ unnecessary. Review an upgrade against
 module closure and the packaged application. A cleanup alone is not a reason
 to change these versions or the minimum macOS release.
 
-`client/project.yml` is the Xcode project source of truth. Regenerate with
-`xcodegen generate --spec client/project.yml` from the repository root
-when adding sources or changing settings. Build settings and generated project
-files must agree. Xcode does not publish releases; the verified artifact
-publisher is the only writer of `dist/`.
-Both development builds and packaging regenerate the project before compiling.
+`client/project.yml` is the Xcode project's source. The `.xcodeproj` is generated
+from it and not in Git, because a committed copy went stale with every file that
+was added without a Mac. Builds, tests and packaging make it before they
+compile; `make project` does it alone. Xcode does not publish releases; the
+verified artifact publisher is the only writer of `dist/`.
 
 ## Releasing
 
@@ -95,8 +94,8 @@ release notes carry the Open Anyway steps for the first launch. Everything
 runs on GitHub; no Mac is needed to build or publish. To release:
 
 1. In the Actions tab, run **prepare-release** from `Development` and pick
-   patch, minor or major. It bumps both version fields in `client/project.yml`
-   and the committed `project.pbxproj`, turns `## Unreleased` in
+   patch, minor or major. It bumps both version fields in `client/project.yml`,
+   turns `## Unreleased` in
    `CHANGELOG.md` into the new version's section, and opens the pull request
    `Release X.Y.Z` from `release/X.Y.Z` into `main`. It refuses an empty
    Unreleased section.
@@ -160,8 +159,8 @@ pull request, since a published branch is never force-pushed. After an edited
 title or description, re-run the failed job.
 
 The **fresh-clone** workflow follows AGENTS.md on a new Mac and a new Linux
-machine once a month and whenever a setup step changes. When it fails, a step
-that nobody wrote down has crept in.
+machine whenever a setup step changes, and by hand. When it fails, a step that
+nobody wrote down has crept in, or a tool has moved on.
 
 ## Local checks
 
@@ -206,7 +205,8 @@ these to app-hosted tests as `TEST_RUNNER_<NAME>=1` on the `xcodebuild`
 command line. A successful default suite does not certify these skipped
 paths or macOS 15 behavior. For a built candidate, run
 `scripts/smoke_launch.sh /absolute/path/CloudStream.app` to verify isolated engine
-startup, prerequisites, playback of a small video and bounded shutdown. Use
+startup, prerequisites, playback of a small video and bounded shutdown. After
+`make project`, use
 `scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
 for the independently compiled legacy-store and process-kill fixtures.
 
