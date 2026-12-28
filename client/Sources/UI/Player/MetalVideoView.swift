@@ -504,7 +504,6 @@ final class MetalVideoView: NSView {
                 },
                 onPlaybackRestart: { [weak self] in
                     self?.showedPicture = true
-                    self?.cancelNearStart()
                     self?.watchStartPace()
                     self?.onPlaybackRestart?()
                 },
@@ -578,13 +577,11 @@ final class MetalVideoView: NSView {
         fileLoaded = false
         showedPicture = false
         eofReported = false
-        cancelNearStart()
         cancelScout()
         elapsedHeardAt = nil
         startPaceTask?.cancel()
         startPaceLogged = false
         renderLock.withLock { startPace = StartPace() }
-        nearStartPosition = loading.startsExactly ? nil : startAt.flatMap { $0 > 1 ? $0 : nil }
         lastForwardedTimePos = -1
         currentElapsed = max(0, startAt ?? 0)
         currentDuration = 0
@@ -649,12 +646,10 @@ final class MetalVideoView: NSView {
             // An address that holds the playlist has no name to tell it by.
             fileOptions.append("demuxer-lavf-format=hls")
         }
-        if let startAt, startAt > 1 {
-            // Per-file `start=` opens directly at the resume point instead of
-            // loading from 0:00 and seeking afterwards. mpv ≥ 0.38 syntax:
-            // loadfile <url> <flags> <index> <options>.
-            fileOptions.append(String(format: "start=%.3f", startAt))
-        }
+        // Per-file `start=` opens directly at the resume point instead of
+        // loading from 0:00 and seeking afterwards. mpv ≥ 0.38 syntax:
+        // loadfile <url> <flags> <index> <options>.
+        fileOptions += Self.startOptions(at: startAt, exactly: loading.startsExactly || resource.origin == .authorizedLocal)
         // The request headers as FFmpeg's `headers` demuxer
         // option, so the nested HTTP contexts the HLS and DASH demuxers open for
         // segments, keys and initialization data carry them too. Per file, so
@@ -767,6 +762,8 @@ final class MetalVideoView: NSView {
 
     var receivedBytes: Int64 { loaders.current?.loader.log.bytes ?? 0 }
 
+    var complaints: String? { core?.complaints }
+
     /// How long a busy host asked to be left alone.
     var askedToWait: Duration? {
         (loaders.current?.loader.askedToWait ?? scout?.askedToWait ?? scoutAsked).map { .seconds($0) }
@@ -793,34 +790,17 @@ final class MetalVideoView: NSView {
         core?.sink.beginLoad()
     }
 
-    /// How long an opened file may take to reach its exact start position.
-    static let nearStartDelay: Duration = .milliseconds(1500)
-    /// Where the loading file is to start, until it shows a picture or the
-    /// user seeks.
-    private var nearStartPosition: Double?
-    private var nearStartTask: Task<Void, Never>?
-
+    /// Where a file begins, as mpv's options for it.
+    ///
     /// An exact start shows nothing until everything from the keyframe before
     /// the position is downloaded: with ten seconds between keyframes, 24 s on
-    /// a source that sends 2 Mbit/s, while a timeline preview, which needs the
-    /// keyframe alone, shows at once. A start that takes this long begins at
-    /// that keyframe instead, a few seconds early; mpv has it by then.
-    private func armNearStart() {
-        guard let position = nearStartPosition else { return }
-        nearStartTask?.cancel()
-        nearStartTask = Task { [weak self] in
-            do { try await Task.sleep(for: Self.nearStartDelay) } catch { return }
-            guard let self, self.nearStartPosition != nil, let mpv = self.mpvHandle else { return }
-            self.nearStartPosition = nil
-            DaemonLog.client("player.started_near")
-            Self.commandAsync(mpv, ["seek", String(format: "%.3f", position), "absolute+keyframes"])
-        }
-    }
-
-    private func cancelNearStart() {
-        nearStartPosition = nil
-        nearStartTask?.cancel()
-        nearStartTask = nil
+    /// a source that sends 2 Mbit/s. A file from the network begins at that
+    /// keyframe, a few seconds early, with its one request. It used to begin
+    /// exactly and jump back when that took long, which threw away what had
+    /// arrived and, in a DASH stream, ended the player (ADR-0037).
+    nonisolated static func startOptions(at position: Double?, exactly: Bool) -> [String] {
+        guard let position, position > 1 else { return [] }
+        return [String(format: "start=%.3f", position)] + (exactly ? [] : ["hr-seek=no"])
     }
 
     /// What `queueNext` appended, until it is used or dropped.
@@ -995,7 +975,6 @@ final class MetalVideoView: NSView {
         fileLoaded = true
         loaders.current?.loader.noteLoaded()
         onFileLoaded?()
-        armNearStart()
         // A preloaded entry carried its own small cap as a file-local option;
         // now that it is the playing file it gets the full buffer.
         Self.applyBufferPlan(mpv, bufferPlan, onDisk: diskBudget != nil)
@@ -1845,8 +1824,8 @@ final class MetalVideoView: NSView {
 
     func seek(to seconds: Double) {
         guard let mpv = mpvHandle else { return }
-        cancelNearStart()
-        Self.commandAsync(mpv, ["seek", String(format: "%.3f", seconds), "absolute"], tag: nextCommandTag(.seek))
+        // Also in a file that began at a keyframe (`startOptions`).
+        Self.commandAsync(mpv, ["seek", String(format: "%.3f", seconds), "absolute+exact"], tag: nextCommandTag(.seek))
     }
 
     func setSubtitleDelay(_ seconds: Double) {
@@ -2085,7 +2064,6 @@ final class MetalVideoView: NSView {
     /// core is gone, so any frame it was still writing is complete or will
     /// never come. Off the main thread.
     func shutdown(whenDestroyed: @escaping @Sendable () -> Void) {
-        cancelNearStart()
         cancelScout()
         startPaceTask?.cancel()
         stopDisplayLink()

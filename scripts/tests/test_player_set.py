@@ -40,6 +40,7 @@ class ServerTests(unittest.TestCase):
         (folder / "secret").write_text("outside")
         root = folder / "clips"
         root.mkdir()
+        self.root = root
         self.data = bytes(range(256)) * (size // 256)
         for name in ("clip.mkv", "2.ts", "3.ts"):
             (root / name).write_bytes(self.data)
@@ -106,6 +107,12 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(reply.status, status)
         self.assertTrue(took[0] > 0.44, "a new connection takes three round trips more")
         self.assertTrue(0.14 < took[1] < 0.4, "a kept one doesn't")
+
+    def test_a_locked_host_refuses_the_pieces_of_a_dash_stream_only(self):
+        base = self.serve({"locked": server.Host(locked=True)})
+        self.assertEqual([self.get(base + "/locked/" + name)[0] for name in ("clip.mkv", "2.ts")], [200, 200])
+        (self.root / "chunk-stream0-00001.m4s").write_bytes(b"piece")
+        self.assertEqual(self.get(base + "/locked/chunk-stream0-00001.m4s")[0], 403)
 
     def test_a_line_that_changes(self):
         base = self.serve({"rising": server.Host(line=300_000, change=(0.5, 30_000_000)), "stops": server.Host(line=300_000, change=(0.5, 0))})

@@ -9,6 +9,23 @@ on real sources, and only its fixes came out, with the version after it.
 
 ## Unreleased
 
+### Changed
+
+- **Resuming shows a picture sooner**: a stream now begins at the nearest point it
+  can show at once, up to a few seconds before where you stopped, instead of
+  trying the exact place first and jumping back.
+
+### Fixed
+
+- **DASH links that stayed black**: resuming or jumping in such a link could stop the
+  player for good. No other source started in that window either, and a processor
+  core stayed busy, warming the Mac, until you quit CloudStream.
+- **DASH links whose server refuses the video** say so within seconds, and the next
+  source starts, instead of a black picture that waits for its time to run out.
+- **DASH links that hold each quality in one file** can be resumed and jumped in.
+- **The exported log says why a source failed**, in the player's own words and without
+  addresses, also for a source you left before it showed a picture.
+
 ## 1.7.2
 
 Everything since 1.7.0: that version's player and choice of sources, with fixes for

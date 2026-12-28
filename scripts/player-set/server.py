@@ -21,6 +21,7 @@ behaves, so one process stands for every kind of host the tests need:
                         0.2 s for a round trip, which a new connection takes
                         three of, and 0.2 s to look a file up. Answers 403
                         without a Referer
+    /locked/…           answers everything but the pieces of a DASH stream (403)
     /stats/<name>       what a host was asked for, as JSON
 
 With --tls it also listens for HTTPS: `tls12` and `tls13` speak only that
@@ -41,19 +42,21 @@ import time
 
 RANGE = re.compile(r"bytes=(\d+)-(\d*)$")
 PIECE = re.compile(r"(\d+)\.(?:ts|m4s|png)$")
+DASH_PIECE = re.compile(r"/chunk-[^/]+\.m4s$")
 
 
 class Host:
     """How one kind of server behaves, and what it was asked for."""
 
     def __init__(self, connection=0, line=0, requests=0, cut=0, flaky=0, silent=False, change=None,
-                 trip=0.0, thinks=0.0, needs=None):
+                 trip=0.0, thinks=0.0, needs=None, locked=False):
         """`change`: (seconds after the first request, what the line gives from then on).
-        `needs`: a header without which it refuses."""
+        `needs`: a header without which it refuses. `locked`: it refuses the pieces of a DASH stream."""
         self.connection, self.line, self.requests = connection, line, requests
         self.cut, self.flaky = cut, flaky
         self.silent, self.change = silent, change
         self.trip, self.thinks, self.needs = trip, thinks, needs
+        self.locked = locked
         self.began = None
         self.lock = threading.Lock()
         self.stats = collections.Counter()
@@ -116,6 +119,7 @@ def make_hosts():
         "rising": Host(line=600_000, change=(5, 2_000_000)),
         "falling": Host(line=4_000_000, change=(15, 750_000)),
         "far": Host(line=500_000, trip=0.2, thinks=0.2, needs="Referer"),
+        "locked": Host(trip=0.2, locked=True),
     }
 
 
@@ -158,6 +162,8 @@ def make_handler(root, hosts):
                     host.stats["connections"] += 1
             self.met = True
             if host.needs and not self.headers.get(host.needs):
+                return self.plain_status(403)
+            if host.locked and DASH_PIECE.search(self.path):
                 return self.plain_status(403)
             if not host.admit(time.monotonic()):
                 return self.plain_status(429)

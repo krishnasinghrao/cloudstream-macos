@@ -1,0 +1,56 @@
+# ADR-0037: a load starts once, and the log says what went wrong
+
+**Status:** Accepted. 2026-12-28.
+
+## Context
+
+A log of 28 December 2026 showed a DASH link that opened and then had no picture
+for 24 seconds, after which every other source in that player stayed silent too.
+Only a source that loaded in the second player ([ADR-0033](0033-standby-player.md))
+could still start. [ADR-0036](0036-streams-in-pieces.md) had put such links down to
+how slowly they open. That was true, and it was the first of two faults.
+
+Rebuilt with the app's mpv and FFmpeg on a server 250 ms away, at 3 and at 20 Mbit/s:
+
+- On 25 December the player had learned to jump to a keyframe when an exact start
+  took more than 1.5 seconds. The same day mpv 0.42 came in, which interrupts the
+  reading that is under way when a jump arrives.
+- FFmpeg's DASH reader answers an interruption with "here is a packet" and has none.
+  Its caller asks again, without end. The player's reading thread never returns:
+  one processor core stays busy, `stop` and the next `loadfile` wait for ever, and
+  closing the player doesn't end it. Only quitting the app does.
+- When a site refuses the pieces of a DASH stream, FFmpeg tries the next 100, one
+  after another. After 45 seconds it had still not reported anything.
+- When a manifest names one whole file for each quality, FFmpeg can't jump in it and
+  reads from the start up to the place.
+
+None of it was in an exported log: what mpv and FFmpeg say went to macOS's own log
+only, and a source that the user left had no line at all. The player test set
+played its DASH streams from the beginning, where nothing jumps.
+
+## Decision
+
+**A load has one start.** A stream with a position begins at the keyframe before it,
+with the jump mpv makes as it opens (`start` with `hr-seek=no` for that file). The
+second jump and its timer are gone. Files on this Mac, and a source that takes over
+from a playing one, begin exactly. The user's own jumps stay exact.
+
+**FFmpeg's DASH reader is repaired** (`scripts/media-patches/ffmpeg-dash-survives-a-jump.patch`):
+an interruption ends the read, three refused pieces in a row end the stream with
+the server's reason, and one-file qualities can be jumped in.
+
+**The app's log holds what the player said** (`PlayerComplaints`), without addresses,
+with every source that failed, was left waiting or showed its picture.
+
+**The player test set starts streams in the middle**, plays a DASH stream made of
+whole files, and has a server that refuses the pieces.
+
+## Consequences
+
+- Seconds to the first picture, resuming at 3:05 with 3 Mbit/s and 250 ms, before
+  and now: a single file 3.1 and 2.7, HLS 5.6 and 4.1, DASH never and 6.5.
+- Resuming begins up to one keyframe distance early, mostly 2 to 10 seconds, also on
+  a fast line. It did so before wherever a source was slow.
+- Not proven on real sources: only that this is what the app did, and that it fits
+  the log line by line. The next exported log shows it (`player.shown`,
+  `player.left_waiting`, `said`).

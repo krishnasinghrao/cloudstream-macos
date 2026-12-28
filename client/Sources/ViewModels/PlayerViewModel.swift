@@ -39,6 +39,8 @@ protocol PlayerTransport: AnyObject {
     var hasAnswered: Bool? { get }
     /// What the loading file brought so far, as far as anybody counts.
     var receivedBytes: Int64 { get }
+    /// What the player said was wrong with the loading file, without addresses.
+    var complaints: String? { get }
     /// How long a busy host asked to be left alone.
     var askedToWait: Duration? { get }
     /// Where the picture is, closer than the clock's four times a second.
@@ -50,6 +52,7 @@ extension PlayerTransport {
     func suspendFileEvents() {}
     func setBufferPlan(_ plan: StreamFit.BufferPlan) {}
     var diskBudget: Int64? { nil }
+    var complaints: String? { nil }
     var hasAnswered: Bool? { nil }
     var receivedBytes: Int64 { 0 }
     var askedToWait: Duration? { nil }
@@ -2090,6 +2093,33 @@ final class PlayerViewModel {
         return true
     }
 
+    /// Which source loads and which site (as a code for this launch, never its
+    /// name), whether through the relay, and what the player said about it:
+    /// enough to tell a site's refusals from the app's faults.
+    private func loadFields(_ more: [String: String]) -> [String: String] {
+        var fields = more
+        fields["mirror"] = session.map { String($0.selectedLinkIndex + 1) }
+        fields["said"] = videoView?.complaints
+        if let link = activeLink {
+            fields["source"] = Self.mirrorName(link)
+            fields["site"] = LogRedactor.siteCode(SourceLearning.host(of: link))
+            fields["path"] = (try? Self.loadPlan(for: link)) == nil ? "relay" : "direct"
+            fields["kind"] = StreamFit.isSingleFile(link) ? "file" : StreamFit.isDASH(link) ? "dash" : "hls"
+        }
+        return fields
+    }
+
+    /// Every source that loaded has a line of its own, also one picked by hand:
+    /// how long it took to its picture, or how long the user waited for one.
+    private func noteLoadEnded(shown: Bool) {
+        guard phase == .loading, let current = learningLoad, current.load == loadRequestCounter else { return }
+        let fields = loadFields(["ms": String(Int((ContinuousClock.now - current.issuedAt) / .milliseconds(1))),
+                                 "opened": openedLoad == loadRequestCounter ? "1" : "0"])
+        lastLoadNote = (shown ? "player.shown" : "player.left_waiting", fields)
+        DaemonLog.client(shown ? "player.shown" : "player.left_waiting", fields: fields)
+    }
+    @ObservationIgnored private(set) var lastLoadNote: (event: String, fields: [String: String])?
+
     /// The user's pick made while another source played: the pick's load,
     /// and the source and position to go back to if the pick cannot open,
     /// rather than walking on to sources nobody chose.
@@ -2113,6 +2143,7 @@ final class PlayerViewModel {
         // A source whose load failed is not remembered for the title.
         manualPickPending = true
         defer { manualPickPending = false }
+        noteLoadEnded(shown: false)
         guard failover(to: index, resumes: true) else { return }
         if let playing { pickFallback = (load: loadRequestCounter, link: playing.link, position: playing.position) }
         rememberForTitle {
@@ -2133,16 +2164,7 @@ final class PlayerViewModel {
         // Only a file that is loading or playing can fail: a late report for
         // one already given up on must not advance a second mirror.
         guard phase == .ready || phase == .loading, let session else { return }
-        var failedFields = ["mirror": String(session.selectedLinkIndex + 1), "reason": reason]
-        // Which source and which site (as a code for this launch, never its
-        // name) refused, and whether through the relay: enough to tell a
-        // site's refusals from the app's.
-        if let link = activeLink {
-            failedFields["source"] = Self.mirrorName(link)
-            failedFields["site"] = LogRedactor.siteCode(SourceLearning.host(of: link))
-            failedFields["path"] = (try? Self.loadPlan(for: link)) == nil ? "relay" : "direct"
-        }
-        DaemonLog.client("player.mirror_failed", fields: failedFields)
+        DaemonLog.client("player.mirror_failed", fields: loadFields(["reason": reason]))
         let pick = loadingPick
         let manualLoad = learningLoad.map { $0.load == loadRequestCounter && $0.manual } ?? false
         let kind = GiveUpPolicy.FailureKind(reason: reason)
@@ -2648,6 +2670,7 @@ final class PlayerViewModel {
                 lastStartTimeline = timeline
                 startTimeline = nil
             }
+            noteLoadEnded(shown: true)
             phase = .ready
             showedPlayback = true
             livePlayed = true
@@ -4219,6 +4242,7 @@ final class PlayerViewModel {
     func close(fromWindow: Bool = false) {
         guard isActive || error != nil else { return }
         learnNearEnd()
+        noteLoadEnded(shown: false)
         playGeneration += 1
         episodeTransition &+= 1
         endStartTimeline("closed")

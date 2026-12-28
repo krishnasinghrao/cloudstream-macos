@@ -56,7 +56,10 @@
     {"name": "Every third piece fails once", "path": "flaky/hls-qualities/high.m3u8"},
     {"name": "Two qualities, 6 Mbit/s line", "path": "narrow/hls-qualities/index.m3u8"},
     {"name": "Stream from far away, 4 Mbit/s line", "path": "far/hls-far/index.m3u8", "headers": {"Referer": "https://player.test/"}},
-    {"name": "DASH from far away, 4 Mbit/s line", "path": "far/dash-far/index.mpd", "headers": {"Referer": "https://player.test/"}}
+    {"name": "DASH from far away, 4 Mbit/s line", "path": "far/dash-far/index.mpd", "headers": {"Referer": "https://player.test/"}},
+    {"name": "DASH from far away, from 0:30", "path": "far/dash-far/index.mpd", "from": 30, "headers": {"Referer": "https://player.test/"}},
+    {"name": "Stream from far away, from 0:30", "path": "far/hls-far/index.m3u8", "from": 30, "headers": {"Referer": "https://player.test/"}},
+    {"name": "DASH in one file for each quality, from 0:30", "path": "line/dash-whole/index.mpd", "from": 30}
   ],
   "changes": [
     {"name": "First source never answers", "links": ["silent/minute.mkv", "plain/minute.mkv"]},
@@ -65,7 +68,8 @@
     {"name": "Two qualities, the line gets faster", "links": ["rising/hls-long/index.m3u8"]},
     {"name": "Two qualities, the line gets slower", "links": ["falling/hls-qualities/index.m3u8"]},
     {"name": "DASH from far away, another source on the same line", "links": ["far/dash-far/index.mpd", "far/hls-far/index.m3u8"], "source": 1,
-     "headers": {"Referer": "https://player.test/"}}
+     "headers": {"Referer": "https://player.test/"}},
+    {"name": "DASH whose pieces are refused", "links": ["locked/dash-far/index.mpd", "plain/minute.mkv"], "source": 1}
   ],
   "starts": [
     {"name": "Sound with the picture", "path": "plain/counted.mkv"},

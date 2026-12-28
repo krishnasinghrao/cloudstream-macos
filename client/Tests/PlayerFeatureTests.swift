@@ -46,6 +46,7 @@ final class FakeTransport: PlayerTransport {
     func setBufferPlan(_ plan: StreamFit.BufferPlan) { bufferPlans.append(plan) }
     var hasAnswered: Bool?
     var receivedBytes: Int64 = 0
+    var complaints: String?
     var askedToWait: Duration?
 }
 

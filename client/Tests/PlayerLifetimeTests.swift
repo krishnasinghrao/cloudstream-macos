@@ -75,4 +75,27 @@ final class PlayerLifetimeTests: XCTestCase {
         XCTAssertEqual(MpvCore.failureReason(mpvError: "unrecognized file format", httpStatus: nil), "unrecognized_file_format")
         XCTAssertEqual(MpvCore.failureReason(mpvError: nil, httpStatus: nil), "unknown")
     }
+
+    /// The exported log says what the player said, and never where from.
+    func testComplaintsAreCountedAndHoldNoAddress() {
+        var said = PlayerComplaints()
+        XCTAssertNil(said.summary)
+        for _ in 0..<3 { said.add("http: HTTP error 403 Forbidden\n") }
+        said.add("dash: Failed to open fragment of playlist")
+        said.add("tcp: Connection to tcp://cdn.example:443 failed: Connection refused")
+        said.add("Failed to open https://cdn.example/show/a.mpd?token=x9secret.")
+        let summary = said.summary ?? ""
+        XCTAssertTrue(summary.hasPrefix("http: HTTP error 403 Forbidden ×3; dash: Failed to open fragment of playlist; "), summary)
+        for leaked in ["cdn.example", "x9secret", "a.mpd", "show"] { XCTAssertFalse(summary.contains(leaked), "\(leaked) in \(summary)") }
+        for number in 0..<50 { said.add("another one \(number)") }
+        XCTAssertLessThan(said.summary?.count ?? .max, 600)
+    }
+
+    /// One request brings the first picture: nothing jumps after the start.
+    func testAStreamBeginsAtTheKeyframeBeforeItsPlace() {
+        XCTAssertEqual(MetalVideoView.startOptions(at: 185.25, exactly: false), ["start=185.250", "hr-seek=no"])
+        XCTAssertEqual(MetalVideoView.startOptions(at: 185.25, exactly: true), ["start=185.250"], "a file on this Mac, or a source that takes over")
+        XCTAssertEqual(MetalVideoView.startOptions(at: 0.5, exactly: false), [])
+        XCTAssertEqual(MetalVideoView.startOptions(at: nil, exactly: false), [])
+    }
 }

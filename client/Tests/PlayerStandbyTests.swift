@@ -220,6 +220,24 @@ final class PlayerStandbyTests: XCTestCase {
         await settle { vm.activeLink?.name == "low" }
     }
 
+    /// Leaving a source that shows nothing used to leave no trace in the log.
+    func testASourceTheUserLeftBeforeItsPictureIsLogged() {
+        let (vm, stage) = start([link("a"), link("b")], companionAfter: .seconds(60))
+        defer { vm.close() }
+        stage.first.complaints = "http: HTTP error 403 Forbidden"
+        vm.handleStreamOpened()
+        vm.selectMirror(1)
+        XCTAssertEqual(vm.lastLoadNote?.event, "player.left_waiting")
+        XCTAssertEqual(vm.lastLoadNote?.fields["mirror"], "1")
+        XCTAssertEqual(vm.lastLoadNote?.fields["opened"], "1")
+        XCTAssertEqual(vm.lastLoadNote?.fields["kind"], "file")
+        XCTAssertEqual(vm.lastLoadNote?.fields["said"], "http: HTTP error 403 Forbidden")
+        vm.handlePlaybackRestart()
+        XCTAssertEqual(vm.lastLoadNote?.event, "player.shown")
+        XCTAssertEqual(vm.lastLoadNote?.fields["mirror"], "2")
+        XCTAssertNotNil(vm.lastLoadNote?.fields["ms"].flatMap(Int.init))
+    }
+
     func testASourcePickedByHandGetsNoCompany() async {
         let (vm, stage) = start([link("a"), link("b"), link("c")], companionAfter: .milliseconds(40))
         defer { vm.close() }
