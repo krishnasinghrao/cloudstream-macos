@@ -178,6 +178,17 @@ low.m3u8
 high.m3u8
 M3U
 
+# As streams often come: DASH with four qualities and the sound in two
+# languages, each a list of its own, and one quality in short pieces.
+ff -f lavfi -i "$(picture 1280x720 24 6)" -f lavfi -i "$tone" -t 60 -filter_complex "[0]split=4[a][b][c][d];[a]scale=640:360[l];[b]scale=854:480[m];[c]scale=960:540[n]" \
+    -map '[l]' -map '[m]' -map '[n]' -map '[d]' -map 1:a -map 1:a -c:v libx264 -preset ultrafast -g 96 -keyint_min 96 -sc_threshold 0 -pix_fmt yuv420p \
+    -b:v:0 500k -maxrate:v:0 500k -bufsize:v:0 500k -b:v:1 900k -maxrate:v:1 900k -bufsize:v:1 900k \
+    -b:v:2 1500k -maxrate:v:2 1500k -bufsize:v:2 1500k -b:v:3 2200k -maxrate:v:3 2200k -bufsize:v:3 2200k \
+    -c:a aac -b:a 128k -metadata:s:a:0 language=en -metadata:s:a:1 language=de far.mkv
+mkdir -p dash-far hls-far
+ff -i far.mkv -map 0 -c copy -f dash -seg_duration 4 -adaptation_sets 'id=0,streams=v id=1,streams=4 id=2,streams=5' dash-far/index.mpd
+hls hls-far/index.m3u8 -i far.mkv -map 0:3 -map 0:4 -c copy -hls_segment_filename 'hls-far/%d.ts'
+
 # --- The start: a frame number in the picture, a beep every half second -----------------
 # Sixteen cells across the top tenth hold the number, lowest bit first; the
 # last is always white. The quiet tone under the beeps shows where sound begins.
@@ -198,6 +209,7 @@ import sys
 plan = json.loads(Path(sys.argv[1]).read_text())
 files = {name for clip in plan["clips"] for name in (clip["file"], clip.get("sound")) if name}
 files |= {entry["path"].split("/", 1)[1] for entry in plan["connections"] + plan["starts"]}
+files |= {link.split("/", 1)[1] for entry in plan["changes"] for link in entry["links"]}
 if missing := sorted(file for file in files if not Path(file).is_file()):
     sys.exit(f"error: clips.json names files that this script doesn't make: {', '.join(missing)}")
 PY

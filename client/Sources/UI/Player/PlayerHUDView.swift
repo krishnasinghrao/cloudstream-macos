@@ -111,9 +111,9 @@ struct PlayerHUDView: View {
             Menu("Aspect Ratio") {
                 PlayerAspectPicker(player: player)
             }
-            if player.hasSourceMenu {
+            if session.links.count > 1 {
                 Menu("Quality & Sources") {
-                    PlayerSourcePicker(player: player)
+                    PlayerMirrorPicker(session: session, player: player)
                 }
             }
             Divider()
@@ -249,9 +249,9 @@ struct PlayerHUDView: View {
             .help("Aspect Ratio")
             .accessibilityLabel("Aspect Ratio")
 
-            if player.hasSourceMenu {
+            if session.links.count > 1 {
                 Menu {
-                    PlayerSourcePicker(player: player)
+                    PlayerMirrorPicker(session: session, player: player)
                 } label: {
                     hudIcon("slider.horizontal.3")
                 }
@@ -376,7 +376,21 @@ struct PlayerTrackMenuContent: View {
     let player: PlayerViewModel
 
     var body: some View {
-        PlayerSoundPicker(player: player)
+        if player.audioTracks.isEmpty {
+            Section("Audio") {
+                Text("Default Audio Track")
+            }
+        } else {
+            Picker("Audio", selection: Binding(
+                get: { player.activeAudioTrackId ?? 0 },
+                set: { player.selectAudioTrack($0) },
+            )) {
+                ForEach(player.audioTracks) { track in
+                    Text(track.label).tag(track.id)
+                }
+            }
+            .pickerStyle(.inline)
+        }
 
         Picker("Subtitles", selection: Binding(
             get: { max(0, player.activeSubtitleTrackId ?? 0) },
@@ -502,6 +516,42 @@ struct PlayerAspectPicker: View {
             }
         }
         .pickerStyle(.inline)
+    }
+}
+
+struct PlayerMirrorPicker: View {
+    let session: PlayerViewModel.Session
+    let player: PlayerViewModel
+
+    var body: some View {
+        Picker("Quality & Sources", selection: Binding(
+            get: { session.selectedLinkIndex },
+            set: { player.selectMirror($0) },
+        )) {
+            ForEach(Array(session.links.enumerated()), id: \.offset) { index, link in
+                // What this title learned about the source.
+                let learned = player.learnedLabel(for: link).map { " · \($0)" } ?? ""
+                Text("\(link.qualityLabel) — \(link.name)\(learned)").tag(index)
+            }
+        }
+        .pickerStyle(.inline)
+        if player.streamQualities.count > 1 {
+            Divider()
+            Picker("Quality of This Source", selection: Binding(
+                get: { player.pickedQuality },
+                set: { player.selectQuality($0) },
+            )) {
+                let playing = player.streamQualities.first { $0.bandwidth == player.playingQuality }
+                Text(playing.map { "Automatic (\($0.label))" } ?? "Automatic").tag(Int?.none)
+                ForEach(player.streamQualities) { quality in
+                    Text(player.label(of: quality)).tag(Int?.some(quality.bandwidth))
+                }
+            }
+        }
+        if player.hasLearnedSources {
+            Divider()
+            Button("Reset Learned Sources for This Title") { player.resetLearnedSources() }
+        }
     }
 }
 

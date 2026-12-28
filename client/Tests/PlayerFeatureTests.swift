@@ -2119,9 +2119,27 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(vm.session?.links.map(\.name), ["best", "top", "first", "low"])
     }
 
+    func testABetterLinkAfterTheSwitchWindowOnlyJoinsTheList() async throws {
+        let vm = PlayerViewModel()
+        defer { vm.close() }
+        vm.startSwitchWindow = .milliseconds(200)
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { feed != nil }
+        func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
+        send(link("first", quality: 720))
+        await settle { vm.session != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        send(link("best", quality: 1080))
+        await settle { vm.session?.links.count == 2 }
+        XCTAssertEqual(vm.activeLink?.name, "first", "still loading, but the window has closed")
+        XCTAssertEqual(vm.session?.links.map(\.name), ["first", "best"])
+    }
+
     func testALinkThatArrivesLateJoinsTheUntriedMirrorsInRankOrder() async {
         let vm = PlayerViewModel()
-        vm.giveUp.startGate.holdForQuality = .zero
         defer { vm.close() }
         var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
         vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
@@ -2131,7 +2149,7 @@ final class PlayerGuardTests: XCTestCase {
         func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
         send(link("first", quality: 720))
         await settle { vm.session != nil }
-        vm.handlePlaybackRestart() // the first frame: without room for a second player, later links only join the list
+        vm.handlePlaybackRestart() // the first frame: later links only join the list
         send(link("low", quality: 360))
         send(link("best", quality: 1080))
         send(link("first", quality: 720)) // the provider repeats one
@@ -2432,6 +2450,22 @@ final class PlayerIntentTests: XCTestCase {
         XCTAssertTrue(vm.isPlaying)
         XCTAssertEqual(fake.playing, true)
         XCTAssertTrue(vm.holdsDisplayAwake)
+    }
+
+    func testTheDisplayMayTurnOffWhileThePlayerIsOutOfSight() {
+        let (vm, _) = start(series(), persists: false)
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        XCTAssertTrue(vm.holdsDisplayAwake)
+        vm.isOutOfSight = true
+        XCTAssertFalse(vm.holdsDisplayAwake, "minimized: nobody looks at the picture")
+        XCTAssertTrue(vm.holdsMacAwake, "its sound goes on")
+        vm.isOutOfSight = false
+        XCTAssertTrue(vm.holdsDisplayAwake)
+        vm.togglePlayPause()
+        XCTAssertFalse(vm.holdsMacAwake)
+        vm.isOutOfSight = true
+        XCTAssertFalse(vm.holdsMacAwake, "a paused player keeps nothing awake")
     }
 
     func testALateSourcePlaysAfterTheErrorCard() async {

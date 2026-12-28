@@ -241,6 +241,11 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
         player.displayTitle
     }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window else { return }
+        player?.isOutOfSight = !window.occlusionState.contains(.visible)
+    }
+
     /// Only a live resize is the user's choice; remember it for future videos.
     func windowDidEndLiveResize(_ notification: Notification) {
         guard let window, !isFullScreen else { return }

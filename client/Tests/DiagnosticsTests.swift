@@ -45,6 +45,28 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(clean.contains(#""event":"solve.started""#))
     }
 
+    /// Heat and an empty battery leave a trace in the log; a quiet app leaves none.
+    @MainActor
+    func testTheLogSaysWhatUsedTheProcessorOnlyWhenSomethingDid() throws {
+        let before = UsageLog.Reading(app: 10, engine: [1: 5], extensions: [2: 100, 3: 7])
+        let quiet = UsageLog.Reading(app: 12, engine: [1: 7], extensions: [2: 101, 3: 7])
+        XCTAssertNil(UsageLog.fields(from: before, to: quiet, over: .seconds(600)), "5 s of work in ten minutes")
+
+        // One extension kept on working, one ended, one began.
+        let busy = UsageLog.Reading(app: 12, engine: [1: 11], extensions: [2: 340, 4: 60])
+        let fields = try XCTUnwrap(UsageLog.fields(from: before, to: busy, over: .seconds(600)))
+        XCTAssertEqual(fields, ["app": "0.3", "engine": "1.0", "extensions": "50.0", "running": "2", "pages": "0"])
+        XCTAssertEqual(UsageLog.fields(from: before, to: quiet, over: .seconds(600), pages: 1)?["pages"], "1", "a page left open is worth a line")
+        // A new engine starts from nothing.
+        XCTAssertNil(UsageLog.fields(from: before, to: .init(app: 12, engine: [9: 3]), over: .seconds(600)))
+
+        let own = try XCTUnwrap(UsageLog.processorSeconds(of: getpid()))
+        var sum = 0.0
+        while try XCTUnwrap(UsageLog.processorSeconds(of: getpid())) < own + 0.05 { sum += 1 }
+        XCTAssertGreaterThan(sum, 0)
+        XCTAssertNil(UsageLog.processorSeconds(of: -1))
+    }
+
     func testLogTailReadsOnlyTheEnd() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("tail-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: url) }

@@ -25,14 +25,16 @@ the first one is closed. There is never a third.
 
 It is used four times:
 
-- *Starting.* A source that hasn't opened after 4 seconds (8 when data arrives)
-  gets company, first of the same quality. The first picture wins. Another
+- *Starting.* A source that hasn't opened after 4 seconds (8 when data arrives
+  or a stream in pieces is on its way, [ADR-0036](0036-streams-in-pieces.md)) gets company, first of the same quality. The first picture wins. Another
   quality wins only once the first source is given up. At most three sources in
   one start. Never for a source the user picked.
 - *A source that stands still.* The limits for leaving one stay as they were (25
   seconds at once, 30 of two minutes) and so does the setting that forbids it.
   Its successor gets ready earlier, and takes over before those limits only when
   it has loaded faster than the video plays while the first still stands still.
+  It doesn't load early beside a source that still sends half of what it plays,
+  or where the line is what is slow, and not again after it took too long once.
 - *A source that is running dry* gets a successor before the picture stops.
   mpv goes on reporting the last speed while its reader waits for a dead host,
   so three seconds without a new packet count as no speed at all.

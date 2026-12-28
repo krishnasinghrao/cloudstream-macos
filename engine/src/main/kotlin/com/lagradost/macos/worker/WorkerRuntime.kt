@@ -68,6 +68,8 @@ internal class WorkerHandle(
     private val initTimeoutMs: Long = INIT_TIMEOUT_MS,
 ) {
     private val lifecycleLock = Any()
+    /** Its worker was stopped for working while nobody asked it for anything: not started ahead until it is asked again. */
+    @Volatile var restless = false
     private val callers = java.util.concurrent.atomic.AtomicInteger()
     val awaitingOrActiveCalls: Int get() = callers.get()
     private val expected = java.util.concurrent.atomic.AtomicInteger()
@@ -423,6 +425,8 @@ internal class WorkerHandle(
     suspend fun <T> call(type: String, request: JsonElement, serializer: KSerializer<T>, timeoutMs: Long,
         waitForCapacity: Boolean = true, onEvent: ((JsonElement) -> Unit)? = null): T {
         callers.incrementAndGet()
+        restless = false
+        WorkerPool.noteDemand()
         if (type == Op.DETAILS || type == Op.LINKS) lastTitleUse = System.currentTimeMillis()
         try {
             while (true) {
@@ -506,6 +510,53 @@ internal object WorkerPool {
     /** How many of the best-ranked workers [warmIdleStopMs] covers, by this Mac's memory. */
     @Volatile var keepWarm = WorkerWarmth.keepWarmCount(physicalMemoryBytes, defaultLimits.first)
     /**
+     * With no call to any extension for this long, nobody uses the app: it is
+     * minimized, or open behind other work. Nothing is kept warm then, and
+     * nothing started ahead. The first call after it brings the warm ones back.
+     */
+    @Volatile var restAfterMs = DEFAULT_REST_AFTER_MS
+    const val DEFAULT_REST_AFTER_MS = 15 * 60_000L
+    @Volatile private var lastDemand = System.currentTimeMillis()
+
+    fun isResting(now: Long = System.currentTimeMillis()): Boolean = now - lastDemand > restAfterMs
+
+    /** An extension is asked for something. */
+    internal fun noteDemand(now: Long = System.currentTimeMillis()) {
+        val rested = isResting(now)
+        lastDemand = now
+        if (rested && !shuttingDown) scope.launch { WorkerWarmth.wake() }
+    }
+
+    /**
+     * An idle worker that uses more of a processor core than this is stopped,
+     * warm or not: an extension's own timers and threads go on after its last
+     * call.
+     */
+    @Volatile var maxIdleCpuShare = DEFAULT_MAX_IDLE_CPU_SHARE
+    const val DEFAULT_MAX_IDLE_CPU_SHARE = 0.05
+    /** By PID: the time used when it was last looked at, and when. Only the reaper uses it. */
+    private val idleCpu = HashMap<Long, Pair<Long, Long>>()
+
+    /**
+     * Which of [idle] worked through the time since the last look, in percent
+     * of a core. One that was called since then starts over.
+     */
+    private fun busyWhileIdle(idle: List<Pair<Reservation, Long>>, usage: Map<Long, ProcessUsage>, now: Long): Map<Reservation, Int> {
+        val before = HashMap(idleCpu)
+        idleCpu.clear()
+        return idle.mapNotNull { (slot, pid) ->
+            val used = usage[pid]?.cpuMs ?: return@mapNotNull null
+            idleCpu[pid] = used to now
+            val (then, at) = before[pid] ?: return@mapNotNull null
+            val elapsed = now - at
+            if (elapsed < MIN_CPU_WINDOW_MS || (slot.client?.lastUsed ?: now) > at) return@mapNotNull null
+            val share = (used - then).toDouble() / elapsed
+            if (share > maxIdleCpuShare) slot to (share * 100).toInt() else null
+        }.toMap()
+    }
+    private const val MIN_CPU_WINDOW_MS = 30_000L
+
+    /**
      * An idle worker whose resident memory has grown past this is restarted:
      * long sessions with many loaded classes and caches
      * otherwise keep it. Never while a call is running or waiting, nor within
@@ -517,8 +568,10 @@ internal object WorkerPool {
     /** A worker that answered this recently is likely to be asked again. */
     const val RECENT_USE_MS = 2 * 60_000L
     const val RECYCLE_GRACE_MS = RECENT_USE_MS
-    /** Resident bytes of each process by PID, measured together; unknown ones are absent (tests replace it). */
-    @Volatile internal var residentBytes: (List<Long>) -> Map<Long, Long> = ::processResidentBytes
+    /** What a process holds in memory, and the processor time it has used since it began. */
+    internal data class ProcessUsage(val residentBytes: Long, val cpuMs: Long = 0)
+    /** Usage of each process by PID, measured together; unknown ones are absent (tests replace it). */
+    @Volatile internal var processUsage: (List<Long>) -> Map<Long, ProcessUsage> = ::measuredUsage
     /** Workers allowed past [maxRunning] while every running one is busy. */
     @Volatile var overflow = defaultLimits.second
     /**
@@ -945,18 +998,20 @@ internal object WorkerPool {
         val due = candidates.mapNotNull { (slot, pid) ->
             if (pid == null || now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) null else slot to pid
         }
-        val sizes = if (due.isEmpty()) emptyMap() else residentBytes(due.map { it.second })
+        val usage = if (due.isEmpty()) emptyMap() else processUsage(due.map { it.second })
         val oversized = due.mapNotNull { (slot, pid) ->
-            val bytes = sizes[pid] ?: return@mapNotNull null
+            val bytes = usage[pid]?.residentBytes ?: return@mapNotNull null
             if (bytes > maxIdleResidentBytes) slot to bytes else null
         }.toMap()
+        val busy = busyWhileIdle(due, usage, now)
         val victims = synchronized(poolLock) {
             val running = reservations.values.filter { it.state == State.RUNNING && it.client != null }
-            val warm = WorkerWarmth.ranked(running.map { it.handle }, now).take(keepWarm.coerceAtLeast(0)).toSet()
+            val warm = if (isResting(now)) emptySet()
+                else WorkerWarmth.ranked(running.map { it.handle }, now).take(keepWarm.coerceAtLeast(0)).toSet()
             val recent = running.filter { it.handle in warm }.toSet()
             reservations.values.filter {
                 val limit = if (it in recent) warmIdleStopMs else idleStopMs
-                idle(it) && (now - (it.client?.lastUsed ?: now) > limit || it in oversized || it.client?.recycleRequested == true)
+                idle(it) && (now - (it.client?.lastUsed ?: now) > limit || it in oversized || it in busy || it.client?.recycleRequested == true)
             }
                 .onEach { it.state = State.STOPPING }
         }
@@ -965,31 +1020,42 @@ internal object WorkerPool {
             val reason = it.client?.recycleReason
             if (bytes != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "residentMb" to bytes / (1024 * 1024)))
             else if (reason != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "reason" to reason))
-            else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
+            else if (it in busy) {
+                it.handle.restless = true
+                DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId, "reason" to "busy", "cpuPercent" to busy.getValue(it)))
+            } else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
             it.handle.stop()
         }
         return victims.map { it.handle.installationId }
     }
 
     /**
-     * `ps` reports resident size in KiB; one call covers every PID,
+     * `ps` reports resident size in KiB and processor time as
+     * `[[days-]hours:]minutes:seconds[.hundredths]`; one call covers every PID,
      * instead of a process per worker each minute. The engine itself is not
      * sandboxed. PIDs that are gone are absent from the result.
      */
-    private fun processResidentBytes(pids: List<Long>): Map<Long, Long> = runCatching {
+    private fun measuredUsage(pids: List<Long>): Map<Long, ProcessUsage> = runCatching {
         // One PID ps can't take would fail the whole call.
         val valid = pids.filter { it in 1..Int.MAX_VALUE }
         if (valid.isEmpty()) return@runCatching emptyMap()
-        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
+        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=,time=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
         val text = process.inputStream.bufferedReader().use { it.readText() }
         if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); return@runCatching emptyMap() }
         text.lineSequence().mapNotNull { line ->
             val fields = line.trim().split(Regex("\\s+"))
             val pid = fields.getOrNull(0)?.toLongOrNull()
             val kib = fields.getOrNull(1)?.toLongOrNull()
-            if (pid != null && kib != null && pid in valid) pid to kib * 1024 else null
+            val time = fields.getOrNull(2)?.let(::cpuMsOf)
+            if (pid != null && kib != null && time != null && pid in valid) pid to ProcessUsage(kib * 1024, time) else null
         }.toMap()
     }.getOrDefault(emptyMap())
+
+    internal fun cpuMsOf(time: String): Long? {
+        val days = time.substringBefore('-', "0").toLongOrNull() ?: return null
+        val seconds = time.substringAfter('-').split(':').fold(0.0) { sum, part -> sum * 60 + (part.toDoubleOrNull() ?: return null) }
+        return days * 86_400_000 + Math.round(seconds * 1000)
+    }
 
     /**
      * Engine shutdown: recorded before workers are stopped, so their exits —
@@ -1095,7 +1161,10 @@ internal object WorkerPool {
         keepWarm = 0
         capacityWaitMs = DEFAULT_CAPACITY_WAIT_MS
         maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
-        residentBytes = ::processResidentBytes
+        processUsage = ::measuredUsage
+        maxIdleCpuShare = DEFAULT_MAX_IDLE_CPU_SHARE
+        restAfterMs = DEFAULT_REST_AFTER_MS
+        lastDemand = System.currentTimeMillis()
     }
 }
 

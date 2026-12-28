@@ -86,6 +86,36 @@ final class PlayerEngineLiveTests: XCTestCase {
         XCTAssertLessThanOrEqual(presented, 40, "Frames are presented only when mpv has a new one (R3) (got \(presented))")
     }
 
+    /// A paused video asks for no picture: the display link stands still
+    /// instead of waking the app at the screen's rate, and starts again with
+    /// the video, a step or a new window size.
+    func testTheDisplayLinkRestsWhileAVideoIsPaused() async throws {
+        try requireEngine()
+        let view = makeHostedView()
+        var position = 0.0
+        view.onPropertyChange = { name, value in if name == "time-pos" { position = value.doubleValue ?? position } }
+        view.setup(resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:], subtitles: [], audioTracks: [], startAt: nil)
+        try await waitUntil(timeout: 5) { position > 0.5 }
+        XCTAssertTrue(view.displayLinkTicksForTesting, "It ticks while the video plays")
+
+        view.setPlaying(false)
+        try await waitUntil(timeout: 5) { !view.displayLinkTicksForTesting }
+        XCTAssertFalse(view.displayLinkTicksForTesting, "Nothing is due while the video is paused")
+
+        var shown = view.presentedFrameCount
+        window?.setContentSize(NSSize(width: 800, height: 450))
+        try await waitUntil(timeout: 2) { view.presentedFrameCount > shown }
+        XCTAssertGreaterThan(view.presentedFrameCount, shown, "A new window size is drawn although it rests")
+        try await waitUntil(timeout: 5) { !view.displayLinkTicksForTesting }
+
+        shown = view.presentedFrameCount
+        let stopped = position
+        view.setPlaying(true)
+        try await waitUntil(timeout: 5) { position > stopped + 1 }
+        XCTAssertTrue(view.displayLinkTicksForTesting, "It ticks again with the video")
+        XCTAssertGreaterThan(view.presentedFrameCount - shown, 20, "Every picture reaches the screen again")
+    }
+
     /// Command outcomes come back from the real engine, tagged.
     /// Latest rendered frame, sampled as BGRA at fractional positions.
     private final class FrameProbe: @unchecked Sendable {

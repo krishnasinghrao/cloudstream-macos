@@ -92,7 +92,7 @@ def summary(values: list[float]) -> dict:
 
 
 def collect(client: list[Path], daemon: list[Path], since: datetime | None) -> dict:
-    shown, ended, solves, workers, searches, choices = [], [], [], [], [], []
+    shown, ended, solves, workers, searches = [], [], [], [], []
     for record in read_lines(client):
         stamp = when(record)
         if since and (stamp is None or stamp < since):
@@ -102,8 +102,6 @@ def collect(client: list[Path], daemon: list[Path], since: datetime | None) -> d
             shown.append(fields_of(record))
         elif event == "player.start_ended":
             ended.append(fields_of(record))
-        elif event == "player.start_choice":
-            choices.append(fields_of(record))
         elif event == "solve.finished":
             solves.append(fields_of(record))
     for record in read_lines(daemon):
@@ -114,28 +112,10 @@ def collect(client: list[Path], daemon: list[Path], since: datetime | None) -> d
             workers.append(fields_of(record))
         elif record.get("event") == "search.finished":
             searches.append(fields_of(record))
-    return report(shown, ended, solves, workers, searches, choices)
+    return report(shown, ended, solves, workers, searches)
 
 
-def chosen(choices: list[dict]) -> dict:
-    """Which link the starts played, against the best one found (since the release after 1.7.0)."""
-    def below(f):
-        best, played = number(f.get("best")), number(f.get("played"))
-        return f.get("sound") == "other" or bool(best and played and played < best)
-
-    return {
-        "n": len(choices),
-        "below_best": sum(1 for f in choices if below(f)),
-        "below_best_found_within_3s": sum(1 for f in choices if below(f) and (number(f.get("best_ms")) or 0) <= 3000),
-        "best_after_ms": summary([v for v in (number(f.get("best_ms")) for f in choices) if v is not None]),
-        "held": summary([v for v in (number(f.get("held_ms")) for f in choices) if v]),
-        "changed": sum(1 for f in choices if (number(f.get("changes")) or 0) > 0),
-        "changed_late": sum(1 for f in choices if str(f.get("late")) == "1"),
-    }
-
-
-def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: list[dict], searches: list[dict],
-           choices: list[dict] | None = None) -> dict:
+def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: list[dict], searches: list[dict]) -> dict:
     def frame(f):
         return number(f.get("frame_ms"))
 
@@ -187,7 +167,6 @@ def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: li
         "challenges": solve_outcomes,
         "timeout_pages": timeout_pages,
         "worker_restarts_within_30s": sum(1 for v in since_stop if v < 30_000),
-        "choices": chosen(choices or []),
         "searches": len(searches),
         "starts_per_search": round(sum(number(f.get("started")) or 0 for f in searches) / len(searches), 2) if searches else None,
         "worker_start": summary([v for v in (number(f.get("ms")) for f in workers) if v is not None]),
@@ -214,13 +193,6 @@ def render(r: dict) -> str:
     out += [line(path, s) for path, s in r["by_path"].items()] or ["  none"]
     out.append("Stages (starts that reached a frame):")
     out += [line(name, s) for name, s in r["stages"].items()]
-    c = r["choices"]
-    if c["n"]:
-        out.append(f"Choice of the first link ({c['n']} starts): {c['below_best']} played less than the best one found, "
-                   f"{c['below_best_found_within_3s']} of them although it was there within 3 s")
-        out.append(line("the best link came after", c["best_after_ms"]))
-        out.append(line("picture held back", c["held"]))
-        out.append(f"  changed before the picture: {c['changed']}; just after it: {c['changed_late']}")
     out.append("Challenges:")
     out.append(line("starts with a challenge", r["with_challenge"]))
     out.append(line("starts without one", r["without_challenge"]))

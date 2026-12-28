@@ -205,7 +205,11 @@ these to app-hosted tests as `TEST_RUNNER_<NAME>=1` on the `xcodebuild`
 command line. A successful default suite does not certify these skipped
 paths or macOS 15 behavior. For a built candidate, run
 `scripts/smoke_launch.sh /absolute/path/CloudStream.app` to verify isolated engine
-startup, prerequisites, playback of a small video and bounded shutdown. After
+startup, prerequisites, playback of a small video and bounded shutdown.
+`scripts/idle_cost.py` measures the processor time and wake-ups of a built app that
+nobody uses, state by state; the package workflow runs it with `--check`. On a
+user's Mac, `app.usage` in `client.log` names the ten minutes in which the app, the
+engine or the extensions used more than 3 % of a core. After
 `make project`, use
 `scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
 for the independently compiled legacy-store and process-kill fixtures.
@@ -241,8 +245,8 @@ should play doesn't, or when the change is clearly worse.
 | Part | What it measures |
 |---|---|
 | 46 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
-| 6 bad connections | A 15 Mbit/s video for 45 s from servers that are slow, refuse, hang up or fail: how much played, how long it waited |
-| 5 changes | In the app's own window: a first source that never answers, a source that stops while it plays, and a stream with two qualities on a line that is slow, gets faster or gets slower: first picture, how long the picture stood still, the longest gap |
+| 8 bad connections | A video for 45 s from servers that are slow, refuse, hang up, fail or are far away: how much played, how long it waited. Two of them stand for real sources: an HLS and a DASH stream (four qualities, two sounds) over 4 Mbit/s, with 0.2 s for a round trip and a header that the server insists on |
+| 6 changes | In the app's own window: a first source that never answers, a source that stops while it plays, a stream with two qualities on a line that is slow, gets faster or gets slower, and the far-away DASH stream with another source on the same line, which must not take its place: first picture, how long the picture stood still, the longest gap |
 | Ahead | Five minutes of 4K from a fast server: how much is held ready, the memory that takes, files left once it closes |
 | Previews | Timeline previews while a video loads, from a fast and from a slow server |
 | 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |

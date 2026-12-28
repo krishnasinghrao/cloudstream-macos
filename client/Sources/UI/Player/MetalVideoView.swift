@@ -89,6 +89,13 @@ final class MetalVideoView: NSView {
     nonisolated(unsafe) private var isUpdatePending = false
     /// The display link exists and runs: it alone drives rendering then.
     nonisolated(unsafe) private var displayLinkRunning = false
+    /// Whether the link stands still because nothing was due for
+    /// `displayLinkRest`: a paused video asks for no picture, and the link
+    /// woke the app at the screen's rate all the same.
+    nonisolated(unsafe) private var displayLinkRests = false
+    private var lastDueTick: ContinuousClock.Instant = .now
+    /// Longer than the gap between two pictures of any video.
+    nonisolated static let displayLinkRest: Duration = .seconds(1)
     /// A GPU frame waits for its fence before it can be presented.
     nonisolated(unsafe) private var hasPendingPresentation = false
     nonisolated(unsafe) private var lastDrawableSize = CGSize(width: 1280, height: 720)
@@ -1055,6 +1062,7 @@ final class MetalVideoView: NSView {
                 }
                 forceRedraw = true
                 renderLock.unlock()
+                wakeDisplayLink()
             }
         default:
             break
@@ -1303,7 +1311,9 @@ final class MetalVideoView: NSView {
         let changed = occluded != isOccluded
         isOccluded = occluded
         if !occluded { forceRedraw = true }
+        displayLinkRests = false
         renderLock.unlock()
+        lastDueTick = .now
         displayLink?.isPaused = occluded
         if changed, !occluded { scheduleRender() }
     }
@@ -1316,8 +1326,10 @@ final class MetalVideoView: NSView {
         link.isPaused = isOccludedSnapshot
         displayLinkProxy = proxy
         displayLink = link
+        lastDueTick = .now
         renderLock.lock()
         displayLinkRunning = true
+        displayLinkRests = false
         renderLock.unlock()
     }
 
@@ -1338,12 +1350,42 @@ final class MetalVideoView: NSView {
 
     /// Display-link tick (main run loop): the single source of render ticks
     /// while it runs. A tick with nothing new — no frame from
-    /// mpv, no repaint, no frame waiting for its fence — does no work at all.
+    /// mpv, no repaint, no frame waiting for its fence — does no work at all,
+    /// and after `displayLinkRest` of them the link rests until one is due.
     fileprivate func displayLinkFired() {
         renderLock.lock()
         let needed = frameAvailable || forceRedraw || updatedFrame || hasPendingPresentation
+        let rests = !needed && ContinuousClock.now - lastDueTick > Self.displayLinkRest
+        if rests { displayLinkRests = true }
         renderLock.unlock()
-        if needed { scheduleRender() }
+        if needed {
+            lastDueTick = .now
+            scheduleRender()
+        } else if rests {
+            displayLink?.isPaused = true
+        }
+    }
+
+    /// Whether the link ticks now (tests).
+    var displayLinkTicksForTesting: Bool { displayLink.map { !$0.isPaused } ?? false }
+
+    /// Any thread: something is due again. True when the link was resting:
+    /// its next tick comes too late for this one, so the caller renders at once.
+    @discardableResult
+    nonisolated private func wakeDisplayLink() -> Bool {
+        renderLock.lock()
+        let rested = displayLinkRests
+        displayLinkRests = false
+        renderLock.unlock()
+        guard rested else { return false }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.lastDueTick = .now
+                self.displayLink?.isPaused = self.isOccludedSnapshot
+            }
+        }
+        return true
     }
 
     /// mpv render-update callback (any thread). Only records that a frame is
@@ -1357,7 +1399,7 @@ final class MetalVideoView: NSView {
         let driven = displayLinkRunning
         let advancedControl = glContext != nil
         renderLock.unlock()
-        if occluded || !driven {
+        if occluded || !driven || wakeDisplayLink() {
             scheduleRender()
         } else if advancedControl {
             // Advanced control: mpv may wait for this update to be processed
@@ -1397,6 +1439,7 @@ final class MetalVideoView: NSView {
         renderLock.lock()
         forceRedraw = true
         renderLock.unlock()
+        wakeDisplayLink()
     }
 
     // MARK: - Rendering
@@ -1626,6 +1669,8 @@ final class MetalVideoView: NSView {
         renderLock.lock()
         hasPendingPresentation = pending
         renderLock.unlock()
+        // Its fence is looked at on the next tick.
+        if pending { wakeDisplayLink() }
     }
 
     /// Render queue: hands over the pending frame's fence (released here).
@@ -1961,8 +2006,12 @@ final class MetalVideoView: NSView {
     /// `demuxer-lavf-o`: the protocol confinement plus the HLS options
     /// (``DownloadPolicy/hlsDemuxerOptions``). Demuxers other than HLS ignore
     /// the HLS keys; mpv only logs that they were unused.
-    nonisolated static let demuxerOptions = ([remoteProtocolOptions]
+    nonisolated static let standardDemuxerOptions = ([remoteProtocolOptions]
         + DownloadPolicy.hlsDemuxerOptions.map { "\($0.0)=\($0.1)" }).joined(separator: ",")
+
+    /// The same for the app's own player, whose DASH demuxer can leave the
+    /// qualities closed that don't play (scripts/media-patches/ffmpeg-dash-starts-sooner.patch).
+    nonisolated static let demuxerOptions = standardDemuxerOptions + ",best_only=1"
 
     /// ``demuxerOptions`` plus a ClearKey content key for FFmpeg's CENC
     /// decryption: `cenc_decryption_key(s)` for DASH (passed on to each

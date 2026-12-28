@@ -17,6 +17,10 @@ behaves, so one process stands for every kind of host the tests need:
     /stops/…            3 MB/s, and nothing more 12 s after its first request
     /rising/…           all connections together 600 KB/s for 5 s, then 2 MB/s
     /falling/…          all connections together 4 MB/s for 15 s, then 750 KB/s
+    /far/…              far away behind a slow line: 500 KB/s (4 Mbit/s) in all,
+                        0.2 s for a round trip, which a new connection takes
+                        three of, and 0.2 s to look a file up. Answers 403
+                        without a Referer
     /stats/<name>       what a host was asked for, as JSON
 
 With --tls it also listens for HTTPS: `tls12` and `tls13` speak only that
@@ -42,11 +46,14 @@ PIECE = re.compile(r"(\d+)\.(?:ts|m4s|png)$")
 class Host:
     """How one kind of server behaves, and what it was asked for."""
 
-    def __init__(self, connection=0, line=0, requests=0, cut=0, flaky=0, silent=False, change=None):
-        """`change`: (seconds after the first request, what the line gives from then on)."""
+    def __init__(self, connection=0, line=0, requests=0, cut=0, flaky=0, silent=False, change=None,
+                 trip=0.0, thinks=0.0, needs=None):
+        """`change`: (seconds after the first request, what the line gives from then on).
+        `needs`: a header without which it refuses."""
         self.connection, self.line, self.requests = connection, line, requests
         self.cut, self.flaky = cut, flaky
         self.silent, self.change = silent, change
+        self.trip, self.thinks, self.needs = trip, thinks, needs
         self.began = None
         self.lock = threading.Lock()
         self.stats = collections.Counter()
@@ -80,15 +87,17 @@ class Host:
             self.stats["errors"] += 1
             return True
 
-    def line_wait(self, size):
-        """Seconds until the shared line has carried `size` more bytes; None once it carries nothing."""
+    def line_wait(self, size, first=False):
+        """Seconds until the shared line has carried `size` more bytes; None once it carries nothing.
+        `first`: these are the first bytes of a reply. A line that was idle has nothing in hand,
+        but one that is busy loses nothing when this program is woken late."""
         with self.lock:
             now = time.monotonic()
             changed = self.change and self.began and now - self.began >= self.change[0]
             line = self.change[1] if changed else self.line
             if not line:
                 return None
-            self.line_free_at = max(self.line_free_at, now - 0.05) + size / line
+            self.line_free_at = max(self.line_free_at, now - (0 if first else 0.5)) + size / line
             return max(0.0, self.line_free_at - now)
 
 
@@ -106,6 +115,7 @@ def make_hosts():
         "stops": Host(line=3_000_000, change=(12, 0)),
         "rising": Host(line=600_000, change=(5, 2_000_000)),
         "falling": Host(line=4_000_000, change=(15, 750_000)),
+        "far": Host(line=500_000, trip=0.2, thinks=0.2, needs="Referer"),
     }
 
 
@@ -114,6 +124,7 @@ def make_handler(root, hosts):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        met = False
 
         def log_message(self, *arguments):
             pass
@@ -141,6 +152,13 @@ def make_handler(root, hosts):
             full = os.path.realpath(os.path.join(root, path))
             if host is None or not full.startswith(root + os.sep) or not os.path.isfile(full):
                 return self.plain_status(404)
+            time.sleep(host.trip * (1 if self.met else 4) + host.thinks)
+            if not self.met:
+                with host.lock:
+                    host.stats["connections"] += 1
+            self.met = True
+            if host.needs and not self.headers.get(host.needs):
+                return self.plain_status(403)
             if not host.admit(time.monotonic()):
                 return self.plain_status(429)
             try:
@@ -186,22 +204,26 @@ def make_handler(root, hosts):
             with open(full, "rb") as source:
                 source.seek(start)
                 left, sent, due = end - start + 1, 0, time.monotonic()
+                began = due
                 while left > 0:
                     chunk = source.read(min(16384, left))
                     if not chunk:
                         return
                     self.wfile.write(chunk)
                     left, sent = left - len(chunk), sent + len(chunk)
-                    with host.lock:
-                        host.stats["bytes"] += len(chunk)
                     if host.connection:
                         due = max(due, time.monotonic() - 0.2) + len(chunk) / host.connection
                         time.sleep(max(0.0, due - time.monotonic()))
                     if host.line:
-                        wait = host.line_wait(len(chunk))
+                        wait = host.line_wait(len(chunk), first=sent == len(chunk))
                         if wait is None:
                             return self.wait_for_the_end()
                         time.sleep(wait)
+                    with host.lock:
+                        host.stats["bytes"] += len(chunk)
+                        now = time.monotonic()
+                        host.stats["sending_ms"] += int((now - began) * 1000)
+                        began = began + int((now - began) * 1000) / 1000
                     if host.cut and sent >= host.cut and left > 0:
                         with host.lock:
                             host.stats["cut"] += 1
