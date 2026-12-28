@@ -36,8 +36,9 @@ second jump and its timer are gone. Files on this Mac, and a source that takes o
 from a playing one, begin exactly. The user's own jumps stay exact.
 
 **FFmpeg's DASH reader is repaired** (`scripts/media-patches/ffmpeg-dash-survives-a-jump.patch`):
-an interruption ends the read, three refused pieces in a row end the stream with
-the server's reason, and one-file qualities can be jumped in.
+an interruption ends the read, three failed pieces in a row (one, when the server
+says "not allowed") end the stream with the server's reason, and one-file qualities
+can be jumped in.
 
 **The app's log holds what the player said** (`PlayerComplaints`), without addresses,
 with every source that failed, was left waiting or showed its picture.
@@ -49,6 +50,9 @@ whole files, and has a server that refuses the pieces.
 
 - Seconds to the first picture, resuming at 3:05 with 3 Mbit/s and 250 ms, before
   and now: a single file 3.1 and 2.7, HLS 5.6 and 4.1, DASH never and 6.5.
+- The player test set, on GitHub's Macs, shows the same: DASH from 0:30 at 4 Mbit/s
+  and DASH in whole files had no picture in 45 seconds before, and have one after
+  10.5 and 0.9 seconds now. HLS from 0:30 went from 7.0 to 5.6.
 - Resuming begins up to one keyframe distance early, mostly 2 to 10 seconds, also on
   a fast line. It did so before wherever a source was slow.
 - Not proven on real sources: only that this is what the app did, and that it fits
