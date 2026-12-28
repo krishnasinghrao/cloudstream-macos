@@ -9,6 +9,8 @@ on real sources, and only its fixes came out, with the version after it.
 
 ## Unreleased
 
+## 1.7.2
+
 Everything since 1.7.0: that version's player and choice of sources, with fixes for
 links that didn't start and streams that loaded slowly.
 
