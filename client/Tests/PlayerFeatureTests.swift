@@ -39,7 +39,8 @@ final class FakeTransport: PlayerTransport {
     func frameStep(forward: Bool) { frameSteps.append(forward) }
     var queued: [String] = []
     var queueCancels = 0
-    func queueNext(url: String, isFile: Bool) { queued.append(url) }
+    var queuedHeaders: [[String: String]] = []
+    func queueNext(url: String, headers: [String: String], isFile: Bool) { queued.append(url); queuedHeaders.append(headers) }
     func cancelQueuedNext() { queueCancels += 1 }
     func shutdown() {}
     var bufferPlans: [StreamFit.BufferPlan] = []
@@ -123,10 +124,10 @@ final class PlayerFeatureTests: XCTestCase {
         let nextLink = StreamLinkDto(url: "https://cdn/ep2.mp4", name: "A", source: "a", quality: 1080, type: "video")
         vm.handleProgress(elapsed: 100, duration: 1440)
         vm.prepareNextEpisode(data: episode(2).data, links: [nextLink])
-        XCTAssertTrue(fake.queued.isEmpty, "not queued before the last minute")
+        XCTAssertTrue(fake.queued.isEmpty, "not queued before the last five minutes")
         vm.handleProgress(elapsed: 1400, duration: 1440)
         XCTAssertEqual(fake.queued, ["https://cdn/ep2.mp4"])
-        vm.handleProgress(elapsed: 1300, duration: 1440)
+        vm.handleProgress(elapsed: 1000, duration: 1440)
         XCTAssertEqual(fake.queueCancels, 1, "seeking back out of the window drops it")
         XCTAssertNil(vm.queuedNext)
         vm.handleProgress(elapsed: 1420, duration: 1440)
@@ -137,14 +138,15 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(vm.queuedNext)
     }
 
-    func testPreloadSkipsLinksThatNeedOtherHeaders() {
+    func testPreloadOpensTheNextLinkWithItsOwnHeaders() {
         let (vm, fake) = start(persists: true, url: "u/preload-h-\(UUID().uuidString)")
         defer { vm.close() }
         vm.handleProgress(elapsed: 1400, duration: 1440)
         vm.prepareNextEpisode(data: episode(2).data, links: [
             StreamLinkDto(url: "https://cdn/ep2.mp4", name: "A", source: "a", quality: 1080, type: "video", headers: ["Referer": "https://other"]),
         ])
-        XCTAssertTrue(fake.queued.isEmpty)
+        XCTAssertEqual(fake.queued, ["https://cdn/ep2.mp4"])
+        XCTAssertEqual(fake.queuedHeaders, [["Referer": "https://other"]])
     }
 
     /// On-demand video leaves a source only when it starves.
@@ -545,20 +547,18 @@ final class PlayerFeatureTests: XCTestCase {
 
     // MARK: Prefetched links are still fresh when they are used
 
-    func testPreparedLinksAreWithinTheirLifetimeAtTheQueueAndAtTheEnd() {
+    func testPreparedLinksAreWithinTheirLifetimeAtTheEnd() {
         let lifetime = Double(PlayerViewModel.preparedEpisodeLifetime.components.seconds)
         for minutes in [24.0, 45.0] {
             let duration = minutes * 60
             let start = PlayerViewModel.prefetchStart(duration: duration, upNextStart: duration - 10, creditsStart: nil)
-            let queue = duration - PlayerViewModel.preloadLeadTime
-            XCTAssertLessThanOrEqual(queue - start, lifetime, "\(minutes) min: fresh when queued")
             XCTAssertLessThanOrEqual(duration - start, lifetime, "\(minutes) min: fresh at the end")
-            XCTAssertGreaterThanOrEqual(queue - start, 60, "\(minutes) min: a minute to resolve first")
+            XCTAssertGreaterThanOrEqual(duration - start, 240, "\(minutes) min: time to find and open it first")
         }
         XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 600, upNextStart: 590, creditsStart: nil), 480, "a short episode keeps 80 %")
-        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: 2400, creditsStart: 2400), 2400, "Up Next at the credits comes first")
+        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: 2350, creditsStart: 2350), 2350, "Up Next at the credits comes first")
         XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: nil, creditsStart: 2300), 2300, "so do credits with the countdown off")
-        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: nil, creditsStart: 1000), 2550, "credits before half-way are ignored")
+        XCTAssertEqual(PlayerViewModel.prefetchStart(duration: 2700, upNextStart: nil, creditsStart: 1000), 2400, "credits before half-way are ignored")
     }
 
     private func nextEpisodeResponse(_ provider: String, _ url: String) -> LinksResponseDto {
@@ -583,7 +583,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.loadRequest?.subtitles.last?.resource.url, "/tmp/mine.srt")
     }
 
-    func testThePrefetchWaitsUntilItsLinksWillStillBeFreshForThePreload() async {
+    func testThePrefetchComesInTheLastFiveMinutesAndIsQueued() async {
         let (vm, _) = start(persists: true, url: "u/prefetch-\(UUID().uuidString)")
         defer { vm.close() }
         var fetched: [String] = []
@@ -593,8 +593,8 @@ final class PlayerFeatureTests: XCTestCase {
         }
         vm.handleProgress(elapsed: 2160, duration: 2700) // 80 % of 45 minutes: eight minutes before the end
         try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertTrue(fetched.isEmpty, "too early: the links would expire before the preload")
-        vm.handleProgress(elapsed: 2550, duration: 2700)
+        XCTAssertTrue(fetched.isEmpty, "too early")
+        vm.handleProgress(elapsed: 2450, duration: 2700)
         await settle { !fetched.isEmpty }
         // The links are prepared after the fetch returns, and the window's own
         // video view also reports progress and can take the fake's place: keep
@@ -605,7 +605,7 @@ final class PlayerFeatureTests: XCTestCase {
         }
         XCTAssertEqual(fetched, [episode(2).data], "fetched once")
         XCTAssertEqual(vm.queuedNext?.url, "https://cdn/ep2.mp4", "still fresh when the preload queues it")
-        vm.handleProgress(elapsed: 2500, duration: 2700)
+        vm.handleProgress(elapsed: 2300, duration: 2700)
         XCTAssertNil(vm.queuedNext, "seeking back out of the window still drops it")
     }
 
@@ -1379,33 +1379,16 @@ final class PlayerFeatureTests: XCTestCase {
     func testTheBufferIsSizedForTheStreamAndTheConnection() {
         let ram: UInt64 = 16 << 30
         XCTAssertEqual(StreamFit(bitrate: 60e6, sourceRate: 125e6).bufferPlan(physicalMemory: ram),
-                       .init(maxBytes: 256 << 20, resumeSeconds: 4), "1 Gbit/s, 4K: 30 s of it")
+                       .init(maxBytes: 256 << 20), "1 Gbit/s, 4K: 30 s of it")
         XCTAssertEqual(StreamFit(bitrate: 8e6, sourceRate: 1.25e6).bufferPlan(physicalMemory: ram),
-                       .init(maxBytes: 128 << 20, resumeSeconds: 4), "10 Mbit/s, 1080p: the standard buffer, over two minutes")
-        // A 40 GB, two-hour film (44 Mbit/s) on 40 Mbit/s: the most memory
-        // allows, and a longer wait after a stall instead of many short ones:
-        // 10 s of video, which arrives within 24 s even at half the kept rate.
+                       .init(maxBytes: 128 << 20), "10 Mbit/s, 1080p: the standard buffer, over two minutes")
+        // A 40 GB, two-hour film (44 Mbit/s) on 40 Mbit/s: the most memory allows.
         XCTAssertEqual(StreamFit(bitrate: 44e6, sourceRate: 5e6).bufferPlan(physicalMemory: ram),
-                       .init(maxBytes: 1536 << 20, resumeSeconds: 10))
+                       .init(maxBytes: 1536 << 20))
         XCTAssertEqual(StreamFit(bitrate: 44e6, sourceRate: 5e6).bufferPlan(physicalMemory: 8 << 30).maxBytes, 1024 << 20,
                        "an eighth of memory at most")
         XCTAssertEqual(StreamFit(bitrate: nil, sourceRate: 5e6).bufferPlan(physicalMemory: ram), .standard)
         XCTAssertEqual(StreamFit(bitrate: 44e6, sourceRate: nil).bufferPlan(physicalMemory: ram), .standard)
-    }
-
-    /// F-008: the wait after a stall must arrive before the 25 s that reads
-    /// as a long stall, however slow the line is next to the stream, and
-    /// also when the source now gives only half its kept best (a lower rate
-    /// replaces the kept one).
-    func testTheWaitAfterAStallArrivesBeforeItCountsAsALongStall() throws {
-        for megabits in stride(from: 2.0, through: 47.0, by: 1.5) { // a 48 Mbit/s stream on 2 to 47 Mbit/s
-            let fit = StreamFit(bitrate: 48e6, sourceRate: megabits * 1e6 / 8)
-            let plan = fit.bufferPlan(physicalMemory: 16 << 30)
-            let margin = try XCTUnwrap(fit.margin)
-            let refillAtHalfRate = Double(plan.resumeSeconds) / (margin * ConnectionSpeed.dropRatio)
-            if plan.resumeSeconds > 4 { XCTAssertLessThan(refillAtHalfRate, 25, "\(megabits) Mbit/s") }
-            XCTAssertGreaterThanOrEqual(plan.resumeSeconds, 4)
-        }
     }
 
     func testAStepDownPicksTheBestQualityThatFits() {
@@ -1642,7 +1625,7 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertNil(vm.notice)
     }
 
-    func testWithNoLowerQualityASlowConnectionHoldsAndSaysWhy() async throws {
+    func testWithNoLowerQualityASlowConnectionHolds() async throws {
         let vm = PlayerViewModel()
         vm.showWindow = { _, _ in }
         defer { vm.close() }
@@ -1662,7 +1645,7 @@ final class PlayerFeatureTests: XCTestCase {
         vm.handleBuffering(true)
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1, "then every source would starve the same way")
-        XCTAssertTrue(vm.notice?.contains("12 Mbps") == true && vm.notice?.contains("8 Mbps") == true, vm.notice ?? "no notice")
+        XCTAssertNil(vm.notice, "the picture says that it waits")
     }
 
     func testTheBufferFollowsTheStreamOnlyWhenItsPlanChanges() {

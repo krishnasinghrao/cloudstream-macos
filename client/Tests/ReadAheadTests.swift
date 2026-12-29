@@ -38,19 +38,6 @@ final class ReadAheadTests: XCTestCase {
         XCTAssertEqual(behind(400e6, gigabyte), 15)
     }
 
-    func testHowLongToLoadFirst() throws {
-        // 90 % of what a video with 50 minutes left needs.
-        let fit = StreamFit(bitrate: 20e6, sourceRate: 2.25e6)
-        let wait = try XCTUnwrap(fit.headStart(remaining: 3000, ahead: 0, limit: 1800))
-        XCTAssertEqual(wait, 3000 * 0.1 * 1.1 / 0.9, accuracy: 0.01)
-        XCTAssertLessThan(try XCTUnwrap(fit.headStart(remaining: 3000, ahead: 100, limit: 1800)), wait)
-        XCTAssertNil(fit.headStart(remaining: 3000, ahead: 320, limit: 1800), "nearly there: not worth a word")
-        XCTAssertNil(fit.headStart(remaining: 3000, ahead: 0, limit: 300), "more than may be held")
-        XCTAssertNil(StreamFit(bitrate: 20e6, sourceRate: 0.8e6).headStart(remaining: 3000, ahead: 0, limit: 1800), "far too slow")
-        XCTAssertNil(StreamFit(bitrate: 20e6, sourceRate: 5e6).headStart(remaining: 3000, ahead: 0, limit: 1800), "fast enough")
-        XCTAssertNil(StreamFit(bitrate: nil, sourceRate: 5e6).headStart(remaining: 3000, ahead: 0, limit: 1800))
-    }
-
     func testTheFilesAverageStandsInUntilTheVideoIsMeasured() {
         var pace = DownloadPace(sampling: .init(busyFor: .zero, span: .zero))
         pace.noteBitrate(audio: 128_000)

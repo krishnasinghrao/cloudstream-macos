@@ -43,6 +43,21 @@ can be jumped in.
 **The app's log holds what the player said** (`PlayerComplaints`), without addresses,
 with every source that failed, was left waiting or showed its picture.
 
+**A stop waits for 2 seconds of video**, always, where it waited for 4, and for 5 to
+24 when the source looked slow. The Android app waits for 2. On a source slower
+than the video the total is the same, in shorter stops; on an uneven one it falls
+from 8.1 to 5.2 seconds in 150. Nothing is held back before the first picture:
+that cost up to 0.8 seconds on lines that need no wait.
+
+**Nothing predicts how long to pause.** The message took the last ten seconds, right
+after a stop, for the whole film: on a source that lacked two minutes it said 72.
+
+**The next episode opens ahead with its own headers**, five minutes before the end
+instead of one, from links kept for 20 minutes instead of 3. It was refused when the
+two links needed different headers.
+mpv opens ahead with the player's options, so those are set when it is queued. An
+entry with FFmpeg options of its own (`demuxer-lavf-o`) would be opened twice.
+
 **The player test set starts streams in the middle**, plays a DASH stream made of
 whole files, and has a server that refuses the pieces.
 
@@ -55,6 +70,8 @@ whole files, and has a server that refuses the pieces.
   10.5 and 0.9 seconds now. HLS from 0:30 went from 7.0 to 5.6.
 - Resuming begins up to one keyframe distance early, mostly 2 to 10 seconds, also on
   a fast line. It did so before wherever a source was slow.
+- The next episode of an HLS stream with other headers: a picture 0.1 seconds after
+  the switch, before 2.2.
 - Not proven on real sources: only that this is what the app did, and that it fits
   the log line by line. The next exported log shows it (`player.shown`,
   `player.left_waiting`, `said`).

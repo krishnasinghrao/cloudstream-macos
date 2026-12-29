@@ -419,9 +419,7 @@ final class MetalVideoView: NSView {
         setOption(mpv, "demuxer-cache-unlink-files", "immediate")
         // The forward buffer starts at `StreamFit.BufferPlan.standard` and is
         // sized per stream once its bitrate and download rate are known
-        // (`setBufferPlan`). After an underrun, resume with 4 s
-        // buffered: with 1 s, a connection slower than
-        // the stream produced many short stalls instead of one refill.
+        // (`setBufferPlan`).
         let standard = StreamFit.BufferPlan.standard
         setOption(mpv, "demuxer-max-bytes", String(standard.maxBytes))
         setOption(mpv, "demuxer-max-back-bytes", "32MiB")
@@ -429,7 +427,8 @@ final class MetalVideoView: NSView {
         // (default about 1000 hours) wins over `demuxer-readahead-secs`, and
         // a fast line should fill the whole buffer to ride out a source that
         // pauses.
-        setOption(mpv, "cache-pause-wait", String(standard.resumeSeconds))
+        setOption(mpv, "cache-pause-wait", String(StreamFit.resumeSeconds))
+        setOption(mpv, "cache-pause-initial", "no")
         setOption(mpv, "network-timeout", "20")
         for (name, value) in Self.keptBehaviour { setOption(mpv, name, value) }
         // One open request per file, as other players make; `loadStream`
@@ -623,7 +622,6 @@ final class MetalVideoView: NSView {
                 Self.setStringListAsync(mpv, "http-header-fields", split.fields)
                 Self.setStringAsync(mpv, "user-agent", userAgent)
                 Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
-                Self.setStringAsync(mpv, "cache-pause-initial", "no")
                 Self.commandAsync(mpv, ["playlist-next", "force"], tag: loadTag)
             }
             requestRedraw()
@@ -674,7 +672,6 @@ final class MetalVideoView: NSView {
             Self.setStringAsync(mpv, "user-agent", userAgent)
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
             Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
-            Self.setStringAsync(mpv, "cache-pause-initial", "no")
             Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
             // HLS: the variant this connection can carry (`max` until it is measured).
             Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
@@ -828,7 +825,6 @@ final class MetalVideoView: NSView {
         bufferPlan = plan
         guard let mpv = mpvHandle else { return }
         Self.applyBufferPlan(mpv, plan, onDisk: diskBudget != nil)
-        if startsCarefully { Self.setStringAsync(mpv, "cache-pause-wait", String(Self.carefulStartSeconds)) }
     }
 
     /// The disk space the playing file may use; nil while it is kept in memory.
@@ -844,7 +840,6 @@ final class MetalVideoView: NSView {
         // What is behind may use room that isn't needed ahead: in memory a
         // gain, on disk more than was meant.
         setStringAsync(mpv, "demuxer-donate-buffer", onDisk ? "no" : "yes")
-        setStringAsync(mpv, "cache-pause-wait", String(plan.resumeSeconds))
     }
 
     // MARK: - The app's own loader
@@ -862,16 +857,8 @@ final class MetalVideoView: NSView {
     /// soon as mpv has played what it held.
     private func watch(_ entry: MediaLoaderSlot.Entry?) {
         watchedLoader = entry?.id
-        startsCarefully = false
-        carefulFrom = nil
         guard let entry else { return }
         let id = entry.id
-        entry.loader.onSeveralConnections = { [weak self] several in
-            MainActor.assumeIsolated {
-                guard let self, self.loaders.current?.id == id, !self.showedPicture else { return }
-                self.setCarefulStart(several)
-            }
-        }
         entry.loader.onFailure = { [weak self] reason in
             Task { @MainActor in
                 guard let self, self.watchedLoader == id else { return }
@@ -881,28 +868,7 @@ final class MetalVideoView: NSView {
         }
     }
 
-    /// A video from a source that gets more connections starts with a second
-    /// more in hand. The pieces only just begin to arrive in order then, and
-    /// a picture that stops right after it began is worse than one that
-    /// begins a moment later.
-    private var startsCarefully = false
-    private var carefulFrom: Double?
     private var showedPicture = false
-    static let carefulStartSeconds = 1
-
-    private func setCarefulStart(_ careful: Bool) {
-        guard careful != startsCarefully, let mpv = mpvHandle else { return }
-        startsCarefully = careful
-        Self.setStringAsync(mpv, "cache-pause-initial", careful ? "yes" : "no")
-        Self.setStringAsync(mpv, "cache-pause-wait", String(careful ? Self.carefulStartSeconds : bufferPlan.resumeSeconds))
-    }
-
-    /// It plays: from here on a stop waits for as much as the plan says.
-    private func endCarefulStart(at position: Double) {
-        guard startsCarefully, showedPicture else { return }
-        guard let from = carefulFrom else { carefulFrom = position; return }
-        if abs(position - from) > 1 { setCarefulStart(false) }
-    }
 
     /// mpv could not open or go on with the file.
     private func handleFileError(_ reason: String) {
@@ -929,21 +895,24 @@ final class MetalVideoView: NSView {
     /// Section 7 preload: appends the next episode so mpv opens it and buffers
     /// its first seconds once the current file is fully read. Only the
     /// appended entry gets `preloadBufferBytes`, as a file-local option: the
-    /// playing file keeps its full buffer for its last minute (lowering the
+    /// playing file keeps its full buffer to its end (lowering the
     /// global value left a high-bitrate stream a few seconds of protection).
-    /// Headers are the current file's, so callers queue only a link with the
-    /// same headers.
+    /// The headers are the next episode's: the playing file took its own when
+    /// it opened. They are set for the whole player, because mpv opens ahead
+    /// with the player's options, and throws away what it opened when an option
+    /// of FFmpeg's (`demuxer-lavf-o`) changed or came with the entry.
     /// - Parameter isFile: one file, which the loader may read.
-    func queueNext(url: String, isFile: Bool = true) {
+    func queueNext(url: String, headers: [String: String], isFile: Bool = true) {
         guard let mpv = mpvHandle else { return }
         queuedNextURL = url
         Self.commandAsync(mpv, ["playlist-clear"])
-        // Same headers as the playing file's, which its loader has.
+        let split = Self.splitHeaders(headers)
+        let userAgent = split.userAgent ?? defaultUserAgent ?? ""
+        Self.setStringListAsync(mpv, "http-header-fields", split.fields)
+        Self.setStringAsync(mpv, "user-agent", userAgent)
         var next: MediaLoaderSlot.Entry?
-        if isFile, let playing = loaders.current, let resource = try? PlaybackResource.remote(url) {
-            let headers = playing.loader.source.headers
-            let agent = headers.first { $0.key.lowercased() == "user-agent" }?.value ?? ""
-            next = loaders.setNext(MediaLoader.make(for: resource, headers: headers, userAgent: agent, moreConnections: moreConnections))
+        if isFile, readsThroughLoader, let resource = try? PlaybackResource.remote(url) {
+            next = loaders.setNext(MediaLoader.make(for: resource, headers: headers, userAgent: userAgent, moreConnections: moreConnections))
         }
         Self.commandAsync(mpv, ["loadfile", next?.address ?? url, "append", "-1",
                                 "demuxer-max-bytes=\(Self.preloadBufferBytes),cache-secs=\(Self.preloadSeconds)" + (isFile ? "" : ",cache-on-disk=no")])
@@ -1027,7 +996,6 @@ final class MetalVideoView: NSView {
             }
         case "time-pos":
             elapsedHeardAt = .now
-            if let position = value.doubleValue { endCarefulStart(at: position) }
         case "paused-for-cache":
             isStarved = value.boolValue ?? false
             loaders.current?.loader.noteStarving(isStarved)

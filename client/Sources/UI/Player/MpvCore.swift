@@ -554,6 +554,8 @@ struct PlayerComplaints: Equatable, Sendable {
     mutating func add(_ message: String) {
         let text = String(LogRedactor.redact(message)
             .replacingOccurrences(of: #"[A-Za-z][A-Za-z0-9+.-]*:(//|base64,|[a-z]+/)[^\s'"]*"#, with: "…", options: .regularExpression)
+            // A name or number that stands alone, as in "Failed to resolve hostname …".
+            .replacingOccurrences(of: #"\b(([\w-]+\.)+[a-zA-Z][\w-]+|([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*)(:[0-9]+)?\b"#, with: "…", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.length))
         guard !text.isEmpty else { return }
         if let index = lines.firstIndex(where: { $0.text == text }) { lines[index].count += 1; return }

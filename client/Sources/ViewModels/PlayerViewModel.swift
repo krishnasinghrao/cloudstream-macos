@@ -26,7 +26,7 @@ protocol PlayerTransport: AnyObject {
     /// A clean frame, without subtitles, for the gallery.
     func takeStill(to url: URL)
     func frameStep(forward: Bool)
-    func queueNext(url: String, isFile: Bool)
+    func queueNext(url: String, headers: [String: String], isFile: Bool)
     func cancelQueuedNext()
     /// The model has committed to another file; the outgoing file's events
     /// must no longer reach it.
@@ -497,9 +497,9 @@ final class PlayerViewModel {
     static let progressPersistInterval: Double = 15
     /// Fraction of runtime after which the next episode's links are warmed.
     static let prefetchThreshold: Double = 0.8
-    /// ...but no earlier than this many seconds before the end, so the links
-    /// are still within their lifetime at the preload and at the end.
-    static let prefetchLeadTime: Double = 150
+    /// ...but no earlier than this many seconds before the end. From then on
+    /// it is also opened ahead (`queueNextEpisodeIfDue`).
+    static let prefetchLeadTime: Double = 300
 
     var activeLink: StreamLinkDto? {
         guard let session else { return nil }
@@ -2093,15 +2093,15 @@ final class PlayerViewModel {
         return true
     }
 
-    /// Which source loads and which site (as a code for this launch, never its
-    /// name), whether through the relay, and what the player said about it:
+    /// Which source loads and which site (each as a code for this launch, never
+    /// its name), whether through the relay, and what the player said about it:
     /// enough to tell a site's refusals from the app's faults.
     private func loadFields(_ more: [String: String]) -> [String: String] {
         var fields = more
         fields["mirror"] = session.map { String($0.selectedLinkIndex + 1) }
         fields["said"] = videoView?.complaints
         if let link = activeLink {
-            fields["source"] = Self.mirrorName(link)
+            fields["source"] = LogRedactor.siteCode(Self.mirrorName(link))
             fields["site"] = LogRedactor.siteCode(SourceLearning.host(of: link))
             fields["path"] = (try? Self.loadPlan(for: link)) == nil ? "relay" : "direct"
             fields["kind"] = StreamFit.isSingleFile(link) ? "file" : StreamFit.isDASH(link) ? "dash" : "hls"
@@ -2940,7 +2940,7 @@ final class PlayerViewModel {
         // buffer larger than any before in this load is worth a line.
         if plan.maxBytes > loggedBufferBytes {
             loggedBufferBytes = plan.maxBytes
-            DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20), "resume": String(plan.resumeSeconds),
+            DaemonLog.client("player.buffer_plan", fields: ["mib": String(plan.maxBytes >> 20),
                                                            "disk": videoView?.diskBudget == nil ? "0" : String(plan.aheadSeconds)])
         }
         videoView?.setBufferPlan(plan)
@@ -2983,28 +2983,12 @@ final class PlayerViewModel {
         if buffering {
             guard !starvation.isStalled else { return }
             starvation.stallBegan(now: now)
-            suggestHeadStart()
             scheduleStarvationCheck()
         } else if let length = starvation.stallEnded(now: now) {
             starvationCheckTask?.cancel()
             logStall(length)
             evaluateStarvation(now: now)
         }
-    }
-
-    /// The load whose head start was suggested already.
-    @ObservationIgnored private var headStartLoad = -1
-
-    /// A source a little slower than the video stops it again and again.
-    /// Paused for a while first, it plays to the end.
-    private func suggestHeadStart() {
-        guard headStartLoad != loadRequestCounter, isPlaying, videoView?.diskBudget != nil, clock.duration > 0,
-              let wait = currentFit.headStart(remaining: clock.duration - elapsed, ahead: bufferedAhead,
-                                              limit: Double(appliedBufferPlan.aheadSeconds)) else { return }
-        headStartLoad = loadRequestCounter
-        let minutes = max(1, Int((wait / 60).rounded(.up)))
-        DaemonLog.client("player.head_start", fields: ["seconds": String(Int(wait))])
-        showNotice("This source is a little slow. Pause for about \(minutes) \(minutes == 1 ? "minute" : "minutes"), then it plays without stops.")
     }
 
     /// A stop of two seconds or more to buffer: how long it took, what the
@@ -3104,9 +3088,6 @@ final class PlayerViewModel {
         DaemonLog.client("player.stall_held", fields: fields.merging(["why": why]) { $1 })
     }
 
-    /// The load whose slow connection was already explained to the user.
-    @ObservationIgnored private var slowConnectionNoticeLoad = -1
-
     /// The connection, not the source, cannot carry this stream: every host
     /// would starve the same way. A lower quality of the stream plays
     /// smoothly; the source stays trusted and is not marked failed.
@@ -3119,13 +3100,6 @@ final class PlayerViewModel {
         if lower == nil, preferences.stallAction != .never, stepDownVariant(current, fit: fit, fields: fields) { return }
         guard let lower else {
             holdSource(preferences.stallAction == .never ? "setting" : why, fields)
-            // Explained once a load, and only with numbers to explain it by.
-            if fit.verdict == .connectionSlow, let bitrate = fit.bitrate, let network = fit.networkRate,
-               slowConnectionNoticeLoad != loadRequestCounter {
-                slowConnectionNoticeLoad = loadRequestCounter
-                showNotice("This stream needs about \(Self.mbps(bitrate)) Mbps and the fastest source so far gave about "
-                           + "\(Self.mbps(network * 8)) Mbps, so it may pause to buffer.")
-            }
             return
         }
         let target = session.links[lower]
@@ -3168,8 +3142,6 @@ final class PlayerViewModel {
         showNotice(notice)
         return true
     }
-
-    private static func mbps(_ bitsPerSecond: Double) -> Int { max(1, Int((bitsPerSecond / 1_000_000).rounded())) }
 
     private func switchForStarvation(to mirror: Int, fields: [String: String]) {
         guard let session, session.links.indices.contains(mirror) else { return }
@@ -3365,7 +3337,7 @@ final class PlayerViewModel {
               let session, let playing = activeLink, LinkRanker.sourceKey(playing) != usual,
               !session.links.contains(where: { LinkRanker.sourceKey($0) == usual }) else { return }
         usualSourceNoted = true
-        DaemonLog.client("player.usual_source_missing", fields: ["playing": Self.mirrorName(playing)])
+        DaemonLog.client("player.usual_source_missing", fields: ["playing": LogRedactor.siteCode(Self.mirrorName(playing))])
     }
 
     static func mirrorName(_ link: StreamLinkDto) -> String {
@@ -4133,9 +4105,8 @@ final class PlayerViewModel {
         prefetch = nil
     }
 
-    /// When the next episode's links are fetched: late enough that
-    /// they are still within their lifetime when the preload queues them and
-    /// when this episode ends, with time to resolve before then. Earlier if
+    /// When the next episode's links are fetched: with time to find them, open
+    /// the stream and load its beginning before this episode ends. Earlier if
     /// Up Next or the credits begin first, since either can start the next
     /// episode.
     static func prefetchStart(duration: Double, upNextStart: Double?, creditsStart: Double?) -> Double {
@@ -4158,7 +4129,7 @@ final class PlayerViewModel {
     /// Prepared links that outlived their lifetime before the preload window
     /// (a long pause, say) are fetched again in the background, once.
     private func renewPreparedEpisodeIfExpired(elapsed: Double) {
-        guard !prefetchRenewed, let session, clock.duration > 0, clock.duration - elapsed <= Self.preloadLeadTime,
+        guard !prefetchRenewed, let session, clock.duration > 0, clock.duration - elapsed <= Self.prefetchLeadTime,
               let prepared = nextEpisodeLinks, ContinuousClock.now >= prepared.expiresAt,
               let next = nextEpisode(), next.data == prepared.data else { return }
         prefetchRenewed = true
@@ -4183,10 +4154,9 @@ final class PlayerViewModel {
 
     // MARK: - Next-episode preload (section 7)
 
-    /// How long before the end the next episode is queued for preloading.
-    static let preloadLeadTime: Double = 60
-    /// Links resolved ahead of time are tokens with a lifetime: used soon or resolved again.
-    static let preparedEpisodeLifetime: Duration = .seconds(180)
+    /// Links found ahead of time are kept as long as the Android app keeps
+    /// them. One that expired sooner is refused, and fresh ones are fetched.
+    static let preparedEpisodeLifetime: Duration = .seconds(20 * 60)
     /// The links the show's page began finding for exactly this episode, if
     /// still fresh. Tests replace it.
     @ObservationIgnored var takeEarlyLinks: @MainActor (_ provider: String, _ detailsURL: String, _ data: String?) -> PrefetchFeed? = {
@@ -4207,29 +4177,27 @@ final class PlayerViewModel {
     @ObservationIgnored private(set) var queuedNext: (data: String, link: StreamLinkDto, url: String)?
 
     /// Queues the next episode's best link near the end of this one, when it
-    /// will play automatically and can use this file's connection settings:
-    /// a plain stream (no separate audio, no relay) with the same headers.
+    /// will play automatically and is a plain stream (no separate audio, no
+    /// relay). mpv opens it once this file has arrived whole.
     private func queueNextEpisodeIfDue(elapsed: Double) {
         guard queuedNext == nil, let session, session.persistsProgress, session.localResource == nil,
               session.details.isSeries, preferences.continuousPlayback, !upNextDismissed,
-              sleepTimer != .endOfEpisode, clock.duration > 0, clock.duration - elapsed <= Self.preloadLeadTime,
+              sleepTimer != .endOfEpisode, clock.duration > 0, clock.duration - elapsed <= Self.prefetchLeadTime,
               let next = nextEpisode(), let prepared = nextEpisodeLinks, prepared.data == next.data,
-              ContinuousClock.now < prepared.expiresAt,
-              session.links.indices.contains(session.selectedLinkIndex) else { return }
-        let currentHeaders = session.links[session.selectedLinkIndex].headers
+              ContinuousClock.now < prepared.expiresAt else { return }
         let ranked = rankLinks(prepared.links, remembered: titlePrefs?.rememberedSource)
         // An encrypted stream needs its key as a per-file option, which a queued entry cannot carry.
-        guard let best = ranked.first, best.headers == currentHeaders, best.drm == nil,
+        guard let best = ranked.first, best.drm == nil,
               (try? MediaResourcePolicy.validate(best)) != nil,
               let plan = try? Self.loadPlan(for: best), plan.audioTracks.isEmpty else { return }
         queuedNext = (next.data, best, plan.resource.url)
-        videoView?.queueNext(url: plan.resource.url, isFile: StreamFit.isSingleFile(best))
+        videoView?.queueNext(url: plan.resource.url, headers: best.headers, isFile: StreamFit.isSingleFile(best))
         DaemonLog.client("player.preload_queued", fields: ["remaining": String(Int(clock.duration - elapsed))])
     }
 
     /// Seeking back out of the preload window drops the queued episode.
     private func cancelQueuedNextIfOutOfWindow(elapsed: Double) {
-        guard queuedNext != nil, clock.duration > 0, clock.duration - elapsed > Self.preloadLeadTime + 30 else { return }
+        guard queuedNext != nil, clock.duration > 0, clock.duration - elapsed > Self.prefetchLeadTime + 30 else { return }
         queuedNext = nil
         videoView?.cancelQueuedNext()
     }

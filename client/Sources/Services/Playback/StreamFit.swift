@@ -97,14 +97,18 @@ struct StreamFit: Equatable {
 
     // MARK: Buffer
 
-    /// What mpv keeps ahead: `demuxer-max-bytes`, and `cache-pause-wait`
-    /// (how much is buffered before resuming after a stall). Only bytes
+    /// After a stop to buffer, the video goes on with this much in hand
+    /// (`cache-pause-wait`), as the Android app does. The time a slow source
+    /// costs is the same with 4 seconds or more, and an uneven one costs about
+    /// half with 2, since the wait is no longer than the dip.
+    static let resumeSeconds = 2
+
+    /// What mpv keeps ahead: `demuxer-max-bytes`. Only bytes
     /// limit the read-ahead: `cache-secs` is left at mpv's default (about
     /// 1000 hours), so a fast line fills the whole buffer, as 1.2.0 did, and
     /// a source that pauses for a minute is ridden out.
     struct BufferPlan: Equatable, Sendable {
         var maxBytes: Int
-        var resumeSeconds: Int
         /// How far ahead a video kept on disk loads (``ReadAheadDisk``).
         /// `maxBytes` counts only while it is kept in memory.
         var aheadSeconds = 300
@@ -112,27 +116,21 @@ struct StreamFit: Equatable {
         var behindSeconds = 60
 
         /// Before the stream's bitrate is known.
-        static let standard = BufferPlan(maxBytes: 128 << 20, resumeSeconds: 4)
+        static let standard = BufferPlan(maxBytes: 128 << 20)
         /// For a source that gets ready behind another one.
-        static let standby = BufferPlan(maxBytes: 64 << 20, resumeSeconds: 4, aheadSeconds: 60)
+        static let standby = BufferPlan(maxBytes: 64 << 20, aheadSeconds: 60)
         /// Loads nothing more: the line belongs to the source that gets ready.
-        static let resting = BufferPlan(maxBytes: 1 << 20, resumeSeconds: 4, aheadSeconds: 1)
+        static let resting = BufferPlan(maxBytes: 1 << 20, aheadSeconds: 1)
     }
 
     /// Never above this, whatever the memory.
     static let bufferCeiling = 1536 << 20
 
-    /// A wait after a stall shorter than this still reads as a refill, not
-    /// as a long stall that leaves the source (`StarvationPolicy.long` is 25 s).
-    static let longestPlannedRefill = 24.0
-
     /// The buffer for this stream on this connection, sized from seconds of
     /// video: never below the standard 128 MiB, more when the connection is
     /// close to the stream's bitrate to ride out its peaks, and as much as
-    /// memory allows when the connection is below it, with a longer wait
-    /// before resuming, so playback stops seldom instead of every few
-    /// seconds. Memory caps it at an eighth of RAM. On disk (`diskBudget`)
-    /// it is several times that.
+    /// memory allows when the connection is below it. Memory caps it at an
+    /// eighth of RAM. On disk (`diskBudget`) it is several times that.
     func bufferPlan(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory, diskBudget: Int64? = nil) -> BufferPlan {
         guard let bitrate, bitrate > 0 else { return .standard }
         // Whole minutes: small swings of the measured bitrate change nothing.
@@ -143,7 +141,7 @@ struct StreamFit: Equatable {
         let behind = diskBudget.map { max(15, Int(min(120, ReadAheadDisk.seconds(of: bitrate, in: $0).behind) / 15) * 15) }
             ?? BufferPlan.standard.behindSeconds
         guard let margin else {
-            return BufferPlan(maxBytes: BufferPlan.standard.maxBytes, resumeSeconds: BufferPlan.standard.resumeSeconds,
+            return BufferPlan(maxBytes: BufferPlan.standard.maxBytes,
                               aheadSeconds: onDisk(Double(BufferPlan.standard.aheadSeconds)), behindSeconds: behind)
         }
         let seconds: Double, aheadSeconds: Int
@@ -159,36 +157,7 @@ struct StreamFit: Equatable {
         // Whole 64 MiB steps: small swings of the measured bitrate change nothing.
         let step = 64 << 20
         let bytes = min(cap, max(BufferPlan.standard.maxBytes, Int((wanted / Double(step)).rounded(.up)) * step))
-        var resume = BufferPlan.standard.resumeSeconds
-        if margin < 1 {
-            // Waiting W seconds of video plays W / (1 - margin) before the next
-            // stall: about 300 s of play between stops, never more than the
-            // buffer holds. The refill takes W / (the rate now) seconds, and
-            // the rate now may be as low as half the kept best before
-            // `ConnectionSpeed` replaces it, so W is sized for that rate.
-            let held = diskBudget == nil ? Double(bytes) * 8 / bitrate : Double(aheadSeconds)
-            let worstMargin = margin * ConnectionSpeed.dropRatio
-            resume = Int(min(Self.longestPlannedRefill * worstMargin, held * 0.8, max(4, 300 * (1 - margin))).rounded(.down))
-        }
-        return BufferPlan(maxBytes: bytes, resumeSeconds: max(4, resume), aheadSeconds: aheadSeconds, behindSeconds: behind)
-    }
-
-    // MARK: Head start
-
-    /// Shorter waits aren't worth a word, longer ones no advice.
-    static let worthSaying = 20.0...(20 * 60.0)
-
-    /// How long to let the video load before it plays to its end without a
-    /// stop, for a source a little slower than the video. Nil when it needs
-    /// no wait, or one too long to suggest, or more than may be held ahead.
-    func headStart(remaining: Double, ahead: Double, limit: Double) -> Double? {
-        guard let margin, margin < 1, margin > 0, remaining.isFinite, remaining > 0, ahead.isFinite else { return nil }
-        // Playing R seconds takes R seconds, in which R * margin arrive; the
-        // rest must be there before. A tenth more, since no source is steady.
-        let missing = (remaining * (1 - margin)) * 1.1
-        guard missing <= limit else { return nil }
-        let wait = (missing - max(0, ahead)) / margin
-        return Self.worthSaying.contains(wait) ? wait : nil
+        return BufferPlan(maxBytes: bytes, aheadSeconds: aheadSeconds, behindSeconds: behind)
     }
 
     // MARK: Quality

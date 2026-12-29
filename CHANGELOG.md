@@ -14,6 +14,11 @@ on real sources, and only its fixes came out, with the version after it.
 - **Resuming shows a picture sooner**: a stream now begins at the nearest point it
   can show at once, up to a few seconds before where you stopped, instead of
   trying the exact place first and jumping back.
+- **Shorter waits when a video stops to load**: it goes on with 2 seconds in hand
+  instead of 4 to 24. The messages that told you to pause for some minutes, or how
+  many Mbps a stream needs, are gone: their numbers were often far off.
+- **The next episode is ready more often**: it is opened ahead, and earlier,
+  also when its link needs other connection settings than this episode's.
 
 ### Fixed
 

@@ -22,7 +22,7 @@ final class TitleWarmup {
     /// How long the worker stays pinned after the page closes.
     var linger: Duration = .seconds(10 * 60)
     /// How long early links are used: they are tokens with a lifetime.
-    var earlyLifetime: Duration = PlayerViewModel.preparedEpisodeLifetime
+    var earlyLifetime: Duration = .seconds(180)
     /// How long a page stays open before its early search starts.
     var dwell: Duration = .seconds(2)
 

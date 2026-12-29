@@ -84,10 +84,14 @@ final class PlayerLifetimeTests: XCTestCase {
         said.add("dash: Failed to open fragment of playlist")
         said.add("tcp: Connection to tcp://cdn.example:443 failed: Connection refused")
         said.add("Failed to open https://cdn.example/show/a.mpd?token=x9secret.")
+        said.add("tcp: Failed to resolve hostname cdn.example: nodename nor servname provided")
         let summary = said.summary ?? ""
         XCTAssertTrue(summary.hasPrefix("http: HTTP error 403 Forbidden ×3; dash: Failed to open fragment of playlist; "), summary)
         for leaked in ["cdn.example", "x9secret", "a.mpd", "show"] { XCTAssertFalse(summary.contains(leaked), "\(leaked) in \(summary)") }
         for number in 0..<50 { said.add("another one \(number)") }
+        var named = PlayerComplaints()
+        named.add("tls: certificate for edge-7.video.example does not match 203.0.113.9:8443 (mpv 0.42)")
+        XCTAssertEqual(named.summary, "tls: certificate for … does not match … (mpv 0.42)")
         XCTAssertLessThan(said.summary?.count ?? .max, 600)
     }
 

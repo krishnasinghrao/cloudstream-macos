@@ -259,7 +259,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         view.onPlaybackRestart = { restarts += 1 }
         view.setup(resource: try .authorizedLocal(URL(fileURLWithPath: Self.fixture)), headers: [:], subtitles: [], audioTracks: [], startAt: nil)
         try await waitUntil(timeout: 5) { restarts > 0 && width == 1280 }
-        view.queueNext(url: try PlaybackResource.authorizedLocal(URL(fileURLWithPath: "/tmp/test_orientation.mp4")).url)
+        view.queueNext(url: try PlaybackResource.authorizedLocal(URL(fileURLWithPath: "/tmp/test_orientation.mp4")).url, headers: [:])
         try await waitUntil(timeout: 8) { ended }
         try await Task.sleep(for: .seconds(1))
         XCTAssertEqual(width, 1280, "the queued file must not start by itself")
@@ -552,20 +552,8 @@ final class PlayerEngineLiveTests: XCTestCase {
     /// segment requests — not only the playlist — carry the headers the provider required.
     func testHlsStreamPlaysSeeksAndSendsHeadersOnSegments() async throws {
         try requireEngine()
-        let ffmpeg = ProcessInfo.processInfo.environment["CS_FIXTURE_FFMPEG"] ?? "/opt/homebrew/bin/ffmpeg"
-        guard FileManager.default.isExecutableFile(atPath: ffmpeg) else { throw XCTSkip("ffmpeg not available to build the HLS fixture") }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cs-hls-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try hlsFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let segmenter = Process()
-        segmenter.executableURL = URL(fileURLWithPath: ffmpeg)
-        segmenter.arguments = ["-hide_banner", "-loglevel", "error", "-y", "-i", Self.fixture, "-c", "copy", "-f", "hls",
-                               "-hls_time", "1", "-hls_playlist_type", "vod",
-                               "-hls_segment_filename", directory.appendingPathComponent("seg%02d.ts").path,
-                               directory.appendingPathComponent("master.m3u8").path]
-        try segmenter.run()
-        segmenter.waitUntilExit()
-        guard segmenter.terminationStatus == 0 else { throw XCTSkip("HLS fixture generation failed") }
         try "WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nFixture caption\n".write(
             to: directory.appendingPathComponent("en.vtt"), atomically: true, encoding: .utf8)
 
@@ -607,6 +595,55 @@ final class PlayerEngineLiveTests: XCTestCase {
                       "every request, including segments and the caption, carries the required Referer")
         XCTAssertTrue(requests.allSatisfy { $0["_repeated"] == "" }, "no header is sent twice: \(requests)")
         XCTAssertEqual(Set(requests.compactMap { $0["User-Agent"] }).count, 1, "one User-Agent on every request")
+    }
+
+    /// The next episode may come from a site that wants other headers. It is
+    /// opened ahead with its own, and the switch goes on with what was opened.
+    func testTheNextEpisodeOpensAheadWithItsOwnHeaders() async throws {
+        try requireEngine()
+        let directory = try hlsFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.copyItem(at: directory.appendingPathComponent("master.m3u8"), to: directory.appendingPathComponent("next.m3u8"))
+        let server = try HeaderLoggingServer(directory: directory.path)
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.port)"
+        let next = "\(base)/next.m3u8", headers = ["Referer": "https://next.example/"]
+
+        let view = makeHostedView()
+        var restarts = 0
+        view.onPlaybackRestart = { restarts += 1 }
+        view.setup(streamURL: "\(base)/master.m3u8", headers: ["Referer": "https://ref.example/"], subtitles: [], audioTracks: [], startAt: nil)
+        try await waitUntil(timeout: 10) { restarts > 0 }
+        view.queueNext(url: next, headers: headers, isFile: false)
+        func ahead() -> [[String: String]] { server.requests().filter { $0["Referer"] == "https://next.example/" } }
+        try await waitUntil(timeout: 10) { ahead().count > 1 }
+        XCTAssertEqual(ahead().first?["_path"], "/next.m3u8")
+        XCTAssertTrue(ahead().dropFirst().contains { $0["_path"]?.hasPrefix("/seg") == true }, "its first pieces too")
+
+        let before = restarts
+        view.loadStream(resource: try .remote(next), headers: headers, startAt: nil, usesQueuedNext: true)
+        try await waitUntil(timeout: 5) { restarts > before }
+        XCTAssertGreaterThan(restarts, before)
+        XCTAssertEqual(server.requests().filter { $0["_path"] == "/next.m3u8" }.count, 1, "what was opened ahead is used, not opened again")
+        XCTAssertEqual(server.requests().filter { $0["_path"] == "/next.m3u8" }.first?["Referer"], "https://next.example/")
+    }
+
+    /// The fixture as HLS, in a folder the caller removes.
+    private func hlsFixture() throws -> URL {
+        let ffmpeg = ProcessInfo.processInfo.environment["CS_FIXTURE_FFMPEG"] ?? "/opt/homebrew/bin/ffmpeg"
+        guard FileManager.default.isExecutableFile(atPath: ffmpeg) else { throw XCTSkip("ffmpeg not available to build the HLS fixture") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("cs-hls-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let segmenter = Process()
+        segmenter.executableURL = URL(fileURLWithPath: ffmpeg)
+        segmenter.arguments = ["-hide_banner", "-loglevel", "error", "-y", "-i", Self.fixture, "-c", "copy", "-f", "hls",
+                               "-hls_time", "1", "-hls_playlist_type", "vod",
+                               "-hls_segment_filename", directory.appendingPathComponent("seg%02d.ts").path,
+                               directory.appendingPathComponent("master.m3u8").path]
+        try segmenter.run()
+        segmenter.waitUntilExit()
+        guard segmenter.terminationStatus == 0 else { throw XCTSkip("HLS fixture generation failed") }
+        return directory
     }
 
     /// The DASH demuxer opens each segment through its own
