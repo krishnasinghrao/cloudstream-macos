@@ -490,6 +490,16 @@ actor DaemonClient {
         try await post("settings/network/clearCache", body: EmptyBody())
     }
 
+    /// The Mac's network changed, came back or woke with it: the engine drops
+    /// the connections that went quiet and asks its DNS server anew.
+    func networkChanged() async {
+        do {
+            let _: Acknowledgement = try await post("network/changed", body: EmptyBody())
+        } catch {
+            DaemonLog.client("network.engine_not_told", fields: ["error": error.localizedDescription])
+        }
+    }
+
     func testConnectivity(providers: [String] = []) async throws -> [ConnectivityResultDto] {
         try await post("network/test", body: ConnectivityTestRequestDto(providers: providers))
     }

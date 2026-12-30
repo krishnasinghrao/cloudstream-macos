@@ -40,6 +40,28 @@ final class ConnectivityTests: XCTestCase {
         XCTAssertNil(ConnectionSpeed.shared.rate(of: "cdn.example"), "the Mac may have woken somewhere else")
     }
 
+    func testAChangeAReturnAndAWakeTogetherTellTheEngineOnce() async throws {
+        let monitor = ConnectivityMonitor()
+        defer { monitor.stop(); ConnectionSpeed.shared.reset() }
+        var told = 0
+        monitor.tellEngine = { told += 1 }
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,192.168.1.1")
+        try await Task.sleep(for: ConnectivityMonitor.engineNoticeDelay + .milliseconds(300))
+        XCTAssertEqual(told, 0, "the network found at launch is no change")
+
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,10.0.0.1")
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,utun4,10.0.0.1")
+        monitor.noteWake()
+        try await Task.sleep(for: ConnectivityMonitor.engineNoticeDelay + .milliseconds(300))
+        XCTAssertEqual(told, 1, "one call for all three")
+
+        monitor.handle(online: false, expensive: false, constrained: false, debounce: .milliseconds(10))
+        try await Task.sleep(for: .milliseconds(100))
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,utun4,10.0.0.1")
+        try await Task.sleep(for: ConnectivityMonitor.engineNoticeDelay + .milliseconds(300))
+        XCTAssertEqual(told, 2, "the network came back")
+    }
+
     func testDoHURLValidation() {
         XCTAssertTrue(NetworkSettingsView.isValidDoHURL("https://dns.example/dns-query"))
         XCTAssertFalse(NetworkSettingsView.isValidDoHURL("http://dns.example/dns-query"))

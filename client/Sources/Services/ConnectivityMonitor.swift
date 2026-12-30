@@ -40,7 +40,27 @@ final class ConnectivityMonitor {
         lastWake = instant
         // The Mac may have woken somewhere else, on another network.
         ConnectionSpeed.shared.reset()
+        noteNetworkChange()
     }
+
+    /// Tells the engine that connections it still holds may lead nowhere.
+    /// Tests replace it.
+    @ObservationIgnored var tellEngine: @MainActor () async -> Void = {
+        guard AppState.shared.isEngineReady else { return }
+        await DaemonClient.shared.networkChanged()
+    }
+    @ObservationIgnored private var engineNotice: Task<Void, Never>?
+
+    /// One call for a change that arrives in several steps, as a VPN's does.
+    private func noteNetworkChange() {
+        engineNotice?.cancel()
+        engineNotice = Task { [weak self] in
+            do { try await Task.sleep(for: Self.engineNoticeDelay) } catch { return }
+            await self?.tellEngine()
+        }
+    }
+
+    static let engineNoticeDelay: Duration = .milliseconds(500)
 
     /// The network in use: its interfaces, gateways and kind. A change while
     /// online (Wi-Fi to Ethernet, a Wi-Fi with another gateway, a VPN) makes
@@ -82,6 +102,8 @@ final class ConnectivityMonitor {
         generation = UUID()
         pendingChange?.cancel()
         pendingChange = nil
+        engineNotice?.cancel()
+        engineNotice = nil
         monitor?.cancel()
         monitor = nil
     }
@@ -94,6 +116,7 @@ final class ConnectivityMonitor {
             if isOnline, let previous = networkSignature, previous != signature {
                 ConnectionSpeed.shared.reset()
                 DaemonLog.client("network.changed")
+                noteNetworkChange()
             }
             networkSignature = signature
         }
@@ -118,6 +141,7 @@ final class ConnectivityMonitor {
         isOnline = online
         DaemonLog.client("network.path_changed", fields: ["online": String(online)])
         if online {
+            noteNetworkChange()
             DownloadService.shared.resumeAfterNetworkReturn()
         } else {
             DownloadService.shared.suspendForNetworkLoss()
