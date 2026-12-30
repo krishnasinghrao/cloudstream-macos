@@ -47,7 +47,7 @@ final class ConnectivityTests: XCTestCase {
     }
 
     func testNetworkSettingsDecodes() throws {
-        let json = #"{"dns":"quad9","customDohUrl":null,"httpCacheMb":50,"retryOnNetworkError":true,"resolvers":[{"id":"system","label":"System"}],"cacheSizeBytes":1024}"#
+        let json = #"{"dns":"quad9","customDohUrl":null,"httpCacheMb":50,"resolvers":[{"id":"system","label":"System"}],"cacheSizeBytes":1024}"#
         let settings = try JSONDecoder().decode(NetworkSettingsDto.self, from: Data(json.utf8))
         XCTAssertEqual(settings.dns, "quad9")
         XCTAssertEqual(settings.resolvers.first?.id, "system")

@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Settings ▸ Network: DNS-over-HTTPS
-/// resolver and retries — all applied inside the daemon, where every
-/// provider request is made — plus a per-provider reachability test. The
-/// HTTP cache is in Settings ▸ Storage.
+/// Settings ▸ Network: the DNS-over-HTTPS resolver, applied inside the
+/// daemon, where every provider request is made, and a per-provider
+/// reachability test. The HTTP cache is in Settings ▸ Storage.
 struct NetworkSettingsView: View {
     @Environment(AppState.self) private var appState
 
@@ -61,8 +60,6 @@ struct NetworkSettingsView: View {
                         .foregroundStyle(.red)
                 }
             }
-
-            Toggle("Retry once after a network error", isOn: binding(\.retryOnNetworkError))
 
             // Shown once the engine reports the setting (an older engine has none).
             if draft.githubMirror != nil {
@@ -159,7 +156,6 @@ struct NetworkSettingsView: View {
     private var hasChanges: Bool {
         guard let saved, let current = effectiveDraft else { return false }
         return current.dns != saved.dns
-            || current.retryOnNetworkError != saved.retryOnNetworkError
             || current.githubMirror != saved.githubMirror
             || (current.dns == "custom" && current.customDohUrl != saved.customDohUrl)
     }

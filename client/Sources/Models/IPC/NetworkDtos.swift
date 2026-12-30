@@ -12,7 +12,6 @@ struct NetworkSettingsDto: Codable, Sendable, Equatable {
     var dns: String
     var customDohUrl: String?
     var httpCacheMb: Int
-    var retryOnNetworkError: Bool
     /// Download GitHub-hosted repositories through jsDelivr. Nil from an
     /// older engine, which then keeps its own value when this is sent back.
     var githubMirror: Bool? = nil
