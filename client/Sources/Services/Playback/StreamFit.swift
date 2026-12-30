@@ -102,6 +102,10 @@ struct StreamFit: Equatable {
     /// costs is the same with 4 seconds or more, and an uneven one costs about
     /// half with 2, since the wait is no longer than the dip.
     static let resumeSeconds = 2
+    /// The same right after a start or a jump. The sound output takes all there
+    /// is at once then, so a source barely fast enough stops once, and only
+    /// needs a moment.
+    static let startSeconds = 1
 
     /// What mpv keeps ahead: `demuxer-max-bytes`. Only bytes
     /// limit the read-ahead: `cache-secs` is left at mpv's default (about

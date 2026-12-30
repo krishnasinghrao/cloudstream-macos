@@ -503,6 +503,7 @@ final class MetalVideoView: NSView {
                 },
                 onPlaybackRestart: { [weak self] in
                     self?.showedPicture = true
+                    self?.waitShortly()
                     self?.watchStartPace()
                     self?.onPlaybackRestart?()
                 },
@@ -870,6 +871,26 @@ final class MetalVideoView: NSView {
 
     private var showedPicture = false
 
+    /// Where the video began to play after a load or a jump; nil until heard,
+    /// and `waitsShortly` until it has played a second from there.
+    private var playedFrom: Double?
+    private var waitsShortly = false
+
+    /// A stop right after a start or a jump waits for less than a later one.
+    private func waitShortly() {
+        guard let mpv = mpvHandle else { return }
+        (waitsShortly, playedFrom) = (true, nil)
+        Self.setStringAsync(mpv, "cache-pause-wait", String(StreamFit.startSeconds))
+    }
+
+    private func notePlayed(to position: Double) {
+        guard waitsShortly, let mpv = mpvHandle else { return }
+        guard let playedFrom else { playedFrom = position; return }
+        guard abs(position - playedFrom) > 1 else { return }
+        waitsShortly = false
+        Self.setStringAsync(mpv, "cache-pause-wait", String(StreamFit.resumeSeconds))
+    }
+
     /// mpv could not open or go on with the file.
     private func handleFileError(_ reason: String) {
         guard let loader = loaders.current?.loader else { reportPlaybackFailure(reason); return }
@@ -996,6 +1017,7 @@ final class MetalVideoView: NSView {
             }
         case "time-pos":
             elapsedHeardAt = .now
+            if let position = value.doubleValue { notePlayed(to: position) }
         case "paused-for-cache":
             isStarved = value.boolValue ?? false
             loaders.current?.loader.noteStarving(isStarved)
