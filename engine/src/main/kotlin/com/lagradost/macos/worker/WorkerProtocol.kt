@@ -260,6 +260,8 @@ internal data class ExtractRequest(
     val visited: List<String> = emptyList(),
     val hops: Int = 0,
     val budgetMs: Long? = null,
+    /** Only an extractor that names the address's own host may answer; none is no failure. */
+    val exactOnly: Boolean = false,
 )
 @Serializable internal data class VerifyRequest(val provider: String, val data: String)
 @Serializable internal data class ConfigureRequest(val provider: String, val url: String? = null, val credentials: String? = null,
