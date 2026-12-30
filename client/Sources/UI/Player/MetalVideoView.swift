@@ -639,27 +639,24 @@ final class MetalVideoView: NSView {
         watch(entry)
         loader?.start()
         var args = ["loadfile", entry?.address ?? resource.url, "replace"]
-        var fileOptions: [String] = []
         if let ladder, let quality {
             args[1] = "lavf://" + ladder.address(of: quality)
-            // An address that holds the playlist has no name to tell it by.
-            fileOptions.append("demuxer-lavf-format=hls")
         }
+        // An address that holds the playlist has no name to tell it by.
+        let format = quality == nil ? "" : "hls"
         // Per-file `start=` opens directly at the resume point instead of
         // loading from 0:00 and seeking afterwards. mpv ≥ 0.38 syntax:
         // loadfile <url> <flags> <index> <options>.
-        fileOptions += Self.startOptions(at: startAt, exactly: loading.startsExactly || resource.origin == .authorizedLocal)
+        let fileOptions = Self.startOptions(at: startAt, exactly: loading.startsExactly || resource.origin == .authorizedLocal)
         // The request headers as FFmpeg's `headers` demuxer
         // option, so the nested HTTP contexts the HLS and DASH demuxers open for
-        // segments, keys and initialization data carry them too. Per file, so
-        // they apply to this stream only; a decryption key rides along the same
-        // way. The per-file value replaces the global option, so it repeats the
-        // protocol confinement. FFmpeg sets each header once (the option
-        // replaces the one mpv derives from `http-header-fields`).
+        // segments, keys and initialization data carry them too; a decryption
+        // key rides along the same way. Set anew with every load, protocol
+        // confinement included. Not as an option of the file: mpv would open
+        // the queued next episode with it as well (`queueNext`). FFmpeg sets
+        // each header once (the option replaces the one mpv derives from
+        // `http-header-fields`).
         let demuxer = Self.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent, decryption: decryption, cookies: ladder?.cookies)
-        if demuxer != Self.demuxerOptions {
-            fileOptions.append(Self.lengthPrefixed("demuxer-lavf-o", demuxer))
-        }
         if !fileOptions.isEmpty { args += ["-1", fileOptions.joined(separator: ",")] }
         let loadArgs = args
         let httpOptions = Self.httpStreamOptions(for: resource.url)
@@ -674,6 +671,8 @@ final class MetalVideoView: NSView {
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
             Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
             Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
+            Self.setStringAsync(mpv, "demuxer-lavf-o", demuxer)
+            Self.setStringAsync(mpv, "demuxer-lavf-format", format)
             // HLS: the variant this connection can carry (`max` until it is measured).
             Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
             Self.setStringAsync(mpv, "alang", languages.audio.joined(separator: ","))
@@ -920,8 +919,8 @@ final class MetalVideoView: NSView {
     /// global value left a high-bitrate stream a few seconds of protection).
     /// The headers are the next episode's: the playing file took its own when
     /// it opened. They are set for the whole player, because mpv opens ahead
-    /// with the player's options, and throws away what it opened when an option
-    /// of FFmpeg's (`demuxer-lavf-o`) changed or came with the entry.
+    /// with the options in force, not with the entry's, and throws away what it
+    /// opened when the entry brings an option of FFmpeg's (`demuxer-lavf-o`).
     /// - Parameter isFile: one file, which the loader may read.
     func queueNext(url: String, headers: [String: String], isFile: Bool = true) {
         guard let mpv = mpvHandle else { return }
@@ -931,6 +930,9 @@ final class MetalVideoView: NSView {
         let userAgent = split.userAgent ?? defaultUserAgent ?? ""
         Self.setStringListAsync(mpv, "http-header-fields", split.fields)
         Self.setStringAsync(mpv, "user-agent", userAgent)
+        Self.setStringAsync(mpv, "stream-lavf-o", Self.httpStreamOptions(for: url))
+        Self.setStringAsync(mpv, "demuxer-lavf-o", Self.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent, decryption: nil))
+        Self.setStringAsync(mpv, "demuxer-lavf-format", "")
         var next: MediaLoaderSlot.Entry?
         if isFile, readsThroughLoader, let resource = try? PlaybackResource.remote(url) {
             next = loaders.setNext(MediaLoader.make(for: resource, headers: headers, userAgent: userAgent, moreConnections: moreConnections))

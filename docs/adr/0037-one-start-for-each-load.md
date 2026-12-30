@@ -57,8 +57,9 @@ after a stop, for the whole film: on a source that lacked two minutes it said 72
 **The next episode opens ahead with its own headers**, five minutes before the end
 instead of one, from links kept for 20 minutes instead of 3. It was refused when the
 two links needed different headers.
-mpv opens ahead with the player's options, so those are set when it is queued. An
-entry with FFmpeg options of its own (`demuxer-lavf-o`) would be opened twice.
+mpv opens ahead with the options in force, so those are set when it is queued, and
+no file carries FFmpeg options of its own any more (`demuxer-lavf-o`): the playing
+one's reached the pieces of the next stream, and the next one's made mpv open it twice.
 
 **The player test set starts streams in the middle**, plays a DASH stream made of
 whole files, and has a server that refuses the pieces.
