@@ -1,5 +1,6 @@
 package com.lagradost.macos
 
+import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.newAudioFile
 import com.lagradost.cloudstream3.newSubtitleFile
@@ -106,21 +107,26 @@ internal object ExtractorRouter {
 
     /** Installations to try for [url], at most one per installation. */
     fun candidates(url: String, exclude: Set<String>): List<WorkerHandle> {
-        val registered = registrations().filter { it.first.installationId !in exclude }
-        val compareUrl = url.lowercase().replace(schemaStripRegex, "")
-        val urlHost = hostOf(url)
-        fun matching(test: (ExtractorDescriptor, String) -> Boolean) = registered
-            .filter { (_, extractors) -> extractors.asReversed().any { extractor ->
-                claimedHost(extractor.mainUrl)?.let { test(extractor, it) } == true
-            } }
-            .map { it.first }
-        val byPrefix = matching { extractor, _ -> compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, "")) }
         // The hosts are compared too: for a short one, the shared "https://" alone makes the addresses look alike.
-        val byMirror = matching { extractor, host ->
+        val urlHost = hostOf(url)
+        val byMirror = matching(exclude) { extractor, host ->
             Levenshtein.partialRatio(extractor.mainUrl, url) > 80 && Levenshtein.partialRatio(host, urlHost) > 60
         }
-        return (byPrefix + byMirror).distinctBy { it.installationId }.take(MAX_CANDIDATES)
+        return (byPrefix(url, exclude) + byMirror).distinctBy { it.installationId }.take(MAX_CANDIDATES)
     }
+
+    /** Installations with an extractor that [url] begins with. */
+    private fun byPrefix(url: String, exclude: Set<String>): List<WorkerHandle> {
+        val compareUrl = url.lowercase().replace(schemaStripRegex, "")
+        return matching(exclude) { extractor, _ -> compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, "")) }
+    }
+
+    private fun matching(exclude: Set<String>, test: (ExtractorDescriptor, host: String) -> Boolean): List<WorkerHandle> =
+        registrations().filter { (handle, extractors) ->
+            handle.installationId !in exclude && extractors.any { extractor ->
+                claimedHost(extractor.mainUrl)?.let { test(extractor, it) } == true
+            }
+        }.map { it.first }
 
     /** The host an address names, without scheme and `www.`. */
     private fun hostOf(url: String): String =
@@ -170,6 +176,25 @@ internal object ExtractorRouter {
             }
         } finally { routes.release() }
         return empty(failures)
+    }
+
+    /** Whether an extension other than [origin] ships an extractor that names [url]'s very host. */
+    fun claimsExactly(url: String, origin: String): Boolean = byPrefix(url, setOf(origin)).isNotEmpty()
+
+    /**
+     * Extracts [url] as [provider]'s own extension would: in that extension's
+     * process, whose `loadExtractor` tries its extractors and the built-in ones
+     * and asks the engine for those of others.
+     */
+    suspend fun extractFor(provider: MainAPI, url: String, referer: String?): LinksResponseDto {
+        if (provider !is RemoteProvider) return ProviderExecutor.extract(url, referer)
+        val request = ExtractRequest(url, referer, visited = listOf(provider.handle.installationId), hops = 0, budgetMs = OperationBudget.DEFAULT_MS)
+        return try {
+            sanitize(provider.handle.call(Op.EXTRACT, FrameCodec.json.encodeToJsonElement(ExtractRequest.serializer(), request),
+                LinksResponseDto.serializer(), OperationBudget.DEFAULT_MS + OperationBudget.WORKER_MARGIN_MS))
+        } catch (failure: Throwable) {
+            empty(listOf(OperationFailures.capture(provider, "extract", failure).failure))
+        }
     }
 
     /**

@@ -964,6 +964,9 @@ suspend fun loadExtractor(
         }
     }
 
+    // An extractor of another process that names this very host comes before a like name here.
+    if (askHost(ExtractorRouting.exact, currentUrl, referer, subtitleCallback, callback)) return true
+
     // this is to match mirror domains - like example.com, example.net
     for (extractor in apisSnapshot.reversed()) {
         if (Levenshtein.partialRatio(
@@ -988,23 +991,39 @@ suspend fun loadExtractor(
     }
 
     // Hosts that run extractors outside this process get the last word.
-    val fallback = ExtractorRouting.fallback ?: return false
-    return try {
-        fallback(currentUrl, referer, subtitleCallback, callback)
-    } catch (e: Exception) {
-        if (e is CancellationException) throw e
-        logError(e)
-        false
-    }
+    return askHost(ExtractorRouting.fallback, currentUrl, referer, subtitleCallback, callback)
+}
+
+private suspend fun askHost(
+    hook: (suspend (String, String?, (SubtitleFile) -> Unit, (ExtractorLink) -> Unit) -> Boolean)?,
+    url: String,
+    referer: String?,
+    subtitleCallback: (SubtitleFile) -> Unit,
+    callback: (ExtractorLink) -> Unit,
+): Boolean = try {
+    hook?.invoke(url, referer, subtitleCallback, callback) ?: false
+} catch (e: Exception) {
+    if (e is CancellationException) throw e
+    logError(e)
+    false
 }
 
 /**
- * Host hook for extractors registered outside this process, e.g. by other
- * extensions when each extension runs in its own process. Consulted by
- * [loadExtractor] only after no registered extractor claimed the URL.
+ * Host hooks for extractors registered outside this process, e.g. by other
+ * extensions when each extension runs in its own process. [loadExtractor] asks
+ * [exact] when no extractor here names the URL's host, for one elsewhere that
+ * does, and [fallback] after none here was even alike.
  * Unset (null) on Android, where all extractors share one process.
  */
 object ExtractorRouting {
+    @Volatile
+    var exact: (suspend (
+        url: String,
+        referer: String?,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ) -> Boolean)? = null
+
     @Volatile
     var fallback: (suspend (
         url: String,

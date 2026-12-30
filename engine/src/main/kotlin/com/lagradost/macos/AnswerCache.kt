@@ -2,6 +2,8 @@ package com.lagradost.macos
 
 import com.lagradost.macos.models.DetailsDto
 import com.lagradost.macos.models.SearchResultDto
+import com.lagradost.macos.models.StreamLinkDto
+import com.lagradost.macos.models.SubtitleDto
 
 /**
  * Provider answers kept in memory, the least recently used out first: at most
@@ -54,6 +56,20 @@ internal class AnswerCache<T : Any>(
         const val MAX_TEXT = 16L * 1024 * 1024
     }
 }
+
+/** How much text the links and subtitles of one answer may hold: an extension decides how long each is. */
+internal object AnswerText {
+    const val MAX_LINK_CHARS = 512 * 1024
+    const val MAX_ANSWER_CHARS = 4 * 1024 * 1024
+}
+
+/** Characters of all text in the link. */
+internal fun StreamLinkDto.textLength(): Int =
+    (length(url, name, source, type, extractorData, drm?.kid, drm?.key) + headers.textLength() + playlist.sumOf { length(it) } +
+        audioTracks.sumOf { length(it.url, it.label, it.language) + it.headers.textLength() }).toInt()
+
+/** Characters of all text in the subtitle. */
+internal fun SubtitleDto.textLength(): Int = (length(url, language, label, mimeType) + headers.textLength()).toInt()
 
 private fun length(vararg texts: String?): Long = texts.sumOf { (it?.length ?: 0).toLong() }
 

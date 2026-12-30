@@ -157,6 +157,8 @@ data class SubtitleDto(
     val language: String,
     val label: String? = null,
     val mimeType: String? = null,
+    /** What the subtitle's host needs to serve it; empty for most. */
+    val headers: Map<String, String> = emptyMap(),
 )
 
 @Serializable

@@ -8482,7 +8482,9 @@ public final class com/lagradost/cloudstream3/utils/ExtractorLinkType : java/lan
 
 public final class com/lagradost/cloudstream3/utils/ExtractorRouting {
 	public static final field INSTANCE Lcom/lagradost/cloudstream3/utils/ExtractorRouting;
+	public final fun getExact ()Lkotlin/jvm/functions/Function5;
 	public final fun getFallback ()Lkotlin/jvm/functions/Function5;
+	public final fun setExact (Lkotlin/jvm/functions/Function5;)V
 	public final fun setFallback (Lkotlin/jvm/functions/Function5;)V
 }
 

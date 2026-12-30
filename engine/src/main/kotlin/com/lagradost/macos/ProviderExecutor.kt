@@ -278,6 +278,9 @@ object ProviderExecutor {
     internal fun normalizedQuery(query: String): String =
         query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").lowercase(java.util.Locale.ROOT)
 
+    /** False in a worker: the engine keeps the answers, and asks again only when it wants new ones. */
+    @Volatile internal var remembersAnswers = true
+
     private fun searchCacheKey(provider: MainAPI, query: String) = "${PluginBridge.providerId(provider)}\u0000${normalizedQuery(query)}"
 
     private fun cachedSearch(key: String): ProviderSearchResult? = synchronized(searchCache) {
@@ -291,7 +294,7 @@ object ProviderExecutor {
 
     /** Kept unless an invalidation came after the search began ([generation]): that answer may be the replaced extension's. */
     private fun storeSearch(key: String, result: ProviderSearchResult, generation: Long) {
-        if (result.error != null || result.failure != null || result.results.isEmpty()) return
+        if (!remembersAnswers || result.error != null || result.failure != null || result.results.isEmpty()) return
         synchronized(searchCache) { if (cacheGeneration.get() == generation) searchCache[key] = CachedSearch(result, now()) }
     }
 
@@ -478,7 +481,7 @@ object ProviderExecutor {
 
     /** @param generation [cacheGeneration] when the load began; nil stores unconditionally. */
     internal fun storeDetails(provider: MainAPI, url: String, details: DetailsDto, generation: Long? = null) = synchronized(detailsCache) {
-        if (generation == null || cacheGeneration.get() == generation) detailsCache[detailsCacheKey(provider, url)] = CachedDetails(details, now())
+        if (remembersAnswers && (generation == null || cacheGeneration.get() == generation)) detailsCache[detailsCacheKey(provider, url)] = CachedDetails(details, now())
     }
 
     /**
