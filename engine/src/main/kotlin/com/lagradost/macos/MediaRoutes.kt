@@ -20,7 +20,6 @@ import com.lagradost.macos.models.VerifierStartRequestDto
 import com.lagradost.macos.models.VerifierStartResponseDto
 import com.lagradost.macos.models.VerifierStopRequestDto
 import com.lagradost.macos.models.HomeStreamEventDto
-import com.lagradost.macos.models.WorkerLibraryRequestDto
 import com.lagradost.macos.models.WorkerPinRequestDto
 import com.lagradost.macos.models.WorkerPinResponseDto
 import com.lagradost.macos.models.WorkerUnpinRequestDto
@@ -42,8 +41,6 @@ import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
 import io.ktor.server.routing.head
 import io.ktor.server.routing.post
-import com.lagradost.macos.worker.Op
-import com.lagradost.macos.worker.WorkerWarmth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -113,7 +110,6 @@ internal fun Route.mediaRoutes() {
             ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
         val providers = ProviderExecutor.providers(filter)
-        providers.forEach { WorkerWarmth.recordUse(it, Op.SEARCH) }
         val json = Json { encodeDefaults = true }
 
         // NDJSON: one SearchStreamEventDto per line; results stream in per
@@ -162,7 +158,6 @@ internal fun Route.mediaRoutes() {
             return@get
         }
 
-        WorkerWarmth.recordUse(provider, Op.HOME)
         val home: HomePageDto = try { ProviderExecutor.loadHome(provider, page) }
         catch (failure: OperationException) {
             call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
@@ -192,7 +187,6 @@ internal fun Route.mediaRoutes() {
                 ErrorResponseDto(error = "invalid request", detail = "usage: /home/stream?plugin=<provider>&page=<n>"))
             return@get
         }
-        WorkerWarmth.recordUse(provider, Op.HOME)
         val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
@@ -244,7 +238,7 @@ internal fun Route.mediaRoutes() {
                 HttpStatusCode.BadRequest,
                 ErrorResponseDto(
                     error = "invalid request",
-                    detail = "usage: /details?plugin=<provider>&url=<result url>[&refresh=1][&background=1]",
+                    detail = "usage: /details?plugin=<provider>&url=<result url>[&refresh=1]",
                 ),
             )
             return@get
@@ -261,9 +255,6 @@ internal fun Route.mediaRoutes() {
         }
 
         val refresh = call.request.queryParameters["refresh"] == "1"
-        // background=1: the app's own library fill, episode checks and pages
-        // loaded for a resting pointer, which aren't the user using the extension.
-        if (call.request.queryParameters["background"] != "1") WorkerWarmth.recordUse(provider, Op.DETAILS)
         val details = try { ProviderExecutor.loadDetails(provider, url, refresh) }
         catch (failure: OperationException) {
             call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
@@ -303,7 +294,6 @@ internal fun Route.mediaRoutes() {
             return@post
         }
 
-        WorkerWarmth.recordUse(provider, Op.LINKS)
         call.withConnectionCancellation {
             val links: LinksResponseDto = ProviderExecutor.loadLinks(provider, request.data, refresh = request.refresh, budgetMs = request.budgetMs)
             val failure = links.failures.firstOrNull()
@@ -359,7 +349,6 @@ internal fun Route.mediaRoutes() {
             )
             return@post
         }
-        WorkerWarmth.recordUse(provider, Op.LINKS)
 
         val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
@@ -416,26 +405,6 @@ internal fun Route.mediaRoutes() {
         val request = call.receive<WorkerPinRequestDto>()
         val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
         call.respond(WorkerPinResponseDto(pinId = handle?.let { com.lagradost.macos.worker.WorkerPool.pin(it) }))
-    }
-
-    // POST /workers/warm — starts the Home provider's worker while the app
-    // is still starting, so the first Home request finds it running.
-    post("/workers/warm") {
-        Metrics.recordRequest("workers/warm")
-        val request = call.receive<WorkerPinRequestDto>()
-        val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
-        val warming = handle?.let { com.lagradost.macos.worker.WorkerPool.warm(it) } ?: false
-        call.respond(mapOf("status" to if (warming) "starting" else "unchanged"))
-    }
-
-    // POST /workers/library — how many library titles come from each
-    // provider; one of the things that decides which extensions stay running.
-    post("/workers/library") {
-        Metrics.recordRequest("workers/library")
-        val request = call.receive<WorkerLibraryRequestDto>()
-        com.lagradost.macos.worker.WorkerWarmth.libraryTitles = request.titles.entries
-            .filter { it.key.length <= 200 && it.value > 0 }.take(500).associate { it.key to it.value.coerceAtMost(100_000) }
-        call.respond(mapOf("status" to "ok"))
     }
 
     post("/workers/unpin") {

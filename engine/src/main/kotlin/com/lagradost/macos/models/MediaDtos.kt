@@ -226,12 +226,6 @@ data class VerifierStopRequestDto(
     val jobId: String,
 )
 
-/** POST /workers/library — library titles by provider name, for ranking which extensions stay running. */
-@Serializable
-data class WorkerLibraryRequestDto(
-    val titles: Map<String, Int> = emptyMap(),
-)
-
 /** POST /workers/pin — keep a provider's extension worker running while the player uses it. */
 @Serializable
 data class WorkerPinRequestDto(
