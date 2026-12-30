@@ -495,27 +495,10 @@ final class AppState {
     }
 
     /// Refreshes the authoritative saved state without remote repository sync.
-    /// The provider whose worker to start at launch: the Home Discover
-    /// provider, only while Home shows Discover and the app is unlocked. A
-    /// hidden Discover section never asks for it, so warming would start an
-    /// extension process for nothing.
-    static func homeWorkerToWarm(preferences: UserPreferences, locked: Bool) -> String? {
-        guard !locked, preferences.showDiscoverOnHome, !preferences.discoverProvider.isEmpty else { return nil }
-        return preferences.discoverProvider
-    }
-
     func bootstrap() async {
         guard isEngineReady else { return }
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
-        // The Home provider's worker starts during the steps below, not after
-        // them, so Home's first request finds it running.
-        if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
-            Task { await DaemonClient.shared.warmWorker(provider: provider) }
-        }
-        // Which extensions the engine keeps running also depends on the library.
-        WorkerWarmthReport.engineStarted()
-        Task { await WorkerWarmthReport.sendIfChanged() }
         if !preferences.repositoryMigrationComplete {
             do {
                 try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)
@@ -691,8 +674,7 @@ final class AppState {
     /// view owns rendering the failure — no shared "error of the top of the
     /// path" that smears one screen's error onto the next.
     /// - Parameter refresh: bypass both this cache and the daemon's (⌘R).
-    /// - Parameter background: not the user opening the page (see `DaemonClient.details`).
-    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false, background: Bool = false) async -> Result<DetailsDto, Error> {
+    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false) async -> Result<DetailsDto, Error> {
         if !refresh, let cached = detailsCache.current(coordinate, generation: detailsGeneration) { return .success(cached) }
 
         guard isEngineReady else {
@@ -706,8 +688,7 @@ final class AppState {
             let details = try await DaemonClient.shared.details(
                 provider: coordinate.requestProvider,
                 url: coordinate.url,
-                refresh: refresh,
-                background: background,
+                refresh: refresh
             )
             // Stored under the generation that requested it: a change during
             // the request leaves this entry stale rather than authoritative.
@@ -736,7 +717,7 @@ final class AppState {
               hoverPrefetches.count < Self.maxHoverPrefetches else { return }
         hoverPrefetches.insert(coordinate)
         defer { hoverPrefetches.remove(coordinate) }
-        guard case .success(let details) = await loadDetails(for: coordinate, background: true),
+        guard case .success(let details) = await loadDetails(for: coordinate),
               let logo = TitleLogos.request(details.logoUrl, headers: details.posterHeaders) else { return }
         await ImageCache.shared.prefetch([logo])
     }

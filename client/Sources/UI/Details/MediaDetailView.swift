@@ -161,11 +161,7 @@ struct MediaDetailView: View {
                 TitleWarmup.shared.findLinksEarly(details, data: details.isSeries ? nextPick?.episode.data : details.movieData)
             }
         }
-        // Keeps the show's extension running while its page is open.
-        .onAppear {
-            TitleWarmup.shared.pageOpened(details)
-            windowSession.holdEdits(of: pageID, commit: saveNote)
-        }
+        .onAppear { windowSession.holdEdits(of: pageID, commit: saveNote) }
         .onDisappear {
             TitleWarmup.shared.pageClosed(details)
             windowSession.releaseEdits(of: pageID)

@@ -1429,14 +1429,6 @@ final class LibraryStore {
         try items(withWatchType: nil)
     }
 
-    /// How many library titles (any watch status, or a favourite) come from
-    /// each provider; the engine keeps the extensions behind them running.
-    func libraryTitlesByProvider() throws -> [String: Int] {
-        try titles().reduce(into: [:]) { counts, title in
-            if title.isListed { counts[title.providerName, default: 0] += 1 }
-        }
-    }
-
     /// `watchType == nil` means "All": every entry with an explicit status.
     /// A source merged into another title (ADR-0020) is shown through its
     /// primary, never as a card of its own.

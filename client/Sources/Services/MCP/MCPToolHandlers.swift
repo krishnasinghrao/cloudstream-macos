@@ -717,11 +717,9 @@ struct MCPToolDispatcher: Sendable {
                 "maxRunning": .int(limits.maxRunning),
                 "overflow": .int(limits.overflow),
                 "runningWorkers": .int(limits.runningWorkers),
-                "keepWarm": .int(limits.keepWarm),
                 "physicalMemoryBytes": limits.physicalMemoryBytes.map { .int(Int($0)) } ?? .null,
                 "maxIdleResidentBytes": .int(Int(limits.maxIdleResidentBytes)),
                 "idleStopMs": .int(Int(limits.idleStopMs)),
-                "warmIdleStopMs": .int(Int(limits.warmIdleStopMs)),
             ])
             return ok(def, MCPToolCallResponse.envelope(origin: .system, data: data))
 

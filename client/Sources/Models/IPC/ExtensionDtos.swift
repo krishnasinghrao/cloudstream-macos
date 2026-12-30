@@ -462,10 +462,8 @@ struct WorkerLimitsDto: Codable, Sendable, Hashable {
     let maxRunning: Int
     let overflow: Int
     let runningWorkers: Int
-    let keepWarm: Int
     var physicalMemoryBytes: Int64? = nil
     let maxIdleResidentBytes: Int64
     let idleStopMs: Int64
-    let warmIdleStopMs: Int64
 }
 

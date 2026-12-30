@@ -78,7 +78,6 @@ final class SavedTitlesTests: XCTestCase {
 
         try store.removeFromLibrary(itemIDs: [item.id])
         XCTAssertTrue(try store.favorites.isEmpty)
-        XCTAssertEqual(try store.libraryTitlesByProvider(), ["P": 2])
         try assertCurrent(store, count: 3, "removed from the lists")
     }
 

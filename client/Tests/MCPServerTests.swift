@@ -476,8 +476,8 @@ final class MCPBridgeToolTests: XCTestCase {
             plugins: { [plugin("inst1")] },
             health: { HealthDto(status: "ok", version: "1.5.0", ipcVersion: 7, uptimeMs: 100, providersLoaded: 1) },
             workerLimits: {
-                WorkerLimitsDto(maxRunning: 1, overflow: 1, runningWorkers: 0, keepWarm: 1, physicalMemoryBytes: 8_000_000_000,
-                                maxIdleResidentBytes: 536_870_912, idleStopMs: 300_000, warmIdleStopMs: 10_800_000)
+                WorkerLimitsDto(maxRunning: 1, overflow: 1, runningWorkers: 0, physicalMemoryBytes: 8_000_000_000,
+                                maxIdleResidentBytes: 536_870_912, idleStopMs: 300_000)
             },
             preflightExtension: { path in
                 ExtensionPreflightDto(runtimeProfile: "cloudstream-macos-runtime-6", sha256: String(repeating: "a", count: 64),
