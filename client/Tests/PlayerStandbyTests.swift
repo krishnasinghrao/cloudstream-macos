@@ -481,7 +481,7 @@ final class PlayerStandbyTests: XCTestCase {
         defer { vm.close() }
         vm.handleBuffering(true)
         await settle { stage.requests.count == 1 }
-        vm.extractTrailer = { _, _ in throw CancellationError() }
+        vm.extractTrailer = { _, _, _ in throw CancellationError() }
         await vm.playTrailer(TrailerDto(url: "https://trailer.example/watch", referer: nil, raw: false, headers: [:]), for: series())
         XCTAssertNil(vm.standby)
         XCTAssertEqual(stage.takeovers, 0)

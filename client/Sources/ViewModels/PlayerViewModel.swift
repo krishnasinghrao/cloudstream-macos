@@ -192,8 +192,8 @@ final class PlayerViewModel {
     @ObservationIgnored var showWindow: @MainActor (_ player: PlayerViewModel, _ activates: Bool) -> Void = {
         PlayerWindowController.shared.present(player: $0, activates: $1)
     }
-    @ObservationIgnored var extractTrailer: @MainActor (_ url: String, _ referer: String?) async throws -> LinksResponseDto = {
-        try await DaemonClient.shared.extract(url: $0, referer: $1)
+    @ObservationIgnored var extractTrailer: @MainActor (_ url: String, _ referer: String?, _ provider: String) async throws -> LinksResponseDto = {
+        try await DaemonClient.shared.extract(url: $0, referer: $1, provider: $2)
     }
     @ObservationIgnored var inspectManifest: @MainActor (MediaRelayResourceDto) async throws -> MediaManifestDto = {
         try await DaemonClient.shared.inspectManifest($0)
@@ -827,7 +827,7 @@ final class PlayerViewModel {
             phase = .resolving
             showWindow(self, true)
             do {
-                let response = try await extractTrailer(trailer.url, trailer.referer)
+                let response = try await extractTrailer(trailer.url, trailer.referer, details.providerKey)
                 // The user closed the window or started something else meanwhile.
                 guard generation == playGeneration else { return }
                 // One entry the policy refuses must not cost the others.

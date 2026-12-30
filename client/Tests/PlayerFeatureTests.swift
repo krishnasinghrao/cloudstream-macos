@@ -2529,7 +2529,8 @@ final class PlayerIntentTests: XCTestCase {
         vm.handleProgress(elapsed: 300, duration: 1440)
         vm.handleProgress(elapsed: 305, duration: 1440)
         var asked: [String] = []
-        vm.extractTrailer = { url, _ in
+        vm.extractTrailer = { url, _, provider in
+            XCTAssertEqual(provider, details.providerKey, "the title's own extension resolves its trailer")
             asked.append(url)
             throw URLError(.timedOut)
         }
@@ -2549,7 +2550,7 @@ final class PlayerIntentTests: XCTestCase {
         let refused = StreamLinkDto(url: "file:///etc/hosts", name: "refused", source: "t", quality: 1080, type: "video")
         var links = [refused, link("trailer")]
         var asked = 0
-        vm.extractTrailer = { _, _ in
+        vm.extractTrailer = { _, _, _ in
             asked += 1
             return LinksResponseDto(provider: "t", links: links, subtitles: [
                 SubtitleDto(url: "file:///etc/hosts", language: "en", label: nil, mimeType: nil),

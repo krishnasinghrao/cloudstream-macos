@@ -357,9 +357,9 @@ actor DaemonClient {
         try await post("media/inspect", body: resource)
     }
 
-    /// Runs the daemon's extractors on one URL (trailers).
-    func extract(url: String, referer: String?) async throws -> LinksResponseDto {
-        try await post("extract", body: ExtractRequestDto(url: url, referer: referer))
+    /// Resolves one URL (a trailer) in the worker of the extension that gave it.
+    func extract(url: String, referer: String?, provider: String) async throws -> LinksResponseDto {
+        try await post("extract", body: ExtractRequestDto(plugin: provider, url: url, referer: referer))
     }
 
     /// Starts the provider's `extractorVerifierJob` for a link that carries

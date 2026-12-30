@@ -231,6 +231,7 @@ struct LinksRequestDto: Encodable, Sendable {
 
 /// POST /extract (IPC v3): extractor-only resolution for a single URL.
 struct ExtractRequestDto: Encodable, Sendable {
+    let plugin: String
     let url: String
     let referer: String?
 }
