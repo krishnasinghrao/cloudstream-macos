@@ -31,10 +31,11 @@ internal class RouteHarness : AutoCloseable {
     fun post(path: String, body: String, auth: Boolean = true) = request(path, body, auth)
 
     /** Raw streaming connection so tests can reproduce a real disconnect/RST. */
-    fun streamSocket(path: String): java.net.Socket = java.net.Socket("127.0.0.1", port).apply {
+    fun streamSocket(path: String, post: String? = null): java.net.Socket = java.net.Socket("127.0.0.1", port).apply {
         soTimeout = 5_000
-        getOutputStream().write(("GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n" +
-            "Authorization: Bearer $token\r\nConnection: close\r\n\r\n").toByteArray())
+        val body = post?.let { "Content-Type: application/json\r\nContent-Length: ${it.toByteArray().size}\r\n" }.orEmpty()
+        getOutputStream().write(("${if (post == null) "GET" else "POST"} $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n" +
+            "Authorization: Bearer $token\r\n${body}Connection: close\r\n\r\n${post.orEmpty()}").toByteArray())
         getOutputStream().flush()
     }
 

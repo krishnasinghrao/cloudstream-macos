@@ -3,13 +3,13 @@ package com.lagradost.macos
 import com.lagradost.macos.models.ConnectivityTestRequestDto
 import com.lagradost.macos.models.ErrorResponseDto
 import com.lagradost.macos.models.NetworkSettingsDto
+import com.lagradost.macos.models.OperationFailureDto
 import com.lagradost.macos.models.ProviderInfoDto
 import com.lagradost.macos.models.ProviderTestEventDto
 import com.lagradost.macos.models.ProviderTestRequestDto
 import com.lagradost.macos.models.ResolverOptionDto
 import com.lagradost.macos.models.ExtractRequestDto
 import com.lagradost.macos.models.HealthDto
-import com.lagradost.macos.models.HomePageDto
 import com.lagradost.macos.models.LinksRequestDto
 import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.LinksStreamEventDto
@@ -31,7 +31,7 @@ import com.lagradost.macos.models.SolvePendingDto
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
-import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
 import io.ktor.server.request.uri
@@ -65,6 +65,10 @@ internal fun <T> ndjsonLine(json: Json, serializer: SerializationStrategy<T>, va
         append('\n')
     }
 }
+
+/** Answers with a failed stage's own status and sentence. */
+private suspend fun ApplicationCall.respondFailure(failure: OperationFailureDto) =
+    respond(HttpStatusCode.fromValue(OperationFailures.status(failure)), ErrorResponseDto(failure.publicMessage, failure = failure))
 
 /**
  * Provider, media, solver, network and diagnostics routes. Handlers validate
@@ -158,16 +162,13 @@ internal fun Route.mediaRoutes() {
             return@get
         }
 
-        val home: HomePageDto = try { ProviderExecutor.loadHome(provider, page) }
-        catch (failure: OperationException) {
-            call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
-                ErrorResponseDto(failure.failure.publicMessage, failure = failure.failure))
-            return@get
+        call.withConnectionCancellation {
+            try {
+                val home = ProviderExecutor.loadHome(provider, page)
+                val failure = home.failures.firstOrNull()
+                if (home.outcome == "failure" && failure != null) call.respondFailure(failure) else call.respond(home)
+            } catch (failure: OperationException) { call.respondFailure(failure.failure) }
         }
-        val failure = home.failures.firstOrNull()
-        if (home.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
-            ErrorResponseDto(failure.publicMessage, failure = failure))
-        else call.respond(home)
     }
 
     // GET /home/stream — the same page as /home, with each section sent as
@@ -255,13 +256,11 @@ internal fun Route.mediaRoutes() {
         }
 
         val refresh = call.request.queryParameters["refresh"] == "1"
-        val details = try { ProviderExecutor.loadDetails(provider, url, refresh) }
-        catch (failure: OperationException) {
-            call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
-                ErrorResponseDto(failure.failure.publicMessage, failure = failure.failure))
-            return@get
+        // A page that another caller waits for goes on without this one.
+        call.withConnectionCancellation {
+            try { call.respond(ProviderExecutor.loadDetails(provider, url, refresh)) }
+            catch (failure: OperationException) { call.respondFailure(failure.failure) }
         }
-        call.respond(details)
     }
 
     // POST /links — episode data strings can be multi-KB; a GET URI cannot
@@ -297,9 +296,7 @@ internal fun Route.mediaRoutes() {
         call.withConnectionCancellation {
             val links: LinksResponseDto = ProviderExecutor.loadLinks(provider, request.data, refresh = request.refresh, budgetMs = request.budgetMs)
             val failure = links.failures.firstOrNull()
-            if (links.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
-                ErrorResponseDto(failure.publicMessage, failure = failure))
-            else call.respond(links)
+            if (links.outcome == "failure" && failure != null) call.respondFailure(failure) else call.respond(links)
         }
     }
 
@@ -319,7 +316,7 @@ internal fun Route.mediaRoutes() {
             )
             return@post
         }
-        call.respond(ProviderExecutor.extract(target, request.referer))
+        call.withConnectionCancellation { call.respond(ProviderExecutor.extract(target, request.referer)) }
     }
 
     // POST /links/stream — progressive NDJSON resolution. Each extractor result
@@ -631,7 +628,9 @@ internal fun Route.mediaRoutes() {
                     writer.flush()
                 }
             }
-            ProviderTester.runAll(providers, query) { emit(ProviderTestEventDto(type = "result", result = it)) }
+            call.withConnectionCancellation {
+                ProviderTester.runAll(providers, query) { emit(ProviderTestEventDto(type = "result", result = it)) }
+            }
             emit(ProviderTestEventDto(type = "done", total = providers.size))
         }
     }
