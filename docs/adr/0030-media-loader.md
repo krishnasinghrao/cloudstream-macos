@@ -32,6 +32,10 @@ local network, a host that wants small requests.
 - *The place it left stays open for six seconds.* Files with their index at
   the end, and files whose picture and sound lie apart, are read back and
   forth without a new request each time.
+- *It keeps the index of the last files* (amended 2026-12-31): up to four, 32 MB, in
+  memory (`OpenedFiles`). Nothing of a film shows before its whole index is there: for
+  two hours in one MP4 file about 3.6 MB, 9 seconds at 4 Mbit/s. A file of the same size
+  that begins with the same 4 KB is the same one, whatever its link.
 - *It steps aside.* A server without ranges, a playlist behind a file's
   address, an encryption that fails, a 403 at the start: the same load goes to
   FFmpeg, so nothing that played stops playing.

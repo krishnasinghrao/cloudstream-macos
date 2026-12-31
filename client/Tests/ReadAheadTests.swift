@@ -133,7 +133,7 @@ final class ReadAheadTests: XCTestCase {
         let source = MediaLoader.Source(url: url, headers: [:])
         var limits = MediaLoader.Limits()
         limits.window = 1 << 20
-        let loader = MediaLoader(source: source, hosts: MediaHosts(), limits: limits,
+        let loader = MediaLoader(source: source, hosts: MediaHosts(), opened: OpenedFiles(), limits: limits,
                                  transport: URLSessionMediaTransport(redirect: { _ in nil }))
         defer { loader.close() }
         let reader = try XCTUnwrap(loader.openReader(.video))

@@ -43,4 +43,4 @@ restored; the value is skipped.
 - A start waits up to a second for its choice when several links come one by one. A
   remembered source, or a search that ends, waits for nothing.
 - One request to one source for each start, unless it fails.
-- About 700 lines of the app are gone.
+- About 600 lines of the app are gone.

@@ -184,10 +184,10 @@ final class MediaLoaderTests: XCTestCase {
         return limits
     }
 
-    private func make(_ rules: FakeHost.Rules, headers: [String: String] = [:], hosts: MediaHosts = MediaHosts(), more: Bool = true,
-                      limits: MediaLoader.Limits? = nil) -> (loader: MediaLoader, host: FakeHost) {
+    private func make(_ rules: FakeHost.Rules, headers: [String: String] = [:], hosts: MediaHosts = MediaHosts(), opened: OpenedFiles = OpenedFiles(),
+                      more: Bool = true, limits: MediaLoader.Limits? = nil) -> (loader: MediaLoader, host: FakeHost) {
         let host = FakeHost(rules)
-        let loader = MediaLoader(source: .init(url: address, headers: headers), hosts: hosts, allowsMoreConnections: more,
+        let loader = MediaLoader(source: .init(url: address, headers: headers), hosts: hosts, opened: opened, allowsMoreConnections: more,
                                  limits: limits ?? quick, transport: host)
         addTeardownBlock { loader.close() }
         return (loader, host)
@@ -266,6 +266,23 @@ final class MediaLoaderTests: XCTestCase {
         await read(reader, from: (40 << 20) - 50_000, count: 50_000)
         await read(reader, from: 100_000, count: 3 << 20)
         XCTAssertEqual(host.requests.count, 2, "back to the request it left")
+    }
+
+    /// Opening a film again, also by a fresh link, doesn't wait for its index.
+    func testAFileOpenedBeforeHasItsIndexAtOnce() async throws {
+        let opened = OpenedFiles()
+        func requests(_ rules: FakeHost.Rules) async throws -> Int {
+            let (loader, host) = make(rules, opened: opened)
+            let reader = try XCTUnwrap(loader.openReader(.video))
+            await read(reader, from: 0, count: 100_000)
+            await read(reader, from: (40 << 20) - 300_000, count: 300_000)
+            loader.noteLoaded()
+            await read(reader, from: 100_000, count: 1 << 20)
+            return host.requests.count
+        }
+        var counts = [Int]()
+        for rules in [FakeHost.Rules(), .init(), .init(size: 41 << 20), .init()] { counts.append(try await requests(rules)) }
+        XCTAssertEqual(counts, [2, 1, 2, 1], "the third file is another one")
     }
 
     func testABrokenConnectionGoesOnWhereItStopped() async throws {

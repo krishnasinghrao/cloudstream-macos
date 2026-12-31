@@ -39,6 +39,8 @@ on real sources, and only its fixes came out, with the version after it.
   opening.
 - **Sources come in your order**: the one you picked for the title, then the order and the quality in
   Settings. The app no longer learns which ones to try first, and that setting is gone.
+- **Opening the same film again** is quicker: the index of a film in one file, several megabytes for a
+  long one, is kept until you quit CloudStream.
 
 ### Fixed
 
