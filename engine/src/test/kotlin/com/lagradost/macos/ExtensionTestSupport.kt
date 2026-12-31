@@ -21,7 +21,6 @@ internal object ExtensionTestSupport {
         DaemonRuntime.resetForTest()
         ProviderOverrides.clearForTest()
         ProviderExecutor.invalidateCaches()
-        RateLimiter.resetForTest()
         OperationHealth.clearForTest()
         RepositoryService.installations = RepositoryService.defaultInstallations()
     }

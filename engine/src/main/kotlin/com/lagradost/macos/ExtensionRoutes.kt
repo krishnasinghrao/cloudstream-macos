@@ -42,21 +42,18 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/repos/import") {
-        if (!limited("write")) return@post
         val request = call.receive<ReposImportRequestDto>()
         guarded { RepositoryService.importLegacyRepositories(request.urls); call.respond(mapOf("status" to "ok")) }
     }
 
     post("/repos/register") {
         Metrics.recordRequest("repos/register")
-        if (!limited("write")) return@post
         val request = call.receive<ReposImportRequestDto>()
         guarded { call.respond(RepositoryService.registerRepositories(request.urls)) }
     }
 
     post("/repos/sync") {
         Metrics.recordRequest("repos/sync")
-        if (!limited("sync")) return@post
         val request = call.receive<ReposSyncRequestDto>()
         guarded {
             val outcome = RepositoryService.sync(request.repoUrl)
@@ -75,7 +72,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/repos/consent") {
-        if (!limited("write")) return@post
         val request = call.receive<RepoConsentRequestDto>()
         guarded { call.respond(RepositoryService.setConsent(request.repoUrl, request.allow)) }
     }
@@ -92,7 +88,6 @@ internal fun Route.extensionRoutes() {
 
     post("/repos/remove") {
         Metrics.recordRequest("repos/remove")
-        if (!limited("write")) return@post
         val request = call.receive<RepoRemoveRequestDto>()
         guarded {
             if (manager.removeRepository(request.repoUrl, request.deleteDownloadedPlugins)) call.respond(mapOf("status" to "ok"))
@@ -102,7 +97,6 @@ internal fun Route.extensionRoutes() {
 
     post("/repos/trust") {
         Metrics.recordRequest("repos/trust")
-        if (!limited("sync")) return@post
         val request = call.receive<RepoTrustRequestDto>()
         guarded { call.respond(RepositoryService.reTrust(request.repoUrl)) }
     }
@@ -114,7 +108,6 @@ internal fun Route.extensionRoutes() {
 
     post("/plugins/install") {
         Metrics.recordRequest("plugins/install")
-        if (!limited("write")) return@post
         val request = call.receive<PluginInstallRequestDto>()
         guarded {
             val record = manager.install(request.repoUrl, request.internalName, request.pluginUrl, request.fileHash, request.allowDowngrade)
@@ -123,7 +116,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/plugins/update") {
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             val record = manager.update(request.installationId)
@@ -132,13 +124,11 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/plugins/updateAll") {
-        if (!limited("write")) return@post
         val request = runCatching { call.receive<UpdateAllRequestDto>() }.getOrDefault(UpdateAllRequestDto())
         guarded { call.respond(manager.updateAll(request.repoUrl).map { UpdateResultDto(it.installationId, it.name, it.error) }) }
     }
 
     post("/plugins/rollback") {
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             val record = manager.rollback(request.installationId)
@@ -156,13 +146,11 @@ internal fun Route.extensionRoutes() {
 
     post("/plugins/preferences") {
         Metrics.recordRequest("plugins/preferences")
-        if (!limited("write")) return@post
         val request = call.receive<com.lagradost.macos.models.ExtensionPreferencesUpdateRequestDto>()
         guarded { call.respond(ExtensionPreferences.update(request.installationId, request.updates)) }
     }
 
     post("/plugins/retry") {
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             manager.retry(request.installationId)
@@ -172,7 +160,6 @@ internal fun Route.extensionRoutes() {
 
     post("/plugins/setEnabled") {
         Metrics.recordRequest("plugins/setEnabled")
-        if (!limited("write")) return@post
         val request = call.receive<PluginEnabledRequestDto>()
         guarded {
             manager.setEnabled(request.installationId, request.enabled)
@@ -182,7 +169,6 @@ internal fun Route.extensionRoutes() {
 
     post("/plugins/uninstall") {
         Metrics.recordRequest("plugins/uninstall")
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             if (manager.uninstall(request.installationId)) call.respond(mapOf("status" to "ok"))
@@ -192,7 +178,6 @@ internal fun Route.extensionRoutes() {
 
     post("/plugins/config") {
         Metrics.recordRequest("plugins/config")
-        if (!limited("write")) return@post
         val request = call.receive<PluginConfigRequestDto>()
         guarded {
             val provider = PluginBridge.findProvider(request.providerId)
@@ -225,7 +210,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/providers/setEnabled") {
-        if (!limited("write")) return@post
         val request = call.receive<ProviderEnabledRequestDto>()
         guarded {
             val provider = PluginBridge.allProviders().firstOrNull { PluginBridge.providerId(it) == request.providerId }
@@ -240,7 +224,6 @@ internal fun Route.extensionRoutes() {
     get("/extensions/settings") { call.respond(effectiveSettings()) }
 
     post("/extensions/settings") {
-        if (!limited("write")) return@post
         val request = call.receive<ExtensionSettingsUpdateDto>()
         guarded {
             request.autoUpdate?.let { autoUpdate ->
@@ -260,7 +243,6 @@ internal fun Route.extensionRoutes() {
 
     /** Developer mode: import a local `.cs3` the user picked; never enabled automatically. */
     post("/extensions/developer/install") {
-        if (!limited("write")) return@post
         val request = call.receive<com.lagradost.macos.models.DeveloperInstallRequestDto>()
         guarded {
             // SEC-07: Verify developer mode policy authorization before touching or probing host filesystem paths
@@ -279,7 +261,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/extensions/legacy/dismiss") {
-        if (!limited("write")) return@post
         guarded { manager.dismissLegacyArtifacts(); call.respond(effectiveSettings()) }
     }
 
@@ -291,7 +272,6 @@ internal fun Route.extensionRoutes() {
     /** Static `.cs3` inspection against RuntimeProfile (never executes extension code). */
     post("/extensions/preflight") {
         Metrics.recordRequest("extensions/preflight")
-        if (!limited("preflight")) return@post
         val request = call.receive<com.lagradost.macos.models.ExtensionPreflightRequestDto>()
         guarded {
             // In a process of its own: translating DEX could exhaust the engine's heap.
@@ -323,12 +303,6 @@ internal fun effectiveSettings(): ExtensionSettingsDto {
             com.lagradost.macos.models.BackgroundRefreshDto(it.at, it.repositories, it.syncFailures, it.updated, it.updateFailures)
         },
     )
-}
-
-private suspend fun RoutingContext.limited(group: String): Boolean {
-    if (RateLimiter.check(group)) return true
-    call.respond(HttpStatusCode.TooManyRequests, ExtensionErrorDto(error = "Too many requests; slow down.", code = "rate_limited"))
-    return false
 }
 
 /** Maps every failure to a typed error; cancellation propagates. */
