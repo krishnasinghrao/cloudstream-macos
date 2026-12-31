@@ -2107,6 +2107,14 @@ extension MCPBridgeToolTests {
             XCTAssertTrue(bridge.isRunning)
         }
 
+        // Nothing saved and nothing can be saved: no server that refuses everyone.
+        let unsaved = MCPBridgeService(defaults: defaults, discoveryURL: discovery, readToken: { .missing }, saveToken: { _ in false })
+        unsaved.startIfEnabled()
+        defer { unsaved.stop() }
+        XCTAssertEqual(unsaved.tokenError, "Couldn't save a new token in the Keychain.")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(unsaved.isRunning)
+
         let state = HarnessState()
         let first = MCPBridgeService(defaults: defaults, discoveryURL: discovery, readToken: { .missing },
                                      saveToken: { state.savedTokens.append($0); return true })

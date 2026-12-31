@@ -226,6 +226,7 @@ final class WebContentNetworkPolicy {
 
     /// Host patterns blocked for every resource type. WebKit matches the
     /// canonical URL (lowercase host, dotted-decimal IPv4, bracketed IPv6).
+    /// It keeps a dot at the end of a name, which means the same host.
     nonisolated static func blockedHostPatterns(blockLoopback: Bool) -> [String] {
         let quad = "[0-9]+\\.[0-9]+[:/?#]"
         var hosts = [
@@ -235,13 +236,13 @@ final class WebContentNetworkPolicy {
             "172\\.1[6-9]\\.\(quad)", "172\\.2[0-9]\\.\(quad)", "172\\.3[0-1]\\.\(quad)",
             "100\\.6[4-9]\\.\(quad)", "100\\.[7-9][0-9]\\.\(quad)", "100\\.1[0-1][0-9]\\.\(quad)", "100\\.12[0-7]\\.\(quad)",
             "\\[f[cd]",
-            "[^/?#:@]*\\.local[:/?#]", "[^/?#:@]*\\.home\\.arpa[:/?#]", "[^/?#:@]*\\.internal[:/?#]", "[^/?#:@]*\\.lan[:/?#]",
+            "[^/?#:@]*\\.local\\.?[:/?#]", "[^/?#:@]*\\.home\\.arpa\\.?[:/?#]", "[^/?#:@]*\\.internal\\.?[:/?#]", "[^/?#:@]*\\.lan\\.?[:/?#]",
             // Single-label names resolve through the search domains to LAN hosts.
-            "[a-z0-9_-]+[:/?#]",
+            "[a-z0-9_-]+\\.?[:/?#]",
         ]
         if blockLoopback {
             hosts += [
-                "localhost[:/?#]", "[^/?#:@]*\\.localhost[:/?#]",
+                "localhost\\.?[:/?#]", "[^/?#:@]*\\.localhost\\.?[:/?#]",
                 "127\\.[0-9]+\\.\(quad)", "0\\.[0-9]+\\.\(quad)",
                 "\\[::", "\\[0*:0*:0*:0*:0*:", // ::1, ::, ::ffff:… and their long spellings
             ]

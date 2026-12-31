@@ -215,7 +215,10 @@ final class MCPBridgeService {
             tokenError = nil
             tokenFingerprint = MCPTokenStore.clientFingerprint(token)
         } else {
-            rotateToken()
+            // Without a saved token every request would be refused: the server
+            // waits, and starts once one can be made in Settings.
+            isWaitingForToken = true
+            return rotateToken() != nil
         }
         return true
     }
@@ -312,7 +315,7 @@ final class MCPBridgeService {
             if listenerUsesRememberedPort {
                 // Another program took the remembered port: any free one will do.
                 listenerUsesRememberedPort = false
-                rememberedPortWasTaken = true
+                if case .posix(.EADDRINUSE) = error { rememberedPortWasTaken = true }
                 DaemonLog.client("mcp.port_taken", fields: ["error": error.localizedDescription])
                 startListener(port: nil)
                 return
