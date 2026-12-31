@@ -804,7 +804,7 @@ final class LibraryDiscoveryTests: XCTestCase {
             app.player.close()
             app.transientError = previousError
             store.cancelProfileOperations()
-            try? store.removeDownloadedEntry(downloadID: id, provider: "P", url: file.path)
+            try? store.removeDownloadedEntry(downloadID: id)
             try? store.deleteDownloadRecord(id: id)
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
         }

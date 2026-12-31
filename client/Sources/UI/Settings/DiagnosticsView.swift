@@ -367,7 +367,7 @@ struct DiagnosticsView: View {
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([logSource.url])
                 }
-                .disabled(!FileManager.default.fileExists(atPath: logSource.url.path))
+                .disabled(logLines.isEmpty)
             }
         }
     }

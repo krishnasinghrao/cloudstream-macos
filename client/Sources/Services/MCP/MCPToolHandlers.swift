@@ -1415,10 +1415,8 @@ struct MCPToolDispatcher: Sendable {
                 let film = progress[EpisodeProgress.moviePlaybackData]
                 savedPosition = film == nil ? titleResumePoint(source) : resumePoint(film)
             } else {
-                let sequence = PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? source.lastAudio : nil)
-                let pick = NextEpisodeResolver.pick(episodes: sequence.episodes, progress: progress,
-                    lastEpisodeData: EpisodeHistory.Index(details.episodes).data(of: source.lastEpisodeData, season: source.lastSeason,
-                                                                                episode: source.lastEpisode, audio: source.lastAudio))
+                let pick = NextEpisodeResolver.pick(in: details, progress: progress,
+                    last: .init(data: source.lastEpisodeData, season: source.lastSeason, episode: source.lastEpisode, audio: source.lastAudio))
                 if pick?.resumeAt == nil,
                    let last = try? LibraryStore.resumeEpisode(in: details, data: source.lastEpisodeData, season: source.lastSeason,
                                                               episode: source.lastEpisode, audio: source.lastAudio),

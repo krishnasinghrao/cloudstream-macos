@@ -30,7 +30,7 @@ struct StillViewer: View {
     static let barHeight: CGFloat = 56
 
     var body: some View {
-        let _ = LibraryStore.shared.version
+        let _ = LibraryStore.shared.galleryVersion
         let store = LibraryStore.shared
         let openID = windowSession.openStill?.id
         let still = openID.flatMap { id in store.readForDisplay(or: nil, { try store.galleryStill(id: id) }) }
