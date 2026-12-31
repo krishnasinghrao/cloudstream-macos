@@ -60,7 +60,8 @@ internal class ExtractorRoute private constructor(
  * extractors.
  *
  * Matching mirrors the library's `loadExtractor`: newest installation first,
- * URL prefix before mirror-domain similarity. Stopped workers are started on
+ * URL prefix before mirror-domain similarity, which compares scheme and host
+ * alone. Stopped workers are started on
  * demand from the descriptors persisted with the install receipt. Routes are
  * bounded by visited installations (no cycles), [MAX_HOPS], the caller's
  * deadline and [MAX_CONCURRENT_ROUTES]; workers can lie about route state, so
@@ -74,8 +75,9 @@ internal object ExtractorRouter {
     private const val MAX_VISITED = 16
     const val MAX_URL_LENGTH = 8_192
     private const val MAX_FAILURES = 8
-    /** Unlike the library's [schemaStripRegex], `http:` counts too. */
-    private val ORIGIN_PREFIX = Regex("^(https?:)?//(www\\.)?")
+    /** As long as a host's name can be. */
+    private const val MAX_HOST_LENGTH = 253
+    private val HOST_NAME = Regex("[\\p{L}\\p{N}._-]+(:[0-9]{1,5})?")
 
     private val routes = Semaphore(MAX_CONCURRENT_ROUTES)
 
@@ -92,10 +94,11 @@ internal object ExtractorRouter {
 
     /** Installations to try for [url], at most one per installation. */
     fun candidates(url: String, exclude: Set<String>): List<WorkerHandle> {
-        // The hosts are compared too: for a short one, the shared "https://" alone makes the addresses look alike.
         val urlHost = hostOf(url)
-        val byMirror = matching(exclude) { extractor, host ->
-            Levenshtein.partialRatio(extractor.mainUrl, url) > 80 && Levenshtein.partialRatio(host, urlHost) > 60
+        // The hosts are compared by themselves too: for a short one, the shared "https://" alone makes the addresses look alike.
+        val byMirror = if (urlHost.length > MAX_HOST_LENGTH) emptyList() else matching(exclude) { extractor, host ->
+            Levenshtein.partialRatio(schemeOf(extractor.mainUrl) + host, schemeOf(url) + urlHost) > 80 &&
+                Levenshtein.partialRatio(host, urlHost) > 60
         }
         return (byPrefix(url, exclude) + byMirror).distinctBy { it.installationId }.take(MAX_CANDIDATES)
     }
@@ -103,7 +106,7 @@ internal object ExtractorRouter {
     /** Installations with an extractor that [url] begins with. */
     private fun byPrefix(url: String, exclude: Set<String>): List<WorkerHandle> {
         val compareUrl = url.lowercase().replace(schemaStripRegex, "")
-        return matching(exclude) { extractor, _ -> compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, "")) }
+        return matching(exclude) { extractor, _ -> compareUrl.startsWith(extractor.mainUrl.lowercase().replace(schemaStripRegex, "")) }
     }
 
     private fun matching(exclude: Set<String>, test: (ExtractorDescriptor, host: String) -> Boolean): List<WorkerHandle> =
@@ -115,7 +118,9 @@ internal object ExtractorRouter {
 
     /** The host an address names, without scheme and `www.`. */
     private fun hostOf(url: String): String =
-        url.lowercase().replace(ORIGIN_PREFIX, "").substringBefore('/').substringBefore('?').substringBefore('#')
+        url.lowercase().replace(schemaStripRegex, "").substringBefore('/').substringBefore('?').substringBefore('#')
+
+    private fun schemeOf(url: String): String = url.substringBefore("//", "").lowercase() + "//"
 
     /**
      * The host an extractor may claim, or null when its address names none
@@ -123,16 +128,17 @@ internal object ExtractorRouter {
      * the links other extensions ask to have extracted.
      */
     private fun claimedHost(mainUrl: String): String? =
-        hostOf(mainUrl).takeIf { it.length >= 4 && it.indexOf('.') > 0 }
+        hostOf(mainUrl).takeIf { it.length in 4..MAX_HOST_LENGTH && it.indexOf('.') > 0 && HOST_NAME.matches(it) }
 
     /**
      * Tries candidates in order until one yields links or subtitles. Null when
      * the route may not continue or nothing matches; otherwise the (sanitized)
-     * result, possibly empty with failures.
+     * result, possibly empty with failures. With [exactOnly] only extensions
+     * that name the URL's host are asked, none for a like name.
      */
-    suspend fun route(url: String, referer: String?, route: ExtractorRoute, waitForCapacity: Boolean = true): LinksResponseDto? {
+    suspend fun route(url: String, referer: String?, route: ExtractorRoute, waitForCapacity: Boolean = true, exactOnly: Boolean = false): LinksResponseDto? {
         if (route.hops >= MAX_HOPS || url.length > MAX_URL_LENGTH || !url.startsWith("http", ignoreCase = true)) return null
-        val candidates = candidates(url, route.visited)
+        val candidates = if (exactOnly) byPrefix(url, route.visited).take(MAX_CANDIDATES) else candidates(url, route.visited)
         if (candidates.isEmpty()) return null
         val failures = mutableListOf<OperationFailureDto>()
         if (!routes.tryAcquire()) {
@@ -194,7 +200,7 @@ internal object ExtractorRouter {
             .filter { RepositoryService.normalizedHash(it) == it }.toSet() + originInstallation
         val budget = (request.budgetMs ?: OperationBudget.DEFAULT_MS).coerceIn(0, OperationBudget.DEFAULT_MS)
         val route = ExtractorRoute.within(budget, visited, request.hops.coerceIn(0, MAX_HOPS))
-        return route(request.url, request.referer?.take(MAX_URL_LENGTH), route, waitForCapacity = false) ?: empty(emptyList())
+        return route(request.url, request.referer?.take(MAX_URL_LENGTH), route, waitForCapacity = false, exactOnly = request.exactOnly) ?: empty(emptyList())
     }
 
     private fun empty(failures: List<OperationFailureDto>) = LinksResponseDto(provider = "extractor",

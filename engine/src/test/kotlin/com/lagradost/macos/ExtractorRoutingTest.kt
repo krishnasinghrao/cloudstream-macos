@@ -153,6 +153,17 @@ class ExtractorRoutingTest {
             assertTrue(claims("https://www.videohost.test/", "https://videohost.test/e/x"))
             assertTrue(claims("http://videohost.test", "http://videohost.test/e/x"))
             assertTrue(claims("https://videohost.test", "https://videohost.example/e/x"), "a mirror under another ending")
+            assertTrue(claims("https://VideoHost.test", "http://videohost.test/e/x"), "neither capitals nor http make it another host")
+            assertFalse(claims("https://videohost.test", "https://elsewhere.example/?from=https://videohost.test/"), "a path names no host")
+            assertFalse(claims("https://user@videohost.test", "https://videohost.example/"))
+            val long = "https://" + "a".repeat(100_000) + ".test"
+            assertFalse(claims(long, "https://" + "a".repeat(50) + ".example/"), "no host's name is that long")
+            assertFalse(claims("https://" + "a".repeat(50) + ".test", long + "/"))
+
+            ExtractorRouter.registrations = { listOf(claimant to listOf(ExtractorDescriptor("Claims", "https://videohost.test"))) }
+            assertTrue(ExtractorRouter.claimsExactly("http://www.videohost.test/e/x", "d".repeat(64)))
+            assertFalse(ExtractorRouter.claimsExactly("https://videohost.example/e/x", "d".repeat(64)), "a like name is no claim")
+            assertFalse(ExtractorRouter.claimsExactly("https://videohost.test/e/x", record.id), "nor is the asker's own extractor")
         } finally { ExtractorRouter.registrations = original }
     }
 
@@ -165,6 +176,9 @@ class ExtractorRoutingTest {
         // A worker cannot route back to itself, whatever visited set it claims.
         val self = ExtractorRouter.answer(host.id, ExtractRequest("https://host.invalid/v/1", visited = listOf("forged"), hops = -5))
         assertEquals(emptyList(), self.links)
+        // Asked for the exact host only, a like name isn't enough.
+        val alike = ExtractorRouter.answer(consumer.id, ExtractRequest("https://hosts.invalid/v/9", exactOnly = true))
+        assertEquals(emptyList(), alike.links)
         // Another worker's request is answered.
         val routed = ExtractorRouter.answer(consumer.id, ExtractRequest("https://host.invalid/v/9", budgetMs = Long.MAX_VALUE))
         assertEquals(listOf("https://cdn.invalid/9.m3u8"), routed.links.map { it.url })

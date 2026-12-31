@@ -840,10 +840,10 @@ constructor(
 }
 
 /**
- * Removes https:// and www.
+ * Removes https:// or http:// and www.
  * To match urls regardless of schema, perhaps Url() can be used?
  */
-val schemaStripRegex = Regex("""^(https:|)//(www\.|)""")
+val schemaStripRegex = Regex("""^(https?:|)//(www\.|)""")
 
 enum class Qualities(var value: Int, val defaultPriority: Int) {
     Unknown(400, 4),
@@ -947,7 +947,7 @@ suspend fun loadExtractor(
 
     // Iterate in reverse order so the new registered ExtractorApi takes priority
     for (extractor in apisSnapshot.reversed()) {
-        if (compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, ""))) {
+        if (compareUrl.startsWith(extractor.mainUrl.lowercase().replace(schemaStripRegex, ""))) {
             try {
                 extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
             } catch (e: Exception) {
