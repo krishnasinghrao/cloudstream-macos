@@ -642,17 +642,13 @@ final class SourceListTests: XCTestCase {
         XCTAssertTrue(named.hasPrefix("From Ext Y · last used "), named)
     }
 
-    func testDownloadsSaveSubtitlesInTheFirstLanguage() throws {
+    func testOneSubtitleLanguageFromBeforeBecomesTheList() throws {
         let suite = AppEnvironment.scratchDefaults("cs-language-\(UUID().uuidString)")!
         suite.set("de", forKey: "subtitleLanguage")
         let prefs = UserPreferences(defaults: suite)
         XCTAssertEqual(prefs.preferredSubtitleLanguages, ["de"], "from before there was a list")
-        prefs.preferredSubtitleLanguages = ["pt", "en"]
-        XCTAssertEqual(prefs.subtitleLanguage, "pt")
-        prefs.preferredSubtitleLanguages = []
-        XCTAssertEqual(prefs.subtitleLanguage, "en", "not the one that was removed last")
         try prefs.applyBackupValues(["subtitleLanguage": .string("fr")])
-        XCTAssertEqual(prefs.subtitleLanguage, "fr", "an old backup's one language")
+        XCTAssertEqual(prefs.preferredSubtitleLanguages, ["fr"], "an old backup's one language")
     }
 
     func testBackupsMergeSourceRecords() throws {

@@ -238,7 +238,7 @@ private struct ProblemBanners: View {
             }
             Button("Try Again", action: retryLibrary)
         } message: {
-            Text("macOS can't open the file that holds this profile's library. It is kept under another name, and CloudStream starts with an empty one that you can fill from a daily backup.")
+            Text("macOS can't open the file that holds this profile's library. It is kept under another name, and CloudStream starts with an empty one that you can fill from a daily backup. The main profile's file holds the list of downloads too: the videos stay on the disk, but the list starts empty.")
         }
         .onLock {
             asksAboutExtensions = false

@@ -34,8 +34,8 @@ on real sources, and only its fixes came out, with the version after it.
   to Completed.
 - **A damaged library or list of extensions** can be set aside with a button, so that
   CloudStream starts again and a daily backup can be imported.
-- **Fetched subtitles belong to a profile** and are deleted with it, and with a title's
-  history. Downloads save subtitles in the first language of your list.
+- **Fetched subtitles belong to a profile** and are deleted with it, or when all of its
+  history is cleared. Downloads save subtitles in the first language of your list.
 - **Export Logs is the one export** for a problem report; it names no titles, files or
   sources of downloads. Export Diagnostics is gone.
 - **Libraries from before 1.0** are no longer upgraded.

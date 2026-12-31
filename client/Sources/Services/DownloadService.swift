@@ -235,7 +235,8 @@ final class DownloadService {
     private func removeOrphanedPartials() {
         guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return }
         // An empty list proves nothing: the store may have been replaced.
-        if !records.isEmpty { DownloadKeys.standard.removeAll(except: Set(records.map(\.id))) }
+        guard !records.isEmpty else { return }
+        DownloadKeys.standard.removeAll(except: Set(records.map(\.id)))
         let directories = Set([UserPreferences.shared.downloadDirectory] + records.map { $0.destinationURL.deletingLastPathComponent() })
         // An ffmpeg that outlived a crash of the app still writes one of the
         // queue's files; it is stopped before those files are looked at.

@@ -427,7 +427,11 @@ final class LibraryStore {
         for suffix in Self.databaseSuffixes where manager.fileExists(atPath: store.path + suffix) {
             try manager.moveItem(atPath: store.path + suffix, toPath: folder.path + "/" + store.lastPathComponent + suffix)
         }
-        // Left there, they would be cleared away as belonging to no title.
+        // Left there, they would be cleared away as belonging to no title or download.
+        if name == Self.defaultStoreName, !inMemory, storeDirectory == nil {
+            let keys = DownloadKeys.standard.root
+            try? manager.moveItem(at: keys, to: folder.appendingPathComponent(keys.lastPathComponent))
+        }
         for pictures in [galleryFiles.folder(storeName: name), customPosterFiles.folder(storeName: name)] {
             try? manager.moveItem(at: pictures, to: folder.appendingPathComponent(pictures.deletingLastPathComponent().lastPathComponent))
         }
@@ -5067,7 +5071,8 @@ extension LibraryStore {
             Self.playLocalFile(record, resumeAt: resumeAt, appState: appState)
             return
         }
-        openAndPlay(still.title, provider: still.providerID ?? still.providerName, url: still.providerURL, appState: appState) { _, details in
+        openAndPlay(still.title, provider: still.providerID ?? still.providerName, url: still.providerURL, appState: appState,
+                    savedData: { _ in still.episodeData }) { _, details in
             guard still.episodeData != nil || still.episode != nil else { return (nil, resumeAt) }
             return (try Self.resumeEpisode(in: details, data: still.episodeData, season: still.season, episode: still.episode, audio: still.audio), resumeAt)
         }

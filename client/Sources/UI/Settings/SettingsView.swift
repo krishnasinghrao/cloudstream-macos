@@ -392,7 +392,8 @@ struct SettingsView: View {
             } header: {
                 Text("Transfers")
             } footer: {
-                Text("Subtitles in your subtitle language (\(appState.preferences.subtitleLanguage)) are saved next to each download.")
+                Text(appState.preferences.preferredSubtitleLanguages.first.map { "Subtitles in your first subtitle language (\($0)) are saved next to each download." }
+                    ?? "No subtitles are saved with downloads: your list of subtitle languages is empty.")
                     .foregroundStyle(.secondary)
             }
         }

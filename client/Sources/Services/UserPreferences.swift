@@ -19,9 +19,6 @@ final class UserPreferences {
         didSet { defaults.set(preferredQuality, forKey: "preferredQuality") }
     }
 
-    /// The language downloads save subtitles in.
-    var subtitleLanguage: String { preferredSubtitleLanguages.first ?? "en" }
-
     var subtitleFontSize: Double? {
         didSet { defaults.set(subtitleFontSize, forKey: "subtitleFontSize") }
     }
