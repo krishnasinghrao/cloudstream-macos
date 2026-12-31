@@ -154,35 +154,9 @@ object RepositoryService {
         return repositoryDto(DaemonState.snapshot(), DaemonState.snapshot().repos.single { it.url == repoUrl })
     }
 
-    /** One-time offline migration. The durable marker makes retries safe even
-     * if a prior response was lost and a user subsequently removes a repository. */
-    fun importLegacyRepositories(urls: List<String>) {
-        val migration = "swift-repositories-v1"
-        DaemonState.requireHealthy()
-        if (migration in DaemonState.snapshot().completedMigrations) return
-        require(urls.size <= 64) { "Too many legacy repositories" }
-        val normalized = urls.map { raw ->
-            val uri = try { URI(raw.trim()) } catch (failure: java.net.URISyntaxException) {
-                throw IllegalArgumentException("Invalid saved repository URL", failure)
-            }
-            require(uri.scheme.equals("https", ignoreCase = true) && uri.host != null && uri.userInfo == null && uri.fragment == null) {
-                "Saved repository must be an HTTPS URL without credentials or a fragment"
-            }
-            uri.toASCIIString()
-        }.distinct().filter { DaemonRuntime.policy.repositoryAllowed(it) }
-        DaemonState.update { state ->
-            if (migration in state.completedMigrations) state else state.copy(
-                completedMigrations = state.completedMigrations + migration,
-                repos = state.repos + normalized.filter { url -> state.repos.none { it.url == url } }
-                    .map { DaemonState.PersistedRepository(url = it) },
-            )
-        }
-    }
-
     /**
      * Ordinary, repeatable registration of saved repository addresses (backup
-     * restore). Unlike [importLegacyRepositories] it has no one-time marker.
-     * It only records the address: nothing is fetched, installed or trusted,
+     * restore). It only records the address: nothing is fetched, installed or trusted,
      * and no community consent is created. Each address gets its own outcome.
      */
     fun registerRepositories(urls: List<String>): List<com.lagradost.macos.models.RepoRegistrationDto> {
@@ -334,7 +308,6 @@ object RepositoryService {
             "tier" to (if (outcome.verified) "verified" else "community"), "key" to outcome.keyFingerprint,
             "catalogVersion" to outcome.manifest.catalogVersion))
         for (url in outcome.committedRepositories) installations.reconcile(url)
-        installations.migrateLegacyArtifacts()
         return outcome
     }
 

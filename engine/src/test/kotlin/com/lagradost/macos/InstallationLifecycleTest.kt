@@ -797,21 +797,6 @@ class InstallationLifecycleTest {
         assertFalse(source.exists())
     }
 
-    @Test fun `legacy cached artifacts are adopted once a catalog lists them`() = runBlocking<Unit> {
-        CloudDirs.cs3StoreDir.mkdirs()
-        ExtensionTestSupport.sourceFile(ArtifactDigest.sha256(v1)).writeBytes(v1)
-        val manager = manager()
-        manager.migrateLegacyArtifacts()
-        assertEquals(1, DaemonState.snapshot().unmatchedLegacyArtifacts.size)
-        publish(v1, 1)
-        manager.migrateLegacyArtifacts()
-        val adopted = DaemonState.snapshot().installations.getValue(id)
-        assertEquals(ArtifactDigest.sha256(v1), adopted.artifactHash)
-        assertTrue(DaemonState.snapshot().unmatchedLegacyArtifacts.isEmpty())
-        assertNotNull(runtime.generation(id))
-        assertTrue(AuditLog.recent().any { "extension.migrate" in it })
-    }
-
     @Test fun `failed syncs are recorded for the repository without changing trust`() = runBlocking<Unit> {
         publish(v1, 1)
         val before = DaemonState.snapshot()

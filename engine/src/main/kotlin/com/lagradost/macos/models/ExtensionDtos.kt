@@ -85,7 +85,6 @@ data class ExtensionSettingsDto(
     val allowUserRepositories: Boolean = true,
     val policyManaged: Boolean = false,
     val safeMode: Boolean = false,
-    val legacyArtifactsPending: Int = 0,
     /** Outcome of the last periodic catalog refresh (null until one has run). */
     val lastBackgroundRefresh: BackgroundRefreshDto? = null,
     /** Local `.cs3` imports are enabled. */

@@ -47,8 +47,6 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -378,7 +376,7 @@ internal class WorkerHandle(
      */
     fun expectProviders(names: Set<String>) { givenProviders = names }
 
-    /** Worker home: translation cache, Context storage and temp; migrates pre-worker data once. */
+    /** Worker home: translation cache, Context storage and temp. */
     private fun prepareHome(): File {
         val home = homeFor(record.id)
         // The extension owns what is in its home. A link it left in place of
@@ -388,12 +386,7 @@ internal class WorkerHandle(
             SafeFiles.dropUnlessRealDirectory(File(home, path))
         }
         val data = File(home, "extension-data/${record.id}")
-        val legacy = File(CloudDirs.extensionDataDir, record.id)
         clearTemporary(home, data)
-        if (!data.exists() && legacy.isDirectory) {
-            com.lagradost.macos.OwnerOnly.mkdirs(data.parentFile)
-            runCatching { Files.move(legacy.toPath(), data.toPath(), StandardCopyOption.ATOMIC_MOVE) }
-        }
         // Keep only this generation's (and the rollback generation's) translations.
         val keep = listOfNotNull(record.artifactHash, record.previous?.artifactHash).map { ArtifactStore.translationKey(it) }
         val translations = File(home, "cache/plugins")

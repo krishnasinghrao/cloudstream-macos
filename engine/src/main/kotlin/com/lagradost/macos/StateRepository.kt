@@ -38,23 +38,13 @@ internal class StateRepository(val file: File) {
                 check(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "State is not a regular file" }
                 check(Files.size(path) <= MAX_BYTES) { "State exceeds the supported size" }
                 val text = file.readText()
-                // Files written before schema versioning omitted defaults, so an
-                // absent version means schema 1, never "current".
-                val version = json.parseToJsonElement(text).jsonObject["version"]?.jsonPrimitive?.int ?: 1
+                // An absent version is never taken for the current one.
+                val version = json.parseToJsonElement(text).jsonObject["version"]?.jsonPrimitive?.int ?: 0
                 json.decodeFromString<DaemonState.PersistedState>(text).copy(version = version)
             }
-            val migrated = migrate(candidate)
-            validate(migrated)
-            current = migrated
+            validate(candidate)
+            current = candidate
             recoveryError = null
-            if (migrated.version != candidate.version) {
-                // Persist the upgrade now: credentials and retired fields from
-                // older schemas must not linger on disk.
-                val encoded = json.encodeToString(migrated).toByteArray(Charsets.UTF_8)
-                AtomicFiles.write(file.toPath(), encoded)
-                AtomicFiles.write(backupFile.toPath(), encoded)
-                DaemonLog.info("state.migrated", mapOf("from" to candidate.version, "to" to migrated.version))
-            }
         } catch (failure: Exception) {
             recoveryError = "Saved extension policy needs recovery. Plugin execution and mutations are disabled."
             DaemonLog.error("state.recovery_required", mapOf("error" to failure.message))
@@ -102,21 +92,7 @@ internal class StateRepository(val file: File) {
         }?.forEach { it.delete() }
     }
 
-    /** Forward-only schema upgrades. Unknown (newer) schemas stay read-only. */
-    private fun migrate(state: DaemonState.PersistedState): DaemonState.PersistedState {
-        require(state.version in 1..DaemonState.SCHEMA_VERSION) { "Unsupported extension state schema ${state.version}" }
-        var migrated = state
-        // v1 → v2: trust tiers, consent, rollback generations. Every v1 receipt
-        // was signed-only; retired removed-hash tombstones and plaintext
-        // credentials are dropped by decoding with the v2 model.
-        if (migrated.version == 1) migrated = migrated.copy(version = 2)
-        // v2 receipts retain their old catalog proofs and decode with their
-        // original authority mode. Hashless observations are created only by
-        // a new consented download; migration never invents that evidence.
-        if (migrated.version == 2) migrated = migrated.copy(version = 3)
-        return migrated
-    }
-
+    /** Another schema, such as a newer version's, stays as it is and read-only. */
     private fun validate(state: DaemonState.PersistedState) {
         require(state.version == DaemonState.SCHEMA_VERSION) { "Unsupported extension state schema ${state.version}" }
         require(state.repos.map { it.url }.distinct().size == state.repos.size) { "Duplicate repository identities" }

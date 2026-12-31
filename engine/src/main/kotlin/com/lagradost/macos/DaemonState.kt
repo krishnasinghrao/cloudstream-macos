@@ -161,9 +161,6 @@ object DaemonState {
     }
 
     @Serializable
-    data class LegacyArtifact(val artifactHash: String, val sizeBytes: Long)
-
-    @Serializable
     data class ExtensionSettings(
         val autoUpdate: Boolean = false,
         /** Allows importing extensions from local files. Off by default. */
@@ -173,15 +170,12 @@ object DaemonState {
     @Serializable
     data class PersistedState(
         val version: Int = SCHEMA_VERSION,
-        val completedMigrations: Set<String> = emptySet(),
         val repos: List<PersistedRepository> = emptyList(),
         val disabledProviders: Set<String> = emptySet(),
         val providerOverrides: Map<String, ProviderOverride> = emptyMap(),
         /** Removal of a catalog does not erase key continuity or rollback protection. */
         val repositoryTrust: Map<String, RepositoryTrustAnchor> = emptyMap(),
         val installations: Map<String, InstalledExtension> = emptyMap(),
-        /** Cached artifacts from pre-receipt versions that could not be matched to a catalog. */
-        val unmatchedLegacyArtifacts: List<LegacyArtifact> = emptyList(),
         val extensionSettings: ExtensionSettings = ExtensionSettings(),
         /** Resolver, HTTP cache and retry policy. */
         val network: NetworkSettings = NetworkSettings(),

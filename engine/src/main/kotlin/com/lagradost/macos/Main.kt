@@ -159,7 +159,6 @@ fun main(args: Array<String>) {
     Thread({
         kotlinx.coroutines.runBlocking {
             try {
-                RepositoryService.installations.migrateLegacyArtifacts()
                 val result = RepositoryService.installations.restoreAll()
                 DaemonLog.info("extensions.restored", mapOf("phase" to result.phase, "restored" to result.restored,
                     "failed" to result.failed))

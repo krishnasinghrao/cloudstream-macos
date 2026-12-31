@@ -1,13 +1,11 @@
 package com.lagradost.macos
 
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 /**
  * Content-addressed storage below the installation model. Presence of a file
  * never authorizes execution; receipts do. Collection only removes blobs no
- * receipt, rollback generation or pending migration references.
+ * receipt or rollback generation references.
  */
 internal object ArtifactStore {
     /** Blobs younger than this may belong to an operation that has not committed yet. */
@@ -18,14 +16,6 @@ internal object ArtifactStore {
         return File(CloudDirs.cs3StoreDir, "$hash.cs3")
     }
 
-    fun storedSources(): Map<String, Long> =
-        (CloudDirs.cs3StoreDir.listFiles() ?: emptyArray()).mapNotNull { file ->
-            val hash = file.name.removeSuffix(".cs3")
-            if (!file.name.endsWith(".cs3") || RepositoryService.normalizedHash(hash) != hash) return@mapNotNull null
-            if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) return@mapNotNull null
-            hash to file.length()
-        }.toMap()
-
     fun translationKey(sourceHash: String): String =
         ArtifactDigest.sha256("$sourceHash:${PluginBridge.TRANSLATION_PROFILE}".toByteArray())
 
@@ -33,8 +23,7 @@ internal object ArtifactStore {
 
     fun collect(state: DaemonState.PersistedState, proofs: InstallationProofStore, now: Long = System.currentTimeMillis()): Collected {
         val records = state.installations.values
-        val keepSources = records.flatMap { listOfNotNull(it.artifactHash, it.previous?.artifactHash) }.toSet() +
-            state.unmatchedLegacyArtifacts.map { it.artifactHash }
+        val keepSources = records.flatMap { listOfNotNull(it.artifactHash, it.previous?.artifactHash) }.toSet()
         val keepProofs = records.flatMap { listOfNotNull(it.proofHash, it.previous?.proofHash) }.toSet()
         val keepKeys = keepSources.map(::translationKey).toSet()
         fun old(file: File) = now - file.lastModified() > GRACE_MS

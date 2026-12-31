@@ -41,11 +41,6 @@ internal fun Route.extensionRoutes() {
         call.respond(RepositoryService.listRepositories())
     }
 
-    post("/repos/import") {
-        val request = call.receive<ReposImportRequestDto>()
-        guarded { RepositoryService.importLegacyRepositories(request.urls); call.respond(mapOf("status" to "ok")) }
-    }
-
     post("/repos/register") {
         Metrics.recordRequest("repos/register")
         val request = call.receive<ReposImportRequestDto>()
@@ -260,10 +255,6 @@ internal fun Route.extensionRoutes() {
         }
     }
 
-    post("/extensions/legacy/dismiss") {
-        guarded { manager.dismissLegacyArtifacts(); call.respond(effectiveSettings()) }
-    }
-
     get("/workers/limits") {
         Metrics.recordRequest("workers/limits")
         call.respond(com.lagradost.macos.worker.WorkerPool.limitsSnapshot())
@@ -296,7 +287,6 @@ internal fun effectiveSettings(): ExtensionSettingsDto {
         allowUserRepositories = policy.allowUserRepositories,
         policyManaged = policy.managed,
         safeMode = DaemonRuntime.safeMode,
-        legacyArtifactsPending = state.unmatchedLegacyArtifacts.size,
         developerMode = state.extensionSettings.developerMode && policy.allowDeveloperExtensions,
         developerModeAllowed = policy.allowDeveloperExtensions,
         lastBackgroundRefresh = BackgroundRefresh.last?.let {

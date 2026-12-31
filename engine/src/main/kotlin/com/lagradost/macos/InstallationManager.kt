@@ -691,62 +691,6 @@ internal class InstallationManager(
 
     // ------------------------------------------------------------------ migration & storage
 
-    /** Pre-receipt versions executed any cached artifact. Record those
-     * artifacts once, then adopt each one that exactly one saved catalog lists
-     * (consent is recorded as a migration for the repository it came from). */
-    suspend fun migrateLegacyArtifacts() {
-        if (DaemonState.recoveryError != null) return
-        val initial = read()
-        if (LEGACY_MIGRATION !in initial.completedMigrations) {
-            val owned = initial.installations.values.flatMap { listOfNotNull(it.artifactHash, it.previous?.artifactHash) }.toSet()
-            val pending = ArtifactStore.storedSources().filterKeys { it !in owned }.map { (hash, size) -> DaemonState.LegacyArtifact(hash, size) }
-            write { it.copy(completedMigrations = it.completedMigrations + LEGACY_MIGRATION, unmatchedLegacyArtifacts = pending) }
-        }
-        for (artifact in read().unmatchedLegacyArtifacts) {
-            val state = read()
-            val matches = state.repos.flatMap { repo ->
-                val catalog = runCatching { CatalogTrust.restoreCatalog(repo, state.repositoryTrust[repo.url], requireFresh = true) }.getOrNull()
-                    ?: return@flatMap emptyList()
-                if (!runCatching { DaemonRuntime.policy.requireRepository(repo.url, false); DaemonRuntime.policy.requireTier(catalog.tier, repo.url) }.isSuccess) {
-                    return@flatMap emptyList()
-                }
-                catalog.plugins.filter { RepositoryService.normalizedHash(it.fileHash) == artifact.artifactHash && RepositoryService.isInstallable(it.status) }
-                    .map { Triple(repo, catalog.tier, it) }
-            }
-            val (repo, tier, plugin) = matches.singleOrNull() ?: continue
-            val id = InstallationProofStore.installationId(repo.url, plugin.internalName)
-            withOperation(id) {
-                val latest = read()
-                if (latest.installations.containsKey(id)) {
-                    write { s -> s.copy(unmatchedLegacyArtifacts = s.unmatchedLegacyArtifacts - artifact) }
-                    return@withOperation
-                }
-                val source = ArtifactStore.source(artifact.artifactHash)
-                if (!source.isFile || ArtifactDigest.sha256(source) != artifact.artifactHash) {
-                    write { s -> s.copy(unmatchedLegacyArtifacts = s.unmatchedLegacyArtifacts - artifact) }
-                    return@withOperation
-                }
-                val consented = if (tier == DaemonState.TrustTier.COMMUNITY && repo.consent == null)
-                    repo.copy(consent = DaemonState.RepositoryConsent(System.currentTimeMillis(), "migration")) else repo
-                val proofHash = runCatching { proofs.put(consented, latest.repositoryTrust[repo.url]) }.getOrNull() ?: return@withOperation
-                val record = DaemonState.InstalledExtension(id, repo.url, plugin.internalName, artifact.artifactHash,
-                    UUID.randomUUID().toString(), proofHash, System.currentTimeMillis(), plugin, tier = tier)
-                write { s -> s.copy(
-                    repos = s.repos.map { if (it.url == repo.url) it.copy(consent = it.consent ?: consented.consent) else it },
-                    installations = s.installations + (id to record),
-                    unmatchedLegacyArtifacts = s.unmatchedLegacyArtifacts - artifact) }
-                AuditLog.record("extension.migrate", mapOf("installation" to id, "repository" to repo.url, "sha256" to artifact.artifactHash), "system")
-                restoreOffCaller(id, clearQuarantine = false)
-            }
-        }
-    }
-
-    /** User chose not to restore the remaining legacy artifacts. */
-    fun dismissLegacyArtifacts() {
-        write { it.copy(unmatchedLegacyArtifacts = emptyList()) }
-        collectGarbage()
-    }
-
     /** A worker produced new translation digests for the current generation; record them for cache reuse.
      * Asynchronous: the restore that started the worker may still hold this installation's lock. */
     fun recordTranslation(id: String, generation: String, jarHashes: List<String>) {
@@ -944,7 +888,6 @@ internal class InstallationManager(
         const val REVOKED_BY_PUBLISHER = "The publisher disabled this extension."
         const val REVOKED_KEY_CHANGED = "The repository's signing key changed and this version is no longer listed. Update or uninstall it."
         const val NO_SOURCE_MESSAGE = "This extension registered no source, so there is nothing it can find or play. It may need a setting first."
-        const val LEGACY_MIGRATION = "cache-to-receipts-v1"
         /** Actor of updates the engine applies on its own. */
         const val AUTO_UPDATE_ACTOR = "auto-update"
         /** Artifact downloads running at once, across every installation manager in the process. */
