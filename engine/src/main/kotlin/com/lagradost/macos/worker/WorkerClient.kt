@@ -1,6 +1,7 @@
 package com.lagradost.macos.worker
 
 import com.lagradost.macos.DaemonLog
+import com.lagradost.macos.OperationFailures
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -126,7 +127,7 @@ internal class WorkerClient(
      * and an extension that prints a lot would wait for it on a full pipe.
      */
     fun recentStderr(): List<String> = synchronized(stderrTail) { stderrTail.toList() }
-        .mapNotNull { com.lagradost.macos.OperationFailures.sanitizedLine(it, STDERR_TAIL_CHARS) }
+        .mapNotNull { OperationFailures.sanitizedLine(it, STDERR_TAIL_CHARS) }
 
     init {
         process = ProcessBuilder(command).directory(workingDirectory).apply {
@@ -317,8 +318,13 @@ internal class WorkerClient(
                         noteCallEnded()
                     }
                     frame.type == Op.ERROR -> {
+                        val failure = frame.failure?.let { OperationFailures.fromWorker(it, installationId, null) }
+                        // Why a setting was refused is the one text taken over as it is.
+                        val message = failure?.publicMessage
+                            ?: frame.error?.takeIf { frame.code == "invalid_request" }?.let { OperationFailures.plainLine(it.take(2_000), 300) }
+                            ?: "The extension reported an error."
                         pending.remove(frame.id)?.deferred?.completeExceptionally(
-                            WorkerFailure(WorkerFailure.Kind.ERROR, frame.failure?.publicMessage ?: frame.error?.take(2000) ?: "Extension error", frame.code, frame.failure))
+                            WorkerFailure(WorkerFailure.Kind.ERROR, message, frame.code?.take(64), failure))
                         noteCallEnded()
                     }
                     else -> kill("Unexpected frame '${frame.type.take(32)}'")

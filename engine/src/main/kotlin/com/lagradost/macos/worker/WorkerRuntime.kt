@@ -251,7 +251,7 @@ internal class WorkerHandle(
             startedCacheMb = network.httpCacheMb
             val providerConfig = ProviderOverrides.workerConfig(record.id)
             val request = InitRequest(current, artifact.canonicalPath, reuseTranslation || current.jarHashes.isNotEmpty(),
-                network, providerConfig, egress = egress)
+                forWorker(network), providerConfig, egress = egress)
             val spawned = System.nanoTime()
             val answer = try {
                 worker.call(Op.INIT, FrameCodec.json.encodeToJsonElement(InitRequest.serializer(), request), initTimeoutMs)
@@ -368,7 +368,7 @@ internal class WorkerHandle(
     private suspend fun sendNetwork(worker: WorkerClient, settings: DaemonState.NetworkSettings) {
         if (settings.httpCacheMb != startedCacheMb) worker.requestRecycle("cache_size")
         worker.call(Op.NETWORK, FrameCodec.json.encodeToJsonElement(DaemonState.NetworkSettings.serializer(),
-            settings.copy(httpCacheMb = startedCacheMb)), RECONFIGURE_TIMEOUT_MS)
+            forWorker(settings).copy(httpCacheMb = startedCacheMb)), RECONFIGURE_TIMEOUT_MS)
     }
 
     /** Changed network settings for the running worker, if there is one: a later start reads them itself. */
@@ -453,6 +453,9 @@ internal class WorkerHandle(
         private const val RECONFIGURE_TIMEOUT_MS = 10_000L
         /** Pause before retrying call admission after losing a race with eviction. */
         const val ADMISSION_RETRY_MS = 20L
+        /** Without the DNS choice: the egress proxy resolves the names, and a private server's address says who uses it. */
+        internal fun forWorker(settings: DaemonState.NetworkSettings) = settings.copy(dns = "system", customDohUrl = null)
+
         /** The parts of a start a worker times. */
         private val PHASES = setOf("boot", "egress", "trust", "app", "insecureApp", "insecureTls", "clients", "cache", "dns", "network", "runtime", "load")
 
@@ -1121,7 +1124,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     /** Null when the provider reported a failure (mirrors the in-process result). */
     suspend fun remoteSearch(query: String, timeoutMs: Long): List<SearchResultDto>? {
         val payload = handle.call(Op.SEARCH, json(SearchRequest(name, query)), SearchResponsePayload.serializer(), timeoutMs)
-        payload.failure?.let { throw com.lagradost.macos.OperationException(it) }
+        payload.failure?.let { throw com.lagradost.macos.OperationException(reported(listOf(it)).single()) }
         if (payload.error != null) throw com.lagradost.macos.OperationFailures.capture(this, "search", IllegalStateException())
         return payload.results?.let(::fitResults)?.map(::clean)
     }
@@ -1140,8 +1143,12 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         }
         return home.copy(provider = name, providerId = providerId, page = page,
             lists = keptShelves(home.lists).map { list -> list.copy(items = list.items.map(::clean)) },
-            failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) })
+            failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) }, failures = reported(home.failures))
     }
+
+    /** Failures inside an answer, in the engine's words like one that ended the call. */
+    private fun reported(failures: List<com.lagradost.macos.models.OperationFailureDto>) =
+        failures.take(MAX_FAILURES).map { com.lagradost.macos.OperationFailures.fromWorker(it, handle.installationId, providerId) }
 
     suspend fun remoteDetails(url: String, timeoutMs: Long): DetailsDto? {
         val details = handle.call(Op.DETAILS, json(DetailsRequest(name, url)), DetailsResponsePayload.serializer(), timeoutMs).details
@@ -1165,6 +1172,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         val dropped = maxOf(streamed.dropped, whole.dropped)
         if (dropped > 0) DaemonLog.warn("links.too_long", mapOf("installation" to handle.installationId, "dropped" to dropped))
         return response.copy(provider = name, providerId = providerId, links = keptLinks, subtitles = keptSubtitles,
+            failures = reported(response.failures),
             skipped = response.skipped.take(LinksResponseDto.MAX_SKIPPED).map {
                 it.copy(source = it.source.take(200), name = it.name.take(200),
                     reason = it.reason.takeIf { reason -> reason in setOf("torrent", "drm", "invalid") } ?: "invalid")
@@ -1341,6 +1349,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         private const val RESULT_KEYS_BYTES = 200L
         const val MAX_LINKS = 500
         const val MAX_SUBTITLES = 200
+        private const val MAX_FAILURES = 8
         const val VERIFY_TIMEOUT_MS = 6 * 60 * 60 * 1000L
     }
 }

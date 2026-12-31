@@ -80,6 +80,17 @@ class WorkerIsolationTest {
         home.deleteRecursively()
     }
 
+    @Test fun `a worker is told neither the account's name nor the user's DNS server`() {
+        val home = java.nio.file.Files.createTempDirectory("worker-cmd").toFile()
+        val command = WorkerLauncher(sandboxed = false).command(home, File(home, "x.cs3"))
+        val main = command.indexOf("com.lagradost.macos.MainKt")
+        assertTrue(command.indexOf("-Duser.name=cloudstream") in 0 until main)
+        assertTrue(command.indexOf("-Duser.home=${home.canonicalPath}") in 0 until main)
+        home.deleteRecursively()
+        val chosen = DaemonState.NetworkSettings(dns = "custom", customDohUrl = "https://dns.example/my-profile", httpCacheMb = 20)
+        assertEquals(DaemonState.NetworkSettings(httpCacheMb = 20), WorkerHandle.forWorker(chosen))
+    }
+
     @Test fun `extension code runs in its own worker process and serves the engine's calls`() = runBlocking<Unit> {
         val (record, _) = install()
         val provider = provider(record)
