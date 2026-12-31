@@ -1,3 +1,4 @@
+import Accessibility
 import CryptoKit
 import SwiftUI
 import WebKit
@@ -548,6 +549,13 @@ final class AppState {
 
     func presentError(_ message: String) {
         transientError = message
+        announce(message)
+    }
+
+    /// VoiceOver says what appears at the window's edge, away from where it is.
+    private func announce(_ message: String) {
+        guard !AppLock.shared.isLocked else { return }
+        AccessibilityNotification.Announcement(message).post()
     }
 
     func dismissTransientError() {
@@ -563,6 +571,7 @@ final class AppState {
     func presentNotice(_ message: String, undo: (() -> Void)? = nil) {
         transientNotice = message
         noticeUndo = undo
+        announce(message)
         noticeDismissTask?.cancel()
         noticeDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(undo == nil ? 4 : 8))

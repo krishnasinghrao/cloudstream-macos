@@ -195,7 +195,8 @@ private struct ProblemBanners: View {
     var body: some View {
         let isLocked = AppLock.shared.isLocked
         VStack(alignment: .trailing, spacing: 8) {
-            if appState.player.session == nil, !isLocked {
+            // Also while a video plays: it has a window of its own.
+            if !isLocked {
                 if let transient = appState.transientError {
                     ErrorBanner(message: transient, isTransient: true) {
                         appState.dismissTransientError()
