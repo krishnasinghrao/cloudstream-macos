@@ -16,7 +16,15 @@ final class ApplicationShutdown {
         BackupService.shared.stopScheduling()
         ConnectivityMonitor.shared.stop()
         MCPBridgeService.shared.stop()
-    }, terminate: { completion in DaemonSupervisor.shared.stop(completion: completion) })
+    }, terminate: { completion in
+        let transfer = GalleryTransferService.shared.stopForQuit()
+        DaemonSupervisor.shared.stop {
+            guard let transfer else { return completion() }
+            // Whichever comes first; the second call does nothing.
+            Task { await transfer.value; completion() }
+            Task { try? await Task.sleep(for: .seconds(5)); completion() }
+        }
+    })
 
     private enum State { case idle, stopping, finished }
     private var state = State.idle
@@ -24,7 +32,6 @@ final class ApplicationShutdown {
     private let persist: @MainActor () throws -> Void
     private let quiesce: @MainActor () -> Void
     private let terminate: @MainActor (@escaping @Sendable () -> Void) -> Void
-    private(set) var persistenceError: String?
 
     init(persist: @escaping @MainActor () throws -> Void,
          quiesce: @escaping @MainActor () -> Void,
@@ -39,10 +46,7 @@ final class ApplicationShutdown {
         state = .stopping
         if persistProgress {
             do { try persist() }
-            catch {
-                persistenceError = error.localizedDescription
-                DaemonLog.client("store.shutdown_flush_failed", fields: ["error": error.localizedDescription])
-            }
+            catch { DaemonLog.client("store.shutdown_flush_failed", fields: ["error": error.localizedDescription]) }
         }
         quiesce()
         terminate { [weak self] in Task { @MainActor in self?.finish() } }

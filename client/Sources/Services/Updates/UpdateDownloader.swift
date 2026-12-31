@@ -86,7 +86,7 @@ final class UpdateNetwork: Sendable {
         let task = session.downloadTask(with: request(asset.url, accept: "application/octet-stream"))
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                delegate.continuation = continuation
+                delegate.start(continuation)
                 task.resume()
             }
         } onCancel: {
@@ -115,14 +115,16 @@ private final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked 
     }
 }
 
-/// One download. Delegate callbacks arrive on the session's serial queue;
-/// `continuation` is set before the task starts and resumed exactly once.
+/// One download. Delegate callbacks arrive on the session's serial queue; the
+/// caller hears of the end exactly once, also of one that came before it waited.
 private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let hosts: Set<String>
     private let expectedBytes: Int64
     private let destination: URL
     private let progress: @Sendable (Double) -> Void
-    var continuation: CheckedContinuation<Void, Error>?
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var end: Result<Void, Error>?
     private var failure: Error?
     private var lastReported = -1.0
 
@@ -131,6 +133,14 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
         self.expectedBytes = expectedBytes
         self.destination = destination
         self.progress = progress
+    }
+
+    func start(_ continuation: CheckedContinuation<Void, Error>) {
+        let early = lock.withLock {
+            if end == nil { self.continuation = continuation }
+            return end
+        }
+        if let early { continuation.resume(with: early) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -179,12 +189,16 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unc
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let result = failure ?? error
         if result != nil { try? FileManager.default.removeItem(at: destination) }
-        guard let continuation else { return }
-        self.continuation = nil
-        if let result {
-            continuation.resume(throwing: (result as? URLError)?.code == .cancelled && failure == nil ? CancellationError() : result)
+        let end: Result<Void, Error> = if let result {
+            .failure((result as? URLError)?.code == .cancelled && failure == nil ? CancellationError() : result)
         } else {
-            continuation.resume()
+            .success(())
         }
+        let waiting = lock.withLock {
+            self.end = end
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume(with: end)
     }
 }

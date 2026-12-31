@@ -21,7 +21,8 @@ Go commands use the focused scene. A weak window/session registry routes
 application entry points (Shortcuts and menu-bar actions) to the last active
 main window and preserves pending routes before a window exists. Settings and
 player-window commands retain their last-main-window target. Closing a window
-cancels only its search; engine changes cancel all obsolete searches, while
+cancels only its search; engine changes cancel all obsolete searches, but a
+search or a title page asked for before the engine is usable waits for it, while
 profile activation clears every window's profile-specific navigation. The
 shared details cache retains coordinates active in any main window. Player,
 connection, downloads and durable stores remain application-scoped.
@@ -37,23 +38,21 @@ name-only routes remain readable.
 
 Existing known-provider rows are located by exact provider ID and URL, or by the
 same address at another mirror of the provider (`TitleAddress`, ADR-0020).
-Migration first preserves the original schema before opening an older store and
-then takes a verified SQLite backup of the current graph before rekeying. SQLite
-backup includes committed WAL contents. One owned SwiftData transaction updates
-titles, history and playback preference keys and commits a migration record with
-legacy aliases and recovery paths. Repeated migration does not rewrite rows or
-publish a new version. A failed profile migration restores the prior profile
-context; a failed active-library update has a persistent retry action.
+Before titles get a new identity, a verified SQLite backup of the library is
+taken (the newest five of each kind stay). SQLite backup includes committed WAL
+contents. One owned SwiftData transaction updates titles, history and playback
+preference keys and commits a migration record with legacy aliases and the copy's
+path. Repeated migration does not rewrite rows or publish a new version. When it
+fails, the library opens as it was and the banner offers a retry; only a store
+that can't be read stays shut.
 
 Unknown legacy owners resolve only when the restored catalog contains exactly
 one distinct installed provider ID for the saved name. Ambiguous/unavailable
 owners remain unchanged. Backup exports use format v2 with identity metadata and
 playback timestamps; v1 remains readable with unknown fields kept unknown. Merge
 maps incoming references to the local stable owner's key and rejects conflicts.
-Explicit reassignment, abrupt-process/minimum-OS and per-field chronological
-merge acceptance remain separate gates. The original pre-schema recovery copy
-was verified with an independently compiled frozen old model; this is not
-permission to open the migrated store with an older binary.
+Explicit reassignment, minimum-OS and per-field chronological merge acceptance
+remain separate gates.
 
 The supervisor publishes independent replayable connection snapshots containing
 state, endpoint and launch identity, including disconnection. `AppState` consumes
@@ -68,8 +67,9 @@ receive an actionable terminal recovery error.
 
 Normal quit, SIGTERM and SIGINT share the idempotent `ApplicationShutdown`
 coordinator: persist playback, quiesce application tasks/transfers, then stop
-owned processes before completing quit. Ordinary quit retains download and save
-failure confirmation. A signal-path save failure is recorded while cleanup
+owned processes before completing quit. An export of the gallery is stopped too and
+gets up to five seconds to remove what it wrote. An ordinary quit asks first when it
+would cut a download or a gallery transfer short, or a save failed. A signal-path save failure is recorded while cleanup
 continues. Signal-level durable-store acceptance remains a separate test gate.
 
 AppCDS remains optional. Recording uses a private safe-mode worker root and
@@ -178,14 +178,19 @@ service other than the providers themselves.
 | Network policy | daemon `NetworkSetup` + `network/` | DoH resolvers, HTTP disk cache; configured via `/settings/network` |
 | Offline detection | `ConnectivityMonitor` | Banner; downloads pause and resume automatically |
 | Details cache | daemon `ProviderExecutor`, client `DetailsCache` | Engine: 10 min per `(provider, url)`; `⌘R` sends `refresh=1`. Client: an entry is authoritative only for the engine generation, installed-extension generation and provider-settings generation it was loaded under, for 10 min; least recently used entries are evicted; without a usable engine the copy is display-only and is revalidated when one answers |
-| Movie and episode history | `EpisodeProgress` (`kind`) | Movies have one row per title under a fixed key; statistics count the rows History shows; a one-time, marker-committed backfill; deleting a row moves or clears the title's resume pointer in the same transaction |
-| Diagnostics | Settings ▸ Diagnostics | `/test/run` provider tester, `/diagnostics` health, redacted log viewer/export (`~/.cloudstream-macos/logs/daemon.log`, `~/Library/Logs/CloudStreamMac/client.log`) |
+| Movie and episode history | `EpisodeProgress` (`kind`) | Movies have one row per title under a fixed key; statistics count the rows History shows; deleting a row moves or clears the title's resume pointer in the same transaction |
+| Diagnostics | Settings ▸ Diagnostics | `/test/run` provider tester, `/diagnostics` health, redacted log viewer (`~/.cloudstream-macos/logs/daemon.log`, `~/Library/Logs/CloudStreamMac/client.log`); Export Logs… writes one file with the versions, each extension and its last error, the provider tests and the four logs |
 | System integration | `Services/System/`, `UI/Navigation/SystemIntegration.swift` | Spotlight index of the library, menu bar extra, Dock menu/badge, Handoff, App Intents, external players (IINA/VLC/mpv/QuickTime), `cloudstreamapp://` routes |
 
 `LibraryStore` owns separate non-autosaving contexts for the active profile's
 library and the shared download records. Queries and mutations throw; a failed
 read is distinct from a successful empty library. Mutations save only their
-owned context, roll back on failure, and publish `version` after commit. Restore
+owned context, roll back on failure, and count up after commit: `version` counts
+changes of titles, history and pages, `downloadsVersion` those of download records
+and `galleryVersion` those of the gallery; a save moves only the counters of what
+it changed (ADR-0009). Spotlight hears of a new `version` through `versionChanged`
+and the Dock badge follows the download service itself, so both also work while no
+window is open. Restore
 uses a separate transaction context, so it cannot commit or roll back another
 operation's pending changes. Views use `readForDisplay` to defer error publication
 until after rendering; the main window offers explicit library recovery while
@@ -265,6 +270,7 @@ The contract is [`ipc-api.md`](ipc-api.md).
 * **Which source, and when to leave it:** `SourceChoice` picks the link (first, beside a silent one, after a failure, after a slow one), `GiveUpPolicy` holds every limit, `StarvationWatch` counts how long a stream waited. A host that didn't deliver is set aside for five minutes (`SetAsideHosts`): its links come last, none is left out.
 * **Qualities of an HLS stream (ADR-0033):** `HLSScout` reads the playlist, `HLSLadder` picks a quality that needs at most 70% of the measured speed and writes a playlist with only that one for mpv, `QualityWatch` says when to go up or down. The change goes through the standby player.
 * **Timeline previews:** they read through the video's loader, or over a connection of their own where there is none. Either way they need the line, so `updatePreviewPace` fits them to the video in hand: at once from 10 s buffered or with a full buffer, below that only where the pointer rests (0.4 s, or 2 s with under 3 s buffered), and not before the first frame or while the video buffers. Frames already loaded always show.
+* **Asking ahead (`TitleWarmup`):** an open title page asks its extension for no links. Play and Continue Watching ask for them at the press, beside the page's own load, and the player takes that search over.
 * **Keep-alive:** links carrying `extractorData` start the engine's verifier for the active link; it is stopped on mirror switch, new play, close and failure, and a start that returns after its link was replaced is stopped instead of attached. Start failures retry twice, then the user is told the stream may stop early. Trailers and local files have none.
 * **External players:** mpv and IINA receive the same nested-protocol whitelist and `load-unsafe-playlists=no` for remote streams; VLC and QuickTime Player accept no equivalent arguments and apply their own policy to nested resources.
 
@@ -273,30 +279,32 @@ The contract is [`ipc-api.md`](ipc-api.md).
 
 ### 4.2 Downloader Pipeline (JIT resolution, resumable transfers, ffmpeg remux)
 * **Admission:** every way into an active transfer passes `drainQueue`: queued items, direct-file resumes and frozen ffmpeg processes alike. A paused remux stays stopped (no SIGCONT) until a global and per-provider slot is free and the network is available. Resume intent, a user pause and a network hold are separate; a user pause during a network hold stays paused on reconnect. Only a pause the user chose is saved as one: a held item, or one waiting for a slot to continue, is saved as queued and goes on after a relaunch. A pause while the transfer is still being prepared drops the run; while a finished HLS file is checked for holes it does nothing, because the next attempt would download everything again. Link resolution that finishes or fails while offline re-queues instead of starting IO or failing.
+* **Waiting for room, a drive or the internet:** what concerns the destination or the line is no failure of an item. Before links are asked for, the folder is checked off the main thread (`DownloadPolicy.destinationProblem`): with less than 512 MB free, less than the rest of a file whose size is known, or an external drive that isn't connected, the item is *held* (`QueueItem.isHeld`): it stays in the queue, no site is asked, and one notice for each drive says so. `DirectFileJob` checks again once the host has named the size, before a byte is written, and the watchdog pauses the transfers to a drive that falls below 512 MB; their parts stay. When links or the last source fail and no name can be looked up (`DownloadPolicy.internetWorks`), the whole queue waits (`isInternetHeld`). `lookAgain` runs when a volume is mounted, when the app comes to the front and every minute while something is held, and lets go on what can; Resume, Retry and Download Next do it at once. A hold is saved as queued.
 * **Engine down:** an engine that can't be started is not the item's failure. Items waiting for it go back to the queue ("The engine isn’t running"), nothing queued starts, and `AppState` drains the queue when an engine is usable again. Transfers already running need no engine: `DaemonSupervisor` stops them only when the app itself ends. An engine that restarts behind the lock screen becomes usable only after the unlock, because provider credentials are sent back only then; queued downloads wait until that moment, and the restore deadline doesn't run while locked.
 * **Queue model:** one structured task per item run (`DownloadService.runItem`), keyed by a generation token. Every completion path checks its token, so a superseded run (cancel → retry, app quit) can never touch a newer attempt. A cancelled run is fully torn down before the item may start again. Concurrency is bounded globally and per provider (Settings ▸ Downloads; defaults 3 and 2). "Download Next" reorders waiting items.
 * **Just-In-Time Link Resolution:** links are resolved immediately before the first attempt and **re-resolved** before any retry or mirror failover once older than 2 minutes, so late failovers never start on an expired token. Only an item's first resolution may be answered from the engine's short-lived memory of links; retries, failovers, Retry and stale links ask with `refresh`. Resolution waits for the engine to be bootstrapped (queue restored at launch) and retries transient daemon errors with backoff; `422` (provider missing/disabled) is terminal.
 * **Mirror selection:** candidates exclude playlists, torrents/magnets and non-http(s) URLs, and are ordered by the preferred download quality. Encrypted (ClearKey) streams come after all others, because their files play only in CloudStream; one that the user picks goes first. Mirrors are identified by source/name/quality (stable across token rotation). A partial direct file names its mirror, which goes first while it is offered and no other is better.
-* **Failure disposition** (`DownloadPolicy`, Android `DownloadStatus` parity): local problems (disk full, permission, unavailable folder, missing provider) and a title whose encrypted sources can't be saved fail immediately; transient ones (network, stall, truncation, 5xx/429) retry the same mirror once after re-resolving; mirror-specific ones (403/404, bad media, unsupported protocol, live streams) move to the next mirror. An interruption after at least 1 MiB more of a direct file doesn't use up the retry (at most 20 times in a row). Streams MP4 can't hold are retried once as Matroska.
+* **Failure disposition** (`DownloadPolicy`, Android `DownloadStatus` parity): a full disk or a missing drive holds the item (above); other local problems (permission, unavailable folder, missing provider) and a title whose encrypted sources can't be saved fail immediately; transient ones (network, stall, truncation, 5xx/429) retry the same mirror once after re-resolving; mirror-specific ones (403/404, bad media, unsupported protocol, live streams) move to the next mirror. An interruption after at least 1 MiB more of a direct file that can be resumed doesn't use up the retry (at most 20 times in a row). Streams MP4 can't hold are retried once as Matroska.
 * **Transfers:**
   - *Direct files* (`VIDEO`, without separate audio) use `DirectFileJob`: HTTP download into `<base>.part`. Resume requires the same mirror/total and a strong ETag or a date validator with sufficient saved clock evidence; the returned validator and complete remaining byte range must match. Missing, weak, ambiguous or changed validators restart. The request forces identity encoding; content-coded bodies are rejected because decoded bytes cannot be spliced by representation offsets. Invalid ranges are cancelled before at most one fresh request, with the prior writer closed before another opens. Streamed bytes cannot exceed the declared total and completion requires exact length plus successful file synchronization. Sidecars retain ownership metadata even when resume is unavailable; recovering an already complete partial requires a validated completion marker. A "direct" link that serves a playlist or manifest is handed to ffmpeg, with `-f hls` for a playlist. Validator semantics follow [RFC 9110 §13.1.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5); old insufficient sidecars safely refetch.
   - *Encrypted streams* ([ADR-0031](adr/0031-keyed-downloads.md)) always go through `FFmpegJob`, never `DirectFileJob`. One run reads them with the key that the source gave and writes them encrypted again with the same key (`KeyedDownload`), into MP4 only, so nothing unscrambled reaches the disk. The arguments name files that hold the key. Before the video counts as finished, every track must be encrypted and one picture must open with the key. The key stays in `DownloadKeys` and goes with the download; the player gets it through `DownloadService.savedKey(for:)`.
-  - *HLS/DASH and direct video with separate audio* use `FFmpegJob` (bundled ffmpeg, `-c copy`, no re-encode). Each input has its own request headers:
+  - *HLS/DASH and direct video with separate audio* use `FFmpegJob` (bundled ffmpeg, `-c copy`, no re-encode). Each input has its own request headers. A link with any header but those every browser sends (`DownloadPolicy.needsRelay`) is read through the engine's relay and gets none:
   ```bash
   ffmpeg -hide_banner -nostdin -y -loglevel info -progress pipe:1 -nostats \
     -protocol_whitelist http,https,tls,tcp,crypto,httpproxy \
     [HLS: … -seg_max_retry 5] \
     -reconnect 1 -reconnect_streamed 1 -reconnect_on_network_error 1 -reconnect_delay_max 10 \
-    -rw_timeout 30000000 -headers "<sanitized extra headers>" -referer <ref> -user_agent <ua> \
+    -rw_timeout 30000000 -headers "<headers every browser sends>" -referer <ref> -user_agent <ua> \
     -i "<stream.m3u8>" [-i <separate audio> … -map 0:v:0 -map 1:a:0 … -map 0:a?] \
     -c copy -sn -dn -f mp4 "<dir>/<Show>/<Show S1, E1>.part"
   ```
-* **Completion:** output is validated (minimum size; ffmpeg's `out_time` against the source's own `Duration`, which catches playlists that die mid-way with exit 0). Segments that ffmpeg skipped or got only in part are counted from its log (`SegmentGapCounter`): with any missing, the same mirror is tried once more, then the others. When none delivers the whole video, a file that lacks at most 5 pieces is kept and the row and the notification say so; with more missing the download fails. An HLS input without a duration is a live stream: the job stops itself and the download fails with that reason. The record is then saved as `finalizing` with the planned final path and byte count, the part is renamed, and the completed video is committed at once; resume metadata is removed only after that commit. When the final name turns out to be taken, the part is renamed along with the new name before that name is saved. Subtitle sidecars in the user's subtitle language (up to 3, `<base>.<lang>.<ext>`, 5 MiB each enforced while receiving), the notification and the optional library entry follow the committed state and cannot undo it. A subtitle is written only while its video is there. While the app is locked, notifications name neither the title nor the reason. At launch a `finalizing` record is settled from the files: a final file of the recorded size is completed, a finished part is renamed, and anything else (both present, another size, missing) is an explicit failure that overwrites nothing. When its disk is not connected the item is paused, and Resume settles it the same way. A file and a database row cannot be committed together; the journal is what repairs the gap, and it has been exercised by stopping finalization inside the process, not by killing a separate process.
+* **Completion:** output is validated (minimum size; ffmpeg's `out_time` against the source's own `Duration`, which catches playlists that die mid-way with exit 0). Segments that ffmpeg skipped or got only in part are counted from its log (`SegmentGapCounter`): with any missing, the same mirror is tried once more, then the others. When none delivers the whole video, a file that lacks at most 5 pieces is kept and the row and the notification say so; with more missing the job stops itself at the piece that decides it, and the download fails. An HLS input without a duration is a live stream: the job stops itself and the download fails with that reason. The record is then saved as `finalizing` with the planned final path and byte count, the part is renamed, and the completed video is committed at once; resume metadata is removed only after that commit. When the final name turns out to be taken, the part is renamed along with the new name before that name is saved. Subtitle sidecars in the user's subtitle language (up to 3, `<base>.<lang>.<ext>`, 5 MiB each enforced while receiving), the notification and the optional library entry follow the committed state and cannot undo it. A subtitle is written only while its video is there. While the app is locked, notifications name neither the title nor the reason. At launch a `finalizing` record is settled from the files: a final file of the recorded size is completed, a finished part is renamed, and anything else (both present, another size, missing) is an explicit failure that overwrites nothing. When its disk is not connected the item is paused, and Resume settles it the same way. A file and a database row cannot be committed together; the journal is what repairs the gap, and it has been exercised by stopping finalization inside the process, not by killing a separate process.
+* **What views show:** `DownloadService.files` holds for each finished video whether it is there, its size and whether it has a key. One look off the main thread fills it at launch, after a download or deletion, when a volume comes or goes and when the app comes to the front; `shownRecord`, the Downloads page and the episode rows read only that, so a sleeping disk or a lost share can't stop the app while it draws. `completedRecord` asks the drive and decides whether to play or download.
 * **Names:** a destination is free when no file, queue item or completed record has it, compared without case and accent spelling as Mac volumes do. Queueing an episode whose earlier try failed or was cancelled continues that try; a season is saved in one transaction.
 * **Deletion:** returns a structured result. A deletion intent is saved before the file is touched and the record is removed only after the video is gone; a refused removal withdraws the intent. A missing file and an unmounted volume are reported separately and neither removes the record; "Remove from List" is an explicit action offered only when the file is really absent. Only `<base>.<lang>.<ext>` subtitles, with no dot in `<lang>` and no video of that name, are deleted with a video; `<base>.<ext>` is offered for playback but is the user's own.
 * **Ownership:** a download belongs to the Mac, but records the profile that queued it. The optional library entry is written into that profile's own store when the transfer completes, whichever profile is selected then. If that profile was deleted the download stays and the user is told; records with no owner are filed only by an explicit "Add to Library".
 * **Progress:** ffmpeg's `-progress` key/value blocks (one main-actor hop per block) and the source duration from stderr; bytes/Content-Length for direct files. A watchdog stops attempts with no progress for 2 minutes, not counting time the Mac slept.
-* **Lifecycle:** idle system sleep is blocked while transfers run; quitting asks for confirmation (not on logout/shutdown) and leaves queue state intact for the next launch. An ffmpeg that outlived a crash of the app and still writes a file of the queue is stopped at the next launch. Extractor links carrying `extractorData` get a daemon-side `extractorVerifierJob` keep-alive for the duration of the attempt (`/links/verify/start|stop`).
+* **Lifecycle:** idle system sleep is blocked while transfers run; quitting asks for confirmation (not on logout/shutdown), also for a paused streamed download, which would start over, and leaves queue state intact for the next launch. An ffmpeg that outlived a crash of the app and still writes a file of the queue is stopped at the next launch. Extractor links carrying `extractorData` get a daemon-side `extractorVerifierJob` keep-alive for the duration of the attempt (`/links/verify/start|stop`).
 
 ---
 
@@ -345,35 +353,8 @@ independent resume/history/settings. Remote provider IDs remain separate.
 rows keep their identity when the record's path/display name changes. Backup
 exports continue to omit machine-specific local titles and files.
 
-Legacy local placeholders rekey only when one shared download UUID matches the
-original stored path. Missing/ambiguous paths stay readable and unresolved.
-The same verified snapshot, dependency rekey, durable alias marker and rollback
-transaction applies; remote-only migration does not read the shared download
-store. Explicit local UUIDs never alias another UUID merely because paths match.
 Download origin-profile admission, completion/deletion journals, interruption
 and minimum-OS acceptance remain separate pending remediation gates.
-
-
-Migration interruption recovery uses the SQLite store UUID, not the store's
-basename alone. Version-1 recovery manifests now include an optional source
-store identifier; earlier manifests remain readable through the snapshot's
-SQLite metadata. On reopening an already upgraded schema, LibraryStore locates
-the matching original-schema snapshot and verifies its hash/integrity before
-recording its path in the migration marker. A partial generation with no atomic
-manifest is unpublished and ignored. A corrupted published candidate for this
-store fails recovery; an unrelated profile's damaged manifest cannot block this
-store. Recovery never silently attaches another database with the same filename.
-Read-only SQLite inspections use a one-second SQLite busy timeout and
-report failure rather than fabricating an absent/empty store or missing lineage.
-
-The frozen-schema compatibility command also provisions a separate Debug app
-process. Its isolated, Debug-only probe runs production ModelContainer and rekey
-transactions, reports a durable boundary marker, then stops for the test to kill.
-Acceptance covers snapshot publication, schema opening, pre-identity commit and
-post-identity commit for both default and named profiles, and reopening the same
-stores afterward. The Release app contains no probe. This proves process-kill
-recovery at those boundaries on the test machine; it does not certify power-loss
-or minimum-OS behavior.
 
 
 Title merge metadata is additive: optional note/rating/favorite/list/resume edit
@@ -416,7 +397,10 @@ also invalidates a captured check. Ordinary library edits do not invalidate the
 profile generation.
 
 EpisodeUpdateChecker owns scheduled and manual batches, rejects overlapping
-runs, and requires usable providers plus connectivity. It rechecks store, engine,
+runs, and requires usable providers plus connectivity. A scheduled run, like the
+background fill of facts (`LibraryMetadataHydrator`), also waits while a video plays
+and just after the Mac woke (`AppState.mayUseExtensionsInBackground`); one that was
+cut off goes on after two minutes instead of an hour. It rechecks store, engine,
 lock authorization, cancellation, and preference state after requests and spacing.
 The update targets the captured durable item ID rather than an ID inferred from a
 returned provider payload. Locking or switching profiles through AppLock cancels
@@ -433,7 +417,8 @@ with the selected-store operation token and library version. The writer rechecks
 generation, the Spotlight preference and store ownership after every OS call; an
 insertion that became obsolete in flight is followed by domain cleanup. Success
 is remembered only after completed current work, so failed, disabled or replaced
-work is retried rather than suppressed. Profile activation, startup and
+work is retried rather than suppressed. While a lock or the setting forbids an index,
+the domain is emptied once, not with every change of the library. Profile activation, startup and
 preference changes (Settings or restore) invalidate and reschedule. Settings
 shows the last failure and offers a retry. Test hosts use an injected backend
 and never touch the system index. Live query results, minimum-OS and packaged

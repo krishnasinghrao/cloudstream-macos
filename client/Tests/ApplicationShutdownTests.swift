@@ -24,7 +24,7 @@ final class ApplicationShutdownTests: XCTestCase {
         XCTAssertEqual(events, ["persist", "quiesce", "terminate"])
     }
 
-    func testFailedSignalFlushStillQuiescesAndStopsWithVisibleError() async {
+    func testFailedSignalFlushStillQuiescesAndStops() async {
         var quiesced = false
         let shutdown = ApplicationShutdown(persist: {
             throw NSError(domain: "fixture", code: 1,
@@ -34,7 +34,16 @@ final class ApplicationShutdownTests: XCTestCase {
         shutdown.begin { finished.fulfill() }
         await fulfillment(of: [finished], timeout: 2)
         XCTAssertTrue(quiesced)
-        XCTAssertEqual(shutdown.persistenceError, "Fixture disk unavailable")
+    }
+
+    func testQuittingAsksAboutWhatItWouldCutShort() throws {
+        XCTAssertNil(AppDelegate.quitQuestion(downloads: 0, galleryTransfer: nil))
+        XCTAssertEqual(AppDelegate.quitQuestion(downloads: 1, galleryTransfer: nil)?.title, "A download is in progress")
+        XCTAssertEqual(AppDelegate.quitQuestion(downloads: 3, galleryTransfer: nil)?.title, "3 downloads are in progress")
+        XCTAssertEqual(AppDelegate.quitQuestion(downloads: 0, galleryTransfer: "export")?.title, "An export is in progress")
+        let both = try XCTUnwrap(AppDelegate.quitQuestion(downloads: 1, galleryTransfer: "import"))
+        XCTAssertEqual(both.title, "A download and an import are in progress")
+        XCTAssertTrue(both.text.contains("start over") && both.text.contains("import keeps"), both.text)
     }
 
     func testConfirmedOrdinaryQuitDoesNotRepeatItsCompletedFlush() async {
@@ -45,6 +54,5 @@ final class ApplicationShutdownTests: XCTestCase {
         shutdown.begin(persistProgress: false) { finished.fulfill() }
         await fulfillment(of: [finished], timeout: 2)
         XCTAssertEqual(flushes, 0)
-        XCTAssertNil(shutdown.persistenceError)
     }
 }

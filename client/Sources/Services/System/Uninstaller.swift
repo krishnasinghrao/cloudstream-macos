@@ -221,12 +221,7 @@ enum UninstallScript {
     /// argv: pid, preference domain ("" for none), then the paths to remove.
     static let source = #"""
     pid="$1"; domain="$2"; shift 2
-    waited=0
-    while kill -0 "$pid" 2>/dev/null; do
-      waited=$((waited + 1))
-      [ "$waited" -ge 6000 ] && exit 3
-      sleep 0.1
-    done
+    while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
     if [ -n "$domain" ]; then
       /usr/bin/defaults delete "$domain" >/dev/null 2>&1
     fi

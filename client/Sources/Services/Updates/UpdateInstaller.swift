@@ -284,7 +284,11 @@ enum UpdateInstaller {
                 process.terminationHandler = { finished in
                     continuation.resume(returning: finished.terminationStatus)
                 }
-                do { try process.run() } catch {
+                do {
+                    try process.run()
+                    // Cancelled since the check above: nobody else stops it.
+                    if Task.isCancelled { process.terminate() }
+                } catch {
                     process.terminationHandler = nil
                     continuation.resume(throwing: error)
                 }

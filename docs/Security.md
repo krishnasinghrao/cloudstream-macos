@@ -8,7 +8,7 @@ Status: describes the current engine (IPC v7, per-extension sandboxed workers).
 2. **Ephemeral IPC token** — 32 crypto-random bytes generated per launch (`SecRandomCopyBytes`), delivered to the daemon **over stdin** (never argv), kept in memory.
 3. **User files** — library, downloads, documents. Extension workers cannot read them (worker sandbox).
 4. **Extension code** — third-party DEX, translated and executed only inside per-extension sandboxed workers.
-5. **Trust state** — repository keys, catalog revisions, consents and installation receipts (`state.json`, private, atomic, fsynced, backed up; unknown or damaged state enters recovery rather than resetting policy).
+5. **Trust state** — repository keys, catalog revisions, consents and installation receipts (`state.json`, private, atomic, fsynced, backed up; unknown or damaged state enters recovery until the person sets it aside, never resetting policy by itself).
 
 ## Trust boundaries
 
@@ -104,7 +104,8 @@ revokes it, after 15 idle minutes, or with the engine (one never read may be
 evicted after 10 seconds when the relay is full). Credentialed streams
 (cookies, authorization) are played and downloaded only through the relay, so
 their credentials never reach ffmpeg's argv or a host a manifest or redirect
-names; absolute DASH segment URLs and templates are relayed too. Relay
+names. A download with any other header that browsers don't send as a matter of
+course (`DownloadPolicy.needsRelay`) goes the same way; absolute DASH segment URLs and templates are relayed too. Relay
 fetches never use the system proxy, so the private-address check always
 applies. Another local process
 would have to guess an id to read a resource the user is already playing; it
@@ -126,7 +127,7 @@ unscrambled is written, not even for a moment.
   the name of the file (`-/decryption_key <file>`, a small patch in
   `scripts/media-patches`). ffmpeg's own output, which could quote a key, is
   only read for the kind of error and never logged.
-- **Nowhere else:** not in the downloads list, logs, the diagnostics export,
+- **Nowhere else:** not in the downloads list, logs, the exported logs,
   or backups (`KeyedDownloadTests`). Nothing passes it to Spotlight or to an AI
   client.
 - **No part left open:** ffmpeg marks a track as encrypted even where its MP4
@@ -182,13 +183,13 @@ Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirec
 - **What is sent**, to `opensubtitles.com` and its subdomains over HTTPS only: a title's IMDb or TMDB number, or its name and a film's year; season and episode; the wanted languages; the picked file's number; the app's key and version. Never the source, its address, the extension, or anything from the library. The service sees the Mac's IP address, by which it counts downloads.
 - **The account is optional.** Name, password and token are one Keychain item; the name alone also stands in the preferences. The password goes to the sign-in address only, the token to the API only, the file's own address gets neither, nor the key. Signing out deletes the item and ends the token there. A password that is refused later is deleted and never tried again.
 - **The way there** is the engine's web-content proxy, or macOS's own networking when that isn't up. Redirects and file addresses outside their domain are refused, and an answer is cut off at 4 MiB, a file at 5 MiB, while it arrives.
-- **A file is a stranger's.** It is asked for as SRT and kept only if it is text with timed lines; then it is opened like a file the user added. The files for streamed titles are kept in `Application Support/CloudStream/Subtitles`, named after their release.
+- **A file is a stranger's.** It is asked for as SRT and kept only if it is text with timed lines; then it is opened like a file the user added. The files for streamed titles are kept in `Application Support/CloudStream/Subtitles`, in a folder for each profile, named after their release; they go with the profile, and when its whole history is cleared.
 
 ## Residual risks
 
 1. **Extensions are arbitrary code.** Workers confine them to their own directory and to public internet hosts reached through the engine's egress proxy; a signature gives key continuity only (trust on first use), so every repository whose key no policy pins needs the user's consent.
 2. **Loopback authentication** — local processes of the same user can reach the listener; routes require the bearer token except `/health` and reads of a relay resource by its id. Web pages cannot use it through DNS rebinding (Host check).
-3. **ffmpeg/libmpv** execute remote-controlled URLs; protocol whitelists, scheme checks and header sanitization apply. ffmpeg and external players receive only Referer and User-Agent as arguments; any other header (credentials, custom tokens), and every header for QuickTime, sends the stream through the relay instead, and a relayed external player gets a `127.0.0.1` URL and no headers at all. The player does not check the certificates of video hosts ([ADR-0028](adr/0028-player-base.md)), so whoever controls the network can replace a video, as with one that comes over plain HTTP; the relay checks them. Single files load through the app's own loader ([ADR-0030](adr/0030-media-loader.md)): request headers other than User-Agent, Referer, Origin and Accept stay with the file's own origin, and it follows no redirect to this Mac or the local network. What a playing video keeps on disk (`Caches/…/ReadAhead`, readable by this account only) has no name from the start and is gone when it closes; streams with a key are never kept there.
+3. **ffmpeg/libmpv** execute remote-controlled URLs; protocol whitelists, scheme checks and header sanitization apply. An external player receives only Referer and User-Agent as arguments, ffmpeg (downloads) those and the harmless ones every browser sends (`DownloadPolicy.openHeaders`: Origin, Accept, `Sec-Fetch-*` and the like); any other header, known or not, and every header for QuickTime, sends the stream through the relay instead, which adds them itself, and a relayed external player gets a `127.0.0.1` URL and no headers at all. The app's own player hands headers to its library inside the app, not in arguments, and takes the relay only for credentials (cookies, authorization), not for names it doesn't know. The player does not check the certificates of video hosts ([ADR-0028](adr/0028-player-base.md)), so whoever controls the network can replace a video, as with one that comes over plain HTTP; the relay checks them. Single files load through the app's own loader ([ADR-0030](adr/0030-media-loader.md)): request headers other than User-Agent, Referer, Origin and Accept stay with the file's own origin, and it follows no redirect to this Mac or the local network. What a playing video keeps on disk (`Caches/…/ReadAhead`, readable by this account only) has no name from the start and is gone when it closes; streams with a key are never kept there.
 4. **Sandbox launcher** — `sandbox-exec` is deprecated by Apple but present on supported macOS versions; without it extensions are refused unless policy allows them unsandboxed. The engine process itself is not sandboxed (ADR-0016).
 5. **Logs** — extension stderr is not persisted unless `-Dcs.extensionLogs=verbose`; every engine log value is redacted at write time, and logs and engine folders are owner-only.
 6. **Keychain** — items use the data protection keychain where the build has an access group; the file-keychain fallback (ad-hoc builds) never writes into an item another process created.

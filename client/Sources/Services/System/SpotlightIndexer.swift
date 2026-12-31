@@ -49,6 +49,8 @@ final class SpotlightIndexer {
     /// nil while that is unknown (first pass, a failed or overtaken one),
     /// when the domain is rebuilt.
     @ObservationIgnored private var indexed: (owner: LibraryStore.ProfileOperationContext, entries: [String: Int])?
+    /// The domain was emptied and nothing was written to it since.
+    @ObservationIgnored private var isKnownEmpty = false
     private(set) var lastFailure: String?
 
     private struct Key: Equatable {
@@ -104,6 +106,9 @@ final class SpotlightIndexer {
     func scheduleReindex() {
         guard available else { return }
         guard indexingAllowed else {
+            pending?.cancel()
+            // Not with every change of the library: it is empty already.
+            if isKnownEmpty, desired == nil, writer == nil, lastFailure == nil { return }
             Task { await removeAll() }
             return
         }
@@ -196,9 +201,11 @@ final class SpotlightIndexer {
                 guard let snapshot = work.snapshot else {
                     indexed = nil
                     try await client.removeLibrary()
+                    isKnownEmpty = true
                     if isCurrent(work), work.clearFailureOnSuccess { lastFailure = nil }
                     continue
                 }
+                isKnownEmpty = false
                 let owner = snapshot.key.owner
                 let known = indexed.flatMap { $0.owner == owner ? $0.entries : nil }
                 indexed = nil

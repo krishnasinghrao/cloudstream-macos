@@ -129,8 +129,14 @@ CI keeps the entries of released versions as they are: it refuses one that is
 added, removed, moved or replaced, because an entry that merges in under a
 version already cut would ship in no release. Rewording an entry is fine.
 
-Never move or reuse a published tag; if a release is wrong, delete it and ship
-the next version.
+Never move or reuse a published tag. When a release is wrong, stop it first:
+mark it as a pre-release (or delete it), and the updater offers the one before
+to everyone who hasn't installed it, and drops a download that waits for the
+next quit. Then repair it with a higher version: the updater never goes back.
+People who already have it can go back by hand, as the README says, while the
+older app still reads their library. Before you tell them so, check that since
+that version no file with an `@Model` changed its stored properties and that
+the engine's saved state kept its schema number.
 
 The app icon set in `client/Resources/Assets.xcassets/AppIcon.appiconset` is
 generated from `Icons/Cloudstream MacOS icon.png`; after changing the artwork,

@@ -147,7 +147,8 @@ final class SoftwareUpdater {
         schedule = Task { [weak self] in
             guard let self else { return }
             let elapsed = lastCheckedAt.map { environment.now().timeIntervalSince($0) } ?? .infinity
-            let first = max(environment.launchDelay, .seconds(max(0, Self.checkInterval - elapsed)))
+            // A last check in the future (the clock was wrong) counts as one just now.
+            let first = max(environment.launchDelay, .seconds(min(Self.checkInterval, max(0, Self.checkInterval - elapsed))))
             do { try await Task.sleep(for: first) } catch { return }
             while !Task.isCancelled {
                 await runCheck(userInitiated: false)
@@ -255,10 +256,10 @@ final class SoftwareUpdater {
 
     // MARK: Work
 
-    /// An update is being downloaded or is ready: a check must not replace it.
+    /// An update is being downloaded: a check must not replace it.
     private var isUpdating: Bool {
         switch phase {
-        case .downloading, .preparing, .ready: true
+        case .downloading, .preparing: true
         default: false
         }
     }
@@ -277,6 +278,12 @@ final class SoftwareUpdater {
             lastBackgroundError = nil
             // Download may have been chosen while the check was running.
             if isUpdating { return }
+            // A release that was withdrawn or replaced since its download is not installed.
+            if case .ready(let release) = phase {
+                if latest?.version == release.version, latest?.dmg == release.dmg { return }
+                DaemonLog.client("update.withdrawn", fields: ["version": release.version.description])
+                discardStaged()
+            }
             if let latest, latest.version > environment.currentVersion {
                 // A newer release than the skipped one shows again.
                 if let skippedVersion, let skipped = SemanticVersion(skippedVersion), latest.version > skipped { setSkipped(nil) }

@@ -41,6 +41,13 @@ final class GalleryTransferService {
         transfer?.cancel()
     }
 
+    /// Stops the transfer for a quit. The caller waits for its task: until that
+    /// ended, a part of the export lies in the folder the user chose.
+    func stopForQuit() -> Task<Void, Never>? {
+        transfer?.cancel()
+        return transfer
+    }
+
     /// Progress reported from any thread; a late report never moves it back.
     nonisolated private func report(_ done: Int, _ total: Int) {
         Task { @MainActor in

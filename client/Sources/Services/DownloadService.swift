@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import UserNotifications
 
 /// Just-In-Time download pipeline (Architecture.md §4.2, plan WS-3.6).
@@ -35,14 +35,13 @@ final class DownloadService {
 
     /// Links older than this are re-resolved before a new attempt.
     static let linkFreshness: TimeInterval = 120
-    /// Refuse to start with less free space than this on the target volume.
-    static let minimumFreeBytes: Int64 = 512 * 1_048_576
     /// An attempt that added this much to a direct file shows a working
     /// mirror: its next interruption is not held against it…
     static let meaningfulGain: Int64 = 1_048_576
     /// …at most this many times in a row.
     static let maximumProgressResumes = 20
     private static let engineDownDetail = "The engine isn’t running"
+    private static let noInternetDetail = "Waiting for the internet"
 
     private enum ActiveJob {
         case ffmpeg(FFmpegJob)
@@ -131,6 +130,13 @@ final class DownloadService {
     @ObservationIgnored
     var missingPieces: @Sendable (URL) async -> Int = { DownloadPolicy.missingPieces(inMP4: $0) }
 
+    /// The drives, and whether the internet can be reached. Injectable, so that
+    /// tests can fill a disk, pull out a drive or end the internet.
+    @ObservationIgnored
+    var drives = DownloadPolicy.Drives()
+    @ObservationIgnored
+    var internetWorks: @Sendable () async -> Bool = { await DownloadPolicy.internetWorks() }
+
     /// No progress for this long while downloading → the watchdog stops the
     /// attempt as stalled (ffmpeg's own `-rw_timeout` usually fires first).
     @ObservationIgnored
@@ -149,13 +155,36 @@ final class DownloadService {
     /// transfers that were running are paused until the path returns.
     private(set) var isNetworkSuspended = false
     @ObservationIgnored private var networkPausedIDs: Set<UUID> = []
+    /// True while there is a network but no internet behind it: nothing new
+    /// starts until a look finds it back.
+    private(set) var isInternetHeld = false
+    /// Looks again every minute while something is held.
+    @ObservationIgnored private var holdTask: Task<Void, Never>?
+    /// Drives whose hold was announced (nil: the startup disk): once for all
+    /// downloads that wait for it.
+    @ObservationIgnored private(set) var announcedDrives: Set<String?> = []
 
     /// Monotonic trigger bumped on additions, state transitions, and
-    /// completions — refreshes download badges and storage usage.
-    private(set) var activityTrigger: Int = 0
+    /// completions — refreshes storage usage and the Dock badge, also while
+    /// no window is open.
+    private(set) var activityTrigger: Int = 0 {
+        didSet { DockBadge.update(count: totalActiveOrQueuedCount) }
+    }
 
     @ObservationIgnored private var completedIndex: [String: DownloadRecord] = [:]
     @ObservationIgnored private var completedIndexVersion: UInt64?
+
+    /// A finished video as it lies on its drive.
+    struct FileState: Equatable, Sendable {
+        var availability: FileAvailability
+        var bytes: Int64
+        var hasKey: Bool
+    }
+    /// What views show of the finished videos, by record. They never ask the
+    /// drive themselves: one that sleeps, or a share whose server is gone,
+    /// would stop the whole app while it draws.
+    private(set) var files: [UUID: FileState] = [:]
+    @ObservationIgnored private var filesPass = 0
 
     private init() {
         linkResolver = { provider, data, refresh in
@@ -167,6 +196,22 @@ final class DownloadService {
         } catch {
             _ = LibraryStore.shared.readForDisplay(or: false, { throw error })
         }
+        let signs: [(NotificationCenter, Notification.Name)] = [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didMountNotification),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didUnmountNotification),
+            (.default, NSApplication.didBecomeActiveNotification),
+        ]
+        for (center, name) in signs {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshFiles()
+                    await self?.lookAgain()
+                }
+            }
+        }
+        refreshFiles()
+        // For the restored items, once the app is there.
+        Task { @MainActor [weak self] in self?.activityTrigger += 1 }
     }
 
     /// Tests: forget an item's in-memory state, as quitting would, so the
@@ -199,7 +244,7 @@ final class DownloadService {
         Task.detached(priority: .utility) {
             if let ffmpeg { await OrphanedTransfers.reap(ffmpegPath: ffmpeg, parts: unfinished) }
             let removed = await Self.sweepOrphanedPartials(in: Array(directories)) {
-                Set(DownloadService.shared.queue.map { $0.partURL.standardizedFileURL.path })
+                Set(DownloadService.shared.queue.map { Self.realPath($0.partURL) })
             }
             if removed > 0 {
                 DaemonLog.client("download.orphans_removed", fields: ["count": "\(removed)"])
@@ -215,7 +260,7 @@ final class DownloadService {
         let found = orphanedPartials(in: directories, live: [])
         guard !found.isEmpty else { return 0 }
         let inUse = await live()
-        let removed = found.filter { !inUse.contains($0.standardizedFileURL.path) }
+        let removed = found.filter { !inUse.contains(realPath($0)) }
         for url in removed {
             try? FileManager.default.removeItem(at: url)
             try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: url))
@@ -223,11 +268,17 @@ final class DownloadService {
         return removed.count
     }
 
+    /// One spelling for a file whose folder is known under two paths, one of
+    /// them through a link. The file itself needn't exist.
+    nonisolated static func realPath(_ file: URL) -> String {
+        file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent).path
+    }
+
     /// `.part` files in `directories` (non-recursive) that have a valid
     /// resume sidecar and whose path is not in `live`.
     nonisolated static func orphanedPartials(in directories: [URL], live: Set<String>) -> [URL] {
         let manager = FileManager.default
-        return directories.flatMap { directory -> [URL] in
+        return Set(directories.map { $0.resolvingSymlinksInPath() }).flatMap { directory -> [URL] in
             let contents = (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
             // A resume sidecar can outlive its part (a crash right after the
             // completed video was committed); it is swept with the same proof.
@@ -235,7 +286,7 @@ final class DownloadService {
                 + contents.filter { $0.pathExtension == "json" && $0.deletingPathExtension().pathExtension == "part" }
                     .map { $0.deletingPathExtension() })
             return parts.sorted { $0.path < $1.path }.filter { url in
-                guard !live.contains(url.standardizedFileURL.path),
+                guard !live.contains(realPath(url)),
                       let data = try? Data(contentsOf: DirectFileJob.metadataURL(forPart: url)),
                       (try? JSONDecoder().decode(DirectFileJob.ResumeMetadata.self, from: data)) != nil else { return false }
                 return true
@@ -253,9 +304,14 @@ final class DownloadService {
         queue.filter { $0.state.isActive }.count
     }
 
-    /// Transfers that quitting would interrupt (quit confirmation).
-    var hasTransfersInFlight: Bool {
-        queue.contains { $0.state == .downloading || $0.state == .resolving }
+    /// Downloads that quitting would cut short (quit confirmation): those
+    /// under way, and paused ones that hold a frozen ffmpeg, which starts over.
+    /// A paused direct file goes on from its part and doesn't count.
+    var transfersInFlight: Int {
+        queue.filter { item in
+            if item.state == .paused, case .ffmpeg? = runs[item.id]?.job { return true }
+            return item.state == .downloading || item.state == .resolving
+        }.count
     }
 
     func queueItem(forProvider provider: String, episodeData: String) -> QueueItem? {
@@ -270,11 +326,42 @@ final class DownloadService {
         queue.last { $0.provider == provider && $0.episodeData == episodeData && $0.state.isActive }
     }
 
-    /// Completed download whose file is still on disk. Backed by an index
-    /// rebuilt once per store version — episode rows used to fetch every
-    /// record on every render.
+    /// Completed download whose file is still on disk: asks the drive, so not
+    /// for a view's body, which takes `shownRecord`.
     func completedRecord(provider: String, episodeData: String) -> DownloadRecord? {
-        let version = LibraryStore.shared.version
+        indexedRecord(provider: provider, episodeData: episodeData).flatMap { $0.existsOnDisk ? $0 : nil }
+    }
+
+    /// The same as the last look at the drives found it (`files`).
+    func shownRecord(provider: String, episodeData: String) -> DownloadRecord? {
+        guard let record = indexedRecord(provider: provider, episodeData: episodeData),
+              files[record.id].map({ $0.availability == .present }) ?? true else { return nil }
+        return record
+    }
+
+    /// Looks at the finished videos, off the main thread.
+    @discardableResult
+    func refreshFiles() -> Task<Void, Never>? {
+        guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return nil }
+        let wanted = records.filter { $0.status == .completed }.map { (id: $0.id, url: $0.destinationURL) }
+        filesPass += 1
+        let pass = filesPass
+        return Task {
+            let found = await Task.detached(priority: .utility) {
+                Dictionary(wanted.map { file in
+                    (file.id, FileState(availability: Self.availability(of: file.url), bytes: Self.fileSize(file.url),
+                                        hasKey: DownloadKeys.standard.hasKey(file.id)))
+                }, uniquingKeysWith: { first, _ in first })
+            }.value
+            // A look that began later knows better.
+            if pass == filesPass, files != found { files = found }
+        }
+    }
+
+    /// Backed by an index rebuilt once per change of the download records —
+    /// episode rows used to fetch every record on every render.
+    private func indexedRecord(provider: String, episodeData: String) -> DownloadRecord? {
+        let version = LibraryStore.shared.downloadsVersion
         if completedIndexVersion != version {
             var index: [String: DownloadRecord] = [:]
             // Newest first: the most recent completed copy wins.
@@ -286,9 +373,7 @@ final class DownloadService {
             completedIndex = index
             completedIndexVersion = version
         }
-        guard let record = completedIndex[Self.key(provider: provider, episodeData: episodeData)],
-              record.existsOnDisk else { return nil }
-        return record
+        return completedIndex[Self.key(provider: provider, episodeData: episodeData)]
     }
 
     /// The key of a downloaded file whose source sends it encrypted, for the
@@ -631,8 +716,9 @@ final class DownloadService {
     func pause(_ item: QueueItem) {
         if item.state == .paused {
             // A user pause of a network-held or resume-pending item sticks.
-            guard item.resumeRequested || networkPausedIDs.contains(item.id) else { return }
+            guard item.resumeRequested || item.isHeld || networkPausedIDs.contains(item.id) else { return }
             item.resumeRequested = false
+            item.isHeld = false
             networkPausedIDs.remove(item.id)
             item.statusDetail = nil
             activityTrigger += 1
@@ -644,6 +730,7 @@ final class DownloadService {
         if item.state == .queued {
             item.state = .paused
             item.resumeRequested = false
+            item.isHeld = false
             networkPausedIDs.remove(item.id)
             item.statusDetail = nil
             activityTrigger += 1
@@ -694,6 +781,12 @@ final class DownloadService {
     /// the network is available; anything else re-queues.
     func resume(_ item: QueueItem) {
         guard item.state == .paused else { return }
+        endInternetHold()
+        resumePaused(item)
+    }
+
+    private func resumePaused(_ item: QueueItem) {
+        item.isHeld = false
         if item.awaitsFinalization {
             reconcileFinalizing(item)
             activityTrigger += 1
@@ -742,6 +835,7 @@ final class DownloadService {
     func resumeAfterNetworkReturn() {
         guard isNetworkSuspended else { return }
         isNetworkSuspended = false
+        endInternetHold()
         let ids = networkPausedIDs
         networkPausedIDs.removeAll()
         for item in queue where ids.contains(item.id) && item.state == .paused {
@@ -752,6 +846,87 @@ final class DownloadService {
         activityTrigger += 1
         drainQueue()
         DaemonLog.client("downloads.network_resumed", fields: ["resumed": String(ids.count)])
+    }
+
+    // MARK: - Holds
+
+    private var heldItems: [QueueItem] { queue.filter { $0.isHeld && $0.state.isActive } }
+
+    /// Back to the queue until there is room or the drive is there again.
+    /// Nothing is asked of a site meanwhile.
+    private func holdBack(_ item: QueueItem, _ reason: FailureReason) {
+        item.isHeld = true
+        // Without this a stream of unknown size would fill the disk anew each time.
+        if reason == .diskFull { item.neededBytes = max(item.neededBytes ?? 0, item.bytesWritten) }
+        item.speedBytesPerSecond = 0
+        discardWorthlessPart(of: item)
+        requeue(item, detail: Self.holdDetail(reason, item))
+        announceHold(of: item)
+    }
+
+    private static func holdDetail(_ reason: FailureReason, _ item: QueueItem) -> String {
+        if case .driveMissing(let name) = reason { return "Waiting for the drive “\(name)”" }
+        return "Waiting for free space" + (DownloadPolicy.externalDrive(of: item.directory).map { " on “\($0)”" } ?? "")
+    }
+
+    private func announceHold(of item: QueueItem) {
+        if announcedDrives.insert(DownloadPolicy.externalDrive(of: item.directory)).inserted {
+            DaemonLog.client("downloads.held", fields: ["item": item.id.uuidString])
+            notify(.held(item.statusDetail ?? ""), item)
+        }
+        watchHolds()
+    }
+
+    /// The internet is gone behind the network. No source is to blame, so all
+    /// of them are tried again afterwards.
+    private func holdForInternet(_ item: QueueItem) {
+        isInternetHeld = true
+        item.resetForRetry()
+        item.forceResolve = true
+        requeue(item, detail: Self.noInternetDetail)
+        DaemonLog.client("downloads.internet_held")
+        watchHolds()
+    }
+
+    private func endInternetHold() {
+        guard isInternetHeld else { return }
+        isInternetHeld = false
+        for item in queue where item.statusDetail == Self.noInternetDetail { item.statusDetail = nil }
+    }
+
+    private func watchHolds() {
+        guard holdTask == nil, !isTerminating else { return }
+        holdTask = Task { @MainActor [weak self] in
+            while true {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                guard let self else { return }
+                guard !self.heldItems.isEmpty || self.isInternetHeld else {
+                    self.announcedDrives = []
+                    self.holdTask = nil
+                    return
+                }
+                await self.lookAgain()
+            }
+        }
+    }
+
+    /// Lets go on what waited for room, its drive or the internet, where that
+    /// is back. What still has to wait isn't touched.
+    func lookAgain() async {
+        let held = heldItems.map { (id: $0.id, directory: $0.directory, part: $0.partURL, total: $0.neededBytes) }
+        guard !held.isEmpty || isInternetHeld else { return }
+        let drives = self.drives
+        let free = await Task.detached(priority: .utility) {
+            Set(held.filter { DownloadService.destinationProblem($0.directory, part: $0.part, total: $0.total, drives: drives)?.isHold != true }.map { $0.id })
+        }.value
+        if isInternetHeld, await internetWorks() { endInternetHold() }
+        guard !isTerminating else { return }
+        for item in heldItems where free.contains(item.id) {
+            item.isHeld = false
+            item.statusDetail = nil
+            if item.state == .paused { resumePaused(item) }
+        }
+        drainQueue()
     }
 
     /// Cancels an *active* item. Finished items are never touched — a
@@ -798,14 +973,21 @@ final class DownloadService {
         queue.insert(item, at: insertAt)
         activityTrigger += 1
         upsertRecord(for: item)
+        guard item.isHeld || isInternetHeld else { return }
+        item.isHeld = false
+        item.statusDetail = nil
+        endInternetHold()
+        drainQueue()
     }
 
     func retry(_ item: QueueItem) {
         guard item.state == .failed || item.state == .cancelled else { return }
+        endInternetHold()
         // A finished transfer whose rename failed: retry the rename, never the
         // download (a re-download would delete the finished part first).
         if case .finalizeFailed = item.failureReason {
             reconcileFinalizing(item)
+            activityTrigger += 1
             drainQueue()
             return
         }
@@ -888,12 +1070,12 @@ final class DownloadService {
     /// and record. The record goes only after the video is really gone.
     @discardableResult
     func deleteCompleted(recordID: UUID, provider: String, destinationURL: URL) -> DeletionResult {
-        let result = performDeletion(recordID: recordID, provider: provider, destinationURL: destinationURL)
+        let result = performDeletion(recordID: recordID, destinationURL: destinationURL)
         if let message = result.message { AppState.shared.presentError(message) }
         return result
     }
 
-    private func performDeletion(recordID: UUID, provider: String, destinationURL: URL) -> DeletionResult {
+    private func performDeletion(recordID: UUID, destinationURL: URL) -> DeletionResult {
         if let item = queue.first(where: { $0.id == recordID }), item.state.isActive {
             return .busy // never delete a file an active transfer is producing
         }
@@ -920,14 +1102,14 @@ final class DownloadService {
         // 4. Records. If this fails the saved intent finishes the job at the
         // next launch; the file is already gone, so the record is not kept as
         // a playable download.
-        do { try removeRecords(recordID: recordID, provider: provider, path: destinationURL.path) }
+        do { try removeRecords(recordID) }
         catch { return .failed("The video was deleted, but its entry could not be removed yet (\(error.localizedDescription)). It will be removed the next time CloudStream starts.") }
         return .deleted(sidecarFailures: sidecarFailures)
     }
 
-    private func removeRecords(recordID: UUID, provider: String, path: String) throws {
+    private func removeRecords(_ recordID: UUID) throws {
         let origin = try LibraryStore.shared.downloadRecord(id: recordID)?.originProfileID
-        try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID, provider: provider, url: path)
+        try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID)
         if let origin, let store = profileStoreName(origin) {
             try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID, inProfileStore: store)
         }
@@ -937,6 +1119,7 @@ final class DownloadService {
         runs[recordID]?.task.cancel()
         queue.removeAll { $0.id == recordID }
         activityTrigger += 1
+        refreshFiles()
     }
 
     /// Explicit "remove from the list" for a download whose file is already
@@ -949,7 +1132,7 @@ final class DownloadService {
             if let message = result.message { AppState.shared.presentError(message) }
             return result
         }
-        do { try removeRecords(recordID: recordID, provider: provider, path: destinationURL.path) }
+        do { try removeRecords(recordID) }
         catch {
             AppState.shared.presentError("Couldn’t remove the download from the list: \(error.localizedDescription)")
             return .failed(error.localizedDescription)
@@ -960,12 +1143,12 @@ final class DownloadService {
     /// Finishes or withdraws deletions interrupted after their intent was saved.
     private func reconcileDeletionIntents(_ records: [DownloadRecord]) {
         for record in records where record.deletionRequestedAt != nil {
-            let (id, provider, url) = (record.id, record.provider, record.destinationURL)
+            let (id, url) = (record.id, record.destinationURL)
             switch Self.availability(of: url) {
             case .missing:
                 // The video was removed; only the records were left behind.
                 for sidecar in Self.sidecarSubtitleFiles(for: url) { try? FileManager.default.removeItem(at: sidecar) }
-                try? removeRecords(recordID: id, provider: provider, path: url.path)
+                try? removeRecords(id)
                 DaemonLog.client("download.deletion_reconciled", fields: ["item": id.uuidString, "outcome": "removed"])
             case .present:
                 // Interrupted before the file was touched: the download stays.
@@ -1003,6 +1186,7 @@ final class DownloadService {
             run.task.cancel()
         }
         watchdogTask?.cancel()
+        holdTask?.cancel()
         endPowerAssertion()
     }
 
@@ -1038,11 +1222,11 @@ final class DownloadService {
     // MARK: - Persistence
 
     /// What the next launch should do with the item: only a pause the user
-    /// chose stays a pause. One held by a lost connection, or waiting for a
-    /// slot to continue, goes on by itself.
+    /// chose stays a pause. One held by a lost connection or a full disk, or
+    /// waiting for a slot to continue, goes on by itself.
     static func persistedStatus(for item: QueueItem, heldByNetwork: Bool) -> ItemState {
         if item.state == .failed, case .finalizeFailed = item.failureReason { return .finalizing }
-        if item.state == .paused, heldByNetwork || item.resumeRequested { return .queued }
+        if item.state == .paused, heldByNetwork || item.isHeld || item.resumeRequested { return .queued }
         return item.state
     }
 
@@ -1075,6 +1259,7 @@ final class DownloadService {
         } catch {
             item.state = .failed
             item.failureReason = .unknown("Couldn’t save download state: \(error.localizedDescription)")
+            activityTrigger += 1
             AppState.shared.presentError(item.failureReason?.label ?? "Couldn’t save download state.")
             stopRun(for: item, discardPartial: false)
             return false
@@ -1134,7 +1319,7 @@ final class DownloadService {
     /// allow. An item never starts while a previous run of it is still
     /// alive or tearing down.
     func drainQueue() {
-        guard !isTerminating, !isNetworkSuspended else { return }
+        guard !isTerminating, !isNetworkSuspended, !isInternetHeld else { return }
         let preferences = UserPreferences.shared
         let maxConcurrent = max(1, preferences.maxConcurrentDownloads)
         let maxPerProvider = max(1, preferences.maxDownloadsPerProvider)
@@ -1173,11 +1358,11 @@ final class DownloadService {
         // With the engine down every item would fail in turn; they wait for
         // it instead (AppState drains the queue once it is usable again).
         let engineIsDown = engineFailure() != nil
-        for item in queue where item.state == .queued {
+        for item in queue where item.state == .queued && !item.isHeld {
             if engineIsDown { item.statusDetail = Self.engineDownDetail }
             else if item.statusDetail == Self.engineDownDetail { item.statusDetail = nil }
         }
-        for item in queue where item.state == .queued && !engineIsDown {
+        for item in queue where item.state == .queued && !item.isHeld && !engineIsDown {
             guard busyTotal < maxConcurrent else { break }
             guard runs[item.id] == nil, teardowns[item.id] == nil else { continue }
             guard busyByProvider[item.provider, default: 0] < maxPerProvider else { continue }
@@ -1216,7 +1401,15 @@ final class DownloadService {
         }
 
         while isCurrent(item, token), item.state == .resolving || item.state == .downloading {
-            // 1. Fresh links (JIT) — first attempt, retries, and failovers.
+            // 1. A place for the file, before a site is asked for anything.
+            let problem = await destinationProblem(for: item)
+            guard isCurrent(item, token) else { return }
+            if let problem {
+                if problem.isHold { holdBack(item, problem) } else { fail(item, problem) }
+                return
+            }
+
+            // 2. Fresh links (JIT) — first attempt, retries, and failovers.
             let stale = item.linksResolvedAt.map { Date().timeIntervalSince($0) > Self.linkFreshness } ?? true
             if item.orderedLinks.isEmpty || stale || item.forceResolve {
                 item.state = .resolving
@@ -1234,7 +1427,7 @@ final class DownloadService {
                     requeue(item, detail: "Waiting for network")
                     return
                 case .failed(let reason):
-                    fail(item, reason)
+                    await failUnlessOffline(item, reason, token: token)
                     return
                 }
             }
@@ -1245,7 +1438,7 @@ final class DownloadService {
                 return
             }
 
-            // 2. Choose the mirror: the current one when retrying it,
+            // 3. Choose the mirror: the current one when retrying it,
             //    otherwise the first not yet given up on.
             var selected = selectMirror(for: item)
             if selected == nil, let key = item.nearCompleteMirrorKey {
@@ -1259,7 +1452,7 @@ final class DownloadService {
                 selected = selectMirror(for: item)
             }
             guard let (link, mirrorKey) = selected else {
-                fail(item, item.lastFailure ?? .unknown("None of the sources could be downloaded."))
+                await failUnlessOffline(item, item.lastFailure ?? .unknown("None of the sources could be downloaded."), token: token)
                 return
             }
             if mirrorKey != item.currentMirrorKey {
@@ -1273,12 +1466,6 @@ final class DownloadService {
                 item.fallbackSourceName = nil
             }
 
-            // 3. Destination checks: local problems are terminal.
-            if let failure = preflightDestination(for: item) {
-                fail(item, failure)
-                return
-            }
-
             // 4. Attempt.
             item.resetTransferMetrics()
             item.state = .downloading
@@ -1288,7 +1475,7 @@ final class DownloadService {
             activityTrigger += 1
             guard upsertRecord(for: item) else { return }
 
-            let startingBytes = resumableBytes(of: item)
+            let startingBytes = Self.resumableBytes(at: item.partURL)
             let result = await attempt(item, link: link, mirrorKey: mirrorKey, token: token)
             guard isCurrent(item, token), item.state == .downloading else { return }
 
@@ -1319,9 +1506,16 @@ final class DownloadService {
             DaemonLog.client("download.attempt_failed", fields: [
                 "item": item.id.uuidString,
                 "mirror": "\(item.activeLinkIndex + 1)",
-                "reason": reason.label,
+                "reason": reason.code,
             ])
-            let gained = resumableBytes(of: item) - startingBytes
+            // A drive that is full or was pulled out shows in many ways.
+            let local: FailureReason? = await reason.isHold ? reason : destinationProblem(for: item)
+            guard isCurrent(item, token), item.state == .downloading else { return }
+            if let local, local.isHold {
+                holdBack(item, local)
+                return
+            }
+            let gained = Self.resumableBytes(at: item.partURL) - startingBytes
             switch reason.disposition {
             case .terminal:
                 fail(item, reason)
@@ -1348,6 +1542,7 @@ final class DownloadService {
                 item.retriedCurrentMirror = false
                 item.progressResumes = 0
                 item.useMatroska = false
+                item.neededBytes = nil
                 item.forceResolve = true
                 item.statusDetail = "Trying another source…"
             }
@@ -1364,12 +1559,26 @@ final class DownloadService {
         upsertRecord(for: item)
     }
 
-    /// Bytes a next attempt can continue from. Only a direct file has any
-    /// (its resume record is there); ffmpeg starts over.
-    private func resumableBytes(of item: QueueItem) -> Int64 {
-        let part = item.partURL
-        guard FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: part).path) else { return 0 }
-        return (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
+    /// The item is over, unless the internet is: then it waits for that.
+    private func failUnlessOffline(_ item: QueueItem, _ reason: FailureReason, token: UUID) async {
+        var isOffline = false
+        switch reason {
+        case .linkResolution, .noLinks, .network, .stalled: isOffline = await !internetWorks()
+        default: break
+        }
+        guard isCurrent(item, token) else { return }
+        if isOffline { holdForInternet(item) } else { fail(item, reason) }
+    }
+
+    /// Bytes a next attempt can continue from. Only a direct file has any, and
+    /// only when its host can say that it is still the same file.
+    nonisolated private static func resumableBytes(at part: URL) -> Int64 {
+        guard DirectFileJob.loadMetadata(at: DirectFileJob.metadataURL(forPart: part))?.canResume == true else { return 0 }
+        return fileSize(part)
+    }
+
+    nonisolated private static func fileSize(_ url: URL) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
     }
 
     // MARK: - Link resolution
@@ -1530,36 +1739,18 @@ final class DownloadService {
         return first
     }
 
-    // MARK: - Destination preflight
+    // MARK: - Destination
 
-    private func preflightDestination(for item: QueueItem) -> FailureReason? {
-        let directory = item.destinationURL.deletingLastPathComponent()
-        let fm = FileManager.default
+    private func destinationProblem(for item: QueueItem) async -> FailureReason? {
+        let (directory, part, total, drives) = (item.directory, item.partURL, item.neededBytes, self.drives)
+        return await Task.detached(priority: .userInitiated) {
+            Self.destinationProblem(directory, part: part, total: total, drives: drives)
+        }.value
+    }
 
-        // An unplugged external drive: /Volumes/<name> is gone. Don't create
-        // anything — report it.
-        let components = directory.standardizedFileURL.pathComponents
-        if components.count >= 3, components[1] == "Volumes" {
-            let volumeRoot = "/Volumes/\(components[2])"
-            var isDirectory: ObjCBool = false
-            if !fm.fileExists(atPath: volumeRoot, isDirectory: &isDirectory) || !isDirectory.boolValue {
-                return .destinationUnavailable("drive “\(components[2])” is not connected")
-            }
-        }
-
-        do {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            return DirectFileJob.fileSystemFailure(error)
-        }
-        guard fm.isWritableFile(atPath: directory.path) else {
-            return .permissionDenied
-        }
-        if let capacity = DownloadPolicy.volumeCapacity(for: directory),
-           capacity.free < Self.minimumFreeBytes {
-            return .diskFull
-        }
-        return nil
+    nonisolated private static func destinationProblem(_ directory: URL, part: URL, total: Int64?, drives: DownloadPolicy.Drives) -> FailureReason? {
+        // Its part is either continued or replaced, so that room is there.
+        DownloadPolicy.destinationProblem(directory, needs: total.map { $0 - fileSize(part) } ?? 0, drives: drives)
     }
 
     // MARK: - Attempt
@@ -1614,6 +1805,7 @@ final class DownloadService {
                 DownloadService.shared.applyDirectProgress(written: written, total: total, itemID: itemID, token: token)
             }
         }
+        job.freeBytes = drives.freeBytes
         runs[item.id]?.job = .direct(job)
         let outcome = await job.run()
         if runs[item.id]?.token == token { runs[item.id]?.job = nil }
@@ -1625,6 +1817,7 @@ final class DownloadService {
             item.bytesWritten = bytes
             return .result(.completed(item.partURL))
         case .failed(let reason):
+            item.neededBytes = job.expectedBytes
             if item.stallDetected { return .result(.failed(.stalled)) }
             return .result(.failed(reason))
         case .notDirect(let manifest):
@@ -1673,12 +1866,16 @@ final class DownloadService {
         defer { if ownsKeyFiles { keyed?.finish(keepsKey: keepsKey) } }
         var activeLink = link
         var relaySessionID: String? = nil
-        // Credentials never travel in ffmpeg's argv, where any same-user process
-        // (an extension worker included) could read them: such a stream,
-        // playlist or manifest included, is read through the engine relay,
-        // which adds each resource's headers itself.
-        if Self.needsRelay(link) {
-            let resources = MediaResourcePolicy.relayResources(video: link.url, headers: link.headers, orderedAudio: link.audioTracks)
+        // Only headers every browser sends travel in ffmpeg's argv, where any
+        // same-user process could read them. A link with any other is read
+        // through the engine relay, playlist or manifest included, which adds
+        // each resource's headers itself.
+        if DownloadPolicy.needsRelay(link) {
+            let resources = MediaResourcePolicy.relayResources(
+                video: link.url, headers: DownloadPolicy.withoutTransferHeaders(link.headers),
+                orderedAudio: link.audioTracks.map {
+                    AudioTrackDto(url: $0.url, label: $0.label, language: $0.language, headers: DownloadPolicy.withoutTransferHeaders($0.headers))
+                })
             let revoke = relayRevoker
             guard let session = await registerRelayShielded(resources) else {
                 return .failed(.relayUnavailable) // Fail closed: never fall back to argv headers.
@@ -1723,6 +1920,7 @@ final class DownloadService {
             executableURL: URL(fileURLWithPath: ffmpegPath),
             arguments: arguments,
             stopsOnUnknownDuration: videoIsHLS,
+            maximumGaps: DownloadPolicy.acceptedMissingParts,
             onProgress: { block in
                 Task { @MainActor in
                     DownloadService.shared.applyProgressBlock(block, itemID: itemID, token: token)
@@ -1745,6 +1943,7 @@ final class DownloadService {
             return .failed(.unknown("ffmpeg failed to start: \(launchError)"))
         }
         if outcome.isLiveInput { return .failed(.liveStream) }
+        if outcome.gaveUpOnGaps { return .failed(.truncated) }
         if outcome.wasTerminated {
             if item.stallDetected, isCurrent(item, token), item.state == .downloading {
                 return .failed(.stalled)
@@ -1763,7 +1962,7 @@ final class DownloadService {
         }
 
         // ffmpeg exits 0 on a playlist that died mid-way; verify.
-        let size = (try? FileManager.default.attributesOfItem(atPath: partURL.path)[.size] as? Int64) ?? 0
+        let size = Self.fileSize(partURL)
         guard size >= 64 * 1024 else { return .failed(.invalidMedia) }
         if DownloadPolicy.isTruncated(written: outcome.lastOutTimeSeconds, expected: outcome.inputDurationSeconds) {
             return .failed(.truncated)
@@ -1816,9 +2015,6 @@ final class DownloadService {
         return .wrongKey
     }
 
-    /// Header names that are credentials: such a link is only downloaded through the relay.
-    nonisolated static func needsRelay(_ link: StreamLinkDto) -> Bool { MediaResourcePolicy.carriesCredentials(link) }
-
     /// Registration runs in its own task, so a cancelled caller still receives
     /// the session and can revoke it, rather than abandoning a live one.
     private func registerRelayShielded(_ resources: [MediaRelayResourceDto]) async -> DaemonClient.MediaRelaySession? {
@@ -1860,6 +2056,7 @@ final class DownloadService {
             catch {
                 item.state = .failed
                 item.failureReason = .unknown("Couldn’t read download records: \(error.localizedDescription)")
+                activityTrigger += 1
                 upsertRecord(for: item)
                 AppState.shared.presentError(item.failureReason?.label ?? "Couldn’t prepare the completed download.")
                 return
@@ -1923,7 +2120,7 @@ final class DownloadService {
         // unable to turn the saved video back into an unrecorded transfer.
         let wanted = DownloadPolicy.subtitlesToDownload(
             item.subtitles,
-            preferredLanguage: UserPreferences.shared.subtitleLanguage,
+            preferredLanguage: UserPreferences.shared.preferredSubtitleLanguages.first ?? "",
         )
         if !wanted.isEmpty {
             await Self.downloadSubtitles(wanted, for: final)
@@ -1963,7 +2160,8 @@ final class DownloadService {
             return false
         }
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: part))
-        autoAddToLibraryIfEnabled(item)
+        addToLibrary(item)
+        refreshFiles()
         return true
     }
 
@@ -1976,7 +2174,7 @@ final class DownloadService {
         item.speedBytesPerSecond = 0
         activityTrigger += 1
         upsertRecord(for: item)
-        DaemonLog.client("download.finalize_failed", fields: ["item": item.id.uuidString, "reason": reason.label])
+        DaemonLog.client("download.finalize_failed", fields: ["item": item.id.uuidString, "reason": reason.code])
         notify(.unsaved(reason), item)
     }
 
@@ -2028,18 +2226,21 @@ final class DownloadService {
         item.failureReason = reason
         item.statusDetail = nil
         item.speedBytesPerSecond = 0
-        // A remux partial is worthless; a direct partial stays so Retry can
-        // resume it (its sidecar metadata proves which file it belongs to).
         // A finished part whose rename failed is never deleted.
-        let finishedPart: Bool = { if case .finalizeFailed = reason { true } else { false } }()
-        if !finishedPart { DownloadKeys.standard.remove(item.id) }
-        if !finishedPart, !FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: item.partURL).path) {
-            try? FileManager.default.removeItem(at: item.partURL)
-        }
+        if case .finalizeFailed = reason {} else { discardWorthlessPart(of: item) }
         activityTrigger += 1
         upsertRecord(for: item)
-        DaemonLog.client("download.failed", fields: ["item": item.id.uuidString, "reason": reason.label])
+        DaemonLog.client("download.failed", fields: ["item": item.id.uuidString, "reason": reason.code])
         notify(.failed(reason), item)
+    }
+
+    /// A remux partial is worthless; a direct partial stays so a later attempt
+    /// can resume it (its sidecar metadata proves which file it belongs to).
+    private func discardWorthlessPart(of item: QueueItem) {
+        DownloadKeys.standard.remove(item.id)
+        if !FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: item.partURL).path) {
+            try? FileManager.default.removeItem(at: item.partURL)
+        }
     }
 
     // MARK: - Progress delivery
@@ -2080,6 +2281,7 @@ final class DownloadService {
                 } else {
                     self.checkForStalls()
                 }
+                await self.pauseWhereTheDiskIsFull()
                 lastTick = now
                 if self.runs.isEmpty {
                     self.watchdogTask = nil
@@ -2103,6 +2305,29 @@ final class DownloadService {
             item.stallDetected = true
             DaemonLog.client("download.stalled", fields: ["item": item.id.uuidString])
             job.stop()
+        }
+    }
+
+    /// Room was checked when the transfers began, but they and other programs
+    /// use it up. What was fetched stays, and goes on when there is room.
+    private func pauseWhereTheDiskIsFull() async {
+        let directories = Set(queue.filter { $0.state == .downloading }.map(\.directory))
+        guard !directories.isEmpty else { return }
+        let freeBytes = drives.freeBytes
+        let full = await Task.detached(priority: .utility) {
+            directories.filter { (freeBytes($0) ?? .max) < DownloadPolicy.minimumFreeBytes }
+        }.value
+        guard !isTerminating else { return }
+        for item in queue where item.state == .downloading && full.contains(item.directory) {
+            // Before the pause saves the item: a hold is not the user's pause.
+            item.isHeld = true
+            pause(item)
+            guard item.state == .paused else {
+                item.isHeld = false
+                continue
+            }
+            item.statusDetail = Self.holdDetail(.diskFull, item)
+            announceHold(of: item)
         }
     }
 
@@ -2140,6 +2365,8 @@ final class DownloadService {
         case completed(note: String?)
         case unsaved(FailureReason)
         case failed(FailureReason)
+        /// What the downloads wait for.
+        case held(String)
     }
 
     /// What a notification says. A locked app names no title and no reason,
@@ -2147,10 +2374,11 @@ final class DownloadService {
     nonisolated static func notificationText(for notice: Notice, name: String, locked: Bool) -> (title: String, body: String) {
         switch notice {
         case .completed where locked: return ("Downloads", "A download finished.")
-        case .unsaved where locked, .failed where locked: return ("Downloads", "A download needs attention.")
+        case .unsaved where locked, .failed where locked, .held where locked: return ("Downloads", "A download needs attention.")
         case .completed(let note): return ("Download complete", name + (note.map { ". \($0)." } ?? ""))
         case .unsaved(let reason): return ("Download couldn’t be saved", "\(name): \(reason.label)")
         case .failed(let reason): return ("Download failed", "\(name): \(reason.label)")
+        case .held(let detail): return ("Downloads are waiting", "\(detail). They go on by themselves.")
         }
     }
 
@@ -2164,10 +2392,9 @@ final class DownloadService {
         UNUserNotificationCenter.current().add(request)
     }
 
-    /// The optional library entry belongs to the profile that queued the
+    /// The library entry belongs to the profile that queued the
     /// download, not to whichever profile is selected when it finishes.
-    private func autoAddToLibraryIfEnabled(_ item: QueueItem) {
-        guard UserPreferences.shared.autoAddDownloadsToLibrary else { return }
+    private func addToLibrary(_ item: QueueItem) {
         // Legacy records carry no owner: the download stays shared and is
         // filed only when someone adds it to their library explicitly.
         guard let origin = item.originProfileID else { return }
@@ -2268,11 +2495,6 @@ final class DownloadService {
         if let path = Bundle.main.path(forResource: "ffmpeg", ofType: nil, inDirectory: "Binaries") {
             return path
         }
-        let bundleBin = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Resources/Binaries/ffmpeg")
-        if FileManager.default.isExecutableFile(atPath: bundleBin.path) {
-            return bundleBin.path
-        }
         // Development fallback: Homebrew/system ffmpeg
         #if DEBUG
         if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/ffmpeg") {
@@ -2285,19 +2507,14 @@ final class DownloadService {
         return nil
     }
 
-    /// Test/compat wrapper: arguments for an item's final destination.
-    static func ffmpegArguments(for item: QueueItem, link: StreamLinkDto) throws -> [String] {
-        try ffmpegArguments(link: link, outputPath: item.destinationURL.path, format: "mp4")
-    }
-
     /// ffmpeg invocation for one input (+ separate audio tracks).
     ///
     /// Security: `-protocol_whitelist` confines the input and everything it
     /// references (segments, keys, nested playlists) to http(s); header
     /// values are stripped of control characters so they can't inject
     /// header lines. Headers travel in argv, which other processes of the
-    /// same user can read, so a link with credentials never reaches here
-    /// with them: [attemptFFmpeg] relays it and passes no headers at all.
+    /// same user can read, so a link with any but the usual ones never reaches
+    /// here with them: [attemptFFmpeg] relays it and passes no headers at all.
     /// [hlsInputs]: whether each input (video, then audio) is HLS, taken from
     /// the original addresses when the inputs are relay URLs. [forceHLS]:
     /// name the video's format, for a playlist that neither its address nor
@@ -2311,7 +2528,7 @@ final class DownloadService {
         guard link.drm == keyed?.key, keyed.map({ format == "mp4" && $0.inputs.count == link.audioTracks.count + 1 }) ?? true else {
             throw MediaResourcePolicy.Rejection.invalidDecryptionKey
         }
-        if needsRelay(link) { throw MediaResourcePolicy.Rejection.unsupportedURL }
+        if DownloadPolicy.needsRelay(link) { throw MediaResourcePolicy.Rejection.unsupportedURL }
         var arguments = [
             "-hide_banner",
             "-nostdin",
@@ -2322,7 +2539,7 @@ final class DownloadService {
         ]
 
         func inputOptions(headers rawHeaders: [String: String], hls: Bool) throws -> [String] {
-            let headers = try DownloadPolicy.sanitizedHeaders(rawHeaders)
+            let headers = try DownloadPolicy.sanitizedHeaders(DownloadPolicy.withoutTransferHeaders(rawHeaders))
             var options = [
                 "-protocol_whitelist", DownloadPolicy.ffmpegProtocolWhitelist,
             ]
@@ -2336,9 +2553,9 @@ final class DownloadService {
                 "-reconnect_delay_max", "10",
                 "-rw_timeout", "30000000", // 30 s without I/O → error
             ]
-            let excluded: Set<String> = ["range", "user-agent", "referer"]
+            // These two have options of their own.
             let extra = headers
-                .filter { !excluded.contains($0.name.lowercased()) }
+                .filter { !["user-agent", "referer"].contains($0.name.lowercased()) }
                 .map { "\($0.name): \($0.value)" }
                 .joined(separator: "\r\n")
             if !extra.isEmpty {
