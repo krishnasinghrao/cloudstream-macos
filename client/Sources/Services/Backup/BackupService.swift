@@ -389,7 +389,6 @@ final class BackupService {
         init(_ appState: AppState) {
             self.init(isUsable: { appState.isEngineBootstrapped }, generation: { appState.connection.generation }, refresh: {
                 _ = await appState.extensions.refresh()
-                await BackupService.shared.refreshExtensionSetup(appState: appState)
             })
         }
     }
@@ -493,8 +492,7 @@ final class BackupService {
     private func writeBackup(_ snapshot: LibraryStore.LibrarySnapshot, profileID: UUID, reason: String,
                              preferences: UserPreferences) async throws -> URL? {
         guard !snapshot.items.isEmpty || !snapshot.episodes.isEmpty || !(snapshot.pages ?? []).isEmpty else { return nil }
-        let directory = backupsDirectory.appendingPathComponent(profileID.uuidString, isDirectory: true)
-            .appendingPathComponent(reason == "daily" ? "Daily" : "Safety", isDirectory: true)
+        let directory = automaticBackups(profileID: profileID, daily: reason == "daily")
         let (setup, values) = (extensionSetup, preferences.backupValues())
         return try await Task.detached(priority: .utility) {
             let file = try Self.document(snapshot: snapshot, setup: setup, preferences: values, profileID: profileID, reason: reason).encodedWithin()
@@ -508,6 +506,11 @@ final class BackupService {
             DaemonLog.client("backup.auto_written", fields: ["reason": reason, "items": String(snapshot.items.count)])
             return url
         }.value
+    }
+
+    private func automaticBackups(profileID: UUID, daily: Bool) -> URL {
+        backupsDirectory.appendingPathComponent(profileID.uuidString, isDirectory: true)
+            .appendingPathComponent(daily ? "Daily" : "Safety", isDirectory: true)
     }
 
     nonisolated static func autoBackupFiles(in directory: URL) -> [URL] {
@@ -562,6 +565,10 @@ final class BackupService {
         panel.message = "Choose a CloudStream backup from this Mac or from CloudStream for Android."
         panel.allowedContentTypes = [.json, UTType(filenameExtension: "txt") ?? .plainText]
         panel.allowsMultipleSelection = false
+        // A library that is empty, or was set aside, is filled from the daily
+        // backups, in a folder that the Finder doesn't show.
+        let daily = automaticBackups(profileID: ProfileStore.shared.activeID, daily: true)
+        if (try? LibraryStore.shared.isEmptyLibrary()) == true, !Self.autoBackupFiles(in: daily).isEmpty { panel.directoryURL = daily }
         let lock = AppLock.shared.generation
         guard panel.runModal() == .OK, let url = panel.url else { return }
 

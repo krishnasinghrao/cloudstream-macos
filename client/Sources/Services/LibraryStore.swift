@@ -390,6 +390,52 @@ final class LibraryStore {
         }
     }
 
+    /// The banner's "Retry": what didn't open is opened first, since only then
+    /// can a position that waits for it be saved.
+    func retryLibrary(profileStoreName: String?) throws {
+        if readFailure != nil || context == nil || container == nil { try retryOpeningStores(profileStoreName: profileStoreName) }
+        try flushPendingProgress()
+    }
+
+    /// Whether the library on disk did not open, so that starting again with
+    /// an empty one, to be filled from a backup, is a way out.
+    var canSetLibraryAside: Bool {
+        if case .failed = profileStoreHealth { return !inMemory }
+        return !inMemory && container == nil
+    }
+
+    /// Moves a library that can't be opened, with its stills and chosen
+    /// posters, to a folder of its own, and opens an empty one in its place.
+    /// Nothing is deleted.
+    /// - Returns: that folder.
+    @discardableResult
+    func setDamagedLibraryAside(profileStoreName: String?) throws -> URL {
+        guard canSetLibraryAside else { throw ImportError.storeUnavailable }
+        let name = container == nil ? Self.defaultStoreName : profileStoreName ?? Self.defaultStoreName
+        let store = try configuration(named: name, schema: Schema(Self.modelTypes)).url
+        libraryContext = nil
+        profileContainer = nil
+        if name == Self.defaultStoreName {
+            downloadsContext = nil
+            container = nil
+        }
+        let folder = galleryFiles.root.deletingLastPathComponent()
+            .appendingPathComponent("Damaged Library \(Date().formatted(.iso8601).replacing(":", with: "-"))", isDirectory: true)
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // The database first: when it can't be moved, all stays as it was.
+        for suffix in Self.databaseSuffixes where manager.fileExists(atPath: store.path + suffix) {
+            try manager.moveItem(atPath: store.path + suffix, toPath: folder.path + "/" + store.lastPathComponent + suffix)
+        }
+        // Left there, they would be cleared away as belonging to no title.
+        for pictures in [galleryFiles.folder(storeName: name), customPosterFiles.folder(storeName: name)] {
+            try? manager.moveItem(at: pictures, to: folder.appendingPathComponent(pictures.deletingLastPathComponent().lastPathComponent))
+        }
+        DaemonLog.client("store.set_aside")
+        try retryLibrary(profileStoreName: profileStoreName)
+        return folder
+    }
+
     /// SwiftUI rendering cannot throw. This named presentation policy reports
     /// failure after the render pass, avoiding observable mutation in body.
     /// The fallback is unavailable display data; readFailure keeps it distinct

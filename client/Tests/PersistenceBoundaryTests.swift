@@ -98,6 +98,57 @@ final class PersistenceBoundaryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("owned-profile.store").path))
     }
 
+    func testADamagedLibraryIsSetAsideWhereItStaysAndABackupFillsTheNewOne() throws {
+        for profile in [nil, "owned-profile"] as [String?] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("damaged-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let name = profile ?? LibraryStore.defaultStoreName
+            let pictures = directory.appendingPathComponent("Gallery/\(name)", isDirectory: true)
+            try FileManager.default.createDirectory(at: pictures, withIntermediateDirectories: true)
+            try Data("picture".utf8).write(to: pictures.appendingPathComponent("\(UUID().uuidString).png"))
+            let damaged = Data("this is no database, whatever its name says".utf8)
+            try damaged.write(to: directory.appendingPathComponent(name + ".store"))
+
+            let store = LibraryStore(storeDirectory: directory)
+            if let profile {
+                XCTAssertFalse(store.canSetLibraryAside, "the main profile's library is fine")
+                XCTAssertThrowsError(try store.activateProfileStore(named: profile))
+                store.suspendProfileAfterStartupFailure(Fault.injected, storeName: profile)
+            }
+            XCTAssertTrue(store.canSetLibraryAside)
+            XCTAssertThrowsError(try store.retryLibrary(profileStoreName: profile), "trying again can't repair it")
+
+            let folder = try store.setDamagedLibraryAside(profileStoreName: profile)
+            XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name + ".store")), damaged)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("Gallery").path).count, 1)
+            XCTAssertFalse(store.canSetLibraryAside)
+            XCTAssertNil(store.readFailure)
+            XCTAssertTrue(try store.allEntries().isEmpty)
+            try store.importSnapshot(snapshot(), mode: .replace)
+            XCTAssertEqual(try store.allEntries().map(\.title), ["Incoming"])
+            XCTAssertThrowsError(try store.setDamagedLibraryAside(profileStoreName: profile), "a library that opens stays where it is")
+        }
+    }
+
+    func testRetryOpensTheLibraryBeforeItSavesAPositionThatWaitsForIt() throws {
+        var shouldFail = true
+        let store = LibraryStore(inMemory: true, containerFactory: { schema, configuration in
+            if shouldFail { throw Fault.injected }
+            return try ModelContainer(for: schema, configurations: configuration)
+        })
+        store.suspendProfileAfterStartupFailure(Fault.injected)
+        XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 40, totalDurationSeconds: 100))
+        XCTAssertThrowsError(try store.retryLibrary(profileStoreName: nil))
+        XCTAssertEqual(store.unownedProgressCount, 1, "still waiting")
+        XCTAssertFalse(store.canSetLibraryAside, "nothing on disk to set aside")
+        shouldFail = false
+        try store.retryLibrary(profileStoreName: nil)
+        XCTAssertNil(store.readFailure)
+        XCTAssertEqual(store.profileStoreHealth, .available)
+        XCTAssertEqual(store.unownedProgressCount, 0)
+        XCTAssertEqual(try store.resumeItem(for: details())?.progressSeconds, 40)
+    }
+
     func testFailedDiskMutationsAndReplaceLeaveTheLastCommittedSnapshotAfterReopen() throws {
         for profile in [nil, "owned-profile"] as [String?] {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rollback-\(UUID().uuidString)")
