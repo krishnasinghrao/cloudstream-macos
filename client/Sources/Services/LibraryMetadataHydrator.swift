@@ -247,7 +247,7 @@ final class LibraryMetadataHydrator {
                 guard doTMDb, tmdbOn, !providerFailed || item.failures >= 2 else { continue }
                 guard let query = try? self.library.tmdbQuery(itemID: item.id, hasEpisodes: hasEpisodes) else {
                     // A kind of media TMDB does not list: nothing to ask.
-                    try? self.library.absorbTMDb(nil, itemID: item.id, notify: false)
+                    _ = try? self.library.absorbTMDb(nil, itemID: item.id, notify: false)
                     continue
                 }
                 guard await spaced(self.tmdbSpacingDuration) else { break }

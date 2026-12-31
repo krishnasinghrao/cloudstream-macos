@@ -2634,7 +2634,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         service.linkResolver = { _, _, _ in throw Unexplained() }
         let requests = (1...4).map { request("Offline \($0)") }
         XCTAssertEqual(service.enqueueBatch(requests).enqueued, 4)
-        let items = try requests.map { try XCTUnwrap(item(for: $0)) }
+        let items = try requests.map { try XCTUnwrap(self.item(for: $0)) }
         await waitFor(items[0]) { _ in service.isInternetHeld && items.allSatisfy { $0.state == .queued } }
         XCTAssertTrue(items.allSatisfy { $0.state == .queued }, "\(items.map(\.state))")
         XCTAssertTrue(items.contains { $0.statusDetail == "Waiting for the internet" })
@@ -2651,7 +2651,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         service.linkResolver = { _, _, _ in throw Unexplained() }
         let dead = request("Dead source")
         XCTAssertEqual(service.enqueue(dead), .enqueued)
-        let item = try XCTUnwrap(item(for: dead))
+        let item = try XCTUnwrap(self.item(for: dead))
         await waitFor(item) { $0.state.isFinished }
         XCTAssertEqual(item.state, .failed)
     }
