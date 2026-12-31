@@ -157,6 +157,22 @@ final class DownloadPolicyTests: XCTestCase {
         XCTAssertEqual(DownloadService.notificationText(for: .held("Waiting for the drive “X”"), name: "A", locked: true).body, "A download needs attention.")
     }
 
+    func testTheLogNamesNoTitleFileOrExtension() {
+        let reasons: [(DownloadPolicy.FailureReason, String)] = [
+            (.providerUnavailable(provider: "Secret Site", reason: nil), "providerUnavailable"),
+            (.providerUnavailable(provider: "p", reason: "The extension “Secret Site” is turned off."), "providerUnavailable"),
+            (.destinationUnavailable("“Secret Film.part” couldn’t be opened"), "destinationUnavailable"),
+            (.finalizeFailed("Secret Film"), "finalizeFailed"), (.driveMissing("Secret Drive"), "driveMissing"),
+            (.linkResolution("Secret Site"), "linkResolution"), (.network("Secret"), "network"), (.unknown("Secret"), "unknown"),
+            (.httpStatus(503), "http 503"), (.diskFull, "diskFull"),
+        ]
+        for (reason, code) in reasons {
+            let line = ClientLogFile.line(event: "download.failed", fields: ["reason": reason.code])
+            XCTAssertTrue(line.contains(code), line)
+            XCTAssertFalse(line.contains("Secret"), line)
+        }
+    }
+
     func testChosenSourceLeadsAndTheRestStayAsFallbacks() {
         func link(_ source: String, _ name: String, _ quality: Int) -> StreamLinkDto {
             StreamLinkDto(url: "https://cdn.example/\(source)/\(quality).mp4", name: name, source: source, quality: quality, type: "VIDEO")

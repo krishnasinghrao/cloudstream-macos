@@ -177,6 +177,13 @@ enum DownloadPolicy {
             }
         }
 
+        /// The kind alone, for the log, which people attach to public issues:
+        /// the label can hold a title, a file's or an extension's name.
+        var code: String {
+            if case .httpStatus(let status) = self { return "http \(status)" }
+            return String(String(describing: self).prefix { $0 != "(" })
+        }
+
         /// Not the item's own failure, and gone once there is room or the drive
         /// is back: the item waits for that.
         var isHold: Bool {

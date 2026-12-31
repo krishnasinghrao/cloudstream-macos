@@ -1500,7 +1500,7 @@ final class DownloadService {
             DaemonLog.client("download.attempt_failed", fields: [
                 "item": item.id.uuidString,
                 "mirror": "\(item.activeLinkIndex + 1)",
-                "reason": reason.label,
+                "reason": reason.code,
             ])
             // A drive that is full or was pulled out shows in many ways.
             let local: FailureReason? = await reason.isHold ? reason : destinationProblem(for: item)
@@ -2168,7 +2168,7 @@ final class DownloadService {
         item.speedBytesPerSecond = 0
         activityTrigger += 1
         upsertRecord(for: item)
-        DaemonLog.client("download.finalize_failed", fields: ["item": item.id.uuidString, "reason": reason.label])
+        DaemonLog.client("download.finalize_failed", fields: ["item": item.id.uuidString, "reason": reason.code])
         notify(.unsaved(reason), item)
     }
 
@@ -2224,7 +2224,7 @@ final class DownloadService {
         if case .finalizeFailed = reason {} else { discardWorthlessPart(of: item) }
         activityTrigger += 1
         upsertRecord(for: item)
-        DaemonLog.client("download.failed", fields: ["item": item.id.uuidString, "reason": reason.label])
+        DaemonLog.client("download.failed", fields: ["item": item.id.uuidString, "reason": reason.code])
         notify(.failed(reason), item)
     }
 
