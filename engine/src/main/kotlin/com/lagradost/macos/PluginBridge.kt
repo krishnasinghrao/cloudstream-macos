@@ -548,8 +548,8 @@ object PluginBridge {
                     phases = init.phasesMs.entries.joinToString(" ") { (name, ms) -> "$name=${ms}ms" }
                     // Building the HTTP clients takes well under a second; 8 s meant the sandbox hid
                     // /dev/random and the JDK seeded SecureRandom from thread timing instead.
-                    val clientsMs = listOf("app", "insecureApp", "insecureTls", "clients").sumOf { init.phasesMs[it] ?: 0L }
-                    require(clientsMs < SLOW_CLIENT_SETUP_MS) { "The worker took $clientsMs ms to build its HTTP clients ($phases)" }
+                    val networkMs = init.phasesMs["network"] ?: 0L
+                    require(networkMs < SLOW_CLIENT_SETUP_MS) { "The worker took $networkMs ms to build its HTTP clients ($phases)" }
                     val provider = requireNotNull(init.providers.singleOrNull()?.name) { "Self-test extension registered ${init.providers.size} providers" }
                     require(init.compatibility?.missing.orEmpty().isEmpty()) { "Self-test extension needs missing host APIs: ${init.compatibility?.missing?.map { it.type }}" }
                     val search = json.decodeFromJsonElement(com.lagradost.macos.worker.SearchResponsePayload.serializer(), client.call(

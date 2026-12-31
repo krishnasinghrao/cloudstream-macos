@@ -94,7 +94,39 @@ class WorkerPipeTest {
         } finally { home.deleteRecursively() }
     }
 
-    @Test fun `worker stderr is counted, not kept, unless verbose logs are enabled (L1)`() = runBlocking<Unit> {
+    @Test fun `a few known log lines of a worker reach the engine's log under its installation`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-log-").toFile()
+        val logs = Files.createTempDirectory("worker-log-out-").toFile()
+        DaemonLog.init(logs)
+        val exited = CompletableDeferred<Unit>()
+        val script = """
+            def say(event, **fields): send({'id':0,'type':'event','payload':{'event':event,'fields':fields}})
+            say('extension.missing_part', part='android.example.Part.member', installation='another', extra='mark-extra')
+            say('state.write_failed', part='mark-unknown')
+            for index in range(100): say('solve.retry')
+            send({'id':0,'type':'event','payload':'mark-text'})
+            send({'id':call['id'],'type':'result','payload':1})
+            sys.stdin.buffer.read()
+        """
+        val client = WorkerClient("log", listOf("python3", "-c", FRAMES + script.trimIndent()), home, solve = { null },
+            onExit = { _, _, _ -> exited.complete(Unit) })
+        try {
+            client.call(Op.LINKS, JsonNull, 20_000)
+            val lines = File(logs, "daemon.log").readLines()
+            val missing = lines.single { "extension.missing_part" in it }
+            assertTrue("android.example.Part.member" in missing && "\"installation\":\"log\"" in missing, missing)
+            assertEquals(WorkerClient.LOG_LINES_PER_MINUTE - 1, lines.count { "solve.retry" in it })
+            assertFalse(lines.any { "mark-" in it || "another" in it }, "nothing else is taken over")
+            assertTrue(client.alive)
+        } finally {
+            client.kill("test cleanup")
+            withTimeout(5_000) { exited.await() }
+            DaemonLog.init()
+            listOf(logs, home).forEach { it.deleteRecursively() }
+        }
+    }
+
+    @Test fun `worker stderr stays out of the log unless verbose logs are enabled (L1)`() = runBlocking<Unit> {
         val home = Files.createTempDirectory("worker-stderr-").toFile()
         val logs = Files.createTempDirectory("worker-stderr-log-").toFile()
         DaemonLog.init(logs)
@@ -117,7 +149,7 @@ class WorkerPipeTest {
             }
             val text = withTimeout(5_000) {
                 var current = ""
-                while ("mark-true" !in current || "stderr_suppressed" !in current) { delay(20); current = File(logs, "daemon.log").readText() }
+                while ("mark-true" !in current) { delay(20); current = File(logs, "daemon.log").readText() }
                 current
             }
             assertFalse("mark-false" in text, "stderr is not persisted by default")

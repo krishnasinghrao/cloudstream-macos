@@ -54,6 +54,11 @@ internal object WorkerMain {
         out = FrameWriter(FileOutputStream(FileDescriptor.out), "worker-protocol-out",
             onFailure = { Runtime.getRuntime().halt(1) })
         System.setOut(PrintStream(FileOutputStream(FileDescriptor.err), true))
+        com.lagradost.macos.DaemonLog.handOver = { event, fields ->
+            if (event in WorkerLogLine.EVENTS) runCatching {
+                send(Frame(0, Op.EVENT, FrameCodec.json.encodeToJsonElement(WorkerLogLine.serializer(), WorkerLogLine(event, fields))))
+            }
+        }
         val input = DataInputStream(BufferedInputStream(System.`in`))
         ProviderExecutor.remembersAnswers = false
         SolveBridge.remoteSolver = ::requestSolve
@@ -231,28 +236,17 @@ internal object WorkerMain {
 
     private fun init(request: InitRequest): InitResult {
         check(installationId.isEmpty() && providers.isEmpty()) { "Worker already initialized" }
-        val phases = linkedMapOf<String, Long>()
-        var mark = System.nanoTime()
-        fun phase(name: String) {
-            val now = System.nanoTime()
-            phases[name] = (now - mark) / 1_000_000
-            mark = now
-        }
         // From the JVM starting to INIT arriving. The JVM's own clock: the
         // process table (ProcessHandle.info) is closed to the sandbox.
-        runCatching { java.lang.management.ManagementFactory.getRuntimeMXBean().uptime }
-            .onSuccess { phases["boot"] = it.coerceAtLeast(0) }
+        val bootMs = runCatching { java.lang.management.ManagementFactory.getRuntimeMXBean().uptime }.getOrDefault(0L).coerceAtLeast(0)
+        val begun = System.nanoTime()
         // Before any client is built: every connection goes through the engine's egress proxy.
         request.egress?.let(WorkerEgress::install)
-        phase("egress")
         // The roots the Mac trusts, from the one file the sandbox lets it read.
         com.lagradost.macos.SystemTrust.install(System.getProperty(com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY))
-        phase("trust")
-        // Each step of the client build is timed on its own, so a slow one shows by name in `worker.started`.
-        NetworkSetup.apply(request.network, ::phase)
-        phase("network")
+        NetworkSetup.apply(request.network)
+        val connected = System.nanoTime()
         ProviderRuntimeBootstrap.initialize()
-        phase("runtime")
         val prepared = PluginBridge.prepare(request.record, File(request.artifactPath), request.reuseTranslation)
         PluginBridge.publish(prepared)
         installationId = request.record.id
@@ -267,7 +261,7 @@ internal object WorkerMain {
             unsupportedFeatures = prepared.unsupportedFeatures,
             compatibility = prepared.compatibility,
             extractors = prepared.extractors.map(WorkerDescriptors::extractor),
-            phasesMs = phases.also { phase("load") },
+            phasesMs = mapOf("boot" to bootMs, "network" to (connected - begun) / 1_000_000, "load" to (System.nanoTime() - connected) / 1_000_000),
         )
     }
 

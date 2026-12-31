@@ -294,6 +294,19 @@ internal class WorkerClient(
         }
     }
 
+    /** Only used by the reader thread: when the running minute began, and the worker's log lines in it. */
+    private var logMinuteAt = 0L
+    private var logLines = 0
+
+    /** Writes a line the worker has for the log: only the known ones, so many a minute, under its installation. */
+    private fun writeLogLine(payload: JsonElement) {
+        val line = runCatching { FrameCodec.json.decodeFromJsonElement(WorkerLogLine.serializer(), payload) }.getOrNull() ?: return
+        val now = monotonicMs()
+        if (now - logMinuteAt > 60_000) { logMinuteAt = now; logLines = 0 }
+        if (line.event !in WorkerLogLine.EVENTS || ++logLines > LOG_LINES_PER_MINUTE) return
+        DaemonLog.info(line.event, WorkerLogLine.fields(line) + ("installation" to installationId))
+    }
+
     private fun readLoop() {
         val input = DataInputStream(BufferedInputStream(process.inputStream))
         try {
@@ -304,6 +317,7 @@ internal class WorkerClient(
                     frame.type == Op.EXTRACT && frame.id < 0 -> serve(frame, ExtractRequest.serializer(), ::answerExtract)
                     frame.type == Op.MEDIA && frame.id < 0 -> serve(frame, com.lagradost.macos.MediaResolveSpec.serializer(), ::answerMedia)
                     frame.type == Op.WEBVIEW && frame.id < 0 -> serve(frame, com.lagradost.macos.WebViewRequest.serializer(), ::answerWebView)
+                    frame.type == Op.EVENT && frame.id == 0L -> writeLogLine(frame.payload)
                     frame.type == Op.EVENT -> pending[frame.id]?.takeIf { it.abandonedAt == 0L && !it.callerCancelled }?.onEvent?.let { handler ->
                         runCatching { handler(frame.payload) }.onFailure {
                             if (it is com.lagradost.macos.RejectedMediaResourceException) {
@@ -495,16 +509,13 @@ internal class WorkerClient(
     }
 
     /**
-     * Extension stderr is untrusted and often carries tokens. By default
-     * only a per-minute line count is recorded; with [verboseStderr] each line
-     * is kept, redacted at write time by [DaemonLog].
+     * Extension stderr is untrusted and often carries tokens. Its last lines
+     * are held in memory; only with [verboseStderr] does it reach the log,
+     * redacted at write time by [DaemonLog].
      */
     private fun pumpStderr() {
-        val window = LongArray(3) // [windowStart, linesInWindow, suppressedInWindow]
-        fun flushSuppressed() {
-            if (window[2] > 0) DaemonLog.debug("worker.stderr_suppressed", mapOf("installation" to installationId, "lines" to window[2]))
-            window[2] = 0
-        }
+        var minuteAt = 0L
+        var linesInMinute = 0
         try {
             process.errorStream.reader().use { reader ->
                 val lines = BoundedLines(reader, STDERR_LINE_CHARS)
@@ -518,18 +529,16 @@ internal class WorkerClient(
                             while (stderrTail.size > STDERR_TAIL_LINES) stderrTail.removeFirst()
                         }
                     }
-                    val now = System.currentTimeMillis()
-                    if (now - window[0] > 60_000) { flushSuppressed(); window[0] = now; window[1] = 0 }
-                    if (keepStderrLines && ++window[1] <= STDERR_LINES_PER_MINUTE) {
+                    if (!keepStderrLines) continue
+                    val now = monotonicMs()
+                    if (now - minuteAt > 60_000) { minuteAt = now; linesInMinute = 0 }
+                    if (++linesInMinute <= STDERR_LINES_PER_MINUTE) {
                         DaemonLog.debug("worker.stderr", mapOf("installation" to installationId, "line" to line.take(500)))
-                    } else window[2]++
+                    }
                 }
             }
         } catch (_: java.io.IOException) {
             // Exit handling closes the stream once its drain time is up.
-        } finally {
-            // The lines counted so far are recorded however the pump ends.
-            flushSuppressed()
         }
     }
 
@@ -579,7 +588,8 @@ internal class WorkerClient(
         /** How the JVM exits under `-XX:+ExitOnOutOfMemoryError`. */
         internal const val OUT_OF_MEMORY_EXIT = 3
         private const val STOP_WAIT_MS = 2_000L
-        private const val STDERR_LINES_PER_MINUTE = 60L
+        private const val STDERR_LINES_PER_MINUTE = 60
+        const val LOG_LINES_PER_MINUTE = 20
         private const val STDERR_TAIL_LINES = 20
         /** How much of a line is read at all; the rest is skipped. */
         private const val STDERR_LINE_CHARS = 2_000

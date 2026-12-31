@@ -217,7 +217,6 @@ internal class WorkerHandle(
             val slot = WorkerPool.admit(this, if (waitForCapacity) WorkerPool.capacityWaitMs else 0L).also { reservation = it }
             val admitted = System.nanoTime()
             val home = homePreparation?.invoke() ?: prepareHome()
-            val prepared = System.nanoTime()
             currentCoroutineContext().ensureActive()
             check(!retired) { "This extension version was replaced or removed." }
             // Its own way out, which ends with the process.
@@ -253,7 +252,6 @@ internal class WorkerHandle(
             val providerConfig = ProviderOverrides.workerConfig(record.id)
             val request = InitRequest(current, artifact.canonicalPath, reuseTranslation || current.jarHashes.isNotEmpty(),
                 forWorker(network), providerConfig, egress = egress)
-            val spawned = System.nanoTime()
             val answer = try {
                 worker.call(Op.INIT, FrameCodec.json.encodeToJsonElement(InitRequest.serializer(), request), initTimeoutMs)
             } catch (failure: WorkerFailure) {
@@ -264,7 +262,6 @@ internal class WorkerHandle(
                 throw failure
             }
             val result = accepted(FrameCodec.json.decodeFromJsonElement(InitResult.serializer(), answer))
-            val initialized = System.nanoTime()
             currentCoroutineContext().ensureActive()
             if (result.jarHashes != current.jarHashes) WorkerPool.onTranslation(record.id, record.generation, result.jarHashes)
             result.compatibility?.takeIf { it != current.compatibility }?.let { WorkerPool.onAssessment(record.id, record.generation, it) }
@@ -281,13 +278,8 @@ internal class WorkerHandle(
                 "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000,
                 // ms since this extension's last process ended, absent for the
                 // first start: a small one is a restart that wasn't needed.
-                "sinceStopMs" to WorkerPool.sinceStop(record.id, before = begun),
-                // Where the rest went: preparing its home, launching the
-                // process, the INIT call (which waits for the JVM to boot), and
-                // the worker's own account of that call (boot, network,
-                // runtime, load), so a slow start can be traced to its part.
-                "homeMs" to (prepared - admitted) / 1_000_000, "spawnMs" to (spawned - prepared) / 1_000_000,
-                "initMs" to (initialized - spawned) / 1_000_000) +
+                "sinceStopMs" to WorkerPool.sinceStop(record.id, before = begun)) +
+                // Where the rest went, by the worker's own account (boot, network, load).
                 result.phasesMs.entries.associate { (name, ms) -> "${name}Ms" to ms })
             // Said once for a version: every later start of it lacks the same parts.
             val leftOut = PluginBridge.partsTooLarge(result.unsupportedFeatures)
@@ -458,7 +450,7 @@ internal class WorkerHandle(
         internal fun forWorker(settings: DaemonState.NetworkSettings) = settings.copy(dns = "system", customDohUrl = null)
 
         /** The parts of a start a worker times. */
-        private val PHASES = setOf("boot", "egress", "trust", "app", "insecureApp", "insecureTls", "clients", "cache", "dns", "network", "runtime", "load")
+        private val PHASES = setOf("boot", "network", "load")
 
         /**
          * What the engine takes over of what a worker says of itself. It goes

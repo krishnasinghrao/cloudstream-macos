@@ -238,11 +238,22 @@ internal data class InitResult(
     /**
      * Where the worker's own start went, in ms (for the log): `boot`, from
      * the process starting to INIT arriving (the JVM and the worker's own
-     * classes); `network`, its network setup; `runtime`, the extension
-     * runtime; `load`, verifying, translating and loading the extension.
+     * classes); `network`, its network setup; `load`, verifying, translating
+     * and loading the extension.
      */
     val phasesMs: Map<String, Long> = emptyMap(),
 )
+
+/** A line for the engine's log: an `event` frame that belongs to no call (id 0). */
+@Serializable
+internal data class WorkerLogLine(val event: String, val fields: Map<String, String?> = emptyMap()) {
+    companion object {
+        /** The only ones a worker may write: what an extension lacks here, how a passed site check went, a translation made again. */
+        val EVENTS = setOf("extension.missing_part", "solve.retry", "solve.clearance_rejected", "plugin.jar_rebuilt")
+        private val FIELDS = setOf("part", "artifact")
+        fun fields(line: WorkerLogLine): Map<String, String?> = line.fields.filterKeys { it in FIELDS }.mapValues { it.value?.take(200) }
+    }
+}
 
 @Serializable internal data class SearchRequest(val provider: String, val query: String)
 @Serializable internal data class HomeRequest(val provider: String, val page: Int)

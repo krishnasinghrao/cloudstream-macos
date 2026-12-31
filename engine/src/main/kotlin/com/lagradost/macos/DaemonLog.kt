@@ -30,6 +30,9 @@ object DaemonLog {
     private var logFile: File? = null
     private var json = Json
 
+    /** In an extension's process, which has no log of its own: gives the few lines the engine takes over to it. */
+    @Volatile internal var handOver: ((event: String, fields: Map<String, String?>) -> Unit)? = null
+
     fun init(logDir: File = CloudDirs.logDir) {
         lock.withLock {
             OwnerOnly.mkdirs(logDir)
@@ -58,6 +61,7 @@ object DaemonLog {
     private fun log(level: Level, event: String, allFields: Map<String, Any?>) {
         // No website names: a field that holds one is left out (1.2.0).
         val fields = allFields.filterKeys { !DiagnosticsExport.hostKey.matches(it) }
+        handOver?.let { send -> return send(event, fields.mapValues { (key, value) -> redactedValue(key, value) }) }
         val entry: JsonObject = buildJsonObject {
             put("ts", Instant.now().toString())
             put("level", level.name)
