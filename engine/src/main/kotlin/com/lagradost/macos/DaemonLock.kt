@@ -13,12 +13,13 @@ object DaemonLock {
     /**
      * What finding a download's links may need from the app: an anti-bot check
      * or a page in an offscreen web view. They carry task ids and addresses an
-     * extension asked for, never the library.
+     * extension asked for, never the library. A changed network carries nothing.
      */
     private val linkSupportPaths = setOf(
         "/solve/pending", "/solve-callback", "/solve-failed",
         "/media/pending", "/media/observe", "/media/complete",
         "/webview/pending", "/webview/complete", "/webview/event", "/webview/egress",
+        "/network/changed",
     )
 
     /** Routes that answer while the app is locked or its state awaits recovery; `/lock` itself is how it unlocks. */

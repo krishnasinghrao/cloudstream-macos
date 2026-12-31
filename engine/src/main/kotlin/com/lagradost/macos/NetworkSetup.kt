@@ -4,13 +4,16 @@ import com.lagradost.cloudstream3.UnsafeSSL
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.insecureApp
 import com.lagradost.macos.DaemonState.NetworkSettings
+import com.lagradost.macos.network.CachingDns
 import com.lagradost.macos.network.DnsResolverFactory
 import com.lagradost.macos.network.DohProvider
 import com.lagradost.macos.network.LocalDestinationGuard
+import com.lagradost.macos.worker.WorkerEgressProxy
 import com.lagradost.nicehttp.ignoreAllSSLErrors
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Builds the HTTP stack every provider uses (Android `buildDefaultClient`
@@ -34,6 +37,10 @@ object NetworkSetup {
 
     /** Immutable trusted configuration, independent of extension-mutated app clients. */
     internal fun repositoryClient(): OkHttpClient = repositorySnapshot
+
+    /** The DNS-over-HTTPS resolver in use, if any, and its connections. */
+    @Volatile private var resolver: CachingDns? = null
+    private val resolverPool = okhttp3.ConnectionPool()
 
     @Volatile
     var current: NetworkSettings = NetworkSettings()
@@ -96,8 +103,11 @@ object NetworkSetup {
         val dns = DnsResolverFactory.build(
             DohProvider.fromId(normalized.dns) ?: DohProvider.SYSTEM,
             normalized.customDohUrl,
-            verified,
+            // Its own pool, and short limits: every name waits for this one server.
+            verified.newBuilder().connectionPool(resolverPool)
+                .connectTimeout(2, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build(),
         )
+        resolver = dns as? CachingDns
         step("dns")
 
         app.baseClient = rebuild(verified, dns)
@@ -113,11 +123,27 @@ object NetworkSetup {
     }
 
     /**
+     * The Mac's network changed, came back or the Mac woke up: what was opened
+     * over the old one is dead without knowing it, so it goes now instead of
+     * after each request's own time limit. The workers see their connections
+     * closed and open new ones.
+     */
+    fun networkChanged() {
+        resolverPool.evictAll()
+        resolver?.forget()
+        connectionPool.evictAll()
+        RepositoryTransport.dropConnections()
+        WorkerEgressProxy.active.dropQuiet()
+        WorkerEgressProxy.webContent.dropQuiet()
+        DaemonLog.info("network.changed")
+    }
+
+    /**
      * One pool for both provider clients, with idle connections evicted
      * quickly: scrapers touch many hosts once, and each idle socket is a file
      * descriptor the (sandboxed, bounded) worker keeps.
      */
-    internal val connectionPool = okhttp3.ConnectionPool(MAX_IDLE_CONNECTIONS, KEEP_ALIVE_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+    internal val connectionPool = okhttp3.ConnectionPool(MAX_IDLE_CONNECTIONS, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS)
     const val MAX_IDLE_CONNECTIONS = 5
     const val KEEP_ALIVE_SECONDS = 30L
 

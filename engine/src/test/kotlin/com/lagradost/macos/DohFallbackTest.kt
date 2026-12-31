@@ -223,6 +223,41 @@ class DohFallbackTest {
     }
 
     @Test
+    fun `a resolver out of reach twice is not waited for in the next 30 seconds`() {
+        var now = 0L
+        var asked = 0
+        var reachable = false
+        val answer = listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
+        val dns = FallbackDns(Dns {
+            asked++
+            if (reachable) answer else throw UnknownHostException(it).apply { initCause(java.net.SocketTimeoutException("timeout")) }
+        }, fallback, clock = { now })
+        repeat(5) { assertEquals(fallbackAnswer, dns.lookup("example.com")) }
+        assertEquals(2, asked)
+
+        now += 30_000
+        assertEquals(fallbackAnswer, dns.lookup("example.com"))
+        assertEquals(3, asked, "asked again once the time is over, and left alone again after that failure")
+        dns.lookup("example.com")
+        assertEquals(3, asked)
+
+        reachable = true
+        dns.forget() // The network changed.
+        assertEquals(answer, dns.lookup("example.com"))
+        assertEquals(4, asked)
+    }
+
+    @Test
+    fun `an error the resolver itself sent does not count as out of reach`() {
+        mode = Mode.HTTP_ERROR
+        val dns = dns()
+        repeat(3) { dns.lookup("example.com") }
+        mode = Mode.NXDOMAIN
+        assertFailsWith<UnknownHostException> { dns.lookup("example.com") }
+        assertEquals(3, fallbackCalls.get())
+    }
+
+    @Test
     fun `filtering resolvers are marked`() {
         assertEquals(setOf("adguard", "quad9"), DohProvider.entries.filter { it.filtering }.map { it.id }.toSet())
     }

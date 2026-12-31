@@ -49,6 +49,7 @@ class DaemonLockTest {
         "/media/complete" to """{"taskId":"absent"}""",
         "/webview/complete" to """{"commandId":"absent"}""",
         "/webview/event" to """{"session":"absent","event":{"kind":"finished"}}""",
+        "/network/changed" to "",
     )
 
     @Test

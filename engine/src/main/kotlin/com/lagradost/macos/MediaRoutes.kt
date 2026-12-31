@@ -582,6 +582,12 @@ internal fun Route.mediaRoutes() {
         call.respond(networkSettingsDto())
     }
 
+    // The app says so when the network changed or came back, and on wake.
+    post("/network/changed") {
+        NetworkSetup.networkChanged()
+        call.respond(mapOf("status" to "ok"))
+    }
+
     post("/network/test") {
         Metrics.recordRequest("network/test")
         if (!RateLimiter.check("diagnose")) {

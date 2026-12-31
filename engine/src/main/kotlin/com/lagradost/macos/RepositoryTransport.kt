@@ -57,9 +57,9 @@ internal class RepositoryTransport(
     }
 
     private fun boundedClient(baseClient: OkHttpClient) = baseClient.newBuilder()
-        .dispatcher(dispatcher).connectionPool(ConnectionPool(LANES, 2, TimeUnit.MINUTES))
+        .dispatcher(dispatcher).connectionPool(connections)
         .followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).proxy(Proxy.NO_PROXY)
+        .proxy(Proxy.NO_PROXY)
         .cookieJar(CookieJar.NO_COOKIES).cache(null)
         .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
@@ -203,6 +203,11 @@ internal class RepositoryTransport(
     }
 
     companion object {
+        private val connections = ConnectionPool(LANES, 2, TimeUnit.MINUTES)
+
+        /** Closes the kept connections: the network they were opened over is gone. */
+        fun dropConnections() = connections.evictAll()
+
         /** Concurrent repository requests. */
         const val LANES = 4
         const val MAX_RESPONSE_BYTES = 48 * 1024 * 1024
