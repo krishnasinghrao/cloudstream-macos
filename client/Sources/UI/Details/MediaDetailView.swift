@@ -541,6 +541,10 @@ struct MediaDetailView: View {
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
             await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0, urgent: true)
         }
+        .onChange(of: ArtworkRetry.shared.generation) {
+            guard case .failure = posterShapeLoader.phase(for: shapeRequest) else { return }
+            Task { await posterShapeLoader.load(shapeRequest, urgent: true) }
+        }
     }
 
     /// Behind the title, badges and buttons; the upper half stays clear, so
@@ -782,7 +786,7 @@ struct MediaDetailView: View {
             } else if let movieData = details.movieData,
                       // A broadcast has no end to download to; an old recording stays reachable.
                       PlaybackKind.catalogue(details.type) != .live
-                          || DownloadService.shared.completedRecord(provider: details.provider, episodeData: movieData) != nil {
+                          || DownloadService.shared.shownRecord(provider: details.provider, episodeData: movieData) != nil {
                 movieDownloadCapsule(movieData: movieData)
             }
 
@@ -1130,9 +1134,22 @@ struct MediaDetailView: View {
     @ViewBuilder
     private func movieDownloadCapsule(movieData: String) -> some View {
         let queueItem = DownloadService.shared.queueItem(forProvider: details.provider, episodeData: movieData)
-        let completedRecord = DownloadService.shared.completedRecord(provider: details.provider, episodeData: movieData)
+        let completedRecord = DownloadService.shared.shownRecord(provider: details.provider, episodeData: movieData)
+        let control = EpisodeRow.DownloadControl.of(state: queueItem?.state, hasFile: completedRecord != nil)
 
-        if let item = queueItem, item.state == .downloading || item.state == .resolving || item.state == .queued || item.state == .paused {
+        if control == .finishing {
+            // The file is moved into place: nothing to cancel any more.
+            Button {} label: {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .controlSize(.small)
+                    Text("Finishing…")
+                }
+            }
+            .buttonStyle(HeroPillButtonStyle())
+            .disabled(true)
+        } else if control == .busy, let item = queueItem {
             Button {
                 DownloadService.shared.cancel(item)
             } label: {
@@ -1164,7 +1181,7 @@ struct MediaDetailView: View {
             .buttonStyle(HeroPillButtonStyle())
             .help(item.state == .paused ? "Paused — click to cancel the download" : "Cancel download")
             .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75), value: item.state)
-        } else if let completed = completedRecord {
+        } else if control == .saved, let completed = completedRecord {
             Menu {
                 Button("Play Local File") {
                     Task {
@@ -1379,6 +1396,9 @@ struct HeroTitle: View {
         .task(id: source) {
             try? await Task.sleep(for: Self.patience)
             if !Task.isCancelled { fellBack = true }
+        }
+        .onChange(of: ArtworkRetry.shared.generation) {
+            if failed { Task { await loader.load(request, urgent: true) } }
         }
     }
 
