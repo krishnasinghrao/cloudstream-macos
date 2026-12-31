@@ -3,7 +3,7 @@
 The single list of what is left, open items only. A finished item is removed; the
 record of it is in the commit history and the [changelog](../CHANGELOG.md).
 
-The release after 1.7.0 is a resting point: nothing here is urgent or half done, and
+Version 1.8.0 is a resting point: nothing here is urgent or half done, and
 every item can wait for months. The one date to know is 2 August 2027 (item 9).
 
 ## The list, best first
@@ -21,10 +21,12 @@ or its first step. **Mac** means that only a real Mac with real sources can prov
 | 5 | **One browser identity, matching the Mac's Safari** | Three places name three Safari versions, and they age. A site that checks can refuse an old one | `MediaResolverService`, `DownloadService`, `SolveBridge.kt`. The app reads the version from WebKit and tells the engine. Done when no version number is written down |
 | 6 | **Follow the Android app** | Extensions are built against its library and its versions of jsoup, Gson and Ktor. Going first gains nothing and can break them; falling behind does too | `python3 scripts/upstream_drift.py`, then [Maintenance](Maintenance.md), "Compatibility constraints". jsoup 1.24, Gson 2.15, Ktor 3.6 and kotlinx-datetime 0.9 wait until the Android app has them or a security fault asks for them |
 | 7 | **The first start after installing extensions** | Uses 13 to 24 s of processor time in the background, later starts 5 s | Find what it is first (artwork colours, metadata, suggestions). The `client.log` of a first start has the times |
-| 8 | **Memory of running extensions** (Mac) | Each takes 260 to 360 MB with real extensions | Measure on a Mac with 8 GB, then stop idle ones sooner (`WorkerPool`) or give each less |
+| 8 | **Memory of running extensions** (Mac) | Each takes 260 to 360 MB with real extensions | They stop after five minutes without use. Measure on a Mac with 8 GB, then give each less |
 | 9 | **Build on macOS 26** | GitHub takes the `macos-15` machines away: warnings from 2 August 2027, gone on 29 November 2027 | `runs-on` in `ci.yml`, `package.yml`, `player-tests.yml`, `fresh-clone.yml`, and the Xcode version in `.github/actions/mac-toolchain`. The app itself still has to be tested on macOS 15, its oldest version |
 | 10 | **Split the player's model** | `PlayerViewModel.swift` has over 4,000 lines, so every change there is slow and risky | One part per sitting, moved with its tests and without a change in behaviour: subtitles, up next, then source changes |
 | 11 | **Player pictures in the README, and TMDB's logo in About** (Mac) | The README has no picture of the player, because the old ones showed films that aren't free. TMDB asks for its logo beside the notice that About already shows | Play an openly licensed film (Big Buck Bunny, Sintel) and take two pictures for `docs/screenshots/`. Use one of TMDB's approved logos, smaller than the app's own |
+| 12 | **Subtitles that need their own headers** | The engine passes on the headers a subtitle's host asks for. The player still loads the subtitle with the video's | `headers` in the subtitle's DTO, `MetalVideoView`. Done when a test server that refuses other headers gets the right ones |
+| 13 | **Silence at the start of some resumed DASH links** | The picture runs before the sound begins | FFmpeg's DASH demuxer, so with the next build of the player's libraries (`scripts/build_media_stack.sh`) |
 
 ## New features, only when the maintainer asks
 

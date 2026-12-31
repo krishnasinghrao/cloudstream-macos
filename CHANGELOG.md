@@ -4,10 +4,13 @@ All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org). Add each change under
 `## Unreleased`; the prepare-release workflow turns that section into the next
 version's notes (see "Releasing" in docs/Maintenance.md). 1.6.1 was never
-published: what it lists came out with 1.6.2. Neither was 1.7.1: it didn't hold up
-on real sources, and only its fixes came out, with the version after it.
+published: what it lists came out with 1.6.2. Neither was 1.7.1, which didn't hold up
+on real sources, nor 1.7.2: what lasted of both came out with 1.8.0.
 
 ## Unreleased
+
+Everything since 1.7.0. The player loads one source at a time and starts sooner,
+extensions run only while you use them, and downloads wait instead of failing.
 
 ### Changed
 
@@ -67,11 +70,21 @@ on real sources, and only its fixes came out, with the version after it.
   opening.
 - **Sources come in your order**: the one you picked for the title, then the order and the quality in
   Settings. The app no longer learns which ones to try first, and that setting is gone.
+- **Comparing titles**: the code extensions use to find the closest title is now
+  CloudStream's own, because the library's licence didn't fit the app's.
+  Matches stay the same.
 - **Opening the same film again** is quicker: the index of a film in one file, several megabytes for a
   long one, is kept until you quit CloudStream.
 
 ### Fixed
 
+- **DASH links start**: the player opened every quality of such a link, one after the
+  other, before it showed a picture, and often ran out of time. Now only the best
+  quality and its sound are opened.
+- **Streams load faster from far-away servers**: one connection serves all pieces of a
+  stream. Each used to come over a new one.
+- **A paused video lets the Mac rest**, and the screen may turn off while a playing video
+  is minimized or covered. Its sound goes on.
 - **More extensions find their videos**: they decrypt and read text the way they do on
   Android, web pages they open in the background tell them their requests, cookies and
   failures, and video hosts go to the extractor made for them.
