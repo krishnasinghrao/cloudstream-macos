@@ -230,7 +230,7 @@ too, but without that wait: only a power loss can take the last change.
 media into `/tmp/cs-bench`, serves it from two local CDN simulators (with and
 without range support, `scripts/bench_cdn.py`) and runs
 `PlayerStartupBenchmarkTests` against them, including the split-track
-YouTube-style inputs. The servers are stopped on exit.
+inputs (picture and sound as separate files). The servers are stopped on exit.
 
 ## Player test set
 
