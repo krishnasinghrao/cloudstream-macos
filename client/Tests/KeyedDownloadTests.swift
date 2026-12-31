@@ -452,7 +452,7 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
             let record = try XCTUnwrap(try store.downloadRecord(id: item.id))
             XCTAssertEqual(record.status, .completed)
             XCTAssertEqual(service.savedKey(for: record.destinationURL), ClearKeyDto(kid: nil, key: testKey), "\(boundary)")
-            XCTAssertEqual(service.deleteCompleted(recordID: item.id, provider: "Keyed", destinationURL: record.destinationURL), .deleted(sidecarFailures: []))
+            XCTAssertEqual(service.deleteCompleted(recordID: item.id, destinationURL: record.destinationURL), .deleted(sidecarFailures: []))
         }
         // A rename that fails, then a completion that can't be recorded: Retry
         // finishes both without a second download.
@@ -481,7 +481,7 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
         let file = item.destinationURL, id = item.id
         service.clearFinished()
         XCTAssertEqual(service.savedKey(for: file), ClearKeyDto(kid: nil, key: testKey))
-        XCTAssertEqual(service.deleteCompleted(recordID: id, provider: "Keyed", destinationURL: file), .deleted(sidecarFailures: []))
+        XCTAssertEqual(service.deleteCompleted(recordID: id, destinationURL: file), .deleted(sidecarFailures: []))
         XCTAssertFalse(DownloadKeys.standard.hasKey(id))
     }
 
@@ -529,7 +529,7 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
         // Reopening the list keeps the key of a download that exists.
         try service.retryRestoringQueue()
         XCTAssertTrue(DownloadKeys.standard.hasKey(item.id))
-        XCTAssertEqual(service.deleteCompleted(recordID: item.id, provider: "Keyed", destinationURL: restored.destinationURL), .deleted(sidecarFailures: []))
+        XCTAssertEqual(service.deleteCompleted(recordID: item.id, destinationURL: restored.destinationURL), .deleted(sidecarFailures: []))
         XCTAssertFalse(FileManager.default.fileExists(atPath: DownloadKeys.standard.folder(item.id).path))
     }
 

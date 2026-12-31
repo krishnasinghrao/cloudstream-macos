@@ -244,7 +244,7 @@ final class DownloadService {
         Task.detached(priority: .utility) {
             if let ffmpeg { await OrphanedTransfers.reap(ffmpegPath: ffmpeg, parts: unfinished) }
             let removed = await Self.sweepOrphanedPartials(in: Array(directories)) {
-                Set(DownloadService.shared.queue.map { $0.partURL.standardizedFileURL.path })
+                Set(DownloadService.shared.queue.map { Self.realPath($0.partURL) })
             }
             if removed > 0 {
                 DaemonLog.client("download.orphans_removed", fields: ["count": "\(removed)"])
@@ -260,12 +260,18 @@ final class DownloadService {
         let found = orphanedPartials(in: directories, live: [])
         guard !found.isEmpty else { return 0 }
         let inUse = await live()
-        let removed = found.filter { !inUse.contains($0.standardizedFileURL.path) }
+        let removed = found.filter { !inUse.contains(realPath($0)) }
         for url in removed {
             try? FileManager.default.removeItem(at: url)
             try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: url))
         }
         return removed.count
+    }
+
+    /// One spelling for a file whose folder is known under two paths, one of
+    /// them through a link. The file itself needn't exist.
+    nonisolated static func realPath(_ file: URL) -> String {
+        file.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(file.lastPathComponent).path
     }
 
     /// `.part` files in `directories` (non-recursive) that have a valid
@@ -280,7 +286,7 @@ final class DownloadService {
                 + contents.filter { $0.pathExtension == "json" && $0.deletingPathExtension().pathExtension == "part" }
                     .map { $0.deletingPathExtension() })
             return parts.sorted { $0.path < $1.path }.filter { url in
-                guard !live.contains(url.standardizedFileURL.path),
+                guard !live.contains(realPath(url)),
                       let data = try? Data(contentsOf: DirectFileJob.metadataURL(forPart: url)),
                       (try? JSONDecoder().decode(DirectFileJob.ResumeMetadata.self, from: data)) != nil else { return false }
                 return true
@@ -1063,13 +1069,13 @@ final class DownloadService {
     /// Deletes a completed download: file, subtitle sidecars, library entry,
     /// and record. The record goes only after the video is really gone.
     @discardableResult
-    func deleteCompleted(recordID: UUID, provider: String, destinationURL: URL) -> DeletionResult {
-        let result = performDeletion(recordID: recordID, provider: provider, destinationURL: destinationURL)
+    func deleteCompleted(recordID: UUID, destinationURL: URL) -> DeletionResult {
+        let result = performDeletion(recordID: recordID, destinationURL: destinationURL)
         if let message = result.message { AppState.shared.presentError(message) }
         return result
     }
 
-    private func performDeletion(recordID: UUID, provider: String, destinationURL: URL) -> DeletionResult {
+    private func performDeletion(recordID: UUID, destinationURL: URL) -> DeletionResult {
         if let item = queue.first(where: { $0.id == recordID }), item.state.isActive {
             return .busy // never delete a file an active transfer is producing
         }
@@ -1096,14 +1102,14 @@ final class DownloadService {
         // 4. Records. If this fails the saved intent finishes the job at the
         // next launch; the file is already gone, so the record is not kept as
         // a playable download.
-        do { try removeRecords(recordID: recordID, provider: provider, path: destinationURL.path) }
+        do { try removeRecords(recordID) }
         catch { return .failed("The video was deleted, but its entry could not be removed yet (\(error.localizedDescription)). It will be removed the next time CloudStream starts.") }
         return .deleted(sidecarFailures: sidecarFailures)
     }
 
-    private func removeRecords(recordID: UUID, provider: String, path: String) throws {
+    private func removeRecords(_ recordID: UUID) throws {
         let origin = try LibraryStore.shared.downloadRecord(id: recordID)?.originProfileID
-        try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID, provider: provider, url: path)
+        try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID)
         if let origin, let store = profileStoreName(origin) {
             try LibraryStore.shared.removeDownloadedEntry(downloadID: recordID, inProfileStore: store)
         }
@@ -1119,14 +1125,14 @@ final class DownloadService {
     /// Explicit "remove from the list" for a download whose file is already
     /// gone. Refuses while the file exists or its volume is merely unplugged.
     @discardableResult
-    func forgetMissingDownload(recordID: UUID, provider: String, destinationURL: URL) -> DeletionResult {
+    func forgetMissingDownload(recordID: UUID, destinationURL: URL) -> DeletionResult {
         guard Self.availability(of: destinationURL) == .missing else {
             let result: DeletionResult = Self.availability(of: destinationURL) == .volumeUnavailable ? .volumeUnavailable
                 : .failed("The file still exists. Delete it instead.")
             if let message = result.message { AppState.shared.presentError(message) }
             return result
         }
-        do { try removeRecords(recordID: recordID, provider: provider, path: destinationURL.path) }
+        do { try removeRecords(recordID) }
         catch {
             AppState.shared.presentError("Couldn’t remove the download from the list: \(error.localizedDescription)")
             return .failed(error.localizedDescription)
@@ -1137,12 +1143,12 @@ final class DownloadService {
     /// Finishes or withdraws deletions interrupted after their intent was saved.
     private func reconcileDeletionIntents(_ records: [DownloadRecord]) {
         for record in records where record.deletionRequestedAt != nil {
-            let (id, provider, url) = (record.id, record.provider, record.destinationURL)
+            let (id, url) = (record.id, record.destinationURL)
             switch Self.availability(of: url) {
             case .missing:
                 // The video was removed; only the records were left behind.
                 for sidecar in Self.sidecarSubtitleFiles(for: url) { try? FileManager.default.removeItem(at: sidecar) }
-                try? removeRecords(recordID: id, provider: provider, path: url.path)
+                try? removeRecords(id)
                 DaemonLog.client("download.deletion_reconciled", fields: ["item": id.uuidString, "outcome": "removed"])
             case .present:
                 // Interrupted before the file was touched: the download stays.
@@ -1155,7 +1161,7 @@ final class DownloadService {
     }
 
     func deleteCompleted(_ item: QueueItem) {
-        deleteCompleted(recordID: item.id, provider: item.provider, destinationURL: item.destinationURL)
+        deleteCompleted(recordID: item.id, destinationURL: item.destinationURL)
     }
 
     func clearFinished() {
@@ -2114,7 +2120,7 @@ final class DownloadService {
         // unable to turn the saved video back into an unrecorded transfer.
         let wanted = DownloadPolicy.subtitlesToDownload(
             item.subtitles,
-            preferredLanguage: UserPreferences.shared.subtitleLanguage,
+            preferredLanguage: UserPreferences.shared.preferredSubtitleLanguages.first ?? "",
         )
         if !wanted.isEmpty {
             await Self.downloadSubtitles(wanted, for: final)
@@ -2154,7 +2160,7 @@ final class DownloadService {
             return false
         }
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: part))
-        autoAddToLibraryIfEnabled(item)
+        addToLibrary(item)
         refreshFiles()
         return true
     }
@@ -2386,10 +2392,9 @@ final class DownloadService {
         UNUserNotificationCenter.current().add(request)
     }
 
-    /// The optional library entry belongs to the profile that queued the
+    /// The library entry belongs to the profile that queued the
     /// download, not to whichever profile is selected when it finishes.
-    private func autoAddToLibraryIfEnabled(_ item: QueueItem) {
-        guard UserPreferences.shared.autoAddDownloadsToLibrary else { return }
+    private func addToLibrary(_ item: QueueItem) {
         // Legacy records carry no owner: the download stays shared and is
         // filed only when someone adds it to their library explicitly.
         guard let origin = item.originProfileID else { return }

@@ -189,8 +189,15 @@ final class OrphanedPartialTests: XCTestCase {
         try Data("not json".utf8).write(to: DirectFileJob.metadataURL(forPart: badSidecar))
 
         let result = DownloadService.orphanedPartials(in: [directory, directory.appendingPathComponent("missing")],
-                                                      live: [live.standardizedFileURL.path])
+                                                      live: [DownloadService.realPath(live)])
         XCTAssertEqual(result.map(\.lastPathComponent), ["Old.part"])
+
+        // The same folder through a link: its files are still the queue's.
+        let link = directory.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: directory)
+        XCTAssertEqual(DownloadService.orphanedPartials(in: [link], live: [DownloadService.realPath(live)]).map(\.lastPathComponent), ["Old.part"])
+        XCTAssertEqual(DownloadService.orphanedPartials(in: [directory], live: [DownloadService.realPath(link.appendingPathComponent("Live.part"))])
+            .map(\.lastPathComponent), ["Old.part"])
     }
 
     func testADownloadStartedDuringTheSweepKeepsItsPartialFile() async throws {
@@ -209,7 +216,7 @@ final class OrphanedPartialTests: XCTestCase {
             // Its file appears after the folder was read.
             try? Data("x".utf8).write(to: started)
             try? sidecar.write(to: DirectFileJob.metadataURL(forPart: started))
-            return [queued.standardizedFileURL.path]
+            return [DownloadService.realPath(queued)]
         }
         XCTAssertEqual(removed, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
