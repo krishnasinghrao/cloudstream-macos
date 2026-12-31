@@ -36,6 +36,16 @@ final class ApplicationShutdownTests: XCTestCase {
         XCTAssertTrue(quiesced)
     }
 
+    func testQuittingAsksAboutWhatItWouldCutShort() throws {
+        XCTAssertNil(AppDelegate.quitQuestion(downloads: 0, galleryTransfer: nil))
+        XCTAssertEqual(AppDelegate.quitQuestion(downloads: 1, galleryTransfer: nil)?.title, "A download is in progress")
+        XCTAssertEqual(AppDelegate.quitQuestion(downloads: 3, galleryTransfer: nil)?.title, "3 downloads are in progress")
+        XCTAssertEqual(AppDelegate.quitQuestion(downloads: 0, galleryTransfer: "export")?.title, "An export is in progress")
+        let both = try XCTUnwrap(AppDelegate.quitQuestion(downloads: 1, galleryTransfer: "import"))
+        XCTAssertEqual(both.title, "A download and an import are in progress")
+        XCTAssertTrue(both.text.contains("start over") && both.text.contains("import keeps"), both.text)
+    }
+
     func testConfirmedOrdinaryQuitDoesNotRepeatItsCompletedFlush() async {
         var flushes = 0
         let shutdown = ApplicationShutdown(persist: { flushes += 1 },

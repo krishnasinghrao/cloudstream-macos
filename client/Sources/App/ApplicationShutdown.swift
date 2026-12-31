@@ -16,7 +16,15 @@ final class ApplicationShutdown {
         BackupService.shared.stopScheduling()
         ConnectivityMonitor.shared.stop()
         MCPBridgeService.shared.stop()
-    }, terminate: { completion in DaemonSupervisor.shared.stop(completion: completion) })
+    }, terminate: { completion in
+        let transfer = GalleryTransferService.shared.stopForQuit()
+        DaemonSupervisor.shared.stop {
+            guard let transfer else { return completion() }
+            // Whichever comes first; the second call does nothing.
+            Task { await transfer.value; completion() }
+            Task { try? await Task.sleep(for: .seconds(5)); completion() }
+        }
+    })
 
     private enum State { case idle, stopping, finished }
     private var state = State.idle

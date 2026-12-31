@@ -1395,6 +1395,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(a.state, .downloading, "queue: \(service.queue.map { "\($0.provider)/\($0.title)=\($0.state) \($0.statusDetail ?? "")" }), suspended: \(service.isNetworkSuspended)")
         service.pause(a)
         XCTAssertEqual(a.state, .paused, "the remux is frozen, not stopped")
+        XCTAssertEqual(service.transfersInFlight, 1, "quitting would throw away what it has")
 
         XCTAssertEqual(service.enqueue(second), .enqueued)
         let b = try XCTUnwrap(item(for: second))
@@ -2495,6 +2496,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         await waitFor(item) { $0.state == .downloading && $0.bytesWritten > 200_000 }
         DownloadService.shared.pause(item)
         XCTAssertEqual(item.state, .paused)
+        XCTAssertEqual(DownloadService.shared.transfersInFlight, 0, "a direct file goes on from its part")
         try await Task.sleep(for: .milliseconds(300))
 
         server.set("/slow.mp4", .init(body: body, contentType: "video/mp4"))

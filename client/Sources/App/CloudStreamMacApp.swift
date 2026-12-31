@@ -69,7 +69,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if AppEnvironment.isUnitTestHost { return .terminateNow }
         return MainActor.assumeIsolated {
-            if DownloadService.shared.hasTransfersInFlight, !Self.isSystemInitiatedQuit(), !confirmQuitDuringDownloads() {
+            let gallery = GalleryTransferService.shared.progress.map { $0.verb == "Exporting" ? "export" : "import" }
+            if let question = Self.quitQuestion(downloads: DownloadService.shared.transfersInFlight, galleryTransfer: gallery),
+               !Self.isSystemInitiatedQuit(), !confirmQuit(question) {
                 SoftwareUpdater.shared.terminationCancelled()
                 return .terminateCancel
             }
@@ -109,12 +111,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || reason == kAEShowShutdownDialog || reason == kAERestart || reason == kAEShutDown
     }
 
+    /// What to ask before a quit that cuts something short; nil when nothing
+    /// is. [galleryTransfer]: "export" or "import" while one runs.
+    static func quitQuestion(downloads: Int, galleryTransfer: String?) -> (title: String, text: String)? {
+        var titles: [String] = [], texts: [String] = []
+        if downloads > 0 {
+            titles.append(downloads == 1 ? "a download" : "\(downloads) downloads")
+            texts.append("Quitting stops \(downloads == 1 ? "it" : "them"). Downloads continue the next time you open CloudStream; streamed (HLS) downloads start over.")
+        }
+        if let galleryTransfer {
+            titles.append("an \(galleryTransfer)")
+            texts.append(galleryTransfer == "export" ? "Nothing of a gallery export is kept when you quit before it is done."
+                : "A gallery import keeps only what it has added so far.")
+        }
+        guard !titles.isEmpty else { return nil }
+        let what = titles.joined(separator: " and ")
+        let isOne = titles.count == 1 && downloads < 2
+        return ("\(what.prefix(1).uppercased())\(what.dropFirst()) \(isOne ? "is" : "are") in progress", texts.joined(separator: "\n\n"))
+    }
+
     @MainActor
-    private func confirmQuitDuringDownloads() -> Bool {
-        let count = DownloadService.shared.activeCount
+    private func confirmQuit(_ question: (title: String, text: String)) -> Bool {
         let alert = NSAlert()
-        alert.messageText = count == 1 ? "A download is in progress" : "\(count) downloads are in progress"
-        alert.informativeText = "Quitting stops them. They continue the next time you open CloudStream; streamed (HLS) downloads start over."
+        alert.messageText = question.title
+        alert.informativeText = question.text
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")

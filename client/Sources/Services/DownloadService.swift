@@ -258,9 +258,14 @@ final class DownloadService {
         queue.filter { $0.state.isActive }.count
     }
 
-    /// Transfers that quitting would interrupt (quit confirmation).
-    var hasTransfersInFlight: Bool {
-        queue.contains { $0.state == .downloading || $0.state == .resolving }
+    /// Downloads that quitting would cut short (quit confirmation): those
+    /// under way, and paused ones that hold a frozen ffmpeg, which starts over.
+    /// A paused direct file goes on from its part and doesn't count.
+    var transfersInFlight: Int {
+        queue.filter { item in
+            if item.state == .paused, case .ffmpeg? = runs[item.id]?.job { return true }
+            return item.state == .downloading || item.state == .resolving
+        }.count
     }
 
     func queueItem(forProvider provider: String, episodeData: String) -> QueueItem? {
