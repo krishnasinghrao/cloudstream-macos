@@ -58,7 +58,11 @@ mkdir -p "$BUILD_DIR/logs"
     -scheme CloudStreamMac \
     -configuration Release \
     -derivedDataPath "$BUILD_DIR/DerivedData" \
-    archive -archivePath "$ARCHIVE_PATH" CS_ENGINE_PREPARED=1 > /dev/null
+    archive -archivePath "$ARCHIVE_PATH" CS_ENGINE_PREPARED=1 > /dev/null || {
+    status=$?
+    grep -F "error:" "$BUILD_DIR/logs/archive-$BUILD_ID.log" | sort -u >&2 || true
+    exit "$status"
+}
 [[ -d "$ARCHIVE_PATH/Products/Applications/${APP_NAME}.app" ]] || { echo "error: the archive has no app" >&2; exit 1; }
 
 # --- 3. Private candidate ---------------------------------------------------------
