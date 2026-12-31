@@ -81,8 +81,4 @@ final class DownloadRecord {
     var existsOnDisk: Bool {
         FileManager.default.fileExists(atPath: destinationPath)
     }
-
-    var fileByteSize: Int64 {
-        (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) ?? 0
-    }
 }

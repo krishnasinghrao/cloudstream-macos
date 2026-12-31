@@ -63,17 +63,9 @@ struct DownloadsView: View {
         }
         .padding(.top, 16)
         .padding(.bottom, 48)
-        .task {
-            refreshDisk()
-        }
-        .onChange(of: tab) { _, _ in
-            refreshDisk()
-        }
-        .onChange(of: DownloadService.shared.activityTrigger) { _, _ in
-            refreshDisk()
-        }
-        .onChange(of: UserPreferences.shared.downloadDirectory) { _, _ in
-            refreshDisk()
+        .task { DownloadService.shared.refreshFiles() }
+        .task(id: GaugeInput(tab: tab, activity: DownloadService.shared.activityTrigger, directory: UserPreferences.shared.downloadDirectory)) {
+            await refreshDisk()
         }
         .confirmationDialog(
             activeOrQueuedCount == 1 ? "Cancel 1 download?" : "Cancel \(activeOrQueuedCount) downloads?",
@@ -111,6 +103,13 @@ struct DownloadsView: View {
             confirmCancelAll = false
             recordForDeletion = nil
         }
+    }
+
+    /// Whatever changes the free space, or the disk it is about.
+    private struct GaugeInput: Equatable {
+        let tab: Tab
+        let activity: Int
+        let directory: URL
     }
 
     private var store: LibraryStore { LibraryStore.shared }
@@ -190,7 +189,7 @@ struct DownloadsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView(.vertical) {
-                VStack(spacing: 12) {
+                LazyVStack(spacing: 12) {
                     ForEach(queue) { item in
                         QueueRow(
                             item: item,
@@ -248,9 +247,9 @@ struct DownloadsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView(.vertical) {
-                VStack(spacing: 12) {
+                LazyVStack(spacing: 12) {
                     ForEach(completed) { record in
-                        DownloadedRow(record: record) {
+                        DownloadedRow(record: record, state: DownloadService.shared.files[record.id]) {
                             recordForDeletion = record
                         }
                     }
@@ -260,8 +259,10 @@ struct DownloadsView: View {
         }
     }
 
-    private func refreshDisk() {
-        let capacity = DownloadPolicy.volumeCapacity(for: UserPreferences.shared.downloadDirectory)
+    private func refreshDisk() async {
+        let directory = UserPreferences.shared.downloadDirectory
+        let capacity = await Task.detached(priority: .utility) { DownloadPolicy.volumeCapacity(for: directory) }.value
+        guard !Task.isCancelled else { return }
         diskFree = capacity?.free ?? 0
         diskTotal = capacity?.total ?? 0
         diskName = capacity?.name
@@ -412,14 +413,16 @@ struct QueueRow: View {
 /// and a confirmed Delete action.
 struct DownloadedRow: View {
     let record: DownloadRecord
+    /// nil until the drive was looked at: shown as there, without a size.
+    let state: DownloadService.FileState?
     var onDelete: () -> Void
-    private var availability: DownloadService.FileAvailability { DownloadService.availability(of: record.destinationURL) }
+    private var availability: DownloadService.FileAvailability { state?.availability ?? .present }
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: record.existsOnDisk ? "film.fill" : "film")
+            Image(systemName: availability == .present ? "film.fill" : "film")
                 .font(.title2)
-                .foregroundStyle(record.existsOnDisk ? Color.accentColor : Color.textTertiary)
+                .foregroundStyle(availability == .present ? Color.accentColor : Color.textTertiary)
                 .frame(width: 40)
 
             VStack(alignment: .leading, spacing: 4) {
@@ -429,7 +432,9 @@ struct DownloadedRow: View {
                     .help("\(record.title) — \(record.episodeLabel)")
                 HStack(spacing: 8) {
                     Text(record.provider)
-                    Text(ByteCountFormatter.string(fromByteCount: record.fileByteSize, countStyle: .file))
+                    if let state {
+                        Text(ByteCountFormatter.string(fromByteCount: state.bytes, countStyle: .file))
+                    }
                     Text(record.destinationPath)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -438,7 +443,7 @@ struct DownloadedRow: View {
                 .font(.caption)
                 .foregroundStyle(.tertiary)
 
-                if DownloadKeys.standard.hasKey(record.id) {
+                if state?.hasKey == true {
                     Label("Plays only in CloudStream", systemImage: "lock")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -457,7 +462,7 @@ struct DownloadedRow: View {
 
             Spacer()
 
-            if record.existsOnDisk {
+            if availability == .present {
                 Button {
                     playLocalFile()
                 } label: {
@@ -501,7 +506,7 @@ struct DownloadedRow: View {
             }
         }
         .contextMenu {
-            if record.existsOnDisk {
+            if availability == .present {
                 Button("Play", action: playLocalFile)
                 Button("Reveal in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([record.destinationURL])

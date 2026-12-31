@@ -174,6 +174,18 @@ final class DownloadService {
     @ObservationIgnored private var completedIndex: [String: DownloadRecord] = [:]
     @ObservationIgnored private var completedIndexVersion: UInt64?
 
+    /// A finished video as it lies on its drive.
+    struct FileState: Equatable, Sendable {
+        var availability: FileAvailability
+        var bytes: Int64
+        var hasKey: Bool
+    }
+    /// What views show of the finished videos, by record. They never ask the
+    /// drive themselves: one that sleeps, or a share whose server is gone,
+    /// would stop the whole app while it draws.
+    private(set) var files: [UUID: FileState] = [:]
+    @ObservationIgnored private var filesPass = 0
+
     private init() {
         linkResolver = { provider, data, refresh in
             try await DaemonClient.shared.links(provider: provider, data: data, refresh: refresh)
@@ -186,13 +198,18 @@ final class DownloadService {
         }
         let signs: [(NotificationCenter, Notification.Name)] = [
             (NSWorkspace.shared.notificationCenter, NSWorkspace.didMountNotification),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didUnmountNotification),
             (.default, NSApplication.didBecomeActiveNotification),
         ]
         for (center, name) in signs {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in await self?.lookAgain() }
+                Task { @MainActor [weak self] in
+                    self?.refreshFiles()
+                    await self?.lookAgain()
+                }
             }
         }
+        refreshFiles()
         // For the restored items, once the app is there.
         Task { @MainActor [weak self] in self?.activityTrigger += 1 }
     }
@@ -303,10 +320,41 @@ final class DownloadService {
         queue.last { $0.provider == provider && $0.episodeData == episodeData && $0.state.isActive }
     }
 
-    /// Completed download whose file is still on disk. Backed by an index
-    /// rebuilt once per change of the download records — episode rows used to
-    /// fetch every record on every render.
+    /// Completed download whose file is still on disk: asks the drive, so not
+    /// for a view's body, which takes `shownRecord`.
     func completedRecord(provider: String, episodeData: String) -> DownloadRecord? {
+        indexedRecord(provider: provider, episodeData: episodeData).flatMap { $0.existsOnDisk ? $0 : nil }
+    }
+
+    /// The same as the last look at the drives found it (`files`).
+    func shownRecord(provider: String, episodeData: String) -> DownloadRecord? {
+        guard let record = indexedRecord(provider: provider, episodeData: episodeData),
+              files[record.id].map({ $0.availability == .present }) ?? true else { return nil }
+        return record
+    }
+
+    /// Looks at the finished videos, off the main thread.
+    @discardableResult
+    func refreshFiles() -> Task<Void, Never>? {
+        guard let records: [DownloadRecord] = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.downloadRecords() }) else { return nil }
+        let wanted = records.filter { $0.status == .completed }.map { (id: $0.id, url: $0.destinationURL) }
+        filesPass += 1
+        let pass = filesPass
+        return Task {
+            let found = await Task.detached(priority: .utility) {
+                Dictionary(wanted.map { file in
+                    (file.id, FileState(availability: Self.availability(of: file.url), bytes: Self.fileSize(file.url),
+                                        hasKey: DownloadKeys.standard.hasKey(file.id)))
+                }, uniquingKeysWith: { first, _ in first })
+            }.value
+            // A look that began later knows better.
+            if pass == filesPass, files != found { files = found }
+        }
+    }
+
+    /// Backed by an index rebuilt once per change of the download records —
+    /// episode rows used to fetch every record on every render.
+    private func indexedRecord(provider: String, episodeData: String) -> DownloadRecord? {
         let version = LibraryStore.shared.downloadsVersion
         if completedIndexVersion != version {
             var index: [String: DownloadRecord] = [:]
@@ -319,9 +367,7 @@ final class DownloadService {
             completedIndex = index
             completedIndexVersion = version
         }
-        guard let record = completedIndex[Self.key(provider: provider, episodeData: episodeData)],
-              record.existsOnDisk else { return nil }
-        return record
+        return completedIndex[Self.key(provider: provider, episodeData: episodeData)]
     }
 
     /// The key of a downloaded file whose source sends it encrypted, for the
@@ -1067,6 +1113,7 @@ final class DownloadService {
         runs[recordID]?.task.cancel()
         queue.removeAll { $0.id == recordID }
         activityTrigger += 1
+        refreshFiles()
     }
 
     /// Explicit "remove from the list" for a download whose file is already
@@ -2108,6 +2155,7 @@ final class DownloadService {
         }
         try? FileManager.default.removeItem(at: DirectFileJob.metadataURL(forPart: part))
         autoAddToLibraryIfEnabled(item)
+        refreshFiles()
         return true
     }
 

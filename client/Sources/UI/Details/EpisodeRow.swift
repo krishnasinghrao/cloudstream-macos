@@ -67,7 +67,7 @@ struct EpisodeRow: View {
     }
 
     private var completedRecord: DownloadRecord? {
-        DownloadService.shared.completedRecord(provider: provider, episodeData: episode.data)
+        DownloadService.shared.shownRecord(provider: provider, episodeData: episode.data)
     }
 
     var body: some View {

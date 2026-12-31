@@ -2773,6 +2773,30 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: item.destinationURL.path))
     }
 
+    func testViewsShowWhatTheLastLookAtTheDriveFound() async throws {
+        let service = DownloadService.shared
+        let body = randomVideoBytes(700_000)
+        server.set("/v.mp4", .init(body: body))
+        resolve(to: [StreamLinkDto(url: server.url("/v.mp4"), name: "a", source: "s1", quality: 1080, type: "VIDEO")])
+        let req = request("Looked At")
+        service.enqueue(req)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertNotNil(service.shownRecord(provider: req.provider, episodeData: req.episodeData))
+        await service.refreshFiles()?.value
+        XCTAssertEqual(service.files[item.id], .init(availability: .present, bytes: Int64(body.count), hasKey: false))
+
+        try FileManager.default.removeItem(at: item.destinationURL)
+        XCTAssertNotNil(service.shownRecord(provider: req.provider, episodeData: req.episodeData), "drawing asks no drive")
+        XCTAssertNil(service.completedRecord(provider: req.provider, episodeData: req.episodeData), "playing does")
+        await service.refreshFiles()?.value
+        XCTAssertNil(service.shownRecord(provider: req.provider, episodeData: req.episodeData))
+        XCTAssertEqual(service.files[item.id]?.availability, .missing)
+        service.forgetMissingDownload(recordID: item.id, provider: req.provider, destinationURL: item.destinationURL)
+        await service.refreshFiles()?.value
+        XCTAssertNil(service.files[item.id])
+    }
+
     func testSubtitleSidecarsAreSavedAndDiscoverable() async throws {
         server.set("/v.mp4", .init(body: randomVideoBytes(700_000)))
         // Over 64 KB, so the server pauses mid-file: the subtitle arrives well
