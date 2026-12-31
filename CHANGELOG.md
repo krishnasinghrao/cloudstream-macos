@@ -13,6 +13,7 @@ on real sources, and only its fixes came out, with the version after it.
   as watched to the end: the next source starts at your place, and no episode is ticked off.
 - **A source you pick by hand** is remembered for the title once it plays, not when it fails to
   open. Every later start waited for such a source first.
+- **A jump you make while a source still loads** is made as soon as it is open.
 
 ## Unreleased
 

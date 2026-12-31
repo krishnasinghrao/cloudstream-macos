@@ -1084,6 +1084,8 @@ final class PlayerViewModel {
         guard phase == .loading else { return }
         openedLoad = loadRequestCounter
         startTimeline?.mark(.streamOpened)
+        // The user jumped while it loaded, when the player could not.
+        if !isLive, canSeek != false, abs(intendedStart - (loadRequest?.startAt ?? 0)) > 1 { videoView?.seek(to: intendedStart) }
     }
 
     /// Before the first frame, within `startSwitchWindow` of the start, a
@@ -1400,7 +1402,6 @@ final class PlayerViewModel {
         }
         bufferedUntil = nil
         pendingResumeCheck = request.startAt
-        intendedStart = request.startAt ?? 0
         phase = .loading
         isBuffering = false
         bufferingPercent = nil
@@ -1637,8 +1638,7 @@ final class PlayerViewModel {
         standBy(with: index, for: races ? .race : .reserve, at: intendedStart)
     }
 
-    /// Where the video is to begin. `loadRequest` can still be the outgoing
-    /// file's, and the user may jump while it loads.
+    /// Where the video is to begin: the user may jump while it loads.
     @ObservationIgnored private var intendedStart = 0.0
 
     /// The last mirror has sent nothing either: fresh links are fetched now,
@@ -3520,7 +3520,9 @@ final class PlayerViewModel {
         updatePreviewPace()
         // What got ready did so for another place.
         if standby?.purpose.isForStart == false { dropStandby() }
-        videoView?.seek(to: seconds)
+        // Before the stream is open the player refuses to jump: it does then
+        // (`handleStreamOpened`).
+        if phase != .loading || openedLoad == loadRequestCounter { videoView?.seek(to: seconds) }
         updateNowPlaying()
     }
 
@@ -4756,6 +4758,7 @@ extension PlayerViewModel {
         }
         // What the user hears and sees goes on, or follows when it is there.
         let (hadSound, hadSubtitles, wantedStart) = (playingSound, shownSubtitle, intendedStart)
+        intendedStart = next.position
         next.onTakeover?()
         standby = nil
         next.stop()

@@ -676,6 +676,7 @@ final class PlayerFeatureTests: XCTestCase {
     func testSkipIntroChapterJumpsToItsEnd() {
         let (vm, fake) = start()
         defer { vm.close() }
+        vm.handlePlaybackRestart()
         vm.handleProgress(elapsed: 10, duration: 1440)
         vm.updateChapters([
             MpvChapter(index: 0, title: "Cold Open", time: 0),
@@ -2411,6 +2412,22 @@ final class PlayerIntentTests: XCTestCase {
 
     private func saved(_ details: DetailsDto, _ number: Int) -> EpisodeProgressSnapshot? {
         (try? LibraryStore.shared.episodeProgress(details: details))?[episode(number).data]
+    }
+
+    // MARK: A jump while a source loads
+
+    func testAJumpWhileTheSourceLoadsIsMadeOnceItIsOpen() {
+        let (vm, fake) = start(series(), persists: false)
+        defer { vm.close() }
+        vm.seek(to: 400)
+        XCTAssertTrue(fake.seeks.isEmpty, "the player refuses to jump before the stream is open")
+        XCTAssertEqual(vm.elapsed, 400)
+        vm.handleStreamOpened()
+        XCTAssertEqual(fake.seeks, [400])
+        vm.handlePlaybackRestart()
+        vm.seek(to: 500)
+        XCTAssertEqual(fake.seeks, [400, 500])
+        XCTAssertNil(vm.notice)
     }
 
     // MARK: A source picked by hand
