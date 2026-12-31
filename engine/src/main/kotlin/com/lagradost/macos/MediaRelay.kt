@@ -380,11 +380,7 @@ internal object MediaRelay {
         dns(relayDns)
     }.build()
 
-    private fun origin(uri: URI): String {
-        val scheme = uri.scheme.lowercase(Locale.ROOT)
-        return "$scheme://${uri.host.lowercase(Locale.ROOT)}:${if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80}"
-    }
-
+    private fun origin(uri: URI): String = MediaResourcePolicy.origin(uri) ?: throw RejectedMediaResourceException("host")
 
     /** Fetches `resource`, following only valid HTTP(S) redirects. The caller closes the response. */
     private fun open(resource: Resource, head: Boolean, range: String?, read: RelayRead): Response {
@@ -418,7 +414,7 @@ internal object MediaRelay {
     private fun checkHostAllowed(rawUrl: String) {
         if (clientOverride != null) return
         val uri = runCatching { URI(rawUrl) }.getOrNull() ?: throw RejectedMediaResourceException("url")
-        val host = uri.host ?: throw RejectedMediaResourceException("host")
+        val host = MediaResourcePolicy.host(uri) ?: throw RejectedMediaResourceException("host")
         if (host.contains(':') || host.all { it in '0'..'9' || it == '.' }) {
             val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
                 ?: throw RejectedMediaResourceException("invalid address")

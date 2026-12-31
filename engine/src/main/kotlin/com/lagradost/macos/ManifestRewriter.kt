@@ -81,7 +81,7 @@ internal object ManifestRewriter {
     private fun absolute(base: URI, reference: String): String {
         val clean = MediaResourcePolicy.normalizedReference(reference)
         val resolved = runCatching { base.resolve(clean) }.getOrNull() ?: throw Unsupported("reference")
-        if (resolved.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || resolved.host == null) throw Unsupported("scheme")
+        if (resolved.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || MediaResourcePolicy.host(resolved) == null) throw Unsupported("scheme")
         return resolved.toString()
     }
 

@@ -12,6 +12,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.lagradost.cloudstream3.TvSeriesSearchResponse
+import com.lagradost.cloudstream3.fixUrl
 import com.lagradost.cloudstream3.isMovieType
 import com.lagradost.macos.models.ActorDto
 import com.lagradost.macos.models.DetailsDto
@@ -607,7 +608,7 @@ object ProviderExecutor {
         val details = try {
             safeProvider(provider, "load") {
                 if (provider is RemoteProvider) provider.remoteDetails(url, budget + REMOTE_MARGIN_MS)
-                else withTimeout(budget) { provider.load(url)?.let { toDetailsDto(provider, it) } }
+                else withTimeout(budget) { provider.load(provider.fixUrl(url))?.let { toDetailsDto(provider, it) } }
             } ?: throw OperationFailures.capture(provider, "load", ProviderNoDataException(), System.currentTimeMillis() - start)
         } catch (failure: OperationException) {
             OperationHealth.failure(provider, OperationHealth.Stage.DETAILS, failure.failure)

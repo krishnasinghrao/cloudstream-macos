@@ -336,8 +336,6 @@ object SolveBridge {
 
     private fun origin(url: String): String? = try {
         val uri = URI(url)
-        val host = uri.host?.lowercase()
-        if (!uri.scheme.equals("https", true) || host == null || uri.userInfo != null) null
-        else "https://$host:${if (uri.port == -1) 443 else uri.port}"
+        if (!uri.scheme.equals("https", true) || uri.userInfo != null) null else MediaResourcePolicy.origin(uri)
     } catch (_: Exception) { null }
 }

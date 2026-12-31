@@ -163,7 +163,7 @@ internal object MediaResolveBridge {
 
     private fun park(spec: MediaResolveSpec): Task {
         val target = runCatching { java.net.URI(spec.url) }.getOrNull()
-        require(spec.url.length <= MAX_URL && target?.scheme?.lowercase() in setOf("http", "https") && target?.host != null) {
+        require(spec.url.length <= MAX_URL && target?.scheme?.lowercase() in setOf("http", "https") && target?.let(MediaResourcePolicy::host) != null) {
             "WebViewResolver needs an http(s) URL"
         }
         // Loaded in the app's WebKit, outside the worker sandbox.
@@ -258,7 +258,7 @@ internal object MediaResolveBridge {
         fun headers(url: String): Map<String, String> = buildMap {
             put("Referer", pageUrl)
             userAgent?.let { put("User-Agent", it) }
-            val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+            val host = runCatching { MediaResourcePolicy.host(java.net.URI(url))?.lowercase() }.getOrNull()
             host?.let { cookies[it] }?.let { put("Cookie", it) }
         }
         return MediaResolveOutcome(

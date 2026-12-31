@@ -41,8 +41,10 @@ abstract class Uri : Comparable<Uri> {
                 val authority = if (hasAuthority) rest.substringBefore('/') else null
                 val path = if (authority != null) rest.substring(authority.length) else rest
 
-                val host = authority?.substringBefore(':')
-                val port = authority?.substringAfter(':', "")?.toIntOrNull() ?: -1
+                // The digits after the last colon, so that an IPv6 host keeps its own.
+                val portMatch = authority?.let { Regex(":(\\d*)$").find(it) }
+                val host = authority?.substring(0, portMatch?.range?.first ?: authority.length)?.substringAfterLast('@')
+                val port = portMatch?.groupValues?.get(1)?.toIntOrNull() ?: -1
 
                 val params = query
                     ?.split('&')
@@ -98,7 +100,8 @@ abstract class Uri : Comparable<Uri> {
         return Uri.parse(toString().replaceFirst(scheme, scheme.lowercase()))
     }
 
-    fun getSchemeSpecificPart(): String? = impl.raw.substringAfter("://", "").substringBefore('#').ifBlank { null }
+    /** Everything between the scheme's colon and the fragment. */
+    fun getSchemeSpecificPart(): String? = decode(impl.raw.substring(impl.scheme?.let { it.length + 1 } ?: 0).substringBefore('#'))
 
     /** The parts as written: encoding them again would change the address. */
     fun buildUpon(): Builder = Builder()
@@ -121,7 +124,6 @@ abstract class Uri : Comparable<Uri> {
 
         @JvmStatic
         fun parse(uriString: String): Uri {
-            require(uriString.isNotEmpty()) { "uriString cannot be empty" }
             return object : Uri() {
                 override val impl: Impl = Impl.from(uriString)
             }

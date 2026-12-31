@@ -124,6 +124,22 @@ class DetailsMetadataTest {
     }
 
     @Test
+    fun `an address without its site is completed before the extension gets it`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val api = object : MainAPI() {
+            override var name = "RelativeFixture"
+            override var mainUrl = "https://relative.example"
+            override suspend fun load(url: String): LoadResponse {
+                asked += url
+                return newMovieLoadResponse("Movie", url, TvType.Movie, "data")
+            }
+        }
+        val addresses = listOf("/title/12", "//other.example/a", "https://relative.example/b", """{"id":1}""")
+        addresses.forEach { ProviderExecutor.loadDetails(api, it) }
+        assertEquals(listOf("https://relative.example/title/12", "https://other.example/a", "https://relative.example/b", """{"id":1}"""), asked)
+    }
+
+    @Test
     fun `anime episodes carry audio without renaming`() = runBlocking {
         val details = assertNotNull(ProviderExecutor.loadDetails(AnimeApi(), "https://anime.example/a"))
         val byAudio = details.episodes.associateBy { it.audio }

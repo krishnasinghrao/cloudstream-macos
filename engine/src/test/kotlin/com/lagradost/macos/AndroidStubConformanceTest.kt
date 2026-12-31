@@ -75,6 +75,8 @@ class AndroidStubConformanceTest {
         assertContentEquals(data, Base64.decode(Base64.encodeToString(data, Base64.NO_PADDING or Base64.NO_WRAP), Base64.DEFAULT))
         assertContentEquals(data, Base64.decode(Base64.encodeToString(data, Base64.URL_SAFE or Base64.NO_WRAP), Base64.URL_SAFE))
         assertFailsWith<IllegalArgumentException> { Base64.decode("*not base64*", Base64.DEFAULT) }
+        assertEquals("ABC", String(Base64.decode("QUJD\"", Base64.DEFAULT)), "stray characters are skipped")
+        assertEquals("ABC", String(Base64.decode("\u00a0Q.U-J_D", Base64.DEFAULT)), "also those of the other alphabet")
         assertEquals("", Base64.encodeToString(ByteArray(0), Base64.DEFAULT))
     }
 
@@ -300,8 +302,27 @@ class AndroidStubConformanceTest {
         val opaque = Uri.parse("mailto:a@b.example")
         assertNull(opaque.getHost())
         assertEquals("mailto:a@b.example", opaque.buildUpon().build().toString())
+        assertEquals("a@b.example", opaque.getSchemeSpecificPart())
+        assertEquals("//x.example/a b", Uri.parse("https://x.example/a%20b#c").getSchemeSpecificPart())
         assertEquals("https://x.example/a", Uri.parse("HTTPS://x.example/a").normalizeScheme().toString())
         assertEquals("/tmp/a", Uri.parse("file:///tmp/a").buildUpon().build().getPath())
+    }
+
+    @Test fun `uri reads an empty address, a user name and an IPv6 host`() {
+        val empty = Uri.parse("")
+        assertNull(empty.getScheme())
+        assertNull(empty.getHost())
+        assertEquals("", empty.getPath())
+        assertEquals("", empty.toString())
+
+        val login = Uri.parse("https://user:pass@host.example:8080/a")
+        assertEquals("host.example", login.getHost())
+        assertEquals(8080, login.getPort())
+        assertEquals("user:pass@host.example:8080", login.getAuthority())
+        for ((address, host, port) in listOf(Triple("http://[::1]/a", "[::1]", -1), Triple("http://[::1]:81/a", "[::1]", 81), Triple("http://h.example:/a", "h.example", -1))) {
+            assertEquals(host, Uri.parse(address).getHost(), address)
+            assertEquals(port, Uri.parse(address).getPort(), address)
+        }
     }
 
     @Test fun `a path given to the uri builder never joins the host name`() {
