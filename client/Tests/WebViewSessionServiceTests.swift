@@ -76,8 +76,14 @@ final class WebViewSessionServiceTests: XCTestCase {
         try await waitUntil { await engine.results[refused] != nil }
         let result = await engine.results[refused]
         XCTAssertNotNil(result?.error)
-        service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "destroy"), client: engine)
+        load(service, engine, session: session, html: "<p>page</p>")
+        XCTAssertEqual(service.sessionCount, before + 1)
+        let destroy = UUID().uuidString
+        service.handle(WebViewCommandDto(commandId: destroy, session: session, op: "destroy"), client: engine)
         XCTAssertEqual(service.sessionCount, before)
+        try await Task.sleep(for: .milliseconds(200))
+        let answer = await engine.results[destroy]
+        XCTAssertNil(answer, "the engine waits for none")
     }
 
     private func load(_ service: WebViewSessionService, _ engine: FakeEngine, session: String, html: String? = nil, url: String? = nil) {

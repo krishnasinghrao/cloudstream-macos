@@ -392,6 +392,13 @@ struct DiagnosticsView: View {
         logLines = LogTail.lines(of: logSource.url).map(LogRedactor.redact)
     }
 
+    /// The engine prints what it logs as well; those lines stand in its own
+    /// log's section and would only push out what else the process said.
+    static func exportedLines(of source: LogSource, at url: URL) -> [String] {
+        let lines = LogTail.lines(of: url, maxBytes: 2 * 1024 * 1024, maxLines: .max)
+        return Array((source == .engineOutput ? lines.filter { !$0.hasPrefix("{") } : lines).suffix(5000))
+    }
+
     private func exportLogs() {
         let panel = NSSavePanel()
         panel.title = "Export Logs"
@@ -405,7 +412,7 @@ struct DiagnosticsView: View {
         ]
         if !testResults.isEmpty { sections += ["", "== Provider tests ==", Self.report(sortedResults)] }
         for source in LogSource.allCases {
-            sections += ["", "== \(source.rawValue) log ==", LogTail.lines(of: source.url, maxBytes: 2 * 1024 * 1024, maxLines: 5000).map(LogRedactor.redact).joined(separator: "\n")]
+            sections += ["", "== \(source.rawValue) log ==", Self.exportedLines(of: source, at: source.url).map(LogRedactor.redact).joined(separator: "\n")]
         }
         do {
             try sections.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)

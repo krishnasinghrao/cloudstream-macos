@@ -53,8 +53,8 @@ final class WebViewSessionService {
                 reply(client, WebViewResultDto(commandId: command.commandId, result: outcome.result, error: outcome.error))
             }
         case "destroy":
+            // No answer: the engine forgets the command when it hands it out.
             sessions.removeValue(forKey: command.session)?.close()
-            reply(client, WebViewResultDto(commandId: command.commandId))
         default:
             reply(client, WebViewResultDto(commandId: command.commandId, error: "Unknown WebView operation"))
         }
