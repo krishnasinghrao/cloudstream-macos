@@ -454,13 +454,13 @@ final class HomeSuggestionsTests: XCTestCase {
         let preferences = UserPreferences.shared, lock = AppLock.shared
         let wasRequired = preferences.requireUnlock, oldAuthenticator = lock.authenticator
         preferences.requireUnlock = true
+        lock.authenticator = { _ in .success(()) } // the lock screen asks by itself once it shows
         lock.lockIfEnabled(reason: "test")
         XCTAssertTrue(lock.isLocked)
         service.dayChanged()
         let locked = service.trigger(appState: .shared)
         await service.refresh(locked)
         XCTAssertEqual(service.computations, 0, "nothing is worked out behind the lock")
-        lock.authenticator = { _ in .success(()) }
         await lock.unlock()
         lock.authenticator = oldAuthenticator
         preferences.requireUnlock = wasRequired
@@ -619,15 +619,15 @@ final class HomeSuggestionsTests: XCTestCase {
         let service = RecommendationService(library: store, defaults: try XCTUnwrap(AppEnvironment.scratchDefaults("cloudstream-home-preview")),
                                             embed: { _ in nil }, homepage: { [] })
         await service.refresh(service.trigger(appState: AppState.shared))
-        XCTAssertFalse(service.plan.hero.isEmpty)
+        let first = try XCTUnwrap(service.plan.hero.first)
         XCTAssertFalse(service.plan.rows.isEmpty)
 
         let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/results/home-previews", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        var posterOnly = service.plan.hero[0].title
+        var posterOnly = first.title
         posterOnly.backdropURL = nil
-        let poster = HomePick(title: posterOnly, reason: service.plan.hero[0].reason)
+        let poster = HomePick(title: posterOnly, reason: first.reason)
         func home(_ width: CGFloat, _ height: CGFloat) -> (view: AnyView, size: NSSize) {
             (AnyView(HomeView(service: service)), NSSize(width: width, height: height))
         }

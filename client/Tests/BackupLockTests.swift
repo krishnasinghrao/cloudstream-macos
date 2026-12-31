@@ -7,9 +7,14 @@ final class BackupLockTests: XCTestCase {
         let preferences = UserPreferences.shared
         let wasRequired = preferences.requireUnlock
         let oldAuthenticator = AppLock.shared.authenticator
+        // Set before the lock: the lock screen asks by itself as soon as it shows,
+        // and the system's prompt would stay open and keep the app locked.
+        AppLock.shared.authenticator = { _ in .success(()) }
         addTeardownBlock { @MainActor in
-            AppLock.shared.authenticator = { _ in .success(()) }
-            await AppLock.shared.unlock()
+            while AppLock.shared.isLocked {
+                await AppLock.shared.unlock()
+                await Task.yield() // the lock screen may be unlocking already
+            }
             AppLock.shared.authenticator = oldAuthenticator
             preferences.requireUnlock = wasRequired
         }

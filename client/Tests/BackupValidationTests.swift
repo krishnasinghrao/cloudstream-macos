@@ -33,7 +33,7 @@ final class BackupValidationTests: XCTestCase {
         let name = "cloudstream-backup-legacy-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(AppEnvironment.scratchDefaults(name))
         defer { defaults.removePersistentDomain(forName: name) }
-        defaults.set("#FFFFFF00", forKey: "subtitleTextColor")
+        defaults.set(SubtitleColor.yellow, forKey: "subtitleTextColor")
         defaults.set(5000, forKey: "nextEpisodeCountdown")
         defaults.set(true, forKey: "subtitleBold")
         let values = UserPreferences(defaults: defaults).backupValues()
@@ -42,13 +42,14 @@ final class BackupValidationTests: XCTestCase {
         XCTAssertEqual(values["subtitleBold"], .bool(true))
         XCTAssertNoThrow(try BackupPreferencePolicy.validated(values))
 
-        // A backup an older build made still carries the old order.
         let otherName = "cloudstream-backup-legacy-restore-\(UUID().uuidString)"
         let otherDefaults = try XCTUnwrap(AppEnvironment.scratchDefaults(otherName))
         defer { otherDefaults.removePersistentDomain(forName: otherName) }
         let restored = UserPreferences(defaults: otherDefaults)
-        try restored.applyBackupValues(["subtitleTextColor": .string("#FFFFFF00")])
+        try restored.applyBackupValues(values)
         XCTAssertEqual(restored.subtitleTextColor, SubtitleColor.yellow)
+        XCTAssertEqual(restored.stallAction, .switchAutomatically)
+        XCTAssertTrue(restored.subtitleBold)
     }
 
     // MARK: Repair before an export

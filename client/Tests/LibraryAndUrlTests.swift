@@ -158,11 +158,22 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(try store.watchHistory().map(\.watched), [true], "its history says so too")
     }
 
+    func testMarkingAnUnplayedTitleWatchedGivesOnlyAFilmAFilmsHistory() throws {
+        for (type, watched) in [("Movie", [true]), ("Anime", [])] as [(String, [Bool])] {
+            let store = makeStore()
+            let title = DetailsDto(provider: "prov", url: "u/\(type)", name: type, type: type)
+            try store.upsertLibraryEntry(details: title, watchType: .planToWatch)
+            try store.markWatched(itemID: title.id)
+            XCTAssertEqual(try store.watchType(details: title), .completed)
+            XCTAssertEqual(try store.watchHistory().map(\.watched), watched, type)
+        }
+    }
+
     func testMarkingASeriesWatchedTicksItsEpisodeAndLeavesItInWatching() throws {
         let store = makeStore()
         var show = DetailsDto(provider: "prov", url: "u/Series", name: "Series", type: "TvSeries")
-        show.episodes = (1...3).map {
-            EpisodeDto(data: "e\($0)", name: nil, season: 1, episode: $0, posterUrl: nil, description: nil, score: nil, date: nil,
+        show.episodes = (1...3).map { (number: Int) in
+            EpisodeDto(data: "e\(number)", name: nil, season: 1, episode: number, posterUrl: nil, description: nil, score: nil, date: nil,
                        runTimeMinutes: nil, audio: nil)
         }
         try store.upsertLibraryEntry(details: show, watchType: .watching)

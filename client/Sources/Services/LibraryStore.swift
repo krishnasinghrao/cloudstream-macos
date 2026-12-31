@@ -1107,7 +1107,10 @@ final class LibraryStore {
                 let title = try titleEntry(existing, in: context)
                 title.watchType = .completed
                 stamp(title, \.watchTypeUpdatedAt)
-                if !Self.seriesMediaTypes.contains(existing.mediaType.lowercased()) { row = try movieRow(itemID: existing.id, in: context) }
+                // A film filed as anime has a film's history once it was played.
+                let key = EpisodeProgress.key(itemID: existing.id, episodeData: EpisodeProgress.moviePlaybackData)
+                let played = try context.fetchCount(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.id == key })) > 0
+                if played || !Self.seriesMediaTypes.contains(existing.mediaType.lowercased()) { row = try movieRow(itemID: existing.id, in: context) }
             }
             row?.watched = true
             row?.updatedAt = mutationClock()
