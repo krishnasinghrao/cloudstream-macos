@@ -4,20 +4,25 @@ import XCTest
 /// The links of what was pressed are searched for beside its page's load.
 @MainActor
 final class TitleWarmupTests: XCTestCase {
+    @MainActor
+    private final class Log {
+        var searches: [String] = []
+        var stopped: [String] = []
+    }
+
     private let warmup = TitleWarmup()
-    private var searches: [String] = []
-    private var stopped: [String] = []
+    private let log = Log()
 
     override func setUp() async throws {
-        warmup.linksStream = { [weak self] _, data in
-            self?.searches.append(data)
+        warmup.linksStream = { [log] _, data in
+            log.searches.append(data)
             return AsyncThrowingStream { continuation in
-                continuation.onTermination = { [weak self] _ in Task { @MainActor in self?.stopped.append(data) } }
+                continuation.onTermination = { _ in Task { @MainActor in log.stopped.append(data) } }
             }
         }
     }
 
-    private func take(_ provider: String = "alpha", url: String = "u/show", _ data: String?) -> PrefetchFeed? {
+    private func take(_ data: String?, from provider: String = "alpha", url: String = "u/show") -> PrefetchFeed? {
         warmup.takeEarlyLinks(provider: provider, detailsURL: url, data: data)
     }
 
@@ -29,7 +34,7 @@ final class TitleWarmupTests: XCTestCase {
 
     func testThePlayerTakesTheSearchOnce() {
         XCTAssertNotNil(warmup.startSearch(provider: "alpha", detailsURL: "u/show", data: "ep-3"))
-        XCTAssertEqual(searches, ["ep-3"])
+        XCTAssertEqual(log.searches, ["ep-3"])
         let feed = take("ep-3")
         XCTAssertNotNil(feed)
         XCTAssertNil(take("ep-3"), "taken once")
@@ -38,11 +43,11 @@ final class TitleWarmupTests: XCTestCase {
 
     func testAnotherEpisodeOrSourceStopsTheSearch() async {
         for (provider, url, data) in [("alpha", "u/show", "ep-4"), ("beta", "u/show", "ep-3"), ("alpha", "u/other", "ep-3")] {
-            stopped = []
+            log.stopped = []
             _ = warmup.startSearch(provider: "alpha", detailsURL: "u/show", data: "ep-3")
-            XCTAssertNil(take(provider, url: url, data))
+            XCTAssertNil(take(data, from: provider, url: url))
             XCTAssertNil(take("ep-3"), "two searches never run for one play")
-            await settle { stopped == ["ep-3"] }
+            await settle { log.stopped == ["ep-3"] }
         }
     }
 
@@ -50,7 +55,7 @@ final class TitleWarmupTests: XCTestCase {
         let token = warmup.startSearch(provider: "Alpha", detailsURL: "http://one.test/show", data: "ep-3")
         warmup.pageLoaded(nil, details: DetailsDto(provider: "x", url: "x", name: "x", type: "Movie"))
         warmup.pageLoaded(token, details: DetailsDto(provider: "Alpha", providerId: "alpha", url: "https://two.test/show", name: "Show", type: "TvSeries"))
-        let feed = take(url: "https://two.test/show", "ep-3")
+        let feed = take("ep-3", url: "https://two.test/show")
         XCTAssertNotNil(feed)
         feed?.cancel()
     }
@@ -58,22 +63,22 @@ final class TitleWarmupTests: XCTestCase {
     func testAPressThatPlaysNothingEndsItsOwnSearchOnly() async {
         let first = warmup.startSearch(provider: "alpha", detailsURL: "u/show", data: "ep-3")
         let second = warmup.startSearch(provider: "alpha", detailsURL: "u/show", data: "ep-4")
-        await settle { stopped == ["ep-3"] }
+        await settle { log.stopped == ["ep-3"] }
         warmup.end(first)
         warmup.end(nil)
-        XCTAssertEqual(stopped, ["ep-3"], "the newer press goes on")
+        XCTAssertEqual(log.stopped, ["ep-3"], "the newer press goes on")
         warmup.end(second)
-        await settle { stopped == ["ep-3", "ep-4"] }
+        await settle { log.stopped == ["ep-3", "ep-4"] }
         XCTAssertNil(take("ep-4"))
     }
 
     func testALockStopsItAndWithoutDataNothingIsAsked() async {
         XCTAssertNil(warmup.startSearch(provider: "alpha", detailsURL: "u/show", data: nil))
         XCTAssertNil(warmup.startSearch(provider: "alpha", detailsURL: "u/show", data: ""))
-        XCTAssertTrue(searches.isEmpty)
+        XCTAssertTrue(log.searches.isEmpty)
         _ = warmup.startSearch(provider: "alpha", detailsURL: "u/show", data: "ep-3")
         warmup.reset()
-        await settle { stopped == ["ep-3"] }
+        await settle { log.stopped == ["ep-3"] }
         XCTAssertNil(take("ep-3"))
     }
 }
