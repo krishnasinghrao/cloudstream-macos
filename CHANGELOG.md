@@ -25,6 +25,20 @@ on real sources, and only its fixes came out, with the version after it.
   limit, and it no longer learns which DNS server you chose.
 - **The log says more in less room**: changes to extensions and repositories, what an
   extension lacks on the Mac, and further back in time.
+- **Play starts sooner**: Continue Watching and suggestions look for videos while the
+  page loads, also right after launch. Just opening a page no longer asks any site
+  for videos.
+- **Downloads wait instead of failing** when the disk is full, its drive isn't connected
+  or the internet is gone, and go on by themselves. One notice says what they wait for.
+- **"Mark as Watched" on a series** ticks its episode instead of moving the whole show
+  to Completed.
+- **A damaged library or list of extensions** can be set aside with a button, so that
+  CloudStream starts again and a daily backup can be imported.
+- **Fetched subtitles belong to a profile** and are deleted with it, and with a title's
+  history. Downloads save subtitles in the first language of your list.
+- **Export Logs is the one export** for a problem report; it names no titles, files or
+  sources of downloads. Export Diagnostics is gone.
+- **Libraries from before 1.0** are no longer upgraded.
 
 ### Fixed
 
@@ -46,6 +60,26 @@ on real sources, and only its fixes came out, with the version after it.
 - **A download no longer fails** because the app was locked during a site check.
 - **Sync All and Disable All** no longer pause between one entry and the next.
 - **Temporary files of extensions** are removed when they next start.
+- **The window stays quick** while downloads run, backups are written or a disk with
+  videos sleeps.
+- **Titles keep their place** when you remove one of their extensions or a site changes its
+  address: they stay in Continue Watching with their poster and play from the other source.
+- **Play starts the same episode everywhere**: the next one of the version, dub or sub, that
+  you watched last, and the first again after "Clear History".
+- **Posters in view load first**, and pictures that failed offline come back when the
+  network does. Home and search keep what is loaded.
+- **Messages show in the main window while a video plays**, and VoiceOver speaks them.
+- **Searches and pages opened while CloudStream starts** wait for it instead of failing.
+- **Downloads give up on a hopeless source at once**, check that the file fits before they
+  begin, and offer Download again after a failure. Quitting asks before it throws away a
+  paused one.
+- **Backups hold the extensions you have now**, and no longer hold up the window.
+- **Films filed as documentary, cartoon or anime** get a film's poster and data.
+- **The check for new episodes** waits until the Mac is awake and no video plays.
+- **A withdrawn update** isn't installed, and macOS no longer asks for the Keychain after
+  an update when no profile has a lock.
+- **The Dock badge and Spotlight** stay right while no window is open.
+- **An AI client** left open during this update has to be restarted once.
 
 ## 1.7.2
 
