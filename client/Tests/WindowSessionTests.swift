@@ -270,6 +270,16 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertNil(SearchView.activeCategory(nil, in: films))
     }
 
+    func testSearchShelvesStandInTheOrderTheyCame() {
+        func found(_ name: String, _ provider: String) -> SearchResultDto {
+            .init(name: name, url: "https://fixture.test/\(provider)/\(name)", provider: provider, type: "Movie", posterUrl: nil,
+                  quality: nil, score: nil, language: nil, episodes: nil, year: nil, isMovie: true)
+        }
+        let groups = SearchView.groups([found("one", "B"), found("two", "A"), found("three", "B")])
+        XCTAssertEqual(groups.map(\.provider), ["B", "A"])
+        XCTAssertEqual(groups.first?.results.map(\.name), ["one", "three"])
+    }
+
     func testHistoryShowsTheChosenPosterForEverySource() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -67,6 +67,9 @@ final class LibraryDiscoveryTests: XCTestCase {
         continuation?.yield(HomeStreamEventDto(type: "shelf", index: 1, lists: [fast]))
         await settle { store.rows.map(\.name) == ["Fast"] }
         XCTAssertEqual(store.state, .loading, "shown while the rest still loads")
+        // Home left and opened again.
+        store.load(provider: "P")
+        XCTAssertEqual(store.rows.map(\.name), ["Fast"], "the load goes on")
         continuation?.yield(HomeStreamEventDto(type: "shelf", index: 0, lists: [slow]))
         await settle { store.rows.map(\.name) == ["Slow", "Fast"] }
         continuation?.yield(HomeStreamEventDto(type: "done", home: HomePageDto(provider: "P", page: 1, hasNext: false, lists: [slow, fast])))
@@ -141,6 +144,10 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(store.state, .loaded, "a fresh copy for the same configuration is reused")
         store.load(provider: "P", configuration: [2, 1, 0])
         XCTAssertEqual(store.state, .loading, "an engine or provider change reloads the homepage")
+        await settle { gate.isWaiting("P", 1) }
+        store.load(provider: "P", configuration: [3, 1, 0])
+        gate.finish("P", 1, home("P", page: 1, ["LATE"]))
+        for _ in 0..<8 { await Task.yield() }
         XCTAssertEqual(store.rows.flatMap(\.items).map(\.name), ["A"], "the same provider's rows stay visible while reloading")
         await settle { gate.isWaiting("P", 1) }
         gate.finish("P", 1, home("P", page: 1, ["B"]))

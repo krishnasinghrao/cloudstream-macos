@@ -47,6 +47,8 @@ final class DiscoverStore {
     @ObservationIgnored private var loadedAt: Date?
     /// Engine/provider configuration the shown rows were loaded under.
     @ObservationIgnored private var loadedConfiguration: [UInt64] = []
+    /// What the running load asks for, while `state` is `.loading`.
+    @ObservationIgnored private var loading: (provider: String, configuration: [UInt64])?
     @ObservationIgnored private let loadHome: HomeLoader
     @ObservationIgnored private let homeStream: HomeStream?
     @ObservationIgnored private let loadProviders: ProviderLoader
@@ -219,6 +221,8 @@ final class DiscoverStore {
 
     /// Loads page 1 of `provider`'s homepage unless a fresh copy is shown. A
     /// copy loaded under another engine/provider `configuration` is not fresh.
+    /// Coming back to Home, or a second window on it, leaves a load of the
+    /// same page running.
     func load(provider: String, force: Bool = false, configuration: [UInt64] = []) {
         requestedProvider = provider
         guard !provider.isEmpty else {
@@ -236,6 +240,7 @@ final class DiscoverStore {
            let loadedAt, Date().timeIntervalSince(loadedAt) < Self.freshness {
             return
         }
+        if !force, state == .loading, let loading, loading.provider == provider, loading.configuration == configuration { return }
         let generation = invalidateLoads()
         if provider != loadedProvider {
             rows = []
@@ -247,6 +252,7 @@ final class DiscoverStore {
             if let page = saved?[provider] { present(page, provider: provider) }
         }
         state = .loading
+        loading = (provider, configuration)
         let loadHome = loadHome
         let homeStream = homeStream
         // With nothing on screen (a first load, no saved copy), sections show
@@ -325,11 +331,14 @@ final class DiscoverStore {
         let next = page + 1
         let loadHome = loadHome
         moreTask = Task { [weak self] in
-            let home = try? await loadHome(provider, next)
+            let home: HomePageDto?
+            var failure: String?
+            do { home = try await loadHome(provider, next) } catch { home = nil; failure = error.localizedDescription }
             // A superseded load already reset the busy flag for its successor.
             guard let self, self.generation == generation else { return }
             self.isLoadingMore = false
             self.moreTask = nil
+            if let failure, !Task.isCancelled { AppState.shared.presentError("Couldn't load more: \(failure)") }
             guard let home, !Task.isCancelled, self.loadedProvider == provider, self.page + 1 == next else { return }
             self.rows = Self.merge(self.rows, with: home.lists)
             self.page = next
