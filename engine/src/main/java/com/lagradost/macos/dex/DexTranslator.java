@@ -172,7 +172,8 @@ public final class DexTranslator {
                 super.convertCode(method, code, context);
                 CodeSizeEvaluator size = new CodeSizeEvaluator(null);
                 code.accept(size);
-                translated = size.getMaxSize() <= MAX_CODE_BYTES;
+                if (size.getMaxSize() > MAX_CODE_BYTES) writeAlone(code);
+                translated = true;
             } catch (RuntimeException | StackOverflowError failure) {
                 // Malformed or unusual code: only this method is lost.
                 translated = false;
@@ -188,6 +189,22 @@ public final class DexTranslator {
                 code.visitInsn(Opcodes.ATHROW);
             }
             code.accept(visitor);
+        }
+
+        /**
+         * The JVM's limit is on the code as written; the estimate counts every
+         * jump and constant at its widest. Throws MethodTooLargeException, a
+         * RuntimeException, when the method really doesn't fit.
+         */
+        private static void writeAlone(MethodNode code) {
+            ClassWriter alone = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            alone.visit(Opcodes.V1_6, Opcodes.ACC_PUBLIC, "alone", null, "java/lang/Object", null);
+            // Its own class holds many constants, so they take the wide form there. In a nearly empty
+            // one they would be short, and a method could pass that then breaks its whole class.
+            for (int i = 0; i < 256; i++) alone.newUTF8("\u0000" + i);
+            code.accept(alone);
+            alone.visitEnd();
+            alone.toByteArray();
         }
 
         private static MethodNode empty(DexMethodNode method) {
