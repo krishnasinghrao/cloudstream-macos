@@ -17,7 +17,6 @@ struct ProviderStatDto: Codable, Sendable, Hashable, Identifiable {
 
 struct DiagnosticsDto: Codable, Sendable {
     let uptimeMs: Int
-    let requestsServed: Int
     let providers: [ProviderStatDto]
     let solveTasksCreated: Int
     let solveTasksSolved: Int

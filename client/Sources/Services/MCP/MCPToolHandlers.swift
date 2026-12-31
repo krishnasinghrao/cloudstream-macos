@@ -32,7 +32,7 @@ struct MCPDependencies: Sendable {
     var search: @Sendable (_ query: String, _ providers: [String]?, _ limit: Int) async throws -> MCPSearchOutcome
     var details: @Sendable (_ provider: String, _ url: String, _ refresh: Bool) async throws -> DetailsDto
     let setPluginEnabled: @Sendable (_ installationId: String, _ enabled: Bool) async throws -> PluginDto
-    let syncRepo: @Sendable (_ repoUrl: String, _ installAll: Bool) async throws -> RepositoryDto
+    let syncRepo: @Sendable (_ repoUrl: String) async throws -> RepositoryDto
     let setRepoConsent: @Sendable (_ repoUrl: String, _ allow: Bool) async throws -> RepositoryDto
     let removeRepo: @Sendable (_ repoUrl: String, _ deleteDownloadedPlugins: Bool) async throws -> Void
     let installPlugin: @Sendable (_ repoUrl: String, _ internalName: String, _ pluginUrl: String, _ fileHash: String?) async throws -> PluginDto
@@ -76,9 +76,7 @@ struct MCPDependencies: Sendable {
             setPluginEnabled: { id, enabled in
                 try await DaemonClient.shared.setPluginEnabled(id, enabled: enabled)
             },
-            syncRepo: { url, installAll in
-                try await DaemonClient.shared.syncRepo(url, installAll: installAll)
-            },
+            syncRepo: { try await DaemonClient.shared.syncRepo($0) },
             setRepoConsent: { url, allow in
                 try await DaemonClient.shared.setRepositoryConsent(url, allow: allow)
             },
@@ -1541,7 +1539,7 @@ struct MCPToolDispatcher: Sendable {
                 detail: "Add and download the catalog of:\n\(repoUrl)",
                 warning: "Repositories supply third-party extension code. Add only ones you trust."
             ) { return denied }
-            let repo = try await deps.syncRepo(repoUrl, false)
+            let repo = try await deps.syncRepo(repoUrl)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: .object([
                 "name": .string(repo.name),
@@ -1595,7 +1593,7 @@ struct MCPToolDispatcher: Sendable {
                 detail: "Download the catalog again from:\n\(repo.url)",
                 warning: "If automatic updates are on, its installed extensions may update too."
             ) { return denied }
-            let synced = try await deps.syncRepo(repo.url, false)
+            let synced = try await deps.syncRepo(repo.url)
             await deps.refreshExtensions()
             return ok(def, MCPToolCallResponse.envelope(origin: .catalog, data: .object([
                 "url": .string(synced.url),

@@ -87,7 +87,7 @@ final class MediaResolverServiceTests: XCTestCase {
 
     private func task(_ url: String, script: String? = nil, timeoutMs: Int64 = 15_000) -> MediaPendingDto {
         MediaPendingDto(taskId: UUID().uuidString, url: url, method: "GET", headers: [:], userAgent: nil, script: script,
-                        timeoutMs: timeoutMs, ageMs: 0)
+                        timeoutMs: timeoutMs)
     }
 
     private func waitForCompletion(_ engine: FakeEngine, seconds: Double = 20) async -> MediaCompleteRequestDto? {

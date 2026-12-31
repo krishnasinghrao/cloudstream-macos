@@ -69,11 +69,11 @@ final class ConnectivityTests: XCTestCase {
     }
 
     func testNetworkSettingsDecodes() throws {
-        let json = #"{"dns":"quad9","customDohUrl":null,"httpCacheMb":50,"resolvers":[{"id":"system","label":"System"}],"cacheSizeBytes":1024}"#
+        let json = #"{"dns":"quad9","customDohUrl":null,"httpCacheMb":50,"githubMirror":true,"resolvers":[{"id":"system","label":"System","filtering":false}],"cacheSizeBytes":1024}"#
         let settings = try JSONDecoder().decode(NetworkSettingsDto.self, from: Data(json.utf8))
         XCTAssertEqual(settings.dns, "quad9")
         XCTAssertEqual(settings.resolvers.first?.id, "system")
-        XCTAssertNil(settings.resolvers.first?.filtering, "an older engine sends no filtering flag")
+        XCTAssertTrue(settings.githubMirror)
         XCTAssertEqual(settings.cacheSizeBytes, 1024)
     }
 

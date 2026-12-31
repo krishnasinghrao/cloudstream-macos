@@ -1888,8 +1888,8 @@ final class PlayerGuardTests: XCTestCase {
     private func foundNothing(_ code: String = "provider_no_data", retryable: Bool = false, status: Int? = nil,
                               message: String = "The provider returned no data for this operation.") -> LinksStreamEventDto {
         var event = LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil)
-        event.failures = [OperationFailureDto(code: code, stage: "extraction", requestId: "r", publicMessage: message, retryable: retryable,
-                                              installationId: nil, providerId: nil, redactedCause: nil, remoteStatus: status, elapsedMs: 1)]
+        event.failures = [OperationFailureDto(code: code, stage: "extraction", publicMessage: message, retryable: retryable,
+                                              installationId: nil, providerId: nil, redactedCause: nil, remoteStatus: status)]
         return event
     }
 
@@ -3180,12 +3180,11 @@ final class LivePlaybackTests: XCTestCase {
         XCTAssertNil(vm.recoveryBudget.deadline)
     }
 
-    func testAManifestSampleWithMissingFieldsStillDecodes() throws {
-        let sample = try JSONDecoder().decode(MediaManifestDto.self, from: Data(#"{"kind":"hls","ended":true}"#.utf8))
+    func testAManifestSampleDecodesWithoutWhatIsNotKnown() throws {
+        let sample = try JSONDecoder().decode(MediaManifestDto.self, from: Data(#"{"kind":"hls","sequence":null,"ended":true,"event":false,"dynamic":false,"windowSeconds":null}"#.utf8))
         XCTAssertTrue(sample.ended)
         XCTAssertFalse(sample.event)
         XCTAssertNil(sample.sequence)
-        XCTAssertFalse(try JSONDecoder().decode(MediaManifestDto.self, from: Data("{}".utf8)).ended)
     }
 }
 

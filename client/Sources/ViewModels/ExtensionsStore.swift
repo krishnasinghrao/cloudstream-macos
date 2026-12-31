@@ -6,7 +6,7 @@ protocol ExtensionsAPI: Sendable {
     func repos() async throws -> [RepositoryDto]
     func plugins() async throws -> [PluginDto]
     func repoPlugins(_ repoUrl: String) async throws -> [RepoPluginDto]
-    func syncRepo(_ repoUrl: String, installAll: Bool) async throws -> RepositoryDto
+    func syncRepo(_ repoUrl: String) async throws -> RepositoryDto
     func removeRepo(_ repoUrl: String, deleteDownloadedPlugins: Bool) async throws
     func installPlugin(repoUrl: String, internalName: String, pluginUrl: String, fileHash: String?) async throws -> PluginDto
     func uninstallPlugin(_ installationId: String) async throws
@@ -21,7 +21,6 @@ protocol ExtensionsAPI: Sendable {
     func setAutoUpdate(_ enabled: Bool) async throws -> ExtensionSettingsDto
     func setDeveloperMode(_ enabled: Bool) async throws -> ExtensionSettingsDto
     func installExtensionFile(path: String) async throws -> PluginDto
-    func dismissLegacyExtensions() async throws -> ExtensionSettingsDto
     /// Runs home → search → details → links for these providers.
     func testProviders(_ providerIds: [String]) async throws -> [ProviderTestResultDto]
 }
@@ -146,14 +145,14 @@ final class ExtensionsStore {
     @discardableResult
     func addRepository(_ url: String) async -> Bool {
         await perform(key: "add:\(url)", activity: "Adding…", repository: url, adding: true) {
-            let added = try await self.api.syncRepo(url, installAll: false)
+            let added = try await self.api.syncRepo(url)
             self.reportSkipped(in: added, after: "Added")
         }
     }
 
     func syncRepository(_ repo: RepositoryDto) async {
         await perform(key: "repo:\(repo.url)", activity: "Syncing…", repository: repo.url) {
-            let synced = try await self.api.syncRepo(repo.url, installAll: false)
+            let synced = try await self.api.syncRepo(repo.url)
             self.reportSkipped(in: synced, after: "Synced")
         }
     }
@@ -175,7 +174,7 @@ final class ExtensionsStore {
         await perform(key: "sync-all", activity: "Syncing…", activityKey: "sync-all") {
             var failed: [String] = []
             for repo in targets {
-                do { _ = try await self.api.syncRepo(repo.url, installAll: false) }
+                do { _ = try await self.api.syncRepo(repo.url) }
                 catch { failed.append(repo.name.isEmpty ? repo.url : repo.name) }
             }
             if !failed.isEmpty { throw SyncAllFailure(repositories: failed) }
@@ -377,12 +376,6 @@ final class ExtensionsStore {
     func installExtensionFile(_ url: URL) async {
         await perform(key: "developer-install", activity: "Installing…", activityKey: "developer-install") {
             _ = try await self.api.installExtensionFile(path: url.path)
-        }
-    }
-
-    func dismissLegacyExtensions() async {
-        await perform(key: "settings", activity: "Saving…", activityKey: "settings") {
-            self.settings = try await self.api.dismissLegacyExtensions()
         }
     }
 

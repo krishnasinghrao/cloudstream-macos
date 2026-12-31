@@ -114,12 +114,6 @@ actor DaemonClient {
         try await get("repos")
     }
 
-    func importLegacyRepositories(_ urls: [String]) async throws {
-        struct Import: Encodable { let urls: [String] }
-        struct ImportResponse: Decodable { let status: String }
-        let _: ImportResponse = try await post("repos/import", body: Import(urls: urls))
-    }
-
     /// Ordinary repeatable registration (backup restore). Records addresses
     /// only: nothing is synced, installed or trusted.
     func registerRepositories(_ urls: [String]) async throws -> [RepoRegistrationDto] {
@@ -185,9 +179,9 @@ actor DaemonClient {
         return url
     }
 
-    func syncRepo(_ repoUrl: String, installAll: Bool = false) async throws -> RepositoryDto {
+    func syncRepo(_ repoUrl: String) async throws -> RepositoryDto {
         let normalized = Self.normalizeRepoUrl(repoUrl)
-        return try await post("repos/sync", body: ReposSyncRequestDto(repoUrl: normalized, installAll: installAll))
+        return try await post("repos/sync", body: ReposSyncRequestDto(repoUrl: normalized))
     }
 
     func repoPlugins(_ repoUrl: String) async throws -> [RepoPluginDto] {
@@ -266,10 +260,6 @@ actor DaemonClient {
     /// Developer mode: imports a local `.cs3` the user picked (never enabled automatically).
     func installExtensionFile(path: String) async throws -> PluginDto {
         try await post("extensions/developer/install", body: DeveloperInstallRequestDto(path: path))
-    }
-
-    func dismissLegacyExtensions() async throws -> ExtensionSettingsDto {
-        try await post("extensions/legacy/dismiss", body: EmptyBody())
     }
 
     func workerLimits() async throws -> WorkerLimitsDto {

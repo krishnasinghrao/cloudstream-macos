@@ -624,7 +624,7 @@ final class BackupProfileTests: XCTestCase {
         }
         service.listProviders = {
             [ProviderInfoDto(name: "Known", providerId: "inst:Known", enabled: true, plugin: nil, mainUrl: "", language: "en",
-                             tvTypes: [], hasMainPage: false, hasQuickSearch: false, vpnStatus: "None")]
+                             tvTypes: [], hasMainPage: false, vpnStatus: "None")]
         }
         service.setProviderEnabled = { id, enabled in
             XCTAssertFalse(enabled)
@@ -694,7 +694,7 @@ final class BackupProfileTests: XCTestCase {
         var disabled: [String] = []
         func info(_ name: String, _ id: String) -> ProviderInfoDto {
             ProviderInfoDto(name: name, providerId: id, enabled: true, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
-                            hasMainPage: false, hasQuickSearch: false, vpnStatus: "None")
+                            hasMainPage: false, vpnStatus: "None")
         }
         service.engineAccess = .init(isUsable: { true }, generation: { 1 }, refresh: {})
         service.listProviders = { [info("Unique", "a:Unique"), info("Twice", "a:Twice"), info("Twice", "b:Twice")] }
@@ -716,9 +716,9 @@ final class BackupProfileTests: XCTestCase {
         let captured = Date(timeIntervalSince1970: 1_800_000_000)
         service.rememberExtensionSetup(repositories: ["https://b.example/r.json", "https://a.example/r.json"], providers: [
             ProviderInfoDto(name: "Off", providerId: "x:Off", enabled: false, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
-                            hasMainPage: false, hasQuickSearch: false, vpnStatus: "None"),
+                            hasMainPage: false, vpnStatus: "None"),
             ProviderInfoDto(name: "On", providerId: "x:On", enabled: true, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
-                            hasMainPage: false, hasQuickSearch: false, vpnStatus: "None"),
+                            hasMainPage: false, vpnStatus: "None"),
         ], at: captured)
         // Survives a relaunch, so a backup written before the engine starts still has it.
         let relaunched = BackupService(defaults: suite)

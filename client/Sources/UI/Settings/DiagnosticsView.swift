@@ -131,7 +131,6 @@ struct DiagnosticsView: View {
             LabeledContent("Version", value: appState.daemonVersion ?? "Not connected")
             if let diagnostics {
                 LabeledContent("Uptime", value: Duration.milliseconds(diagnostics.uptimeMs).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2)))
-                LabeledContent("Requests served", value: diagnostics.requestsServed.formatted())
                 LabeledContent("Anti-bot challenges", value: "\(diagnostics.solveTasksSolved) of \(diagnostics.solveTasksCreated) solved")
             }
             LabeledContent("Restarts this session", value: "\(DaemonSupervisor.shared.restartCount)")

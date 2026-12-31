@@ -475,7 +475,6 @@ final class AppState {
         }
     }
     @ObservationIgnored private var lastIdentityReconcile: IdentityReconcileFingerprint?
-    @ObservationIgnored private var legacyImportNotice = OncePerGeneration()
     @ObservationIgnored private var lastUnresolvedIdentityCount = 0
 
     /// Whether a saved title has no usable provider installation: none was
@@ -500,20 +499,6 @@ final class AppState {
         guard isEngineReady else { return }
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
-        if !preferences.repositoryMigrationComplete {
-            do {
-                try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)
-                guard generation == engineGeneration, !Task.isCancelled else { return }
-                preferences.repositoryMigrationComplete = true
-            } catch {
-                guard generation == engineGeneration, !Task.isCancelled else { return }
-                // Retried on later bootstrap passes, but shown once per engine.
-                DaemonLog.client("repositories.legacy_import_failed", fields: ["error": error.localizedDescription])
-                if legacyImportNotice.shouldShow(generation: generation) {
-                    presentError("Couldn't import saved repositories: \(error.localizedDescription)")
-                }
-            }
-        }
         let refreshed = await extensions.refresh()
         guard generation == engineGeneration, !Task.isCancelled else { return }
         guard refreshed else { watchExtensionRestore(generation: generation); return }

@@ -39,9 +39,9 @@ final class DownloadPolicyTests: XCTestCase {
     /// (`capacity is a typed retryable 503 and incompatibility a terminal 422`).
     private func typedFailure(status: Int, code: String, retryable: Bool) throws -> Error {
         let body = """
-        {"error":"public","detail":null,"failure":{"code":"\(code)","stage":"extraction","requestId":"r-1",
+        {"error":"public","detail":null,"failure":{"code":"\(code)","stage":"extraction",
         "publicMessage":"public","retryable":\(retryable),"installationId":null,"providerId":"P","redactedCause":"X",
-        "remoteStatus":null,"elapsedMs":12}}
+        "remoteStatus":null}}
         """
         let response = try XCTUnwrap(HTTPURLResponse(url: URL(string: "http://127.0.0.1/links")!, statusCode: status, httpVersion: nil, headerFields: nil))
         do { try DaemonClient.validate(response, data: Data(body.utf8)) }

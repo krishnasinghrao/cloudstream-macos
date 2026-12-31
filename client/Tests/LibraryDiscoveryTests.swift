@@ -160,7 +160,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         let preferences = UserPreferences(defaults: suite)
         func provider(_ name: String) -> ProviderInfoDto {
             ProviderInfoDto(name: name, providerId: "id-" + name, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
-                            hasMainPage: true, hasQuickSearch: false, vpnStatus: "None")
+                            hasMainPage: true, vpnStatus: "None")
         }
         let list = ProviderList()
         let store = DiscoverStore(savedPages: HomePageStore(file: nil), loadProviders: { await list.value })
@@ -1079,9 +1079,9 @@ final class LibraryDiscoveryTests: XCTestCase {
     // MARK: Background back-off after DNS failures
 
     private func dnsFailure() -> DaemonClient.DaemonError {
-        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details", requestId: "r-1",
+        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details",
             publicMessage: "The provider's site address couldn't be found.", retryable: true, installationId: nil,
-            providerId: "P", redactedCause: nil, remoteStatus: nil, elapsedMs: 0))
+            providerId: "P", redactedCause: nil, remoteStatus: nil))
     }
 
     func testProviderBackoffIsOneHourThenSixThenTwentyFour() {

@@ -3,7 +3,6 @@
 struct SolvePendingDto: Codable, Sendable, Identifiable {
     let taskId: String
     let targetUrl: String
-    let ageMs: Int
     /// The challenged request's User-Agent; clearance only works with it.
     var userAgent: String? = nil
 
@@ -57,7 +56,6 @@ struct MediaPendingDto: Codable, Sendable, Hashable {
     var userAgent: String? = nil
     var script: String? = nil
     let timeoutMs: Int64
-    let ageMs: Int64
 }
 
 struct MediaObservedRequestDto: Codable, Sendable, Hashable {

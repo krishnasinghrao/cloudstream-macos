@@ -451,7 +451,7 @@ final class MCPBridgeToolTests: XCTestCase {
         let store = LibraryStore(inMemory: true)
         let token = MCPTokenStore.generateToken()
         let repoURL = Self.repoURL
-        let repo = RepositoryDto(name: "Test Repo", url: repoURL, description: nil, iconUrl: nil, manifestVersion: 1,
+        let repo = RepositoryDto(name: "Test Repo", url: repoURL, description: nil, iconUrl: nil,
                                  pluginCount: 2, status: "ok", error: nil, verified: false, keyFingerprint: "AB:CD", installedCount: 1)
         let catalog = [
             RepoPluginDto(id: "a", name: "Allowed", internalName: "Allowed", version: 3, apiVersion: 1,
@@ -469,7 +469,7 @@ final class MCPBridgeToolTests: XCTestCase {
             allProviders: {
                 [ProviderInfoDto(name: "TestProv", providerId: "inst1:TestProv", enabled: true, plugin: "TestExt",
                                  mainUrl: "https://example.invalid", language: "en", tvTypes: ["Movie"],
-                                 hasMainPage: false, hasQuickSearch: false, vpnStatus: "None")]
+                                 hasMainPage: false, vpnStatus: "None")]
             },
             repos: { [repo] },
             repoPlugins: { url in url == repoURL ? catalog : [] },
@@ -493,12 +493,12 @@ final class MCPBridgeToolTests: XCTestCase {
                            episodes: [], movieData: nil)
             },
             setPluginEnabled: { id, enabled in plugin(id, enabled: enabled) },
-            syncRepo: { url, _ in
-                RepositoryDto(name: "R", url: url, description: nil, iconUrl: nil, manifestVersion: 1, pluginCount: 0,
+            syncRepo: { url in
+                RepositoryDto(name: "R", url: url, description: nil, iconUrl: nil, pluginCount: 0,
                               status: "ok", error: nil, verified: false, keyFingerprint: nil)
             },
             setRepoConsent: { url, allow in
-                RepositoryDto(name: "R", url: url, description: nil, iconUrl: nil, manifestVersion: 1, pluginCount: 0,
+                RepositoryDto(name: "R", url: url, description: nil, iconUrl: nil, pluginCount: 0,
                               status: "ok", error: nil, verified: false, keyFingerprint: nil, consented: allow)
             },
             removeRepo: { _, _ in },

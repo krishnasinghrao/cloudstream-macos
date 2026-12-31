@@ -261,11 +261,6 @@ struct ExtensionsView: View {
         if store.settings.policyManaged {
             InfoBanner(systemImage: "building.2", text: "Some extension settings are managed by your organization.")
         }
-        if store.settings.legacyArtifactsPending > 0 {
-            InfoBanner(systemImage: "clock.arrow.circlepath",
-                       text: "\(store.settings.legacyArtifactsPending) extension\(store.settings.legacyArtifactsPending == 1 ? "" : "s") from an earlier version will be restored after its repository syncs. Sync your repositories, or reinstall them from the catalog.",
-                       actionTitle: "Dismiss") { Task { await store.dismissLegacyExtensions() } }
-        }
         if let error = store.operationError {
             ExtensionErrorBanner(message: error) { store.operationError = nil }
         }
