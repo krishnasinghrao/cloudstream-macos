@@ -86,6 +86,6 @@ class DeveloperExtensionTest {
         val large = file("Large.cs3", "").also { java.io.RandomAccessFile(it, "rw").use { file -> file.setLength(RepositoryTransport.MAX_ARTIFACT_BYTES + 1L) } }
         assertEquals(400, install(http, large).status)
         assertEquals(200, install(http, file("MyExt.CS3", "v1")).status)
-        assertNotNull(DaemonState.snapshot().installations[id], "the ending is not part of the name")
+        assertTrue(id in DaemonState.snapshot().installations, "the ending is not part of the name")
     }
 }
