@@ -23,11 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             #endif
-            let info = Bundle.main.infoDictionary ?? [:], system = ProcessInfo.processInfo
-            DaemonLog.client("app.started", fields: [
-                "version": info["CFBundleShortVersionString"] as? String ?? "?", "build": info["CFBundleVersion"] as? String ?? "?",
-                "macOS": system.operatingSystemVersionString, "memoryGB": String(system.physicalMemory >> 30),
-            ])
             // Open the active profile's library before any window reads it,
             // then arm the lock (locks immediately if enabled).
             ProfileStore.shared.activateStoredProfile()

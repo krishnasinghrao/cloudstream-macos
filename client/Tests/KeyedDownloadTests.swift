@@ -558,7 +558,7 @@ final class KeyedDownloadEndToEndTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0?.contains(testKey) == true }, "the downloads list")
 
         var places: [String: Data] = [:]
-        places["the diagnostics export"] = await DiagnosticsExporter.bundle(appState: .shared)
+        places["the exported logs"] = Data(DiagnosticsView.exportText(appState: .shared).utf8)
         let backup = folder.appendingPathComponent("backup.json")
         _ = try BackupService.shared.write(try BackupService.shared.makeDocument(appState: nil), to: backup)
         places["a backup"] = try Data(contentsOf: backup)
