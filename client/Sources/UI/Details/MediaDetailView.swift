@@ -810,7 +810,7 @@ struct MediaDetailView: View {
     }
 
     private var playButtonTitle: String {
-        // Short numbered label only; an episode *name* (e.g. a full YouTube
+        // Short numbered label only; an episode *name* (which can be a full
         // video title) does not belong in the primary button.
         if details.isSeries {
             guard let pick = nextPick else { return "Play" }

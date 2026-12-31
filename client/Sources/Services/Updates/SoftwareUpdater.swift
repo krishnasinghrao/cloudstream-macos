@@ -475,7 +475,7 @@ extension SoftwareUpdater.Environment {
     /// verification. Nothing is fetched, written, installed or quit.
     @MainActor
     static func fixture() -> Self {
-        let page = URL(string: "https://github.com/krishnasinghrao/cloudstream-macos/releases")!
+        let page = URL(string: "https://updates.example.invalid/releases")!
         let asset = UpdateRelease.Asset(name: UpdateFeed.dmgName, url: page, size: 90_000_000, sha256: String(repeating: "0", count: 64))
         let release = UpdateRelease(version: SemanticVersion(major: 99, minor: 0, patch: 0), tag: "v99.0.0", pageURL: page,
                                     publishedAt: Date(), dmg: asset, checksumAsset: nil)
