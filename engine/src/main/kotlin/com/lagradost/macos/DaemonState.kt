@@ -143,8 +143,7 @@ object DaemonState {
         val pinnedKeyFingerprint: String? = null,
         val signed: Boolean = false,
         val manifestJson: String? = null,
-        val pluginListsJson: List<String> = emptyList(),
-        /** Serialized SitePlugin list from the last successful sync (display only). */
+        /** The entries a page that lists repositories led to (display only); an ordinary repository's are in [authenticatedLists]. */
         val pluginsJson: String? = null,
         val lastSyncedAt: Long = 0,
         /** Exact list bytes from the last successful sync; evidence for both trust tiers. */

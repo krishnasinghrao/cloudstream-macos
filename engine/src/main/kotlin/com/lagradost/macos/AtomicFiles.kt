@@ -17,6 +17,9 @@ import java.nio.file.StandardOpenOption.*
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 
+/** The new file may or may not have taken its place, or may not survive a power cut. */
+internal class UncertainCommitException(cause: Exception) : IOException(cause.message, cause)
+
 /** Publication on the destination filesystem; readers never see a partial file. */
 internal object AtomicFiles {
     fun privateDirectory(path: Path) {
@@ -25,6 +28,7 @@ internal object AtomicFiles {
         Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
     }
 
+    /** Any failure but an [UncertainCommitException] leaves the old file as it was. */
     fun write(path: Path, bytes: ByteArray) {
         // An interrupted thread's file channels close at the next write. A commit
         // is never abandoned halfway for that: the caller hears of it afterwards.
@@ -44,10 +48,14 @@ internal object AtomicFiles {
                 channel.force(true)
             }
             // No non-atomic fallback: inability to publish safely is a failed operation.
-            Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
-            FileChannel.open(path.parent, READ).use { it.force(true) }
-            // fsync leaves the commit in the drive's cache on macOS; flush it to the medium.
-            fullSync(path)
+            try {
+                Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
+                FileChannel.open(path.parent, READ).use { it.force(true) }
+                // fsync leaves the commit in the drive's cache on macOS; flush it to the medium.
+                fullSync(path)
+            } catch (failure: Exception) {
+                throw UncertainCommitException(failure)
+            }
         } finally {
             Files.deleteIfExists(temp)
         }

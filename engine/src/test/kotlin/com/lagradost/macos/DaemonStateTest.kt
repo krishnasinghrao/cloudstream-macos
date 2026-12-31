@@ -60,7 +60,7 @@ class DaemonStateTest {
         val onDisk = DaemonState.stateFile.readText()
         assertFalse(onDisk.contains("secret-token"), "migration rewrites the file without credentials")
         assertFalse(java.io.File(DaemonState.stateFile.parentFile, "state.json.previous").readText().contains("secret-token"))
-        assertTrue(onDisk.contains("\"version\": ${DaemonState.SCHEMA_VERSION}"))
+        assertTrue(onDisk.contains("\"version\":${DaemonState.SCHEMA_VERSION}"))
     }
 
     @Test

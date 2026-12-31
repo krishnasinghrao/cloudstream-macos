@@ -16,12 +16,13 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
  * because it may restore a revoked key or removed installation.
  */
 internal class StateRepository(val file: File) {
-    private val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Any()
     @Volatile private var current = DaemonState.PersistedState()
     @Volatile var recoveryError: String? = null
         private set
 
+    /** The state before the last change. Its being there tells a lost state file from a first start. */
     val backupFile: File get() = File(file.parentFile, "${file.name}.previous")
 
     fun snapshot(): DaemonState.PersistedState = current
@@ -71,18 +72,26 @@ internal class StateRepository(val file: File) {
         val encoded = json.encodeToString(candidate).toByteArray(Charsets.UTF_8)
         require(encoded.size <= MAX_BYTES) { "Extension state exceeds the supported size" }
         try {
-            if (file.exists()) {
-                AtomicFiles.write(backupFile.toPath(), json.encodeToString(current).toByteArray(Charsets.UTF_8))
-            }
+            if (file.exists()) keepPrevious()
             AtomicFiles.write(file.toPath(), encoded)
             current = candidate
         } catch (failure: Exception) {
+            DaemonLog.error("state.write_failed", mapOf("error" to failure.message))
+            // The disk was full or the folder closed: the state is as it was, on disk and here.
+            if (failure !is UncertainCommitException) throw IOException("The change could not be saved on this Mac. Free up space and try again.", failure)
             // A failed fsync after rename may have published the candidate on
             // disk. Refuse further work rather than assume either generation.
             recoveryError = "Extension state could not be committed. Reload or repair storage before continuing."
-            DaemonLog.error("state.write_failed", mapOf("error" to failure.message))
             throw IOException(recoveryError, failure)
         }
+    }
+
+    /** The file a write replaces stays under its second name, not written again. */
+    private fun keepPrevious() {
+        val backup = backupFile.toPath()
+        Files.deleteIfExists(backup)
+        // A few file systems have no hard links.
+        try { Files.createLink(backup, file.toPath()) } catch (_: Exception) { Files.copy(file.toPath(), backup) }
     }
 
     /** A process killed mid-commit leaves AtomicFiles' temp file behind (its `finally` never ran). */

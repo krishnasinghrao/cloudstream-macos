@@ -97,9 +97,9 @@ object RepositoryService {
     }
 
     private fun repositoryDto(state: DaemonState.PersistedState, repo: DaemonState.PersistedRepository): RepositoryDto {
-        val plugins = decodePersistedPlugins(repo)
         val manifest = repo.manifestJson?.let { runCatching { json.decodeFromString<RepositoryManifest>(it) }.getOrNull() }
         val catalog = runCatching { CatalogTrust.restoreCatalog(repo, state.repositoryTrust[repo.url], requireFresh = false) }
+        val plugins = listed(repo, catalog)
         val verified = catalog.getOrNull()?.tier == DaemonState.TrustTier.VERIFIED
         val integrityError = if (repo.lastSyncedAt > 0 && catalog.isFailure) "Saved catalog evidence is incomplete. Sync this repository again." else null
         val policy = DaemonRuntime.policy
@@ -482,7 +482,6 @@ object RepositoryService {
                     pinnedKeyFingerprint = null,
                     signed = false,
                     manifestJson = json.encodeToString(syntheticManifest),
-                    pluginListsJson = emptyList(),
                     pluginsJson = json.encodeToString(enabledPlugins),
                     lastSyncedAt = now,
                     lastAttemptAt = now,
@@ -567,10 +566,6 @@ object RepositoryService {
                 pinnedKeyFingerprint = fingerprint,
                 signed = signed,
                 manifestJson = manifestBody,
-                pluginListsJson = manifest.pluginLists.map { listUrl ->
-                    resolveUrl(manifestBase, listUrl)
-                },
-                pluginsJson = json.encodeToString(catalog),
                 lastSyncedAt = System.currentTimeMillis(),
                 authenticatedLists = authenticatedLists,
                 // Consent was given to this publisher as it was then: it does not
@@ -617,9 +612,11 @@ object RepositoryService {
     fun getRepoPlugins(repoUrl: String): List<RepoPluginDto> {
         val state = DaemonState.snapshot()
         val repo = state.repos.firstOrNull { it.url == repoUrl.trim() } ?: return emptyList()
-        val plugins = decodePersistedPlugins(repo)
         val evidence = mutableMapOf<String, Result<CatalogTrust.TrustedCatalog>>()
+        val current = HashMap<String, Set<SitePlugin>>()
         val policy = DaemonRuntime.policy
+        // An expired catalog is still shown; only installing from it is refused.
+        val plugins = listed(repo, runCatching { CatalogTrust.restoreCatalog(repo, state.repositoryTrust[repo.url], requireFresh = false) })
         return plugins.map { plugin ->
             val source = plugin.repositoryUrl ?: repo.url
             val sourceRepo = state.repos.singleOrNull { it.url == source }
@@ -634,7 +631,7 @@ object RepositoryService {
                 !policy.repositoryAllowed(source) -> "Your organization does not allow this repository."
                 tier != null && runCatching { policy.requireTier(tier, source) }.isFailure -> "Your organization allows only repositories it has approved."
                 catalog.isFailure -> "Sync this repository to obtain a current catalog."
-                plugin !in catalog.getOrThrow().plugins -> "Catalog metadata changed. Sync this repository before installing."
+                plugin !in current.getOrPut(source) { catalog.getOrThrow().plugins.toHashSet() } -> "Catalog metadata changed. Sync this repository before installing."
                 !plugin.fileHash.isNullOrBlank() && normalizedHash(plugin.fileHash) == null -> "The publisher provided an invalid SHA-256 digest."
                 plugin.fileHash.isNullOrBlank() && !policy.allowLocalObservation -> "Your organization requires publisher verification of extension downloads."
                 tier != null && policy.needsConsent(tier, source) && sourceRepo.consent == null -> CONSENT_REQUIRED_REASON
@@ -828,7 +825,9 @@ object RepositoryService {
 
     // ------------------------------------------------------------------
 
-    private fun decodePersistedPlugins(repo: DaemonState.PersistedRepository): List<SitePlugin> {
+    /** What [repo] lists: its saved [catalog], or for a page that lists repositories the entries saved from those. */
+    private fun listed(repo: DaemonState.PersistedRepository, catalog: Result<CatalogTrust.TrustedCatalog>): List<SitePlugin> {
+        catalog.getOrNull()?.let { return it.plugins }
         val persisted = repo.pluginsJson ?: return emptyList()
         return runCatching { json.decodeFromString<List<SitePlugin>>(persisted) }
             .getOrElse {
