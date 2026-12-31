@@ -1376,11 +1376,11 @@ final class DownloadService {
         upsertRecord(for: item)
     }
 
-    /// Bytes a next attempt can continue from. Only a direct file has any
-    /// (its resume record is there); ffmpeg starts over.
+    /// Bytes a next attempt can continue from. Only a direct file has any, and
+    /// only when its host can say that it is still the same file.
     private func resumableBytes(of item: QueueItem) -> Int64 {
         let part = item.partURL
-        guard FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: part).path) else { return 0 }
+        guard DirectFileJob.loadMetadata(at: DirectFileJob.metadataURL(forPart: part))?.canResume == true else { return 0 }
         return (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
     }
 
@@ -1735,6 +1735,7 @@ final class DownloadService {
             executableURL: URL(fileURLWithPath: ffmpegPath),
             arguments: arguments,
             stopsOnUnknownDuration: videoIsHLS,
+            maximumGaps: DownloadPolicy.acceptedMissingParts,
             onProgress: { block in
                 Task { @MainActor in
                     DownloadService.shared.applyProgressBlock(block, itemID: itemID, token: token)
@@ -1757,6 +1758,7 @@ final class DownloadService {
             return .failed(.unknown("ffmpeg failed to start: \(launchError)"))
         }
         if outcome.isLiveInput { return .failed(.liveStream) }
+        if outcome.gaveUpOnGaps { return .failed(.truncated) }
         if outcome.wasTerminated {
             if item.stallDetected, isCurrent(item, token), item.state == .downloading {
                 return .failed(.stalled)

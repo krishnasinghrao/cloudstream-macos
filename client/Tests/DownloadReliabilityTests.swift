@@ -2223,9 +2223,17 @@ final class DownloadQueueEndToEndTests: XCTestCase {
     }
 
     func testAVideoWithManyMissingPiecesFails() async throws {
-        let item = try await downloadSegmentedHLS("Mostly holes", segmentSeconds: 1) { _ in
+        let item = try await downloadSegmentedHLS("Mostly holes", segmentSeconds: 1) { folder in
             for index in 1...6 { server.set("/hls/seg\(index).ts", .init(body: Data(), status: 404)) }
+            // The others take their time, so ffmpeg is still at the first of them when it is stopped.
+            for index in 7...11 {
+                var route = RangeHTTPServer.Route(body: try Data(contentsOf: folder.appendingPathComponent("seg\(index).ts"))
+                    + Data(repeating: 0xFF, count: 188 * 1_400), contentType: "video/mp2t")
+                route.chunkDelay = 1
+                server.set("/hls/seg\(index).ts", route)
+            }
         }
+        XCTAssertEqual(requests(for: "/hls/seg11.ts"), 0, "the rest isn’t fetched for nothing")
         XCTAssertEqual(item.state, .failed)
         XCTAssertEqual(item.failureReason, .truncated)
         XCTAssertFalse(FileManager.default.fileExists(atPath: item.destinationURL.path))
@@ -2300,6 +2308,24 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: item.destinationURL), body)
         XCTAssertEqual(requests(for: "/other.mp4"), 0, "a source that keeps delivering is kept")
         XCTAssertGreaterThanOrEqual(item.progressResumes, 3)
+    }
+
+    func testAHostThatCantResumeDoesntGetEndlessNewStarts() async throws {
+        var cutting = RangeHTTPServer.Route(body: randomVideoBytes(6 * 1_048_576), contentType: "video/mp4", etag: nil)
+        cutting.cutAfterBytes = 3 * 1_048_576
+        cutting.cutEveryTime = true
+        server.set("/no-resume.mp4", cutting)
+        let other = randomVideoBytes(900_000)
+        server.set("/other.mp4", .init(body: other))
+        resolve(to: [StreamLinkDto(url: server.url("/no-resume.mp4"), name: "a", source: "s1", quality: 1080, type: "VIDEO"),
+                     StreamLinkDto(url: server.url("/other.mp4"), name: "b", source: "s2", quality: 720, type: "VIDEO")])
+        let req = request("No Resume")
+        DownloadService.shared.enqueue(req)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item, timeout: 60) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
+        XCTAssertEqual(try Data(contentsOf: item.destinationURL), other)
+        XCTAssertEqual(requests(for: "/no-resume.mp4"), 2, "bytes that have to be fetched again are no progress")
     }
 
     func testQueueingAFailedDownloadAgainContinuesItUnderItsName() async throws {
