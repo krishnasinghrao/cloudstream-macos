@@ -171,7 +171,7 @@ internal object MediaResolveBridge {
         require(spec.additional.size <= MAX_PATTERNS && spec.headers.size <= 32) { "Too many WebViewResolver patterns or headers" }
         val task = Task(UUID.randomUUID().toString(), spec.copy(
             headers = pageHeaders(spec.headers),
-            userAgent = spec.userAgent?.take(512)?.takeIf { it.none { c -> c < ' ' || c == '\u007f' } }, script = spec.script?.take(100_000),
+            userAgent = spec.userAgent?.take(512)?.takeIf { it.none(Char::isISOControl) }, script = spec.script?.take(100_000),
             timeoutMs = spec.timeoutMs.coerceIn(1_000, MAX_TIMEOUT_MS),
         ), compile(spec.intercept), spec.additional.map(::compile))
         synchronized(tasks) {
@@ -252,7 +252,7 @@ internal object MediaResolveBridge {
         val (intercepted, extra) = synchronized(task) { task.answered = task.extra.size; task.intercepted to task.extra.toList() }
         if (completion == null && intercepted == null && extra.isEmpty()) return null
         val pageUrl = completion?.pageUrl?.takeIf { it.length <= MAX_URL && (it.startsWith("https://") || it.startsWith("http://")) } ?: task.spec.url
-        val userAgent = (completion?.userAgent ?: task.spec.userAgent)?.take(512)?.takeIf { it.none { c -> c < ' ' } }
+        val userAgent = (completion?.userAgent ?: task.spec.userAgent)?.take(512)?.takeIf { it.none(Char::isISOControl) }
         val cookies = pageCookies(completion?.cookies.orEmpty())
         fun headers(url: String): Map<String, String> = buildMap {
             put("Referer", pageUrl)

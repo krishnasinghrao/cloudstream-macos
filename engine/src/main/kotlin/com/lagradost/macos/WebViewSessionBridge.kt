@@ -156,7 +156,7 @@ internal object WebViewSessionBridge {
                 require(url != null || html != null) { "WebView load needs a web URL or a page" }
                 session.interfaces = request.interfaces.filter { it.matches(NAME) }.take(8).toSet()
                 run(WebViewCommandDto(newId(), session.id, "load", url, MediaResolveBridge.pageHeaders(request.headers).entries.take(32).associate { it.toPair() },
-                    html, base, userAgent = request.userAgent?.take(512)?.takeIf { it.none { c -> c < ' ' } },
+                    html, base, userAgent = request.userAgent?.take(512)?.takeIf { it.none(Char::isISOControl) },
                     interfaces = session.interfaces.toList()))
                 WebViewResponse()
             }
