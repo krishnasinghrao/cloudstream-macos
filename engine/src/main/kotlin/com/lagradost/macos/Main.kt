@@ -115,6 +115,10 @@ fun main(args: Array<String>) {
     DaemonLog.info("daemon.starting", mapOf("ipcVersion" to HealthDto.IPC_VERSION))
     // Older versions noted here what was used, titles' sources included, and what was being loaded; nothing reads it now.
     for (name in listOf("worker-usage.json", "loading")) SafeFiles.deleteTree(java.io.File(CloudDirs.stateDir, name))
+    // Nothing in the engine's temporary folder outlives it, but for what tells of a recent crash.
+    val lastWeek = System.currentTimeMillis() - 7 * 24 * 3_600_000L
+    java.io.File(CloudDirs.home, "tmp").takeIf(SafeFiles::isRealDirectory)?.listFiles()
+        ?.filterNot { it.name.startsWith("hs_err_pid") && it.lastModified() > lastWeek }?.forEach(SafeFiles::deleteTree)
     Metrics.startedAtMs // initialize the uptime clock at launch, not at the first /health request
 
     // Persisted state: repositories, disabled providers, overrides, network.

@@ -239,3 +239,10 @@ hold kept updates back for hours on a day with much use. What is left:
   Each is stopped again at once.
 - What a worker asks the engine for (site checks, pages, extractions) ends with its
   last call. It has two site checks at a time; the next one waits.
+- Whether another extension names a video host is asked before a look-alike of its
+  own is tried, and answered at once, so it never waits behind running extractions.
+  A trailer is resolved in the process of the extension that gave it.
+- Each start empties the extension's temporary folder and a cache folder of its own
+  that has grown past 100 MB.
+- A worker hands a few known lines to the engine's log (`WorkerLogLine`). It has none
+  of its own.

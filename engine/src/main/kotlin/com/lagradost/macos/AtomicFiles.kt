@@ -82,6 +82,13 @@ internal object SafeFiles {
         return Files.deleteIfExists(path)
     }
 
+    /** Bytes in [file] and everything below it, links as links; the highest number when it can't be read. */
+    fun size(file: File): Long = runCatching {
+        Files.walk(file.toPath()).use { entries ->
+            entries.mapToLong { runCatching { Files.readAttributes(it, BasicFileAttributes::class.java, NOFOLLOW_LINKS).size() }.getOrDefault(0L) }.sum()
+        }
+    }.getOrDefault(Long.MAX_VALUE)
+
     /** Deletes [file] and everything below it, links as links. False when something could not be deleted; the rest still is. */
     fun deleteTree(file: File): Boolean {
         val root = file.toPath()

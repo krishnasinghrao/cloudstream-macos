@@ -207,6 +207,30 @@ class WorkerIsolationTest {
         } finally { SafeFiles.deleteTree(folder) }
     }
 
+    @Test fun `a start empties the temporary folder and a cache folder that grew too large`() {
+        val outside = Files.createTempDirectory("worker-outside-").toFile()
+        val home = Files.createTempDirectory("worker-home-").toFile()
+        val data = File(home, "extension-data/one")
+        fun file(path: String, bytes: Long) = File(home, path).also { it.parentFile.mkdirs(); java.io.RandomAccessFile(it, "rw").use { file -> file.setLength(bytes) } }
+        try {
+            val mine = File(outside, "cache/mine.txt").also { it.parentFile.mkdirs(); it.writeText("mine") }
+            val left = file("tmp/folder/left", 10)
+            val small = file("extension-data/one/cache/small", 10)
+            plant(File(home, "tmp/link"), outside)
+            plant(File(data, "external"), outside)
+            WorkerHandle.clearTemporary(home, data)
+            assertTrue(!left.exists() && SafeFiles.isRealDirectory(File(home, "tmp")))
+            assertTrue(small.exists(), "a small cache stays")
+
+            val large = file("extension-data/one/cache/large", 101L * 1024 * 1024)
+            val kept = file("extension-data/one/files/large", 101L * 1024 * 1024)
+            WorkerHandle.clearTemporary(home, data)
+            assertFalse(large.exists())
+            assertTrue(kept.exists(), "its files are never touched")
+            assertTrue(mine.isFile, "no link was followed")
+        } finally { listOf(home, outside).forEach(SafeFiles::deleteTree) }
+    }
+
     /** The receipt a handle was made from has no translation yet right after an install or update. */
     @Test fun `a restarted worker loads the cached translation`() = runBlocking<Unit> {
         val (record, _) = install()

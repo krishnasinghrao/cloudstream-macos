@@ -389,7 +389,7 @@ internal class WorkerHandle(
         }
         val data = File(home, "extension-data/${record.id}")
         val legacy = File(CloudDirs.extensionDataDir, record.id)
-        com.lagradost.macos.OwnerOnly.mkdirs(File(home, "tmp"))
+        clearTemporary(home, data)
         if (!data.exists() && legacy.isDirectory) {
             com.lagradost.macos.OwnerOnly.mkdirs(data.parentFile)
             runCatching { Files.move(legacy.toPath(), data.toPath(), StandardCopyOption.ATOMIC_MOVE) }
@@ -485,6 +485,23 @@ internal class WorkerHandle(
                 phasesMs = result.phasesMs.filterKeys { it in PHASES },
             )
         }
+
+        /**
+         * Empties the temporary folder in [home], and a cache folder in the
+         * storage at [data] that has grown past [MAX_CACHE_BYTES], as Android
+         * does when it needs the room. The extension wrote there: links go as links.
+         */
+        internal fun clearTemporary(home: File, data: File) {
+            SafeFiles.deleteTree(File(home, "tmp"))
+            com.lagradost.macos.OwnerOnly.mkdirs(File(home, "tmp"))
+            for (parent in listOf(data, File(data, "external"))) {
+                val cache = File(parent, "cache")
+                if (!SafeFiles.isRealDirectory(parent)) break
+                if (SafeFiles.isRealDirectory(cache) && SafeFiles.size(cache) > MAX_CACHE_BYTES) SafeFiles.deleteTree(cache)
+            }
+        }
+
+        private const val MAX_CACHE_BYTES = 100L * 1024 * 1024
 
         fun homeFor(installationId: String): File {
             require(com.lagradost.macos.RepositoryService.normalizedHash(installationId) == installationId) { "Invalid installation identity" }
