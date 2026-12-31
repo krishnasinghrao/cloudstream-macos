@@ -102,11 +102,6 @@ struct StreamFit: Equatable {
     /// costs is the same with 4 seconds or more, and an uneven one costs about
     /// half with 2, since the wait is no longer than the dip.
     static let resumeSeconds = 2
-    /// A start and a jump show their picture at once and move with this much.
-    /// The sound output takes all there is at that moment: without it the
-    /// picture stops right after it began, and mpv skips a second of the video
-    /// when it goes on.
-    static let startSeconds = 1
 
     /// What mpv keeps ahead: `demuxer-max-bytes`. Only bytes
     /// limit the read-ahead: `cache-secs` is left at mpv's default (about

@@ -43,14 +43,16 @@ can be jumped in.
 **The app's log holds what the player said** (`PlayerComplaints`), without addresses,
 with every source that failed, was left waiting or showed its picture.
 
-**A stop waits for 2 seconds of video**, where it waited for 4, and for 5 to 24 when
-the source looked slow. A start and a jump show the picture at once and move with 1. The Android app
-does the same. On a source slower
-than the video the total is the same, in shorter stops; on an uneven one it falls
-from 8.1 to 5.2 seconds in 150. Holding
-back that one second costs 0.3 to 0.6 seconds on a line that is fast enough.
-Without it, on a Mac, the sound output emptied what there was, the picture stopped
-after 0.4 seconds, and mpv skipped more than a second of the video when it went on.
+**A stop waits for 2 seconds of video**, as in the Android app, where it waited for 4,
+and for 5 to 24 when the source looked slow. On a source slower than the video the
+total is the same, in shorter stops; on an uneven one it falls from 8.1 to 5.2
+seconds in 150.
+
+**A start waits for 1 second only on a source that needs several connections**
+([ADR-0030](0030-media-loader.md)). The player test set tried both others. The
+Android app's way, a second for every start, made each one wait 0.2 to 0.9 seconds
+more. With none, such a source stopped 0.4 seconds after its picture, and mpv
+skipped more than a second of the video when it went on.
 
 **Nothing predicts how long to pause.** The message took the last ten seconds, right
 after a stop, for the whole film: on a source that lacked two minutes it said 72.

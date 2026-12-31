@@ -427,8 +427,7 @@ final class MetalVideoView: NSView {
         // (default about 1000 hours) wins over `demuxer-readahead-secs`, and
         // a fast line should fill the whole buffer to ride out a source that
         // pauses.
-        setOption(mpv, "cache-pause-wait", String(StreamFit.startSeconds))
-        setOption(mpv, "cache-pause-initial", "yes")
+        setOption(mpv, "cache-pause-wait", String(StreamFit.resumeSeconds))
         setOption(mpv, "network-timeout", "20")
         for (name, value) in Self.keptBehaviour { setOption(mpv, name, value) }
         // One open request per file, as other players make; `loadStream`
@@ -503,7 +502,6 @@ final class MetalVideoView: NSView {
                 },
                 onPlaybackRestart: { [weak self] in
                     self?.showedPicture = true
-                    self?.waitShortly()
                     self?.watchStartPace()
                     self?.onPlaybackRestart?()
                 },
@@ -623,6 +621,7 @@ final class MetalVideoView: NSView {
                 Self.setStringListAsync(mpv, "http-header-fields", split.fields)
                 Self.setStringAsync(mpv, "user-agent", userAgent)
                 Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
+                Self.setPauseWait(mpv, careful: false)
                 Self.commandAsync(mpv, ["playlist-next", "force"], tag: loadTag)
             }
             requestRedraw()
@@ -670,6 +669,7 @@ final class MetalVideoView: NSView {
             Self.setStringAsync(mpv, "user-agent", userAgent)
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
             Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
+            Self.setPauseWait(mpv, careful: false)
             Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
             Self.setStringAsync(mpv, "demuxer-lavf-o", demuxer)
             Self.setStringAsync(mpv, "demuxer-lavf-format", format)
@@ -857,8 +857,16 @@ final class MetalVideoView: NSView {
     /// soon as mpv has played what it held.
     private func watch(_ entry: MediaLoaderSlot.Entry?) {
         watchedLoader = entry?.id
+        startsCarefully = false
+        carefulFrom = nil
         guard let entry else { return }
         let id = entry.id
+        entry.loader.onSeveralConnections = { [weak self] several in
+            MainActor.assumeIsolated {
+                guard let self, self.loaders.current?.id == id, !self.showedPicture else { return }
+                self.setCarefulStart(several)
+            }
+        }
         entry.loader.onFailure = { [weak self] reason in
             Task { @MainActor in
                 guard let self, self.watchedLoader == id else { return }
@@ -868,26 +876,31 @@ final class MetalVideoView: NSView {
         }
     }
 
+    /// A video from a source that gets more connections starts with a second
+    /// more in hand. The pieces only just begin to arrive in order then, and
+    /// a picture that stops right after it began is worse than one that
+    /// begins a moment later.
+    private var startsCarefully = false
+    private var carefulFrom: Double?
     private var showedPicture = false
+    nonisolated static let carefulStartSeconds = 1
 
-    /// Where the video began to play after a load or a jump; nil until heard,
-    /// and `waitsShortly` until it has played a second from there.
-    private var playedFrom: Double?
-    private var waitsShortly = false
-
-    /// A start and a jump wait for less than a later stop does.
-    private func waitShortly() {
-        guard let mpv = mpvHandle else { return }
-        (waitsShortly, playedFrom) = (true, nil)
-        Self.setStringAsync(mpv, "cache-pause-wait", String(StreamFit.startSeconds))
+    private func setCarefulStart(_ careful: Bool) {
+        guard careful != startsCarefully, let mpv = mpvHandle else { return }
+        startsCarefully = careful
+        Self.setPauseWait(mpv, careful: careful)
     }
 
-    private func notePlayed(to position: Double) {
-        guard waitsShortly, let mpv = mpvHandle else { return }
-        guard let playedFrom else { playedFrom = position; return }
-        guard abs(position - playedFrom) > 1 else { return }
-        waitsShortly = false
-        Self.setStringAsync(mpv, "cache-pause-wait", String(StreamFit.resumeSeconds))
+    nonisolated private static func setPauseWait(_ mpv: OpaquePointer, careful: Bool) {
+        setStringAsync(mpv, "cache-pause-initial", careful ? "yes" : "no")
+        setStringAsync(mpv, "cache-pause-wait", String(careful ? carefulStartSeconds : StreamFit.resumeSeconds))
+    }
+
+    /// It plays: from here on a stop waits for as much as any other.
+    private func endCarefulStart(at position: Double) {
+        guard startsCarefully, showedPicture else { return }
+        guard let from = carefulFrom else { carefulFrom = position; return }
+        if abs(position - from) > 1 { setCarefulStart(false) }
     }
 
     /// mpv could not open or go on with the file.
@@ -1019,7 +1032,7 @@ final class MetalVideoView: NSView {
             }
         case "time-pos":
             elapsedHeardAt = .now
-            if let position = value.doubleValue { notePlayed(to: position) }
+            if let position = value.doubleValue { endCarefulStart(at: position) }
         case "paused-for-cache":
             isStarved = value.boolValue ?? false
             loaders.current?.loader.noteStarving(isStarved)
