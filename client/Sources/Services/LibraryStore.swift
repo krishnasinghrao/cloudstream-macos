@@ -1647,11 +1647,7 @@ final class LibraryStore {
             let item = try ensureItem(for: details, in: context)
             let now = mutationClock()
             item.lastUpdated = now
-            item.progressSeconds = 0
-            item.totalDurationSeconds = 0
-            item.lastEpisodeData = nil
-            item.lastSeason = nil
-            item.lastEpisode = nil
+            Self.clearResumePointer(item)
             let row = try movieRow(itemID: item.id, in: context)
             row.positionSeconds = 0
             row.durationSeconds = 0
@@ -1895,6 +1891,15 @@ final class LibraryStore {
         return try context.fetchCount(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.mergedIntoID == id })) > 0
     }
 
+    private static func clearResumePointer(_ item: StoredMediaItem) {
+        item.lastEpisodeData = nil
+        item.lastSeason = nil
+        item.lastEpisode = nil
+        item.lastAudio = nil
+        item.progressSeconds = 0
+        item.totalDurationSeconds = 0
+    }
+
     /// Clears every episode's history and the title's resume position, at
     /// each of its sources: its page shows them together.
     func clearWatchHistory(itemID: String) throws {
@@ -1905,7 +1910,7 @@ final class LibraryStore {
                 context.delete(row)
             }
             for item in try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { ids.contains($0.id) })) {
-                item.progressSeconds = 0
+                Self.clearResumePointer(item)
                 if try !retainsIndependentUserData(item, in: context) { context.delete(item) }
                 else { stamp(item, \.progressUpdatedAt) }
             }
@@ -2008,7 +2013,7 @@ final class LibraryStore {
             let waiting = retainedProgress(in: context) { _, _ in true }
             for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) { context.delete(row) }
             for item in (try context.fetch(FetchDescriptor<StoredMediaItem>())) {
-                item.progressSeconds = 0
+                Self.clearResumePointer(item)
                 if try !retainsIndependentUserData(item, in: context) { context.delete(item) }
                 else { stamp(item, \.progressUpdatedAt) }
             }
@@ -6066,16 +6071,15 @@ extension LibraryStore {
     /// What Play on the title's own page would start: the episode in progress,
     /// else the next one not watched, else the first; a film where it was left.
     func startingPoint(in details: DetailsDto, itemID: String) throws -> (episode: EpisodeDto?, position: Double?) {
-        let progress = try episodeProgress(itemID: itemID)
         let saved = try item(id: itemID)
         guard details.isSeries else {
             let position = saved?.progressSeconds ?? 0
             let finished = WatchProgressPolicy.isWatched(position: position, duration: saved?.totalDurationSeconds ?? 0)
             return (nil, position > WatchProgressPolicy.minimumResumeSeconds && !finished ? position : nil)
         }
-        let sequence = PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? saved?.lastAudio : nil)
-        let pick = NextEpisodeResolver.pick(episodes: sequence.episodes, progress: progress, lastEpisodeData: saved?.lastEpisodeData)
-        guard let episode = pick?.episode ?? sequence.episodes.first ?? details.episodes.first else { throw ResumeError.invalidRemoteDetails }
+        let pick = NextEpisodeResolver.pick(in: details, progress: try episodeProgress(itemID: itemID, episodes: details.episodes),
+                                            last: saved.map { .init(data: $0.lastEpisodeData, season: $0.lastSeason, episode: $0.lastEpisode, audio: $0.lastAudio) })
+        guard let episode = pick?.episode ?? details.episodes.first else { throw ResumeError.invalidRemoteDetails }
         return (episode, pick?.resumeAt)
     }
 }

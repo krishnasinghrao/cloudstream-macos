@@ -204,6 +204,29 @@ enum NextEpisodeResolver {
         let resumeAt: Double?
     }
 
+    /// The title's resume pointer: the episode played last, as its source
+    /// wrote it then.
+    struct LastPlayed: Equatable {
+        var data: String?
+        var season: Int?
+        var episode: Int?
+        var audio: String?
+    }
+
+    /// The one rule for what Play starts, on the title's page and everywhere else.
+    /// - Parameters:
+    ///   - progress: the title's history under the page's own episodes
+    ///     (`LibraryStore.episodeProgress(itemID:episodes:)`).
+    ///   - edition: "sub" or "dub"; nil for the one watched last.
+    static func pick(in details: DetailsDto, progress: [String: EpisodeProgressSnapshot], last: LastPlayed?,
+                     edition: String? = nil) -> Pick? {
+        let sequence = PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? edition ?? last?.audio ?? "sub" : nil)
+        let lastData = last.flatMap {
+            EpisodeHistory.Index(details.episodes).data(of: $0.data, season: $0.season, episode: $0.episode, audio: $0.audio)
+        }
+        return pick(episodes: sequence.episodes, progress: progress, lastEpisodeData: lastData)
+    }
+
     /// - Parameters:
     ///   - episodes: episodes in playback order (already filtered to the
     ///     user's sub/dub preference).

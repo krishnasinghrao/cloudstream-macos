@@ -31,7 +31,6 @@ struct MediaDetailView: View {
     @State private var cachedIsFavorite = false
     @State private var cachedWatchType: WatchType?
     @State private var cachedResume: SourceState?
-    @State private var cachedLastEpisodeData: String?
     /// Every source of this title, its primary first (ADR-0020); one entry when not merged.
     @State private var cachedSources: [SourceState] = []
     /// The library entry this page shows, so the Sources row can mark it.
@@ -100,15 +99,18 @@ struct MediaDetailView: View {
         }
     }
 
+    /// A page that was loaded again can list other episodes, or the same ones
+    /// under other data.
+    private struct RefreshKey: Equatable {
+        let version: UInt64
+        let episodes: Int
+        let last: String?
+    }
+
     private func refreshLibraryState() {
         cachedIsFavorite = LibraryStore.shared.readForDisplay(or: false, { try LibraryStore.shared.isFavorite(details: details) })
         cachedWatchType = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.watchType(details: details) })
         cachedResume = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.resumeItem(for: details).map(SourceState.init) })
-        // The episode left last, as the provider writes it now.
-        cachedLastEpisodeData = cachedResume.flatMap { resume in
-            EpisodeHistory.Index(details.episodes).data(of: resume.lastEpisodeData, season: resume.lastSeason,
-                                                        episode: resume.lastEpisode, audio: resume.lastAudio)
-        }
         cachedSources = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.titleSources(details: details).map(SourceState.init) })
         cachedItemID = cachedSources.count > 1
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.persistedItemID(for: details) }) : nil
@@ -119,8 +121,9 @@ struct MediaDetailView: View {
             noteOwner = try? LibraryStore.shared.captureProfileOperation()
             noteLoaded = true
         }
-        if !didAutoSelectSeason {
+        if !didAutoSelectSeason, details.isSeries {
             didAutoSelectSeason = true
+            preferDub = details.isAnime && cachedResume?.lastAudio == "dub"
             // Open on the season the user is actually in, not always Season 1.
             // An extra without a season is listed under Specials (0).
             if let pick = nextPick, availableSeasons.contains(pick.episode.season ?? 0) {
@@ -153,7 +156,7 @@ struct MediaDetailView: View {
         // The safe-area edge, title and toolbar background belong to the one
         // container that hosts this view (DetailsDestinationView): applied at
         // both levels they fought in full screen and clipped the toolbar.
-        .task(id: LibraryStore.shared.version) {
+        .task(id: RefreshKey(version: LibraryStore.shared.version, episodes: details.episodes.count, last: details.episodes.last?.data)) {
             refreshLibraryState()
             // Starts finding the links the Play button would need;
             // not while the player is busy: it finds its own.
@@ -299,17 +302,16 @@ struct MediaDetailView: View {
     /// What the primary button plays for a series.
     private var nextPick: NextEpisodeResolver.Pick? {
         NextEpisodeResolver.pick(
-            episodes: playbackOrder,
-            progress: cachedProgress,
-            lastEpisodeData: cachedLastEpisodeData,
-        )
+            in: details, progress: cachedProgress,
+            last: cachedResume.map { .init(data: $0.lastEpisodeData, season: $0.lastSeason, episode: $0.lastEpisode, audio: $0.lastAudio) },
+            edition: edition)
     }
 
-    /// Every episode in viewing order, following the sub/dub preference.
-    private var playbackOrder: [EpisodeDto] { playbackSequence.episodes }
+    private var edition: String { preferDub ? "dub" : "sub" }
 
+    /// Every episode in viewing order, following the sub/dub preference.
     private var playbackSequence: PlaybackSequence {
-        PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? (preferDub ? "dub" : "sub") : nil)
+        PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? edition : nil)
     }
 
     private func downloadSeason(season: Int, source: DownloadPolicy.SourceChoice? = nil) {
@@ -1249,7 +1251,7 @@ struct MediaDetailView: View {
                 LibraryStore.shared.perform { try LibraryStore.shared.setEpisodesWatched(details: details, episodes: seasonEpisodes, watched: !allWatched) }
             }
             Button("Mark All Episodes as Watched") {
-                LibraryStore.shared.perform { try LibraryStore.shared.setEpisodesWatched(details: details, episodes: playbackOrder, watched: true) }
+                LibraryStore.shared.perform { try LibraryStore.shared.setEpisodesWatched(details: details, episodes: playbackSequence.episodes, watched: true) }
             }
             Divider()
             Button("Clear Watch History", role: .destructive) {
@@ -1287,8 +1289,7 @@ struct MediaDetailView: View {
         }
 
         if details.isAnime {
-            let wanted = preferDub ? "dub" : "sub"
-            let filtered = forSeason.filter { $0.audio == wanted }
+            let filtered = forSeason.filter { $0.audio == edition }
             if !filtered.isEmpty {
                 forSeason = filtered
             }
