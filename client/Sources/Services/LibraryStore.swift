@@ -1040,15 +1040,25 @@ final class LibraryStore {
         }
     }
 
-    /// Context-menu "Mark as Watched": marks the entry completed and clears
-    /// the resume position — distinct from plain removal (V-23).
+    /// Context-menu "Mark as Watched": a film is over and moves to Completed;
+    /// of a series only the episode in progress is, and its list stays (V-23).
+    /// The pointer stays on that episode: Play goes on after it, in its edition.
     func markWatched(itemID: String) throws {
         try withMutation(shared: false) { context in
-            let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == itemID })
-            guard let existing = (try context.fetch(descriptor)).first else { return }
-            let title = try titleEntry(existing, in: context)
-            title.watchType = .completed
-            stamp(title, \.watchTypeUpdatedAt)
+            guard let existing = try mutationItem(id: itemID, in: context) else { return }
+            var row: EpisodeProgress?
+            if let data = existing.lastEpisodeData, !data.isEmpty {
+                let episode = EpisodeDto(data: data, name: nil, season: existing.lastSeason, episode: existing.lastEpisode, posterUrl: nil,
+                                         description: nil, score: nil, date: nil, runTimeMinutes: nil, audio: existing.lastAudio)
+                row = try episodeRow(itemID: existing.id, episode: episode, listed: [], in: context)
+            } else {
+                let title = try titleEntry(existing, in: context)
+                title.watchType = .completed
+                stamp(title, \.watchTypeUpdatedAt)
+                if !Self.seriesMediaTypes.contains(existing.mediaType.lowercased()) { row = try movieRow(itemID: existing.id, in: context) }
+            }
+            row?.watched = true
+            row?.updatedAt = mutationClock()
             existing.progressSeconds = 0
             stamp(existing, \.progressUpdatedAt)
             try save(context: context)
