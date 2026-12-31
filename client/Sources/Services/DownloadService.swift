@@ -1685,12 +1685,16 @@ final class DownloadService {
         defer { if ownsKeyFiles { keyed?.finish(keepsKey: keepsKey) } }
         var activeLink = link
         var relaySessionID: String? = nil
-        // Credentials never travel in ffmpeg's argv, where any same-user process
-        // (an extension worker included) could read them: such a stream,
-        // playlist or manifest included, is read through the engine relay,
-        // which adds each resource's headers itself.
-        if Self.needsRelay(link) {
-            let resources = MediaResourcePolicy.relayResources(video: link.url, headers: link.headers, orderedAudio: link.audioTracks)
+        // Only headers every browser sends travel in ffmpeg's argv, where any
+        // same-user process could read them. A link with any other is read
+        // through the engine relay, playlist or manifest included, which adds
+        // each resource's headers itself.
+        if DownloadPolicy.needsRelay(link) {
+            let resources = MediaResourcePolicy.relayResources(
+                video: link.url, headers: DownloadPolicy.withoutTransferHeaders(link.headers),
+                orderedAudio: link.audioTracks.map {
+                    AudioTrackDto(url: $0.url, label: $0.label, language: $0.language, headers: DownloadPolicy.withoutTransferHeaders($0.headers))
+                })
             let revoke = relayRevoker
             guard let session = await registerRelayShielded(resources) else {
                 return .failed(.relayUnavailable) // Fail closed: never fall back to argv headers.
@@ -1829,9 +1833,6 @@ final class DownloadService {
         }
         return .wrongKey
     }
-
-    /// Header names that are credentials: such a link is only downloaded through the relay.
-    nonisolated static func needsRelay(_ link: StreamLinkDto) -> Bool { MediaResourcePolicy.carriesCredentials(link) }
 
     /// Registration runs in its own task, so a cancelled caller still receives
     /// the session and can revoke it, rather than abandoning a live one.
@@ -2283,11 +2284,6 @@ final class DownloadService {
         if let path = Bundle.main.path(forResource: "ffmpeg", ofType: nil, inDirectory: "Binaries") {
             return path
         }
-        let bundleBin = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Resources/Binaries/ffmpeg")
-        if FileManager.default.isExecutableFile(atPath: bundleBin.path) {
-            return bundleBin.path
-        }
         // Development fallback: Homebrew/system ffmpeg
         #if DEBUG
         if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/ffmpeg") {
@@ -2300,19 +2296,14 @@ final class DownloadService {
         return nil
     }
 
-    /// Test/compat wrapper: arguments for an item's final destination.
-    static func ffmpegArguments(for item: QueueItem, link: StreamLinkDto) throws -> [String] {
-        try ffmpegArguments(link: link, outputPath: item.destinationURL.path, format: "mp4")
-    }
-
     /// ffmpeg invocation for one input (+ separate audio tracks).
     ///
     /// Security: `-protocol_whitelist` confines the input and everything it
     /// references (segments, keys, nested playlists) to http(s); header
     /// values are stripped of control characters so they can't inject
     /// header lines. Headers travel in argv, which other processes of the
-    /// same user can read, so a link with credentials never reaches here
-    /// with them: [attemptFFmpeg] relays it and passes no headers at all.
+    /// same user can read, so a link with any but the usual ones never reaches
+    /// here with them: [attemptFFmpeg] relays it and passes no headers at all.
     /// [hlsInputs]: whether each input (video, then audio) is HLS, taken from
     /// the original addresses when the inputs are relay URLs. [forceHLS]:
     /// name the video's format, for a playlist that neither its address nor
@@ -2326,7 +2317,7 @@ final class DownloadService {
         guard link.drm == keyed?.key, keyed.map({ format == "mp4" && $0.inputs.count == link.audioTracks.count + 1 }) ?? true else {
             throw MediaResourcePolicy.Rejection.invalidDecryptionKey
         }
-        if needsRelay(link) { throw MediaResourcePolicy.Rejection.unsupportedURL }
+        if DownloadPolicy.needsRelay(link) { throw MediaResourcePolicy.Rejection.unsupportedURL }
         var arguments = [
             "-hide_banner",
             "-nostdin",
@@ -2337,7 +2328,7 @@ final class DownloadService {
         ]
 
         func inputOptions(headers rawHeaders: [String: String], hls: Bool) throws -> [String] {
-            let headers = try DownloadPolicy.sanitizedHeaders(rawHeaders)
+            let headers = try DownloadPolicy.sanitizedHeaders(DownloadPolicy.withoutTransferHeaders(rawHeaders))
             var options = [
                 "-protocol_whitelist", DownloadPolicy.ffmpegProtocolWhitelist,
             ]
@@ -2351,9 +2342,9 @@ final class DownloadService {
                 "-reconnect_delay_max", "10",
                 "-rw_timeout", "30000000", // 30 s without I/O → error
             ]
-            let excluded: Set<String> = ["range", "user-agent", "referer"]
+            // These two have options of their own.
             let extra = headers
-                .filter { !excluded.contains($0.name.lowercased()) }
+                .filter { !["user-agent", "referer"].contains($0.name.lowercased()) }
                 .map { "\($0.name): \($0.value)" }
                 .joined(separator: "\r\n")
             if !extra.isEmpty {

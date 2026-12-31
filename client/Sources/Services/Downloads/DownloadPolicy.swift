@@ -372,6 +372,29 @@ enum DownloadPolicy {
         headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 
+    /// Header names that may stand in ffmpeg's arguments, which any program of
+    /// this user can read: what every browser sends. Anything else, known or
+    /// not, may be a credential.
+    private nonisolated static let openHeaders: Set<String> = MediaResourcePolicy.shareableHeaders
+        .union(DirectFileJob.transferHeaders)
+        .union(["x-requested-with", "cache-control", "pragma", "dnt", "upgrade-insecure-requests", "priority"])
+
+    /// Whether ffmpeg reads this link through the engine's relay, which adds
+    /// the headers itself, instead of getting them as arguments.
+    nonisolated static func needsRelay(_ link: StreamLinkDto) -> Bool {
+        ([link.headers] + link.audioTracks.map(\.headers)).contains { headers in
+            headers.keys.contains { raw in
+                let name = raw.lowercased()
+                return !openHeaders.contains(name) && !name.hasPrefix("sec-fetch-") && !name.hasPrefix("sec-ch-ua")
+            }
+        }
+    }
+
+    /// Without those that belong to one request of the app, not to a source.
+    nonisolated static func withoutTransferHeaders(_ headers: [String: String]) -> [String: String] {
+        headers.filter { !DirectFileJob.transferHeaders.contains($0.key.lowercased()) }
+    }
+
     // MARK: - File naming
 
     /// The unfinished file of a download: `<dir>/<name>.part`, whatever the

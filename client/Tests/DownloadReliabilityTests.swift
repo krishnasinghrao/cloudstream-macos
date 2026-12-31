@@ -407,32 +407,38 @@ final class DownloadPolicyTests: XCTestCase {
 
     func testSplitDirectVideoUsesRemuxWithEachInputsHeaders() throws {
         let split = StreamLinkDto(url: "https://cdn.example/video.mp4", name: "n", source: "s", quality: 1080, type: "VIDEO",
-            headers: ["X-Video": "video=1"],
-            audioTracks: [AudioTrackDto(url: "https://audio.example/a.m4a", label: "English", language: "en", headers: ["X-Audio": "audio=2"])])
+            headers: ["Origin": "https://video.example"],
+            audioTracks: [AudioTrackDto(url: "https://audio.example/a.m4a", label: "English", language: "en", headers: ["Origin": "https://audio.example"])])
         XCTAssertFalse(DownloadPolicy.isDirectFile(split))
         XCTAssertTrue(DownloadPolicy.isDirectFile(link("https://cdn.example/video.mp4", quality: 1080)))
         let args = try DownloadService.ffmpegArguments(link: split, outputPath: "/tmp/split.part", format: "mp4")
         let inputs = args.indices.filter { args[$0] == "-i" }
         XCTAssertEqual(inputs.count, 2)
-        XCTAssertTrue(args[..<inputs[0]].contains { $0.contains("X-Video: video=1") })
-        XCTAssertTrue(args[(inputs[0] + 2)..<inputs[1]].contains { $0.contains("X-Audio: audio=2") })
+        XCTAssertTrue(args[..<inputs[0]].contains { $0.contains("Origin: https://video.example") })
+        XCTAssertTrue(args[(inputs[0] + 2)..<inputs[1]].contains { $0.contains("Origin: https://audio.example") })
         XCTAssertTrue(args.contains("1:a:0"))
         XCTAssertTrue(args.contains("-c"))
         XCTAssertTrue(args.contains("copy"))
     }
 
-    func testCredentialedLinksNeverPutHeadersInFFmpegArgv() throws {
-        // Any same-user process can read argv, so credentials go through the relay.
+    func testOnlyHeadersEveryBrowserSendsStandInFFmpegsArguments() throws {
+        // Any same-user process can read argv, so everything else goes through the relay.
         for (headers, audio) in [(["Cookie": "c=1"], [String: String]()), (["Authorization": "Bearer t"], [:]),
-                                 (["Proxy-Authorization": "Basic x"], [:]), ([:], ["cookie": "a=2"])] {
+                                 (["Proxy-Authorization": "Basic x"], [:]), ([:], ["cookie": "a=2"]),
+                                 (["X-Fixture-Key": "k"], [:]), ([:], ["x-fixture-key": "k"])] {
             let link = StreamLinkDto(url: "https://cdn.example/master.m3u8", name: "n", source: "s", quality: 1080, type: "M3U8",
                 headers: headers, audioTracks: [AudioTrackDto(url: "https://cdn.example/a.m3u8", label: "a", language: "en", headers: audio)])
-            XCTAssertTrue(DownloadService.needsRelay(link))
+            XCTAssertTrue(DownloadPolicy.needsRelay(link))
             XCTAssertThrowsError(try DownloadService.ffmpegArguments(link: link, outputPath: "/tmp/x.part", format: "mp4"),
                 "credentials must never be handed to ffmpeg directly")
         }
-        XCTAssertFalse(DownloadService.needsRelay(StreamLinkDto(url: "https://cdn.example/v.mp4", name: "n", source: "s", quality: 1,
-            type: "VIDEO", headers: ["Referer": "https://r.example/"])))
+        let browser = ["Referer": "https://r.example/", "User-Agent": "UA/1", "Accept": "*/*", "Accept-Encoding": "gzip", "Range": "bytes=0-",
+                       "Origin": "https://r.example", "Sec-Fetch-Mode": "cors", "sec-ch-ua-platform": "\"macOS\"", "DNT": "1"]
+        let direct = StreamLinkDto(url: "https://cdn.example/v.m3u8", name: "n", source: "s", quality: 1, type: "M3U8", headers: browser)
+        XCTAssertFalse(DownloadPolicy.needsRelay(direct))
+        let args = try DownloadService.ffmpegArguments(link: direct, outputPath: "/tmp/x.part", format: "mp4")
+        XCTAssertTrue(args.contains { $0.contains("Sec-Fetch-Mode: cors") })
+        XCTAssertFalse(args.contains { $0.contains("bytes=0-") || $0.contains("gzip") }, "these belong to one request")
     }
 
     func testRelayedInputsKeepTheirOriginalKindAndCarryNoHeaders() throws {
