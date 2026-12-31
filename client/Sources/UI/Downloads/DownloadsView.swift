@@ -144,6 +144,7 @@ struct DownloadsView: View {
     private func deleteCompleted(_ record: DownloadRecord) {
         DownloadService.shared.deleteCompleted(
             recordID: record.id,
+            provider: record.provider,
             destinationURL: record.destinationURL,
         )
     }
@@ -487,7 +488,8 @@ struct DownloadedRow: View {
                 // The file is already gone: forgetting the entry is its own
                 // explicit action, never a side effect of a failed delete.
                 Button("Remove from List") {
-                    DownloadService.shared.forgetMissingDownload(recordID: record.id, destinationURL: record.destinationURL)
+                    DownloadService.shared.forgetMissingDownload(recordID: record.id, provider: record.provider,
+                                                                 destinationURL: record.destinationURL)
                 }
                 .help("Remove this entry. No file is deleted.")
             } else {
@@ -519,7 +521,8 @@ struct DownloadedRow: View {
             Divider()
             if availability == .missing {
                 Button("Remove from List") {
-                    DownloadService.shared.forgetMissingDownload(recordID: record.id, destinationURL: record.destinationURL)
+                    DownloadService.shared.forgetMissingDownload(recordID: record.id, provider: record.provider,
+                                                                 destinationURL: record.destinationURL)
                 }
             } else {
                 Button("Delete Download…", role: .destructive, action: onDelete)

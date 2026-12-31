@@ -1069,7 +1069,7 @@ final class DownloadService {
     /// Deletes a completed download: file, subtitle sidecars, library entry,
     /// and record. The record goes only after the video is really gone.
     @discardableResult
-    func deleteCompleted(recordID: UUID, destinationURL: URL) -> DeletionResult {
+    func deleteCompleted(recordID: UUID, provider: String, destinationURL: URL) -> DeletionResult {
         let result = performDeletion(recordID: recordID, destinationURL: destinationURL)
         if let message = result.message { AppState.shared.presentError(message) }
         return result
@@ -1125,7 +1125,7 @@ final class DownloadService {
     /// Explicit "remove from the list" for a download whose file is already
     /// gone. Refuses while the file exists or its volume is merely unplugged.
     @discardableResult
-    func forgetMissingDownload(recordID: UUID, destinationURL: URL) -> DeletionResult {
+    func forgetMissingDownload(recordID: UUID, provider: String, destinationURL: URL) -> DeletionResult {
         guard Self.availability(of: destinationURL) == .missing else {
             let result: DeletionResult = Self.availability(of: destinationURL) == .volumeUnavailable ? .volumeUnavailable
                 : .failed("The file still exists. Delete it instead.")
@@ -1161,7 +1161,7 @@ final class DownloadService {
     }
 
     func deleteCompleted(_ item: QueueItem) {
-        deleteCompleted(recordID: item.id, destinationURL: item.destinationURL)
+        deleteCompleted(recordID: item.id, provider: item.provider, destinationURL: item.destinationURL)
     }
 
     func clearFinished() {

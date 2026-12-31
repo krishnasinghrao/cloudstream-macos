@@ -1367,7 +1367,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertFalse(segments.isEmpty)
         XCTAssertTrue(segments.allSatisfy { $0.contains("Cookie: session=s3cret") }, "every segment was fetched with the provider's cookie")
         XCTAssertTrue(server.requests.allSatisfy { !$0.contains("Lavf") }, "nothing reached the origin from ffmpeg directly")
-        DownloadService.shared.deleteCompleted(recordID: item.id, destinationURL: item.destinationURL)
+        DownloadService.shared.deleteCompleted(recordID: item.id, provider: req.provider, destinationURL: item.destinationURL)
     }
 
     func testCredentialedDownloadFailsClosedWhenTheRelayIsUnavailable() async throws {
@@ -1686,7 +1686,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
             let names = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("Finalize \(boundary)") }
             XCTAssertEqual(names.filter { !$0.hasSuffix(".json") }, [final.lastPathComponent], "\(boundary): no duplicate, part or re-download")
             XCTAssertEqual(server.requests.filter { $0.hasPrefix("GET /final-\(boundary).mp4") }.count, 1)
-            service.deleteCompleted(recordID: id, destinationURL: final)
+            service.deleteCompleted(recordID: id, provider: req.provider, destinationURL: final)
         }
     }
 
@@ -1717,7 +1717,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: item.partURL.path))
         XCTAssertEqual(server.requests.filter { $0.hasPrefix("GET /rename-fails.mp4") }.count, requests, "no re-download")
         XCTAssertEqual(try XCTUnwrap(try LibraryStore.shared.downloadRecord(id: item.id)).status, .completed)
-        service.deleteCompleted(recordID: item.id, destinationURL: item.destinationURL)
+        service.deleteCompleted(recordID: item.id, provider: req.provider, destinationURL: item.destinationURL)
     }
 
     func testFailedFinalRenameIsReconciledAtTheNextLaunch() async throws {
@@ -1739,7 +1739,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(record.status, .completed)
         XCTAssertEqual(try Data(contentsOf: record.destinationURL), body)
         XCTAssertEqual(server.requests.filter { $0.hasPrefix("GET /rename-relaunch.mp4") }.count, 1)
-        service.deleteCompleted(recordID: id, destinationURL: record.destinationURL)
+        service.deleteCompleted(recordID: id, provider: req.provider, destinationURL: record.destinationURL)
     }
 
     func testAFinishedPartFollowsAChangedNameAndSurvivesARelaunch() async throws {
@@ -1775,7 +1775,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: record.destinationURL), body)
             XCTAssertEqual(try Data(contentsOf: taken), other, "\(name): the other file is untouched")
             XCTAssertEqual(server.requests.filter { $0.hasPrefix("GET \(path)") }.count, 1, "\(name): nothing was downloaded again")
-            service.deleteCompleted(recordID: item.id, destinationURL: record.destinationURL)
+            service.deleteCompleted(recordID: item.id, provider: req.provider, destinationURL: record.destinationURL)
         }
     }
 
@@ -1919,16 +1919,16 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         // Missing file: nothing is forgotten implicitly; forgetting is explicit.
         let missingURL = directory.appendingPathComponent("missing.mp4")
         let missing = try completed("Missing", at: missingURL, write: false)
-        XCTAssertEqual(service.deleteCompleted(recordID: missing, destinationURL: missingURL), .fileMissing)
+        XCTAssertEqual(service.deleteCompleted(recordID: missing, provider: "E2E", destinationURL: missingURL), .fileMissing)
         XCTAssertTrue(try exists(missing))
-        XCTAssertEqual(service.forgetMissingDownload(recordID: missing, destinationURL: missingURL), .deleted(sidecarFailures: []))
+        XCTAssertEqual(service.forgetMissingDownload(recordID: missing, provider: "E2E", destinationURL: missingURL), .deleted(sidecarFailures: []))
         XCTAssertFalse(try exists(missing))
 
         // Unplugged volume: unavailable, and it cannot be "forgotten" either.
         let unpluggedURL = URL(fileURLWithPath: "/Volumes/cs-absent-\(UUID().uuidString)/video.mp4")
         let unplugged = try completed("Unplugged", at: unpluggedURL, write: false)
-        XCTAssertEqual(service.deleteCompleted(recordID: unplugged, destinationURL: unpluggedURL), .volumeUnavailable)
-        XCTAssertEqual(service.forgetMissingDownload(recordID: unplugged, destinationURL: unpluggedURL), .volumeUnavailable)
+        XCTAssertEqual(service.deleteCompleted(recordID: unplugged, provider: "E2E", destinationURL: unpluggedURL), .volumeUnavailable)
+        XCTAssertEqual(service.forgetMissingDownload(recordID: unplugged, provider: "E2E", destinationURL: unpluggedURL), .volumeUnavailable)
         XCTAssertTrue(try exists(unplugged))
 
         // Read-only folder: the video stays, so does its record, and the intent is withdrawn.
@@ -1938,7 +1938,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         let readOnly = try completed("Read only", at: lockedURL)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
-        guard case .failed = service.deleteCompleted(recordID: readOnly, destinationURL: lockedURL) else {
+        guard case .failed = service.deleteCompleted(recordID: readOnly, provider: "E2E", destinationURL: lockedURL) else {
             return XCTFail("a refused removal is a failure")
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: lockedURL.path))
@@ -1952,7 +1952,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         let keptURL = directory.appendingPathComponent("kept.mp4")
         let kept = try completed("Kept", at: keptURL)
         store.persistenceFault = { if $0 == .mutationCommit { throw Fault.save } }
-        guard case .failed = service.deleteCompleted(recordID: kept, destinationURL: keptURL) else { return XCTFail() }
+        guard case .failed = service.deleteCompleted(recordID: kept, provider: "E2E", destinationURL: keptURL) else { return XCTFail() }
         XCTAssertTrue(FileManager.default.fileExists(atPath: keptURL.path))
         store.persistenceFault = oldFault
         XCTAssertNil(try store.downloadRecord(id: kept)?.deletionRequestedAt)
@@ -1963,7 +1963,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         let gone = try completed("Gone", at: goneURL)
         var commits = 0
         store.persistenceFault = { if $0 == .mutationCommit { commits += 1; if commits > 1 { throw Fault.save } } }
-        guard case .failed(let detail) = service.deleteCompleted(recordID: gone, destinationURL: goneURL) else { return XCTFail() }
+        guard case .failed(let detail) = service.deleteCompleted(recordID: gone, provider: "E2E", destinationURL: goneURL) else { return XCTFail() }
         XCTAssertTrue(detail.contains("was deleted"), detail)
         XCTAssertFalse(FileManager.default.fileExists(atPath: goneURL.path))
         store.persistenceFault = oldFault
@@ -1981,7 +1981,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
 
         // The ordinary case removes file, sidecar and record.
         try Data("WEBVTT".utf8).write(to: directory.appendingPathComponent("intact.English.vtt"))
-        XCTAssertEqual(service.deleteCompleted(recordID: intact, destinationURL: intactURL), .deleted(sidecarFailures: []))
+        XCTAssertEqual(service.deleteCompleted(recordID: intact, provider: "E2E", destinationURL: intactURL), .deleted(sidecarFailures: []))
         XCTAssertFalse(try exists(intact))
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("intact.English.vtt").path))
     }
@@ -2031,7 +2031,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         try LibraryStore.shared.upsertDownloadRecord(id: id, title: "Missing", episodeLabel: "Movie",
             provider: "E2E", episodeData: "missing", destinationPath: missing.path, statusRaw: 4)
         defer { try? LibraryStore.shared.deleteDownloadRecord(id: id) }
-        DownloadService.shared.deleteCompleted(recordID: id, destinationURL: missing)
+        DownloadService.shared.deleteCompleted(recordID: id, provider: "E2E", destinationURL: missing)
         XCTAssertTrue(try LibraryStore.shared.downloadRecords().contains { $0.id == id })
     }
 
@@ -2805,7 +2805,7 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         await service.refreshFiles()?.value
         XCTAssertNil(service.shownRecord(provider: req.provider, episodeData: req.episodeData))
         XCTAssertEqual(service.files[item.id]?.availability, .missing)
-        service.forgetMissingDownload(recordID: item.id, destinationURL: item.destinationURL)
+        service.forgetMissingDownload(recordID: item.id, provider: req.provider, destinationURL: item.destinationURL)
         await service.refreshFiles()?.value
         XCTAssertNil(service.files[item.id])
     }
