@@ -2413,6 +2413,43 @@ final class PlayerIntentTests: XCTestCase {
         (try? LibraryStore.shared.episodeProgress(details: details))?[episode(number).data]
     }
 
+    // MARK: A file shorter than the video
+
+    func testAFileThatEndsBeforeTheSavedPlaceIsLeftForTheNextSource() throws {
+        let details = series()
+        try LibraryStore.shared.recordProgress(details: details, episode: episode(1), progressSeconds: 1200, totalDurationSeconds: 1440,
+                                               notifyObservers: false, finished: false)
+        let vm = PlayerViewModel()
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
+        vm.freshLinks = { provider, _, _ in LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        vm.playResolved(details: details, episode: episode(1), links: [link("a"), link("b")], resumeAt: 1200)
+        vm.videoView = FakeTransport()
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 30, duration: 30)
+        XCTAssertEqual(vm.activeLink?.name, "b")
+        XCTAssertEqual(vm.loadRequest?.startAt, 1200)
+        XCTAssertEqual(vm.session?.episode?.data, episode(1).data)
+        vm.close()
+        XCTAssertEqual(saved(details, 1)?.positionSeconds, 1200)
+        XCTAssertEqual(saved(details, 1)?.watched, false)
+    }
+
+    func testANoticeInTheVideosPlaceTicksNoEpisodeOff() {
+        let details = series()
+        let (vm, _) = start(details, links: ["a", "b"])
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 0.1, duration: 30)
+        XCTAssertEqual(vm.activeLink?.name, "b", "the episode is 24 minutes long")
+        vm.handlePlaybackRestart()
+        vm.handleProgress(elapsed: 29, duration: 30)
+        XCTAssertEqual(vm.phase, .ready, "the last source plays: the provider's figure may be wrong")
+        vm.handleEndOfFile()
+        XCTAssertEqual(vm.phase, .idle, "and doesn't go on to the next episode")
+        XCTAssertNil(saved(details, 1))
+    }
+
     // MARK: The error card
 
     func testTheErrorCardStopsPlaybackAndLetsTheMacSleep() {

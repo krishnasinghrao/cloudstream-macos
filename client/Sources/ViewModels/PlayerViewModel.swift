@@ -2115,8 +2115,9 @@ final class PlayerViewModel {
     /// how long it took to its picture, or how long the user waited for one.
     private func noteLoadEnded(shown: Bool) {
         guard phase == .loading, let current = learningLoad, current.load == loadRequestCounter else { return }
-        let fields = loadFields(["ms": String(Int((ContinuousClock.now - current.issuedAt) / .milliseconds(1))),
+        var fields = loadFields(["ms": String(Int((ContinuousClock.now - current.issuedAt) / .milliseconds(1))),
                                  "opened": openedLoad == loadRequestCounter ? "1" : "0"])
+        if shown, duration > 0 { fields["seconds"] = String(Int(duration)) }
         lastLoadNote = (shown ? "player.shown" : "player.left_waiting", fields)
         DaemonLog.client(shown ? "player.shown" : "player.left_waiting", fields: fields)
     }
@@ -2593,6 +2594,7 @@ final class PlayerViewModel {
     func handleEndOfFile() {
         guard let session, phase == .ready else { return }
         if isLive { handleLiveEndOfFile(); return }
+        if leaveShorterFile() { return }
         if Self.isPrematureEnd(elapsed: elapsed, duration: duration), reloadAfterPrematureEnd() { return }
         learnNearEnd()
         if sleepTimer == .endOfEpisode {
@@ -2600,12 +2602,45 @@ final class PlayerViewModel {
             close()
             return
         }
+        // A notice of some seconds may stand in every episode's place: it
+        // must not tick off one after another.
+        let mayBeNotice = shorterFile || session.localResource == nil && knownLength == nil && duration > 0 && duration < 120
         if preferences.continuousPlayback, session.persistsProgress, session.details.isSeries,
-           hasNextEpisode, !upNextDismissed {
+           hasNextEpisode, !upNextDismissed, !mayBeNotice {
             playNextEpisode()
         } else {
             close()
         }
+    }
+
+    /// How long the provider says this video is, in seconds.
+    private var knownLength: Double? {
+        (session?.episode?.runTimeMinutes ?? session?.details.durationMinutes).flatMap { $0 > 0 ? Double($0) * 60 : nil }
+    }
+
+    /// The playing file ends before the place it was to start from: it is
+    /// something else, or cut off.
+    private var endsBeforeItsStart: Bool {
+        guard let start = loadRequest?.startAt, session?.localResource == nil, !isLive else { return false }
+        return duration > 0 && duration + 1 < start
+    }
+
+    /// The playing file is much shorter than the video, such as a notice that
+    /// it was removed. Its position says nothing about the video's.
+    private var shorterFile: Bool {
+        if endsBeforeItsStart { return true }
+        guard let knownLength, session?.localResource == nil, session?.persistsProgress == true, !isLive else { return false }
+        return duration > 0 && duration < min(300, knownLength / 4)
+    }
+
+    /// A file shorter than the video counts as a failed source. The last one
+    /// plays on when only the provider's own figure speaks against it: that
+    /// may be wrong.
+    private func leaveShorterFile() -> Bool {
+        guard endsBeforeItsStart || shorterFile && hasNextMirror else { return false }
+        clock.elapsed = intendedStart
+        handlePlaybackError(reason: "too_short")
+        return true
     }
 
     /// mpv reports a stream it can no longer read (an expired address, a
@@ -3326,7 +3361,7 @@ final class PlayerViewModel {
     /// Played to near the end (90 %): counted once per load.
     private func learnNearEnd() {
         guard let current = learningLoad, current.firstFrameAt != nil, nearEndLoad != current.load,
-              duration > 0, elapsed >= duration * 0.9 else { return }
+              duration > 0, elapsed >= duration * 0.9, !shorterFile else { return }
         nearEndLoad = current.load
         learn(.playedToTheEnd, current.link)
     }
@@ -4352,6 +4387,7 @@ final class PlayerViewModel {
             // Chapter ends at the file end depend on the duration.
             if !chapters.isEmpty { rebuildSkipSegments() }
         }
+        if newDuration > 0, leaveShorterFile() { return }
         // Until the engine confirms the seek, pre-seek ticks would snap
         // the scrubber back to the old position.
         if let target = seekTarget {
@@ -4419,7 +4455,7 @@ final class PlayerViewModel {
     /// - Parameter finished: the episode is over whatever its position says.
     private func persistProgress(notify: Bool, finished: Bool = false) {
         // A live channel is a visit, not a position (recordLiveVisitIfNeeded).
-        guard let session, session.persistsProgress, !isLive, showedPlayback else { return }
+        guard let session, session.persistsProgress, !isLive, showedPlayback, !shorterFile else { return }
         if let sessionProfileID, sessionProfileID != ProfileStore.shared.activeID {
             return
         }

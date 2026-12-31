@@ -7,6 +7,11 @@ version's notes (see "Releasing" in docs/Maintenance.md). 1.6.1 was never
 published: what it lists came out with 1.6.2. Neither was 1.7.1: it didn't hold up
 on real sources, and only its fixes came out, with the version after it.
 
+### Fixed
+
+- **A file that is shorter than the video**, such as a notice that it was removed, no longer counts
+  as watched to the end: the next source starts at your place, and no episode is ticked off.
+
 ## Unreleased
 
 ### Changed
