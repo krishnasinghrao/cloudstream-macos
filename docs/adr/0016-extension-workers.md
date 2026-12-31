@@ -233,3 +233,9 @@ hold kept updates back for hours on a day with much use. What is left:
 - The player's pin stays: the extension of the playing title isn't stopped.
 - "In use" means a running call or the player's pin. An automatic update waits for
   that and for nothing else.
+- An app update can change how extensions are translated. The translations it made
+  stale are renewed soon after the launch, one extension at a time, those used last
+  first, and only while nothing plays and no extension works (`StaleTranslations`).
+  Each is stopped again at once.
+- What a worker asks the engine for (site checks, pages, extractions) ends with its
+  last call. It has two site checks at a time; the next one waits.

@@ -163,6 +163,7 @@ fun main(args: Array<String>) {
                 DaemonLog.info("extensions.restored", mapOf("phase" to result.phase, "restored" to result.restored,
                     "failed" to result.failed, "quarantined" to result.quarantined))
                 RepositoryService.installations.collectGarbage()
+                com.lagradost.macos.worker.StaleTranslations.start()
             } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 DaemonLog.error("extensions.restore_failed", mapOf("error" to failure.javaClass.simpleName))

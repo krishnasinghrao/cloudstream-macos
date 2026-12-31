@@ -633,6 +633,21 @@ internal object WorkerPool {
         }
     }
 
+    /** Whether someone waits for an extension or plays from one, or hardly a place is free: nothing is started ahead then. */
+    fun isBusy(now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
+        pins.values.any { it.expiresAt > now } || reservations.size >= maxRunning - 1 ||
+            reservations.values.any { it.state == State.STARTING || it.calls > 0 || it.handle.awaitingOrActiveCalls > 0 }
+    }
+
+    /** Stops [handle]'s worker, started ahead, unless someone wants it by now; returns once its process has ended. */
+    suspend fun stopIfIdle(handle: WorkerHandle) {
+        val slot = synchronized(poolLock) {
+            reservations[handle]?.takeIf { isIdle(it) && !isPinned(handle) && !handle.expectsCall }?.also { it.state = State.STOPPING }
+        } ?: return
+        handle.stop()
+        slot.released.await()
+    }
+
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
