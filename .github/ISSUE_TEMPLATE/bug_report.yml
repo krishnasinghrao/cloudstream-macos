@@ -54,5 +54,5 @@ body:
     id: logs
     attributes:
       label: Logs / Output
-      description: Relevant logs from `~/Library/Logs/CloudStreamMac/daemon-stdout.log` (sanitize any private info).
+      description: Settings ▸ Diagnostics ▸ Export Logs… saves them in one file. Attach it here. Passwords and website names are removed, but it lists your extensions.
       render: shell

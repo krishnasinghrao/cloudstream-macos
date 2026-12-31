@@ -576,14 +576,6 @@ actor DaemonClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    /// Redacted engine support bundle (`/diagnostics/export`) as raw JSON.
-    func diagnosticsExport() async throws -> Data {
-        let request = try makeRequest("diagnostics/export")
-        let (data, response) = try await Self.session.data(for: request)
-        try Self.validate(response, data: data)
-        return data
-    }
-
     nonisolated static func validate(_ response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw DaemonError.badResponse }
         guard (200..<300).contains(http.statusCode) else {

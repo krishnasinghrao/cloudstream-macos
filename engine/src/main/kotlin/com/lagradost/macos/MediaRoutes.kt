@@ -529,15 +529,6 @@ internal fun Route.mediaRoutes() {
         }
     }
 
-    /** Redacted support bundle; the client saves it where the user chooses. */
-    get("/diagnostics/export") {
-        val health = com.lagradost.macos.models.HealthDto(
-            uptimeMs = System.currentTimeMillis() - Metrics.startedAtMs,
-            providersLoaded = PluginBridge.allProviders().size,
-        )
-        call.respondText(DiagnosticsExport.build(health).toString(), ContentType.Application.Json)
-    }
-
     get("/diagnostics") {
         call.respond(Metrics.snapshot())
     }

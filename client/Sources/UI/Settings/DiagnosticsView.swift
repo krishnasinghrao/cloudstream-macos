@@ -395,8 +395,33 @@ struct DiagnosticsView: View {
     /// The engine prints what it logs as well; those lines stand in its own
     /// log's section and would only push out what else the process said.
     static func exportedLines(of source: LogSource, at url: URL) -> [String] {
-        let lines = LogTail.lines(of: url, maxBytes: 2 * 1024 * 1024, maxLines: .max)
+        // A log that was just begun anew goes on in the file before it.
+        let lines = [url.appendingPathExtension("1"), url].flatMap { LogTail.lines(of: $0, maxBytes: 2 * 1024 * 1024, maxLines: .max) }
         return Array((source == .engineOutput ? lines.filter { !$0.hasPrefix("{") } : lines).suffix(5000))
+    }
+
+    /// Everything a problem report needs: versions, how extensions run, each
+    /// extension with its last error, the provider tests done, and the four logs.
+    static func exportText(appState: AppState, tests: [ProviderTestResultDto] = []) -> String {
+        ClientLogFile.shared.flush()
+        let isolation = appState.engineHealth?.isolation
+        let supervisor = DaemonSupervisor.shared
+        var sections: [String] = [
+            "CloudStream for Mac diagnostics — \(Date().formatted(.iso8601))",
+            "App \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"), engine \(appState.daemonVersion ?? "not connected"), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "Extensions: \(isolation.map { $0.sandboxed ? "sandboxed" : "not sandboxed" } ?? "unknown"), "
+                + "safe mode \(supervisor.safeModeActive ? "on (\(supervisor.safeModeReason ?? "?"))" : "off"), "
+                + "policy \(ManagedExtensionPolicy.current().managed ? "managed" : "none")",
+            "", "== Extensions ==",
+        ]
+        sections += appState.providers.map { plugin in
+            LogRedactor.redact("\(plugin.name) \(plugin.version): \(plugin.runState)" + (plugin.lastError.map { ", \($0)" } ?? ""))
+        }
+        if !tests.isEmpty { sections += ["", "== Provider tests ==", report(tests)] }
+        for source in LogSource.allCases {
+            sections += ["", "== \(source.rawValue) log ==", exportedLines(of: source, at: source.url).map(LogRedactor.redact).joined(separator: "\n")]
+        }
+        return sections.joined(separator: "\n")
     }
 
     private func exportLogs() {
@@ -405,17 +430,8 @@ struct DiagnosticsView: View {
         panel.nameFieldStringValue = "CloudStream-Logs-\(Date().formatted(.iso8601.year().month().day())).txt"
         panel.allowedContentTypes = [.plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        ClientLogFile.shared.flush()
-        var sections: [String] = [
-            "CloudStream for Mac diagnostics — \(Date().formatted(.iso8601))",
-            "App \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"), engine \(appState.daemonVersion ?? "not connected"), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
-        ]
-        if !testResults.isEmpty { sections += ["", "== Provider tests ==", Self.report(sortedResults)] }
-        for source in LogSource.allCases {
-            sections += ["", "== \(source.rawValue) log ==", Self.exportedLines(of: source, at: source.url).map(LogRedactor.redact).joined(separator: "\n")]
-        }
         do {
-            try sections.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+            try Self.exportText(appState: appState, tests: sortedResults).write(to: url, atomically: true, encoding: .utf8)
             appState.presentNotice("Logs exported (secrets removed)")
         } catch {
             appState.presentError("Couldn't export logs: \(error.localizedDescription)")

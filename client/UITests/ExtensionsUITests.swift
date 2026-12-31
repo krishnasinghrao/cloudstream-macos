@@ -84,7 +84,7 @@ final class ExtensionsUITests: XCTestCase {
         let advanced = app.toolbars.buttons["Advanced"].firstMatch
         XCTAssertTrue(advanced.waitForExistence(timeout: 10), "Settings → Advanced not found")
         advanced.click()
-        XCTAssertTrue(app.buttons["Export Diagnostics…"].waitForExistence(timeout: 5), "Export Diagnostics missing")
+        XCTAssertTrue(app.buttons["Restart in Safe Mode"].waitForExistence(timeout: 5), "Restart in Safe Mode missing")
         app.buttons["Restart in Safe Mode"].click()
         app.typeKey("w", modifierFlags: .command)
 

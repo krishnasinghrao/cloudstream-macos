@@ -87,21 +87,33 @@ def summary(values: list[float]) -> dict:
     if not values:
         return {"n": 0}
     ordered = sorted(values)
-    p75 = ordered[min(len(ordered) - 1, int(round(0.75 * (len(ordered) - 1))))]
-    return {"n": len(ordered), "median": statistics.median(ordered), "p75": p75, "min": ordered[0], "max": ordered[-1]}
+    def part(share: float) -> float:
+        return ordered[int(round(share * (len(ordered) - 1)))]
+    return {"n": len(ordered), "median": statistics.median(ordered), "p75": part(0.75), "p90": part(0.9),
+            "min": ordered[0], "max": ordered[-1]}
+
+
+def goal(shown: list[dict], ended: int) -> dict:
+    """A version's starts against the goal in docs/Rules.md: half within 4 s, 9 of 10 within 8 s."""
+    frames = [ms for ms in (number(f.get("frame_ms")) for f in shown) if ms is not None]
+    share = {f"within_{limit}s": round(sum(ms <= limit * 1000 for ms in frames) / len(frames), 3) if frames else None for limit in (4, 8)}
+    return {**summary(frames), **share, "ended": ended}
 
 
 def collect(client: list[Path], daemon: list[Path], since: datetime | None) -> dict:
     shown, ended, solves, workers, searches = [], [], [], [], []
+    version = "unknown"  # what wrote the lines before the first app.started (1.7.2 and older)
     for record in read_lines(client):
         stamp = when(record)
+        if record.get("event") == "app.started":
+            version = str(fields_of(record).get("version", "unknown"))
         if since and (stamp is None or stamp < since):
             continue
         event = record.get("event")
         if event == "player.start":
-            shown.append(fields_of(record))
+            shown.append({**fields_of(record), "version": version})
         elif event == "player.start_ended":
-            ended.append(fields_of(record))
+            ended.append({**fields_of(record), "version": version})
         elif event == "solve.finished":
             solves.append(fields_of(record))
     for record in read_lines(daemon):
@@ -157,6 +169,9 @@ def report(shown: list[dict], ended: list[dict], solves: list[dict], workers: li
         "starts": total,
         "first_frame": summary([frame(f) for f in shown if frame(f) is not None]),
         "by_path": {path: summary(values) for path, values in sorted(by_path.items())},
+        "by_version": {version: goal([f for f in shown if f.get("version") == version],
+                                     sum(1 for f in ended if f.get("version") == version))
+                       for version in dict.fromkeys(str(f.get("version")) for f in shown + ended)},
         "stages": gaps,
         "with_challenge": summary(challenged),
         "without_challenge": summary(plain),
@@ -181,7 +196,7 @@ def seconds(ms) -> str:
 def line(label: str, s: dict) -> str:
     if not s.get("n"):
         return f"  {label}: none"
-    return (f"  {label}: {s['n']}, median {seconds(s['median'])}, p75 {seconds(s['p75'])}"
+    return (f"  {label}: {s['n']}, median {seconds(s['median'])}, p75 {seconds(s['p75'])}, p90 {seconds(s['p90'])}"
             f" ({seconds(s['min'])} to {seconds(s['max'])})")
 
 
@@ -189,6 +204,10 @@ def render(r: dict) -> str:
     out = [f"Starts: {r['starts']} ({r['first_frame'].get('n', 0)} reached a frame, "
            f"{round(r['ended_share'] * 100)}% ended without one)"]
     out.append(line("time to first frame", r["first_frame"]))
+    out.append("By version (goal: 50% within 4 s, 90% within 8 s):")
+    for version, s in r["by_version"].items():
+        reached = f", {s['within_4s']:.0%} within 4 s, {s['within_8s']:.0%} within 8 s" if s["n"] else ""
+        out.append(f"{line(version, s)}{reached}, {s['ended']} ended without a frame")
     out.append("By path:")
     out += [line(path, s) for path, s in r["by_path"].items()] or ["  none"]
     out.append("Stages (starts that reached a frame):")

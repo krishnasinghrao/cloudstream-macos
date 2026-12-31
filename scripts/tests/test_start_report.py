@@ -76,6 +76,18 @@ class StartReport(unittest.TestCase):
         self.assertEqual(r["stages"]["open the stream"]["n"], 3)
         self.assertEqual(r["stages"]["open the stream"]["median"], 2000)
 
+    def test_each_version_stands_against_the_goal(self):
+        with self.client.open("a") as log:
+            for at, frame in (("13:00", 3000), ("13:10", 9000)):
+                log.write(client_line("player.start", f"2026-12-12T{at}:00Z", path="resolved", frame_ms=frame) + "\n")
+                if frame == 3000:
+                    log.write(client_line("app.started", "2026-12-12T13:05:00Z", version="1.8.0", build=90) + "\n")
+        r = self.run_report()
+        self.assertEqual(list(r["by_version"]), ["unknown", "1.8.0"])
+        self.assertEqual((r["by_version"]["unknown"]["within_4s"], r["by_version"]["unknown"]["ended"]), (0.5, 1))
+        self.assertEqual((r["by_version"]["1.8.0"]["n"], r["by_version"]["1.8.0"]["within_8s"]), (1, 0.0))
+        self.assertIn("1.8.0: 1, median 9.0 s", start_report.render(r))
+
     def test_challenges_mirrors_retries_and_workers(self):
         r = self.run_report()
         self.assertEqual(r["with_challenge"]["n"], 1)

@@ -436,17 +436,6 @@ struct SettingsView: View {
                     .disabled(!appState.isEngineReady)
                     .help("Adds Install from File… to Extensions. Local extensions are not verified by any repository, start disabled, and stop loading when this is turned off.")
                 }
-
-                LabeledContent("Diagnostics") {
-                    Button("Export Diagnostics…") {
-                        Task {
-                            if let message = await DiagnosticsExporter.export(appState: appState) {
-                                appState.presentError(message)
-                            }
-                        }
-                    }
-                }
-                .help("Saves a support file with your extension setup and recent engine events. Passwords, cookies and tokens are removed.")
             }
 
             MCPSettingsSection()

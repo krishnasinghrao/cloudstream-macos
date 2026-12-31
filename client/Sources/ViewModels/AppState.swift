@@ -289,6 +289,13 @@ final class AppState {
     func observeEngine() {
         guard !observingEngine else { return }
         observingEngine = true
+        // Which version wrote what follows, and on what Mac.
+        let info = Bundle.main.infoDictionary ?? [:], system = ProcessInfo.processInfo.operatingSystemVersion
+        DaemonLog.client("app.started", fields: [
+            "version": info["CFBundleShortVersionString"] as? String ?? "?", "build": info["CFBundleVersion"] as? String ?? "?",
+            "macOS": "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)",
+            "memoryGB": String(ProcessInfo.processInfo.physicalMemory >> 30),
+        ])
         connection.invalidate(DaemonSupervisor.shared.state)
         connectionTask = Task { [weak self] in
             guard let self else { return }
@@ -348,6 +355,7 @@ final class AppState {
         if let health {
             guard connection.acceptHealth(health, generation: generation) else { return }
             daemonVersion = health.version
+            DaemonLog.client("engine.answered", fields: ["msSinceLaunch": String(Int((ContinuousClock.now - launchedAt) / .milliseconds(1)))])
             // A relayed stream belonged to the previous engine (section 9).
             player.engineReconnected()
             startSolvePolling()

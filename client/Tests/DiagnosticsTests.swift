@@ -4,16 +4,13 @@ import XCTest
 /// Log handling and test reports.
 final class DiagnosticsTests: XCTestCase {
     @MainActor
-    func testSupportBundleSerializesMissingEngineValuesAsNull() async throws {
-        await DaemonClient.shared.clearEndpoint()
-        let state = AppState.shared
-        let data = await DiagnosticsExporter.bundle(appState: state)
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let application = try XCTUnwrap(root["app"] as? [String: Any])
-        XCTAssertEqual(root["format"] as? String, "cloudstream-support-bundle-v1")
-        XCTAssertTrue(application["isolationMode"] is NSNull)
-        XCTAssertTrue(application["extensionsSandboxed"] is NSNull)
-        XCTAssertNotNil(root["engine"], "an unavailable engine must still produce an inspectable support bundle")
+    func testAnExportSaysWhatRanBeforeItsLogs() throws {
+        let text = DiagnosticsView.exportText(appState: .shared, tests: [
+            ProviderTestResultDto(provider: "P", providerId: "inst:P", status: "pass", steps: []),
+        ])
+        let parts = ["CloudStream for Mac diagnostics", "safe mode off", "== Extensions ==", "P: PASS", "== Engine log ==", "== App log =="]
+        let places = try parts.map { part in try XCTUnwrap(text.range(of: part), part).lowerBound }
+        XCTAssertEqual(places, places.sorted())
     }
 
     func testRedactorRemovesSecrets() {

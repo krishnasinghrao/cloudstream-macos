@@ -1,16 +1,9 @@
 package com.lagradost.macos
 
-import com.lagradost.macos.models.HealthDto
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.coroutines.runBlocking
 import java.io.File
 import kotlin.test.*
 
-/** The support bundle never carries credentials, cookies, tokens or URL secrets. */
+/** The engine's log never carries credentials, cookies, tokens or URL secrets. */
 class DiagnosticsExportTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
     @AfterTest fun after() = ExtensionTestSupport.resetHome()
@@ -99,52 +92,5 @@ class DiagnosticsExportTest {
             DaemonLog.init()
             dir.deleteRecursively()
         }
-    }
-
-    @Test fun `the bundle's log lines lose website names written by an older engine`() {
-        DaemonLog.init()
-        File(CloudDirs.logDir, "daemon.log").appendText(
-            """{"ts":"t","level":"WARN","event":"network.doh_fallback","fields":{"host":"old-site.invalid","error":"E"}}""" + "\n")
-        val text = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))["log"].toString()
-        assertFalse("old-site" in text, text)
-        assertTrue("network.doh_fallback" in text)
-    }
-
-    @Test fun `the bundle continues into the rotated log, oldest lines first`() {
-        DaemonLog.init()
-        File(CloudDirs.logDir, "daemon.log.1").writeText("""{"event":"marker.before_rotation"}""" + "\n")
-        File(CloudDirs.logDir, "daemon.log").appendText("""{"event":"marker.after_rotation"}""" + "\n")
-        val text = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))["log"].toString()
-        assertTrue(text.indexOf("marker.before_rotation") in 0 until text.indexOf("marker.after_rotation"), text)
-    }
-
-    @Test fun `values under sensitive keys are replaced wherever they appear`() {
-        val input = buildJsonObject {
-            put("name", "ok")
-            put("credentials", "s3cret")
-            put("nested", buildJsonObject { put("sessionId", "abc"); put("url", "https://a.invalid/x?sig=1") })
-        }
-        val out = DiagnosticsExport.redact(input).jsonObject
-        assertEquals("ok", out["name"]!!.jsonPrimitive.content)
-        assertEquals("[REDACTED]", out["credentials"]!!.jsonPrimitive.content)
-        assertEquals("[REDACTED]", out["nested"]!!.jsonObject["sessionId"]!!.jsonPrimitive.content)
-        assertEquals("https://a.invalid/x?[REDACTED]", out["nested"]!!.jsonObject["url"]!!.jsonPrimitive.content)
-    }
-
-    @Test fun `bundle lists installed extensions and redacts log lines`() = runBlocking<Unit> {
-        val repo = SignedCatalogFixture("https://diagnostics.invalid/repo.json")
-        val bytes = "diagnostics extension".toByteArray()
-        repo.publish(mapOf("Ext" to bytes), revision = 1)
-        val record = ExtensionTestSupport.use(InstallationManager(FakeRuntime(),
-            RepositoryFetcher { url, _ -> RepositoryDocument(bytes, url) })).install(repo.url, "Ext")
-        DaemonLog.init()
-        DaemonLog.warn("provider.failed", mapOf("error" to "https://cdn.invalid/a?token=leak", "cookie" to "c=1"))
-
-        val bundle = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))
-        val text = bundle.toString()
-        assertEquals(record.id, bundle["extensions"]!!.jsonArray.single().jsonObject["installationId"]!!.jsonPrimitive.content)
-        assertTrue(bundle["audit"]!!.jsonArray.any { "extension.install" in it.jsonPrimitive.content })
-        assertFalse("token=leak" in text)
-        assertFalse("c=1" in text)
     }
 }
