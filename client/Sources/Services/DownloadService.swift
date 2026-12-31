@@ -278,7 +278,7 @@ final class DownloadService {
     /// resume sidecar and whose path is not in `live`.
     nonisolated static func orphanedPartials(in directories: [URL], live: Set<String>) -> [URL] {
         let manager = FileManager.default
-        return directories.flatMap { directory -> [URL] in
+        return Set(directories.map { $0.resolvingSymlinksInPath() }).flatMap { directory -> [URL] in
             let contents = (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
             // A resume sidecar can outlive its part (a crash right after the
             // completed video was committed); it is swept with the same proof.
