@@ -174,7 +174,7 @@ object SolveBridge {
         if (!task.deferred.complete(SolvedChallenge(taskId, cookies))) return false
         pending.remove(taskId, task)
         // An earlier attempt at this site failed; this one says it can be passed.
-        failedUntil.remove(origin)
+        forgetFailures(origin)
         Metrics.recordSolveSolved()
         DaemonLog.info("solve.completed", fields(taskId, task.installation))
         true
@@ -190,8 +190,9 @@ object SolveBridge {
         val task = pending[taskId] ?: return false
         cancel(task)
         origin(task.targetUrl)?.let {
-            failedUntil[it] = System.currentTimeMillis() + failedForMs
-            skipped.remove(it)
+            val site = Site(it, task.installation)
+            failedUntil[site] = System.currentTimeMillis() + failedForMs
+            skipped.remove(site)
         }
         DaemonLog.info("solve.failed", fields(taskId, task.installation))
         true
@@ -225,17 +226,22 @@ object SolveBridge {
         }
     }
 
+    /** A site as one extension uses it; [installation] is null for the engine's own requests. */
+    private data class Site(val origin: String, val installation: String?)
+
     /**
-     * Origins whose last challenge the app gave up on, until when. Another
-     * challenge from one of them ends at once as unsolved instead of waiting
-     * for an attempt that would most likely time out again.
+     * Sites whose last challenge the app gave up on, until when. Another
+     * challenge from the same extension ends at once as unsolved instead of
+     * waiting for an attempt that would most likely time out again. Other
+     * extensions may still try: one that asks for a page which can't be passed
+     * must not take the site away from all.
      */
-    private val failedUntil = ConcurrentHashMap<String, Long>()
+    private val failedUntil = ConcurrentHashMap<Site, Long>()
     internal var failedForMs = 5 * 60_000L
 
-    /** True while [url]'s origin is in its back-off after a failed challenge. */
+    /** True while [url]'s origin is in its back-off after a challenge of [installation]'s failed. */
     fun recentlyFailed(url: String, installation: String? = null): Boolean {
-        val key = origin(url) ?: return false
+        val key = Site(origin(url) ?: return false, installation)
         val until = failedUntil[key] ?: return false
         if (until > System.currentTimeMillis()) {
             // An extension may ask such a site hundreds of times in a row (543
@@ -253,7 +259,13 @@ object SolveBridge {
     }
 
     /** Requests to a site in its back-off since the last attempt, for the log. */
-    private val skipped = ConcurrentHashMap<String, Int>()
+    private val skipped = ConcurrentHashMap<Site, Int>()
+
+    /** The site's check was passed: it is open to every extension again. */
+    private fun forgetFailures(origin: String) {
+        failedUntil.keys.removeAll { it.origin == origin }
+        skipped.keys.removeAll { it.origin == origin }
+    }
 
     /**
      * The person answered the site's check in the app: its next challenge goes
@@ -262,9 +274,8 @@ object SolveBridge {
      */
     fun passedByPerson(targetUrl: String): Boolean {
         val key = origin(targetUrl) ?: return false
-        failedUntil.remove(key)
+        forgetFailures(key)
         rejected.remove(key)
-        skipped.remove(key)
         DaemonLog.info("solve.passed_by_person")
         return true
     }
