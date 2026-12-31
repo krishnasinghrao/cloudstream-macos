@@ -335,6 +335,8 @@ final class LibraryStore {
             repairPageArtworkLogged()
             tidyCustomPosters()
             tidyGalleryFiles()
+            do { try pruneVisits() }
+            catch { DaemonLog.client("library.visits_failed", fields: ["error": error.localizedDescription]) }
         } catch {
             // Retain the previous store/context until a replacement opens.
             profileContainer = previousContainer
@@ -5922,11 +5924,12 @@ extension LibraryStore {
 
     /// What pages said about titles that have no row of their own; nil for all.
     private func forgetFactsOfUnsavedTitles(itemID: String? = nil, in context: ModelContext) throws {
+        if let itemID {
+            if try mutationItem(id: itemID, in: context) == nil, let facts = try facts(itemID: itemID, in: context) { context.delete(facts) }
+            return
+        }
         let stored = Set(try context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
-        let facts = try itemID.map { id in
-            try context.fetch(FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.itemID == id }))
-        } ?? context.fetch(FetchDescriptor<TitleFacts>())
-        for row in facts where !stored.contains(row.itemID) { context.delete(row) }
+        for row in try context.fetch(FetchDescriptor<TitleFacts>()) where !stored.contains(row.itemID) { context.delete(row) }
     }
 
     /// The title's page was opened. A title that isn't saved keeps enough to
@@ -5945,7 +5948,6 @@ extension LibraryStore {
             row.runtimeMinutes = details.durationMinutes ?? row.runtimeMinutes
             if try mutationItem(id: id, in: context) == nil {
                 recordFacts(details, itemID: id, in: context)
-                if row.opens == 1 { try pruneVisits(in: context) }
             }
             try save(context: context, notify: false)
         }
@@ -5964,18 +5966,19 @@ extension LibraryStore {
     }
 
     /// Drops the oldest visits past the limit, and facts nothing refers to.
-    private func pruneVisits(in context: ModelContext) throws {
-        let signals = try context.fetch(FetchDescriptor<TitleSignal>(sortBy: [SortDescriptor(\.lastOpened, order: .reverse)]))
-        guard signals.count > Self.visitLimit else { return }
-        let saved = Set(try context.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id))
-        var visits = signals.filter { !saved.contains($0.itemID) && $0.dismissedAt == nil }
-        guard visits.count > Self.visitLimit else { return }
-        // A few at once, so this is rare.
-        let dropped = visits.suffix(visits.count - Self.visitLimit + 20)
-        visits.removeLast(dropped.count)
-        for row in dropped { context.delete(row) }
-        let kept = saved.union(visits.map(\.itemID))
-        for row in try context.fetch(FetchDescriptor<TitleFacts>()) where !kept.contains(row.itemID) { context.delete(row) }
+    /// Once at each opening of the library: a visit too many does no harm.
+    func pruneVisits() throws {
+        try withMutation(shared: false) { context in
+            guard try context.fetchCount(FetchDescriptor<TitleSignal>()) > Self.visitLimit else { return }
+            let saved = Set(try titles(in: context).map(\.id))
+            let signals = try context.fetch(FetchDescriptor<TitleSignal>(sortBy: [SortDescriptor(\.lastOpened, order: .reverse)]))
+            let visits = signals.filter { !saved.contains($0.itemID) && $0.dismissedAt == nil }
+            guard visits.count > Self.visitLimit else { return }
+            for row in visits.dropFirst(Self.visitLimit) { context.delete(row) }
+            let kept = saved.union(visits.prefix(Self.visitLimit).map(\.itemID))
+            for row in try context.fetch(FetchDescriptor<TitleFacts>()) where !kept.contains(row.itemID) { context.delete(row) }
+            try save(context: context, notify: false)
+        }
     }
 
     /// Home showed these titles as suggestions: they count once a day.
