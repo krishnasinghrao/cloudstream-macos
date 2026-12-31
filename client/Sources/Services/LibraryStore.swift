@@ -21,7 +21,8 @@ struct NewDownloadRecord: Sendable {
 ///
 /// Mutations use an exclusively owned context, rollback on read/save failure,
 /// and throw to their caller. Only successful `save()` calls bump
-/// `version`. Views read `LibraryStore.shared.version` once per body so the
+/// a counter: `version`, `downloadsVersion` or `galleryVersion`, by what was
+/// saved. Views read `LibraryStore.shared.version` once per body so the
 /// Observation system invalidates them on change — no `.id()` nukes, no
 /// polling timers.
 @MainActor
@@ -136,8 +137,17 @@ final class LibraryStore {
     @ObservationIgnored var mutationClock: () -> Date = Date.init
     @ObservationIgnored var persistenceFault: ((PersistenceBoundary) throws -> Void)?
 
-    /// Bumped on every persisted mutation; the observation hook for views.
-    private(set) var version: UInt64 = 0
+    /// Bumped on every saved change of titles, history and pages; the
+    /// observation hook for views.
+    private(set) var version: UInt64 = 0 {
+        didSet { versionChanged?() }
+    }
+    /// For work that goes on without a window, where no view observes `version`.
+    @ObservationIgnored var versionChanged: (@MainActor () -> Void)?
+
+    /// Bumped only when download records change: a download's steps don't
+    /// read the library again.
+    private(set) var downloadsVersion: UInt64 = 0
 
     /// Bumped when the background fill learned facts that only suggestions
     /// use (`TitleFacts`): Home shows a pick's backdrop, plot and logo then,
@@ -378,6 +388,7 @@ final class LibraryStore {
                 container = reopened
                 downloadsContext = ModelContext(reopened)
                 downloadsContext?.autosaveEnabled = false
+                downloadsVersion &+= 1
                 sharedStoreHealth = .available
             } catch {
                 sharedStoreHealth = .failed(error.localizedDescription)
@@ -754,12 +765,13 @@ final class LibraryStore {
     ///   The next notifying save publishes them.
     private func save(context: ModelContext, notify: Bool = true) throws {
         try persistenceFault?(.mutationCommit)
-        let touchesGallery = context === libraryContext && Self.touchesGallery(context)
+        let changes = context === libraryContext ? Self.changes(in: context) : (gallery: false, other: false)
         let titles = savedTitles == nil ? nil : TitleChanges(context)
         try context.save()
         if let titles, !titles.isEmpty { apply(titles, savedIn: context) }
-        if notify, context === libraryContext || context === downloadsContext { version += 1 }
-        if touchesGallery { galleryVersion &+= 1 }
+        if notify, context === downloadsContext { downloadsVersion &+= 1 }
+        if notify, context === libraryContext, changes.other || !changes.gallery { version += 1 }
+        if changes.gallery { galleryVersion &+= 1 }
     }
 
     /// The titles a context is about to save.
@@ -828,14 +840,13 @@ final class LibraryStore {
         return try titles(in: context)
     }
 
-    /// Whether a context's unsaved changes include gallery rows.
-    private static func touchesGallery(_ context: ModelContext) -> Bool {
-        func isGallery(_ model: any PersistentModel) -> Bool {
-            model is GalleryStill || model is GalleryBoard || model is GalleryBoardEntry
+    /// Whether a context's unsaved changes include gallery rows, and others.
+    private static func changes(in context: ModelContext) -> (gallery: Bool, other: Bool) {
+        var changes = (gallery: false, other: false)
+        for model in context.insertedModelsArray + context.changedModelsArray + context.deletedModelsArray {
+            if model is GalleryStill || model is GalleryBoard || model is GalleryBoardEntry { changes.gallery = true } else { changes.other = true }
         }
-        return context.insertedModelsArray.contains(where: isGallery)
-            || context.changedModelsArray.contains(where: isGallery)
-            || context.deletedModelsArray.contains(where: isGallery)
+        return changes
     }
 
     /// Private cached contexts belong exclusively to this facade. Reusing

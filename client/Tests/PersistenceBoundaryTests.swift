@@ -523,9 +523,9 @@ final class PersistenceBoundaryTests: XCTestCase {
         store.persistenceFault = nil
         XCTAssertTrue(try store.downloadRecords().isEmpty, "all or none")
 
-        let version = store.version
+        let version = store.downloadsVersion
         try store.insertDownloadRecords(records)
-        XCTAssertEqual(store.version, version + 1)
+        XCTAssertEqual(store.downloadsVersion, version + 1)
         let stored = try store.downloadRecords()
         XCTAssertEqual(stored.map(\.id), records.reversed().map(\.id))
         XCTAssertTrue(stored.allSatisfy { $0.statusRaw == 0 && $0.providerID == "p-id" && $0.originProfileID == profile })
