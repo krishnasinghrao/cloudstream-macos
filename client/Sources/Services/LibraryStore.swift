@@ -456,23 +456,26 @@ final class LibraryStore {
         }
     }
 
-    /// Runs `body` in a context owned by `storeName`'s profile library (nil =
-    /// the selected one) without switching the visible profile. The store must
-    /// already exist: a deleted or never-opened profile is unavailable, not
-    /// silently recreated.
-    private func withOwnedProfileContext<T>(storeName: String?, _ body: (ModelContext) throws -> T) throws -> T {
-        guard let storeName, storeName != activeProfileStoreName else { return try withMutation(shared: false, body) }
+    /// The library of a profile that isn't selected. The store must already
+    /// exist: a deleted or never-opened profile is unavailable, not silently
+    /// recreated.
+    private func ownedContainer(storeName: String) throws -> ModelContainer {
         guard !inMemory else { throw ImportError.storeUnavailable }
-        let owner: ModelContainer
         if storeName == Self.defaultStoreName {
             guard let container else { throw ImportError.storeUnavailable }
-            owner = container
-        } else {
-            let schema = Schema(Self.profileModelTypes)
-            let configuration = try configuration(named: storeName, schema: schema)
-            guard FileManager.default.fileExists(atPath: configuration.url.path) else { throw ImportError.storeUnavailable }
-            owner = try containerFactory(schema, [configuration])
+            return container
         }
+        let schema = Schema(Self.profileModelTypes)
+        let configuration = try configuration(named: storeName, schema: schema)
+        guard FileManager.default.fileExists(atPath: configuration.url.path) else { throw ImportError.storeUnavailable }
+        return try containerFactory(schema, [configuration])
+    }
+
+    /// Runs `body` in a context owned by `storeName`'s profile library (nil =
+    /// the selected one) without switching the visible profile.
+    private func withOwnedProfileContext<T>(storeName: String?, _ body: (ModelContext) throws -> T) throws -> T {
+        guard let storeName, storeName != activeProfileStoreName else { return try withMutation(shared: false, body) }
+        let owner = try ownedContainer(storeName: storeName)
         let context = ModelContext(owner)
         context.autosaveEnabled = false
         do {
@@ -3263,20 +3266,41 @@ final class LibraryStore {
     /// Everything the library holds, as plain values. Download placeholder
     /// entries ("Download" type, local paths) are machine-specific and skipped.
     func exportSnapshot() throws -> LibrarySnapshot {
+        try Self.exportSnapshot(of: exportableContainer(), files: customPosterFiles, storeName: activeProfileStoreName)
+    }
+
+    /// The same for the automatic backups, off the main thread: of the
+    /// selected profile (nil), or of another one, which is not switched to.
+    func exportSnapshotInBackground(profileStoreName: String? = nil) async throws -> LibrarySnapshot {
+        guard !isImporting else { throw ImportError.restoreInProgress }
+        let storeName = profileStoreName ?? activeProfileStoreName
+        let isSelected = storeName == activeProfileStoreName
+        let owner: ModelContainer
+        if isSelected { owner = try exportableContainer() } else {
+            owner = try ownedContainer(storeName: storeName)
+            try persistenceFault?(.snapshotRead)
+        }
+        let (files, before) = (customPosterFiles, libraryContext)
+        let snapshot = try await Task.detached(priority: .utility) {
+            try Self.exportSnapshot(of: owner, files: files, storeName: storeName)
+        }.value
+        // A restore meanwhile replaced what was being read.
+        guard !isSelected || libraryContext === before else { throw ImportError.restoreInProgress }
+        return snapshot
+    }
+
+    private func exportableContainer() throws -> ModelContainer {
         guard let context else { throw ImportError.storeUnavailable }
         // An earlier failed save must not be exported as committed state.
         guard !context.hasChanges, pendingProgress.isEmpty else { throw ImportError.pendingChanges }
         try persistenceFault?(.snapshotRead)
-        return attachingCustomPosterImages(to: try Self.snapshot(in: context), storeName: activeProfileStoreName)
+        return context.container
     }
 
-    /// Snapshot of a profile that is not necessarily selected, read through
-    /// its own context: the visible profile is not switched.
-    func exportSnapshot(profileStoreName storeName: String) throws -> LibrarySnapshot {
-        if storeName == activeProfileStoreName { return try exportSnapshot() }
-        try persistenceFault?(.snapshotRead)
-        let snapshot = try withOwnedProfileContext(storeName: storeName) { try Self.snapshot(in: $0) }
-        return attachingCustomPosterImages(to: snapshot, storeName: storeName)
+    nonisolated private static func exportSnapshot(of owner: ModelContainer, files: CustomPosterFiles, storeName: String) throws -> LibrarySnapshot {
+        let context = ModelContext(owner)
+        context.autosaveEnabled = false
+        return attachingCustomPosterImages(to: try snapshot(in: context), files: files, storeName: storeName)
     }
 
     /// History and settings of local downloads stay on this Mac with them,
@@ -3287,7 +3311,7 @@ final class LibraryStore {
         stored.contains(itemID) || LibraryIdentity.isLocalDownload(itemID)
     }
 
-    private static func snapshot(in context: ModelContext) throws -> LibrarySnapshot {
+    nonisolated private static func snapshot(in context: ModelContext) throws -> LibrarySnapshot {
         let stored = try context.fetch(FetchDescriptor<StoredMediaItem>())
         let local = Set(stored.filter { $0.mediaType == "Download" }.map(\.id))
         let items = stored
@@ -3335,7 +3359,7 @@ final class LibraryStore {
     }
 
     /// Pages with their portable entries; downloaded files stay on this Mac.
-    private static func pageSnapshot(in context: ModelContext) throws -> [BackupDocument.Page] {
+    nonisolated private static func pageSnapshot(in context: ModelContext) throws -> [BackupDocument.Page] {
         let entries = Dictionary(grouping: try context.fetch(FetchDescriptor<LibraryPageEntry>(sortBy: [SortDescriptor(\.addedAt), SortDescriptor(\.id)]))
             .filter { $0.mediaType != "Download" && !LibraryIdentity.isLocalDownload($0.itemID) }, by: \.pageID)
         return try context.fetch(pageOrder).map { page in
@@ -4634,7 +4658,7 @@ extension LibraryStore {
         return details
     }
 
-    private static var pageOrder: FetchDescriptor<LibraryPage> {
+    nonisolated private static var pageOrder: FetchDescriptor<LibraryPage> {
         FetchDescriptor(sortBy: [SortDescriptor(\.sortPosition), SortDescriptor(\.createdAt)])
     }
 
@@ -5734,13 +5758,14 @@ extension LibraryStore {
     /// Adds the small copy of each chosen poster that has no public address,
     /// within the backup's poster budget. Posters past it go without a copy,
     /// and a restore leaves them out.
-    func attachingCustomPosterImages(to snapshot: LibrarySnapshot, storeName: String) -> LibrarySnapshot {
+    nonisolated fileprivate static func attachingCustomPosterImages(to snapshot: LibrarySnapshot, files: CustomPosterFiles,
+                                                                    storeName: String) -> LibrarySnapshot {
         var snapshot = snapshot
         var budget = CustomPosterPolicy.backupBudgetBytes
         for index in snapshot.items.indices {
             let item = snapshot.items[index]
             guard item.customPosterSourceURL == nil, let id = CustomPosterReference.id(from: item.customPoster) else { continue }
-            guard let data = customPosterFiles.backupData(id: id, storeName: storeName), data.count <= budget else {
+            guard let data = files.backupData(id: id, storeName: storeName), data.count <= budget else {
                 snapshot.items[index].customPoster = nil
                 snapshot.items[index].customPosterUpdatedAt = nil
                 continue

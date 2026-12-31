@@ -337,7 +337,8 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertTrue(try shared.exportSnapshot().items.isEmpty)
 
         service.backupsDirectoryOverride = folder
-        let url = try XCTUnwrap(service.writeAutoBackup(appState: nil, reason: "daily"))
+        let written = try await service.writeAutoBackup(reason: "daily")
+        let url = try XCTUnwrap(written)
         XCTAssertEqual(try service.read(url).document?.pages?.map(\.name), ["Someday"])
 
         service.backupsDirectoryOverride = blocker.appendingPathComponent("Backups")
@@ -416,7 +417,7 @@ final class BackupProfileTests: XCTestCase {
             try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: TimeInterval(1_000 + index))], ofItemAtPath: url.path)
         }
         try Data("keep".utf8).write(to: directory.appendingPathComponent("unrelated.json"))
-        BackupService.shared.pruneAutoBackups(in: directory, keep: 7)
+        BackupService.pruneBackups(in: directory, keep: 7)
         let remaining = BackupService.autoBackupFiles(in: directory).map(\.lastPathComponent)
         XCTAssertEqual(remaining.count, 7)
         XCTAssertEqual(remaining.first, "CloudStream-Backup-9.daily.json")
@@ -537,7 +538,7 @@ final class BackupProfileTests: XCTestCase {
 
     // MARK: Scheduling and external restore phases
 
-    func testEveryProfileHasItsOwnDailyBackupWithoutSwitchingTheVisibleOne() throws {
+    func testEveryProfileHasItsOwnDailyBackupWithoutSwitchingTheVisibleOne() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("schedule-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "schedule-" + UUID().uuidString
@@ -558,12 +559,16 @@ final class BackupProfileTests: XCTestCase {
         try profiles.select(empty, library: store)
         try profiles.select(profiles.profiles[0], library: store)
         let owner = try store.captureProfileOperation()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
 
+        func run(_ hour: Double) async -> [UUID] {
+            await service.runDueBackups(now: start.addingTimeInterval(hour * 3600), store: store, profiles: profiles, preferences: preferences)
+        }
         func files(_ profile: ViewerProfile) -> [URL] {
             BackupService.autoBackupFiles(in: root.appendingPathComponent("Backups/\(profile.id.uuidString)/Daily"))
         }
-        let start = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertEqual(Set(service.runDueBackups(now: start, store: store, profiles: profiles, preferences: preferences)),
+        var written = await run(0)
+        XCTAssertEqual(Set(written),
                        [ViewerProfile.defaultID, other.id], "the inactive profile is covered too; an empty one has nothing to write")
         XCTAssertTrue(store.owns(owner), "the visible profile was not switched to back up another")
         XCTAssertEqual(files(profiles.profiles[0]).count, 1)
@@ -575,9 +580,11 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNil(otherDocument.extensionSetupCapturedAt, "no engine setup was read, and the backup says so")
 
         // A running app: nothing within the day, both again after it, each on its own clock.
-        XCTAssertTrue(service.runDueBackups(now: start.addingTimeInterval(23 * 3600), store: store, profiles: profiles, preferences: preferences).isEmpty)
+        written = await run(23)
+        XCTAssertTrue(written.isEmpty)
         preferences.setLastAutoBackup(start.addingTimeInterval(20 * 3600), for: other.id)
-        XCTAssertEqual(service.runDueBackups(now: start.addingTimeInterval(25 * 3600), store: store, profiles: profiles, preferences: preferences),
+        written = await run(25)
+        XCTAssertEqual(written,
                        [ViewerProfile.defaultID], "one profile's backup does not suppress or trigger another's")
         XCTAssertEqual(files(profiles.profiles[0]).count, 2)
         XCTAssertEqual(files(other).count, 1)
@@ -585,13 +592,58 @@ final class BackupProfileTests: XCTestCase {
 
         // Disabled, and failure, leave the profile due rather than recorded.
         preferences.autoBackupEnabled = false
-        XCTAssertTrue(service.runDueBackups(now: start.addingTimeInterval(90 * 3600), store: store, profiles: profiles, preferences: preferences).isEmpty)
+        written = await run(90)
+        XCTAssertTrue(written.isEmpty)
         preferences.autoBackupEnabled = true
         store.persistenceFault = { if $0 == .snapshotRead { throw URLError(.cannotOpenFile) } }
-        XCTAssertTrue(service.runDueBackups(now: start.addingTimeInterval(90 * 3600), store: store, profiles: profiles, preferences: preferences).isEmpty)
+        written = await run(90)
+        XCTAssertTrue(written.isEmpty)
         store.persistenceFault = nil
         XCTAssertEqual(preferences.lastAutoBackup(for: ViewerProfile.defaultID), start.addingTimeInterval(25 * 3600))
-        XCTAssertEqual(service.runDueBackups(now: start.addingTimeInterval(90 * 3600), store: store, profiles: profiles, preferences: preferences).count, 2)
+        written = await run(90)
+        XCTAssertEqual(written.count, 2)
+    }
+
+    func testABackupStopsForADeletedProfileARestoreAndASecondRun() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("schedule-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "schedule-" + UUID().uuidString
+        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        let store = LibraryStore(storeDirectory: root.appendingPathComponent("stores"))
+        let profiles = ProfileStore(defaults: suite)
+        let preferences = UserPreferences(defaults: suite)
+        preferences.autoBackupEnabled = true
+        let service = BackupService(defaults: suite)
+        service.backupsDirectoryOverride = root.appendingPathComponent("Backups")
+        let other = try profiles.add(name: "Other", symbol: ViewerProfile.symbols[1])
+        try profiles.select(other, library: store)
+        try store.upsertLibraryEntry(details: series("u/other"), watchType: .completed)
+        try profiles.select(profiles.profiles[0], library: store)
+        func run() async -> [UUID] { await service.runDueBackups(store: store, profiles: profiles, preferences: preferences) }
+
+        // Deleted while the run is on.
+        store.persistenceFault = { if $0 == .snapshotRead, profiles.profiles.count > 1 { try profiles.delete(other) } }
+        var written = await run()
+        XCTAssertTrue(written.isEmpty)
+        XCTAssertNil(preferences.lastAutoBackup(for: other.id))
+        store.persistenceFault = nil
+
+        try store.upsertLibraryEntry(details: series("u/default"), watchType: .watching)
+        let snapshot = try store.exportSnapshot()
+        let reading = DispatchSemaphore(value: 0)
+        store.persistenceFault = { if $0 == .restoreRead { reading.wait() } }
+        let restore = Task { try await store.importSnapshotInBackground(snapshot, mode: .merge) }
+        while !store.isImporting { await Task.yield() }
+        written = await run()
+        reading.signal()
+        XCTAssertTrue(written.isEmpty, "not while a restore writes the library")
+        _ = try await restore.value
+        store.persistenceFault = nil
+
+        let runs = [Task { await run() }, Task { await run() }]
+        let both = await (runs[0].value, runs[1].value)
+        XCTAssertEqual(both.0 + both.1, [ViewerProfile.defaultID], "one run at a time")
     }
 
     func testRestoreReportsExternalPhasesAndRetriesThemWithoutTouchingTheLibraryAgain() async throws {
@@ -636,6 +688,10 @@ final class BackupProfileTests: XCTestCase {
         var result = try await service.restoreDetailed(pending, mode: .merge, includePreferences: false, appState: nil, store: store)
         XCTAssertTrue(result.externalPhasesPending)
         XCTAssertNotNil(service.pendingExternalRestore)
+        // What waits outlives a quit, and holds nothing of the library.
+        let kept = try XCTUnwrap(suite.data(forKey: "backup.pendingExtensionSetup.v1"))
+        XCTAssertFalse(String(decoding: kept, as: UTF8.self).contains(document.items[0].title))
+        XCTAssertEqual(BackupService(defaults: suite).pendingExternalRestore, service.pendingExternalRestore)
         XCTAssertTrue(registered.isEmpty)
         XCTAssertEqual(try store.watchType(details: series()), .watching)
         let safetyCopies = try FileManager.default.subpathsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".json") }
@@ -655,6 +711,7 @@ final class BackupProfileTests: XCTestCase {
         result = try await service.retryExternalRestore(appState: nil)
         XCTAssertFalse(result.externalPhasesPending)
         XCTAssertNil(service.pendingExternalRestore)
+        XCTAssertNil(BackupService(defaults: suite).pendingExternalRestore)
         XCTAssertEqual(disabled, ["inst:Known"])
         XCTAssertEqual(result.providersDisabled, 1)
         XCTAssertEqual(registered.count, 2, "registration is simply repeated; it is idempotent in the engine")
@@ -999,7 +1056,7 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNotNil(try LibraryStore(storeDirectory: root).playbackPrefs(itemID: gone))
     }
 
-    func testAProfileNeverOpenedIsNoBackupFailure() throws {
+    func testAProfileNeverOpenedIsNoBackupFailure() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("never-opened-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "never-opened-" + UUID().uuidString
@@ -1024,22 +1081,27 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertTrue(store.hasProfileStore(named: nil))
 
         let start = Date(timeIntervalSince1970: 1_800_000_000)
-        func run(_ hour: Double) -> Set<UUID> {
-            Set(service.runDueBackups(now: start.addingTimeInterval(hour * 3600), store: store, profiles: profiles, preferences: preferences))
+        func run(_ hour: Double) async -> Set<UUID> {
+            Set(await service.runDueBackups(now: start.addingTimeInterval(hour * 3600), store: store, profiles: profiles, preferences: preferences))
         }
-        XCTAssertEqual(run(0), [ViewerProfile.defaultID, other.id])
-        for hour in 1...4 { XCTAssertTrue(run(Double(hour)).isEmpty) }
+        var written = await run(0)
+        XCTAssertEqual(written, [ViewerProfile.defaultID, other.id])
+        for hour in 1...4 {
+            written = await run(Double(hour))
+            XCTAssertTrue(written.isEmpty)
+        }
         XCTAssertTrue(notices.isEmpty)
         XCTAssertFalse(store.hasProfileStore(named: unused.storeName), "looking for it does not make it")
 
         // Each profile that does fail is reported once, and again after it recovered.
         store.persistenceFault = { if $0 == .snapshotRead { throw URLError(.cannotOpenFile) } }
-        for hour in 30...34 { _ = run(Double(hour)) }
+        for hour in 30...34 { _ = await run(Double(hour)) }
         XCTAssertEqual(notices.count, 2)
         store.persistenceFault = nil
-        XCTAssertEqual(run(35), [ViewerProfile.defaultID, other.id])
+        written = await run(35)
+        XCTAssertEqual(written, [ViewerProfile.defaultID, other.id])
         store.persistenceFault = { if $0 == .snapshotRead { throw URLError(.cannotOpenFile) } }
-        for hour in 60...63 { _ = run(Double(hour)) }
+        for hour in 60...63 { _ = await run(Double(hour)) }
         XCTAssertEqual(notices.count, 4)
     }
 
@@ -1086,7 +1148,7 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertEqual(result.warnings.filter { $0.contains("next episode countdown, stall action") }.count, 1)
     }
 
-    func testRepeatedAutomaticBackupFailuresAreReportedOnce() throws {
+    func testRepeatedAutomaticBackupFailuresAreReportedOnce() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("data01-notice-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "data01-notice-" + UUID().uuidString
@@ -1104,19 +1166,24 @@ final class BackupProfileTests: XCTestCase {
         store.persistenceFault = { if $0 == .snapshotRead { throw URLError(.cannotOpenFile) } }
 
         let start = Date(timeIntervalSince1970: 1_800_000_000)
-        func run(_ hour: Double) -> [UUID] {
-            service.runDueBackups(now: start.addingTimeInterval(hour * 3600), store: store, profiles: profiles, preferences: preferences)
+        func run(_ hour: Double) async -> [UUID] {
+            await service.runDueBackups(now: start.addingTimeInterval(hour * 3600), store: store, profiles: profiles, preferences: preferences)
         }
-        XCTAssertTrue(run(0).isEmpty)
-        XCTAssertTrue(run(1).isEmpty)
+        var written = await run(0)
+        XCTAssertTrue(written.isEmpty)
+        written = await run(1)
+        XCTAssertTrue(written.isEmpty)
         XCTAssertTrue(notices.isEmpty, "two failures are not yet reported")
-        XCTAssertTrue(run(2).isEmpty)
+        written = await run(2)
+        XCTAssertTrue(written.isEmpty)
         XCTAssertEqual(notices.count, 1)
         XCTAssertTrue(notices.first?.hasPrefix("Automatic backups have failed three times in a row: ") == true, notices.first ?? "")
         XCTAssertTrue(notices.first?.hasSuffix("Export Backup… in Settings ▸ General.") == true, notices.first ?? "")
-        XCTAssertTrue(run(3).isEmpty)
+        written = await run(3)
+        XCTAssertTrue(written.isEmpty)
         XCTAssertEqual(notices.count, 1, "reported once")
         store.persistenceFault = nil
-        XCTAssertEqual(run(4), [ViewerProfile.defaultID])
+        written = await run(4)
+        XCTAssertEqual(written, [ViewerProfile.defaultID])
     }
 }
