@@ -42,7 +42,9 @@ class MediaRelayTest {
         assertEquals("unknown", MediaRelay.inspect(MediaRelay.Resource(url("/inspect/oversized.m3u8"), emptyMap())).kind)
     }
 
-    @Test fun `revoking a session cancels an upstream call still waiting for headers`() = RouteHarness().use { harness ->
+    @Test fun `revoking a session cancels an upstream call still waiting for headers, and that is no failure`() = RouteHarness().use { harness ->
+        val logs = java.nio.file.Files.createTempDirectory("relay-log-").toFile()
+        DaemonLog.init(logs)
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
         origin.createContext("/blocked") { exchange ->
@@ -57,8 +59,26 @@ class MediaRelayTest {
             assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
             MediaRelay.revoke(session)
             assertEquals(502, result.get(2, java.util.concurrent.TimeUnit.SECONDS))
-        } finally { release.countDown(); reader.shutdownNow() }
+            DaemonLog.info("relay.test_end")
+            val log = java.io.File(logs, "daemon.log").readText()
+            assertTrue("relay.test_end" in log)
+            assertFalse("relay.upstream_failed" in log)
+        } finally { release.countDown(); reader.shutdownNow(); DaemonLog.init(); logs.deleteRecursively() }
     }
+
+    @Test fun `a manifest that comes compressed when it is fetched whole is refused`() = RouteHarness().use { harness ->
+        origin.createContext("/late-type") { exchange ->
+            val whole = exchange.requestHeaders.getFirst("Range") == null
+            exchange.responseHeaders.add("Content-Type", "application/vnd.apple.mpegurl")
+            if (whole) exchange.responseHeaders.add("Content-Encoding", "br")
+            val body = "#EXTM3U\n".toByteArray()
+            exchange.sendResponseHeaders(if (whole) 200 else 206, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val (_, paths) = register(harness, url("/late-type") to emptyMap())
+        assertEquals(502, harness.raw(paths.single(), headers = mapOf("Range" to "bytes=0-")).status)
+    }
+
     @Test fun `root reload controls preserve signatures and reject unscoped input`() {
         val signed = "https://cdn.invalid/live.m3u8?sig=a%2Fb&expiry=100"
         assertEquals("$signed&_HLS_msn=200&_HLS_part=2", MediaRelay.reloadURL(signed, "_HLS_msn=200&_HLS_part=2"))

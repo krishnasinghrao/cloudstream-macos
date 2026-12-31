@@ -78,6 +78,9 @@ private suspend fun ApplicationCall.provider(idOrName: String): MainAPI? = Provi
     null
 }
 
+/** For the lines of the streamed answers. */
+private val streamJson = Json { encodeDefaults = true }
+
 /** Answers with a failed stage's own status and sentence. */
 private suspend fun ApplicationCall.respondFailure(failure: OperationFailureDto) =
     respond(HttpStatusCode.fromValue(OperationFailures.status(failure)), ErrorResponseDto(failure.publicMessage, failure = failure))
@@ -119,7 +122,6 @@ internal fun Route.mediaRoutes() {
             ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
         val providers = ProviderExecutor.providers(filter)
-        val json = Json { encodeDefaults = true }
 
         // NDJSON: one SearchStreamEventDto per line; results stream in per
         // provider as each finishes its 5 s barrier.
@@ -127,7 +129,7 @@ internal fun Route.mediaRoutes() {
             val writer = this
             call.withConnectionCancellation {
                 ProviderExecutor.searchAll(query, providers) { result ->
-                    val text = ndjsonLine(json, SearchStreamEventDto.serializer(), SearchStreamEventDto(
+                    val text = ndjsonLine(streamJson, SearchStreamEventDto.serializer(), SearchStreamEventDto(
                         type = if (result.error == null) "provider_result" else "provider_error",
                         provider = result.provider, providerId = result.providerId,
                         results = result.results, error = result.error, failure = result.failure,
@@ -139,7 +141,7 @@ internal fun Route.mediaRoutes() {
                 }
                 Unit
             }
-            val doneText = ndjsonLine(json, SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done"))
+            val doneText = ndjsonLine(streamJson, SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done"))
             synchronized(writer) {
                 writer.write(doneText)
                 writer.flush()
@@ -149,18 +151,8 @@ internal fun Route.mediaRoutes() {
 
     get("/home") {
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
-        val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
-        val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null || page < 1) {
-            call.respond(
-                HttpStatusCode.BadRequest,
-                ErrorResponseDto(
-                    error = "invalid request",
-                    detail = "usage: /home?plugin=<provider>&page=<n>",
-                ),
-            )
-            return@get
-        }
+        val page = (call.request.queryParameters["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
+        val provider = call.provider(pluginId) ?: return@get
 
         call.withConnectionCancellation {
             try {
@@ -176,18 +168,12 @@ internal fun Route.mediaRoutes() {
     // waiting for the slowest one.
     get("/home/stream") {
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
-        val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
-        val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null || page < 1) {
-            call.respond(HttpStatusCode.BadRequest,
-                ErrorResponseDto(error = "invalid request", detail = "usage: /home/stream?plugin=<provider>&page=<n>"))
-            return@get
-        }
-        val json = Json { encodeDefaults = true }
+        val page = (call.request.queryParameters["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
+        val provider = call.provider(pluginId) ?: return@get
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun send(event: HomeStreamEventDto) {
-                val text = ndjsonLine(json, HomeStreamEventDto.serializer(), event)
+                val text = ndjsonLine(streamJson, HomeStreamEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()
@@ -297,11 +283,10 @@ internal fun Route.mediaRoutes() {
         }
         val provider = call.provider(request.plugin) ?: return@post
 
-        val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: LinksStreamEventDto) {
-                val text = ndjsonLine(json, LinksStreamEventDto.serializer(), event)
+                val text = ndjsonLine(streamJson, LinksStreamEventDto.serializer(), event)
                 // Extractor callbacks fire from arbitrary threads.
                 synchronized(writer) {
                     try {
@@ -528,11 +513,10 @@ internal fun Route.mediaRoutes() {
         val request = call.receive<ProviderTestRequestDto>()
         val providers = ProviderExecutor.providers(request.providers.ifEmpty { null })
         val query = request.query?.trim()?.take(100)?.ifEmpty { null } ?: ProviderTester.DEFAULT_QUERY
-        val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: ProviderTestEventDto) {
-                val text = ndjsonLine(json, ProviderTestEventDto.serializer(), event)
+                val text = ndjsonLine(streamJson, ProviderTestEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()

@@ -42,7 +42,7 @@ object ProviderTester {
             attempt(steps, "homepage") { ProviderExecutor.loadHome(provider, 1) }?.let { (home, ms) ->
                 val items = home.lists.flatMap { it.items }
                 steps += ProviderTestStepDto("homepage", ok = items.isNotEmpty(), latencyMs = ms,
-                    detail = if (items.isEmpty()) "no shelves" else "${home.lists.size} shelves, ${items.size} titles")
+                    detail = if (items.isEmpty()) home.failures.firstOrNull()?.publicMessage ?: "no shelves" else "${home.lists.size} shelves, ${items.size} titles")
                 sampleUrl = items.firstOrNull()?.url
             }
         }
@@ -70,7 +70,8 @@ object ProviderTester {
         val (links, linksMs) = attempt(steps, "links") { ProviderExecutor.loadLinks(provider, data, refresh = true) }
             ?: return result(provider, steps)
         steps += ProviderTestStepDto("links", ok = links.links.isNotEmpty(), latencyMs = linksMs,
-            detail = "${links.links.size} streams, ${links.subtitles.size} subtitles")
+            detail = links.failures.firstOrNull()?.publicMessage?.takeIf { links.links.isEmpty() }
+                ?: "${links.links.size} streams, ${links.subtitles.size} subtitles")
         return result(provider, steps)
     }
 
