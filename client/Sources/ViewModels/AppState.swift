@@ -130,7 +130,7 @@ final class AppState {
     @ObservationIgnored private var detailsSaveGeneration: UInt64 = 0
     /// Advanced by provider setting changes made in this app (address,
     /// credentials, per-provider enable state).
-    @ObservationIgnored private var providerSettingsGeneration: UInt64 = 0
+    private var providerSettingsGeneration: UInt64 = 0
     private var detailsGeneration: DetailsCache.Generation {
         .init(engine: connection.generation, extensions: extensions.providerGeneration, settings: providerSettingsGeneration)
     }
@@ -225,8 +225,6 @@ final class AppState {
     }
     var daemonState: DaemonState { connection.daemonState }
     var daemonVersion: String?
-    private(set) var engineRecoveryError: String?
-    private(set) var credentialRestoreErrors: [String: String] = [:]
     let extensions = ExtensionsStore()
     var providers: [PluginDto] { extensions.plugins }
     var repositories: [RepositoryDto] { extensions.repositories }
@@ -294,14 +292,12 @@ final class AppState {
                     resetEngineWork()
                     connection.beginVerification(endpoint)
                     let generation = engineGeneration
-                    engineRecoveryError = nil
                     verificationTask = Task { [weak self] in
                         await self?.verifyConnection(endpoint, generation: generation)
                     }
                 } else {
                     resetEngineWork()
                     connection.invalidate(snapshot.state)
-                    engineRecoveryError = nil
                 }
             }
         }
@@ -343,7 +339,6 @@ final class AppState {
         }
         if let health {
             guard connection.acceptHealth(health, generation: generation) else {
-                engineRecoveryError = health.recoveryError
                 if let error = health.recoveryError { presentError(error) }
                 return
             }
@@ -360,7 +355,6 @@ final class AppState {
         WindowSessionRegistry.shared.cancelAllSearches()
         verificationTask?.cancel()
         bootstrapTask?.cancel()
-        credentialRestoreErrors = [:]
         extensions.engineChanged()
         WebViewSolverService.shared.reset()
         // An early search ended with the old engine.
@@ -406,7 +400,6 @@ final class AppState {
                     let health = try await DaemonClient.shared.connectAndVerify(untilRestored: true)
                     guard generation == engineGeneration, !Task.isCancelled else { return }
                     guard connection.acceptHealth(health, generation: generation) else {
-                        engineRecoveryError = health.recoveryError
                         return
                     }
                     watch.note(health.extensions, at: ContinuousClock.now)
@@ -513,9 +506,8 @@ final class AppState {
         // Credentials never persist in the engine; await resend for this generation.
         let credentialFailures = await ProviderCredentialStore.resendAll(availableProviderIds: Set(providers.filter(\.isOperational).flatMap { $0.providerIds ?? [] }))
         guard generation == engineGeneration, !Task.isCancelled else { return }
-        credentialRestoreErrors = credentialFailures
         if !credentialFailures.isEmpty {
-            presentError("Some provider credentials could not be restored. Review these providers in Extensions: " + credentialFailures.keys.sorted().joined(separator: ", "))
+            presentError(Self.credentialMessage(credentialFailures))
         }
         #if DEBUG
         await importUITestExtensionIfRequested()
@@ -547,6 +539,13 @@ final class AppState {
             // Provider capabilities (homepage, VPN) for Discover and Extensions.
             await DiscoverStore.shared.refreshProviders(preferences: preferences)
         }
+    }
+
+    /// - Parameter failures: the reason for each provider ID, which ends in the provider's name.
+    static func credentialMessage(_ failures: [String: String]) -> String {
+        let names = Set(failures.keys.map { $0.split(separator: ":", maxSplits: 1).last.map(String.init) ?? $0 }).sorted()
+        let reason = failures.min { $0.key < $1.key }?.value ?? ""
+        return "Couldn't sign in again to \(names.joined(separator: ", ")): \(reason) Check them in Extensions."
     }
 
     /// User-actionable failure from a screen that has nowhere better to show
