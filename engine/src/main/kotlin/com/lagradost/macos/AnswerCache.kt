@@ -1,6 +1,7 @@
 package com.lagradost.macos
 
 import com.lagradost.macos.models.DetailsDto
+import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.models.SubtitleDto
@@ -70,6 +71,10 @@ internal fun StreamLinkDto.textLength(): Int =
 
 /** Characters of all text in the subtitle. */
 internal fun SubtitleDto.textLength(): Int = (length(url, language, label, mimeType) + headers.textLength()).toInt()
+
+/** Characters of all text in the answer. */
+internal fun LinksResponseDto.textLength(): Long =
+    links.sumOf { it.textLength().toLong() } + subtitles.sumOf { it.textLength().toLong() } + skipped.sumOf { length(it.source, it.name) }
 
 private fun length(vararg texts: String?): Long = texts.sumOf { (it?.length ?: 0).toLong() }
 

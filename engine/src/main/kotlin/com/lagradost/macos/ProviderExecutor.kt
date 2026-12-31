@@ -525,7 +525,7 @@ object ProviderExecutor {
         synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
         synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
-            linksCache.keys.removeAll { it.startsWith(prefix) }
+            linksCache.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }
         }
     }
@@ -538,7 +538,7 @@ object ProviderExecutor {
         synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
         synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
         synchronized(linksCache) {
-            linksCache.keys.removeAll { it.startsWith(prefix) }
+            linksCache.removeAll { it.startsWith(prefix) }
             linksRevisions.keys.removeAll { it.startsWith(prefix) }
         }
     }
@@ -643,10 +643,7 @@ object ProviderExecutor {
 
     private data class CachedLinks(val response: LinksResponseDto, val storedAt: Long, val ttlMs: Long = LINKS_CACHE_TTL_MS)
 
-    private val linksCache = object : LinkedHashMap<String, CachedLinks>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedLinks>?): Boolean =
-            size > LINKS_CACHE_MAX_ENTRIES
-    }
+    private val linksCache = AnswerCache<CachedLinks>(LINKS_CACHE_MAX_ENTRIES) { it.response.textLength() }
 
     private fun linksCacheKey(provider: MainAPI, data: String) = "${PluginBridge.providerId(provider)}\u0000$data"
 
