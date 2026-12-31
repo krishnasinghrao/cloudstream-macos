@@ -55,6 +55,7 @@ internal object WorkerMain {
             onFailure = { Runtime.getRuntime().halt(1) })
         System.setOut(PrintStream(FileOutputStream(FileDescriptor.err), true))
         val input = DataInputStream(BufferedInputStream(System.`in`))
+        ProviderExecutor.remembersAnswers = false
         SolveBridge.remoteSolver = ::requestSolve
         com.lagradost.cloudstream3.utils.ExtractorRouting.fallback = ::requestExtract
         com.lagradost.cloudstream3.network.WebViewHost.resolver = ::requestMedia

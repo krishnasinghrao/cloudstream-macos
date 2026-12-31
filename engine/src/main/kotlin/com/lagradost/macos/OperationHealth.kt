@@ -59,6 +59,8 @@ internal object OperationHealth {
     fun failure(provider: MainAPI, stage: String, failure: OperationFailureDto) = record(provider, stage, failure)
 
     private fun record(provider: MainAPI, stage: String, failure: OperationFailureDto?) {
+        // A worker runs the same functions; only the engine is asked about it.
+        if (!ProviderExecutor.remembersAnswers) return
         val installationId = provider.sourcePlugin ?: return // built-in providers have no installation row
         val generation = (provider as? RemoteProvider)?.handle?.record?.generation
             ?: PluginBridge.loadedInstallation(installationId)?.generation ?: return
