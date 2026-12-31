@@ -882,7 +882,7 @@ fun getQualityFromName(qualityName: String?): Int {
     if (qualityName == null)
         return Qualities.Unknown.value
 
-    val match = qualityName.lowercase().replace("p", "").trim()
+    val match = qualityName.lowercase().substringBefore("p").trim()
     return when (match) {
         "4k" -> Qualities.P2160
         else -> null
