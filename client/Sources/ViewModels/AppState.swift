@@ -528,7 +528,7 @@ final class AppState {
         guard refreshed else { watchExtensionRestore(generation: generation); return }
         reconcileLibraryIdentities()
         // Credentials never persist in the engine; await resend for this generation.
-        let credentialFailures = await ProviderCredentialStore.resendAll(availableProviderIds: Set(providers.filter(\.isOperational).flatMap { $0.providerIds ?? [] }))
+        let credentialFailures = await ProviderCredentialStore.resendAll(for: providers)
         guard generation == engineGeneration, !Task.isCancelled else { return }
         if !credentialFailures.isEmpty {
             presentError(Self.credentialMessage(credentialFailures))

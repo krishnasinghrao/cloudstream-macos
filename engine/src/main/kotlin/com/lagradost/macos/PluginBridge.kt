@@ -456,12 +456,20 @@ object PluginBridge {
     /** Stable provider identity: `<installationId>:<name>`; built-ins use their name. */
     fun providerId(api: MainAPI): String = api.sourcePlugin?.let { "$it:${api.name}" } ?: api.name
 
+    /** Whether [text] is written like an ID, which begins with an installation's: then it is never a provider's name. */
+    internal fun isProviderId(text: String): Boolean =
+        text.substringBefore(':').let { RepositoryService.normalizedHash(it) == it }
+
+    /** Whether [idOrName] means [api]: an ID only by its ID, anything else also by its name. */
+    internal fun names(idOrName: String, api: MainAPI): Boolean =
+        providerId(api) == idOrName || (!isProviderId(idOrName) && api.name == idOrName)
+
     /** Resolves an exact provider ID, else a provider name only when unambiguous. */
     fun findProvider(idOrName: String): MainAPI? {
         val needle = idOrName.trim()
         if (needle.isEmpty()) return null
         val all = allProviders()
-        return all.firstOrNull { providerId(it) == needle } ?: all.singleOrNull { it.name == needle }
+        return all.firstOrNull { providerId(it) == needle } ?: all.singleOrNull { names(needle, it) }
     }
 
     fun allProviders(): List<MainAPI> = APIHolder.allProviders.withLock { APIHolder.allProviders.toList() }

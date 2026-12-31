@@ -501,6 +501,7 @@ class WorkerPipeTest {
         assertEquals(kept, WorkerHandle.accepted(kept), "an honest answer is taken as it is")
 
         for (refused in listOf(said.copy(providers = listOf(provider.copy(mainUrl = "https://" + "h".repeat(2_000)))),
+            said.copy(providers = listOf(provider.copy(name = "b".repeat(64) + ":Site"))), said.copy(providers = listOf(provider.copy(name = "b".repeat(64)))),
             said.copy(jarHashes = List(65) { "a".repeat(64) }), said.copy(extractors = listOf(ExtractorDescriptor("E", "e".repeat(2_001)))))) {
             assertFailsWith<IllegalArgumentException> { WorkerHandle.accepted(refused) }
         }

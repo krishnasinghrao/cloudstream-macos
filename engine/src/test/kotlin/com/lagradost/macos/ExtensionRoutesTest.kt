@@ -141,6 +141,16 @@ class ExtensionRoutesTest {
         } finally { com.lagradost.cloudstream3.APIHolder.allProviders.remove(api) }
     }
 
+    @Test fun `credentials for an extension that isn't loaded wait until it is`() = RouteHarness().use { http ->
+        http.post("/plugins/install", """{"repoUrl":"${repo.url}","internalName":"Ext"}""")
+        assertEquals(200, http.post("/plugins/setEnabled", """{"installationId":"$id","enabled":false}""").status)
+        val response = http.post("/plugins/config", """{"providerId":"$id:FakeProvider","credentials":"s3cret"}""")
+        assertEquals(200, response.status, response.body)
+        assertEquals("true", response.json.obj().str("pending"))
+        assertEquals("$id:FakeProvider", response.json.obj().str("providerId"))
+        assertEquals("s3cret", ProviderOverrides.workerConfig(id).getValue("FakeProvider").credentials)
+    }
+
     @Test fun `provider settings distinguish unchanged set clear and reset`() = RouteHarness().use { http ->
         val api = object : com.lagradost.cloudstream3.MainAPI() { override var name = "Configurable"; override var mainUrl = "https://a.invalid" }
         api.sourcePlugin = id

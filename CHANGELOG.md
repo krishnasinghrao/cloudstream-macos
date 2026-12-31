@@ -70,6 +70,7 @@ extensions run only while you use them, and downloads wait instead of failing.
   opening.
 - **Sources come in your order**: the one you picked for the title, then the order and the quality in
   Settings. The app no longer learns which ones to try first, and that setting is gone.
+- **Extensions are told apart by their ID alone**, also when two offer the same name.
 - **Comparing titles**: the code extensions use to find the closest title is now
   CloudStream's own, because the library's licence didn't fit the app's.
   Matches stay the same.
@@ -101,6 +102,8 @@ extensions run only while you use them, and downloads wait instead of failing.
 - **Quality labels** such as "1080p60" are read as 1080p, and protected streams keep their
   key when another extension finds them.
 - **A download no longer fails** because the app was locked during a site check.
+- **An extension that was off when CloudStream started** has its saved login again as soon
+  as you switch it on.
 - **Sync All and Disable All** no longer pause between one entry and the next.
 - **Temporary files of extensions** are removed when they next start.
 - **The window stays quick** while downloads run, backups are written or a disk with
