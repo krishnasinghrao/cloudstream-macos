@@ -330,7 +330,6 @@ final class LibraryStore {
             version += 1
             galleryVersion &+= 1
             adoptUnownedProgress()
-            mergeStrongMatchesLogged()
             movePageEntriesToTitlesLogged()
             removeDownloadOrphansLogged()
             clearLegacyLearnedSourcesLogged()
@@ -2087,12 +2086,23 @@ final class LibraryStore {
         do {
             let report = try performIdentityMigration(providers: providers)
             identityMigrationFailure = nil
-            foldMirroredTitlesLogged()
+            joinSourcesLogged()
             return report
         } catch {
             identityMigrationFailure = error.localizedDescription
+            // A conflict in one title doesn't hold up the others.
+            if case ImportError.identityConflict = error { joinSourcesLogged() }
             throw error
         }
+    }
+
+    /// Which source leads a title depends on the installed extensions, so
+    /// nothing is merged until the engine has listed them.
+    private func joinSourcesLogged() {
+        foldMirroredTitlesLogged()
+        guard !installedProviders.isEmpty else { return }
+        mergeStrongMatchesLogged()
+        leadWithInstalledSourcesLogged()
     }
 
     /// Entries of one title saved from different mirrors of its provider
@@ -2468,12 +2478,7 @@ final class LibraryStore {
         else if source.lastEpisodeData == survivor.lastEpisodeData { takeSource = source.progressSeconds > survivor.progressSeconds }
         else { takeSource = sourceHasProgress && activity(source) > activity(survivor) }
         if takeSource {
-            survivor.lastEpisodeData = source.lastEpisodeData
-            survivor.lastSeason = source.lastSeason
-            survivor.lastEpisode = source.lastEpisode
-            survivor.lastAudio = source.lastAudio
-            survivor.progressSeconds = source.progressSeconds
-            survivor.totalDurationSeconds = source.totalDurationSeconds
+            Self.copyResumePointer(from: source, to: survivor)
             survivor.progressUpdatedAt = source.progressUpdatedAt ?? survivor.progressUpdatedAt
         }
         survivor.lastUpdated = max(survivor.lastUpdated, source.lastUpdated)
@@ -2489,6 +2494,15 @@ final class LibraryStore {
             if keepingDates { title[keyPath: field] = [title[keyPath: field], source[keyPath: field]].compactMap { $0 }.max() }
             else { stamp(title, field) }
         }
+    }
+
+    private static func copyResumePointer(from source: StoredMediaItem, to kept: StoredMediaItem) {
+        kept.lastEpisodeData = source.lastEpisodeData
+        kept.lastSeason = source.lastSeason
+        kept.lastEpisode = source.lastEpisode
+        kept.lastAudio = source.lastAudio
+        kept.progressSeconds = source.progressSeconds
+        kept.totalDurationSeconds = source.totalDurationSeconds
     }
 
     /// Two history rows for one episode: the furthest position, watched if
@@ -3869,17 +3883,17 @@ extension LibraryStore {
         }
     }
 
-    /// Merges every strong match already in the library (each launch and
-    /// after a restore): same normalised title, same type, same known year,
+    /// Merges every strong match already in the library (once the installed
+    /// extensions are known, and after a restore): same normalised title, same type, same known year,
     /// except titles the user took apart. Returns the number of sources
     /// merged.
     @discardableResult
     func mergeStrongMatches() throws -> Int {
         var merged = 0
         try withMutation(shared: false) { context in
-            let candidates = try context.fetch(FetchDescriptor<StoredMediaItem>(
-                predicate: #Predicate { $0.mergedIntoID == nil && $0.releaseYear != nil && ($0.watchTypeRaw != -1 || $0.isFavorite) },
-            )).filter { !$0.keptSeparate }
+            let candidates = try titles(in: context)
+                .filter { $0.mergedIntoID == nil && $0.releaseYear != nil && ($0.watchTypeRaw != -1 || $0.isFavorite) && !$0.keptSeparate }
+                .map(\.item)
             let groups = Dictionary(grouping: candidates.compactMap { item in Self.strongMatchKey(item).map { ($0, item) } }, by: \.0)
                 .values.filter { $0.count > 1 }.map { $0.map(\.1) }
             guard !groups.isEmpty else { return }
@@ -3898,6 +3912,39 @@ extension LibraryStore {
     fileprivate func mergeStrongMatchesLogged() {
         do { try mergeStrongMatches() }
         catch { DaemonLog.client("library.merge_failed", fields: ["error": error.localizedDescription]) }
+    }
+
+    /// A title whose extension was removed is led by a source that still works,
+    /// if it has one, and goes on there where it was left.
+    private func leadWithInstalledSourcesLogged() {
+        do {
+            try withMutation(shared: false) { context in
+                let rows = try titles(in: context)
+                let sources = Dictionary(grouping: rows.filter { $0.mergedIntoID != nil }, by: \.mergedIntoID)
+                let stranded = rows.compactMap { title -> (title: StoredMediaItem, working: [StoredMediaItem])? in
+                    guard title.mergedIntoID == nil, let merged = sources[title.id], !isInstalled(title.item) else { return nil }
+                    let working = merged.map(\.item).filter { isInstalled($0) }
+                    return working.isEmpty ? nil : (title.item, working)
+                }
+                guard !stranded.isEmpty else { return }
+                let plays = try lastPlays(of: stranded.flatMap { [$0.title] + $0.working }, in: context)
+                for (title, working) in stranded {
+                    guard let chosen = primary(of: working, plays: plays) else { continue }
+                    if let play = plays[title.id], play > plays[chosen.id] ?? .distantPast {
+                        Self.copyResumePointer(from: title, to: chosen)
+                        chosen.progressUpdatedAt = [chosen.progressUpdatedAt, title.progressUpdatedAt].compactMap { $0 }.max()
+                        chosen.lastUpdated = max(chosen.lastUpdated, title.lastUpdated)
+                    }
+                    try promote(chosen, in: context)
+                }
+                try save(context: context)
+                DaemonLog.client("library.sources_led", fields: ["count": String(stranded.count)])
+            }
+        } catch { DaemonLog.client("library.sources_lead_failed", fields: ["error": error.localizedDescription]) }
+    }
+
+    private func isInstalled(_ title: StoredMediaItem) -> Bool {
+        installedProviders.contains { title.providerID?.isEmpty == false ? $0.id == title.providerID : $0.name == title.providerName }
     }
 
     /// Merges [item] with the library titles it strongly matches, if any.
@@ -3933,9 +3980,7 @@ extension LibraryStore {
     private func primary(of titles: [StoredMediaItem], plays: [String: Date]) -> StoredMediaItem? {
         func activity(_ item: StoredMediaItem) -> Date { max(item.lastUpdated, item.progressUpdatedAt ?? .distantPast) }
         // Empty until the engine has listed its providers.
-        let usable = titles.filter { title in
-            installedProviders.contains { title.providerID?.isEmpty == false ? $0.id == title.providerID : $0.name == title.providerName }
-        }
+        let usable = titles.filter { isInstalled($0) }
         let candidates = usable.isEmpty ? titles : usable
         let played = candidates.filter { plays[$0.id] != nil }.max { (plays[$0.id] ?? .distantPast) < (plays[$1.id] ?? .distantPast) }
         return played ?? candidates.max { activity($0) < activity($1) }
