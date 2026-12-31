@@ -346,10 +346,7 @@ final class AppState {
             generation = engineGeneration
         }
         if let health {
-            guard connection.acceptHealth(health, generation: generation) else {
-                if let error = health.recoveryError { presentError(error) }
-                return
-            }
+            guard connection.acceptHealth(health, generation: generation) else { return }
             daemonVersion = health.version
             // A relayed stream belonged to the previous engine (section 9).
             player.engineReconnected()
@@ -391,6 +388,17 @@ final class AppState {
     /// Restarts the engine; `safeMode` starts it without loading extension code.
     func restartEngine(safeMode: Bool) {
         DaemonSupervisor.shared.restart(safeMode: safeMode)
+    }
+
+    /// The engine can't read its list of extensions, and starting it again changes nothing.
+    var isExtensionListDamaged: Bool { connection.isFailed && connection.health?.recoveryError != nil }
+
+    func startWithoutExtensions() {
+        do {
+            try EngineDataRoot.setStateAside()
+            DaemonLog.client("engine.state_set_aside")
+            DaemonSupervisor.shared.restart()
+        } catch { presentError("Couldn't set the damaged list aside: \(error.localizedDescription)") }
     }
 
     /// Extensions restore in the background after the engine is reachable.
