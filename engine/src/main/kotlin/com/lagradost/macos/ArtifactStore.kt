@@ -59,30 +59,3 @@ internal object ArtifactStore {
         return Collected(sources, translations, removedProofs)
     }
 }
-
-/** A marker exists only while a generation's plugin code is being loaded.
- * A marker left behind at startup means that load crashed or hung the engine. */
-internal object LoadingMarkers {
-    private fun file(record: DaemonState.InstalledExtension) =
-        File(CloudDirs.loadingMarkerDir, "${record.id}.${record.generation.filter { it.isLetterOrDigit() || it == '-' }}")
-
-    fun begin(record: DaemonState.InstalledExtension) {
-        AtomicFiles.write(file(record).toPath(), ByteArray(0))
-    }
-
-    fun end(record: DaemonState.InstalledExtension) {
-        Files.deleteIfExists(file(record).toPath())
-    }
-
-    /** (installationId, generation) pairs left by an interrupted load. */
-    fun leftovers(): List<Pair<String, String>> =
-        (CloudDirs.loadingMarkerDir.listFiles() ?: emptyArray()).mapNotNull { f ->
-            val id = f.name.substringBefore('.')
-            val generation = f.name.substringAfter('.', "")
-            if (RepositoryService.normalizedHash(id) == id && generation.isNotEmpty()) id to generation else null
-        }
-
-    fun clearAll() {
-        (CloudDirs.loadingMarkerDir.listFiles() ?: emptyArray()).forEach { it.delete() }
-    }
-}

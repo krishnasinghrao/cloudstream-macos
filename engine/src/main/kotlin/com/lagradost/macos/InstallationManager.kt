@@ -116,7 +116,7 @@ internal class InstallationManager(
         withTimeoutOrNull(timeoutMs) { restoring.first { it.phase != "idle" && it.phase != "restoring" } }
     }
 
-    data class RestoreState(val phase: String = "idle", val restored: Int = 0, val failed: Int = 0, val quarantined: Int = 0)
+    data class RestoreState(val phase: String = "idle", val restored: Int = 0, val failed: Int = 0)
 
     private fun read() = DaemonState.snapshot()
     private fun write(transform: (DaemonState.PersistedState) -> DaemonState.PersistedState) = DaemonState.update(transform)
@@ -505,13 +505,11 @@ internal class InstallationManager(
         record.revokedReason?.let { errors[id] = it; return false }
         record.quarantinedReason?.let { errors[id] = it; return false }
         if (runtime.isCurrent(record)) { noteStarted(record); return true }
-        var marked = false
         return try {
             DaemonRuntime.policy.requireRepository(record.repositoryUrl, userInitiated = false)
             DaemonRuntime.policy.requireTier(record.tier, record.repositoryUrl)
             val anchor = read().repositoryTrust[record.repositoryUrl]
             proofs.verify(record, anchor)
-            LoadingMarkers.begin(record); marked = true
             val artifact = ArtifactStore.source(record.artifactHash)
             val prepared = if (prepareTimeoutMs == null) runtime.prepare(record, artifact, reuseTranslation = true)
                 else prepareWithin(prepareTimeoutMs, record, artifact)
@@ -552,8 +550,6 @@ internal class InstallationManager(
             errors[id] = message
             DaemonLog.warn("installation.restore_failed", mapOf("installation" to id, "error" to failure.javaClass.simpleName))
             false
-        } finally {
-            if (marked) runCatching { LoadingMarkers.end(record) }
         }
     }
 
@@ -571,23 +567,11 @@ internal class InstallationManager(
         }
     }
 
-    /** Startup: quarantine generations that crashed the engine while loading,
-     * then restore enabled receipts in the background with bounded parallelism. */
+    /** Startup: restores enabled receipts in the background with bounded parallelism. */
     suspend fun restoreAll(parallelism: Int = 4, perExtensionTimeoutMs: Long = 20_000): RestoreState {
         if (DaemonState.recoveryError != null) return RestoreState("recovery").also { restoring.value = it }
         restoring.value = RestoreState("restoring")
-        var quarantined = 0
-        LoadingMarkers.leftovers().forEach { (id, generation) ->
-            val record = read().installations[id]
-            if (record != null && record.generation == generation && record.quarantinedReason == null) {
-                write { it.copy(installations = it.installations + (id to record.copy(
-                    quarantinedReason = "The engine stopped while this extension was loading. Retry to load it again."))) }
-                AuditLog.record("extension.quarantine", mapOf("installation" to id, "generation" to generation), "system")
-                quarantined++
-            }
-        }
-        LoadingMarkers.clearAll()
-        if (DaemonRuntime.safeMode) return RestoreState("safe_mode", quarantined = quarantined).also { restoring.value = it }
+        if (DaemonRuntime.safeMode) return RestoreState("safe_mode").also { restoring.value = it }
         val targets = read().installations.values.filter { it.enabled && it.revokedReason == null && it.quarantinedReason == null }
         val gate = Semaphore(parallelism.coerceAtLeast(1))
         val results = coroutineScope {
@@ -603,7 +587,7 @@ internal class InstallationManager(
                 }
             }.awaitAll()
         }
-        return RestoreState("ready", results.count { it }, results.count { !it }, quarantined).also { restoring.value = it }
+        return RestoreState("ready", results.count { it }, results.count { !it }).also { restoring.value = it }
     }
 
     // ------------------------------------------------------------------ reconciliation after sync

@@ -113,8 +113,8 @@ fun main(args: Array<String>) {
     // Local structured logging (SEC-03) — first, so everything after is recorded.
     DaemonLog.init()
     DaemonLog.info("daemon.starting", mapOf("ipcVersion" to HealthDto.IPC_VERSION))
-    // Older versions kept a record of what was used here, titles' sources included; nothing reads it now.
-    runCatching { java.io.File(CloudDirs.stateDir, "worker-usage.json").delete() }
+    // Older versions noted here what was used, titles' sources included, and what was being loaded; nothing reads it now.
+    for (name in listOf("worker-usage.json", "loading")) SafeFiles.deleteTree(java.io.File(CloudDirs.stateDir, name))
     Metrics.startedAtMs // initialize the uptime clock at launch, not at the first /health request
 
     // Persisted state: repositories, disabled providers, overrides, network.
@@ -161,7 +161,7 @@ fun main(args: Array<String>) {
                 RepositoryService.installations.migrateLegacyArtifacts()
                 val result = RepositoryService.installations.restoreAll()
                 DaemonLog.info("extensions.restored", mapOf("phase" to result.phase, "restored" to result.restored,
-                    "failed" to result.failed, "quarantined" to result.quarantined))
+                    "failed" to result.failed))
                 RepositoryService.installations.collectGarbage()
                 com.lagradost.macos.worker.StaleTranslations.start()
             } catch (failure: Throwable) {
@@ -255,7 +255,7 @@ fun Application.module() {
                     providersLoaded = PluginBridge.allProviders().size,
                     recoveryError = DaemonState.recoveryError,
                     extensions = RepositoryService.installations.restoreState.let {
-                        com.lagradost.macos.models.ExtensionHealthDto(it.phase, it.restored, it.failed, it.quarantined)
+                        com.lagradost.macos.models.ExtensionHealthDto(it.phase, it.restored, it.failed)
                     },
                     safeMode = DaemonRuntime.safeMode,
                     policyManaged = DaemonRuntime.policy.managed,

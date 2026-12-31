@@ -718,20 +718,24 @@ class InstallationLifecycleTest {
         assertNull(runtime.generation(id))
     }
 
-    @Test fun `a load interrupted by a crash quarantines that generation at next start`() = runBlocking<Unit> {
+    @Test fun `an engine that ended while it loaded an extension loads it at the next start`() = runBlocking<Unit> {
         publish(v1, 1)
-        val manager = manager()
-        val record = manager.install(repo.url, "Ext")
-        runtime.remove(id)
-        LoadingMarkers.begin(record) // simulate the engine dying while loading
-        val result = manager.restoreAll()
-        assertEquals(1, result.quarantined)
-        assertNotNull(DaemonState.snapshot().installations.getValue(id).quarantinedReason)
-        assertNull(runtime.generation(id))
-        assertEquals("quarantined", RepositoryService.installedPlugins().single().state)
-        assertTrue(manager.retry(id))
+        manager().install(repo.url, "Ext")
+        // The new engine has the same files and none of the old one's memory.
+        runtime = FakeRuntime()
+        val entered = CompletableDeferred<Unit>()
+        val never = CountDownLatch(1)
+        runtime.onPrepare = { entered.complete(Unit); never.await(10, TimeUnit.SECONDS); error("the engine was ended") }
+        val ending = launch(Dispatchers.IO) { manager().restoreAll() }
+        withTimeout(5_000) { entered.await() }
+
+        runtime = FakeRuntime()
+        DaemonState.load()
+        assertEquals(1, manager().restoreAll().restored)
         assertNull(DaemonState.snapshot().installations.getValue(id).quarantinedReason)
         assertNotNull(runtime.generation(id))
+        never.countDown()
+        ending.join()
     }
 
     @Test fun `safe mode loads nothing but keeps receipts manageable`() = runBlocking<Unit> {
