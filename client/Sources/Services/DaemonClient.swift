@@ -306,29 +306,19 @@ actor DaemonClient {
 
     /// Page 1 of a homepage, section by section (`GET /home/stream`).
     nonisolated func homeStream(provider: String, page: Int = 1) -> AsyncThrowingStream<HomeStreamEventDto, Error> {
-        eventStream(path: "home/stream") { client, continuation in
-            let request = try await client.makeRequest("home/stream", queryItems: [
-                URLQueryItem(name: "plugin", value: provider),
-                URLQueryItem(name: "page", value: String(page)),
-            ])
-            let (bytes, response) = try await Self.session.bytes(for: request)
-            try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" || $0.type == "error" })
-        }
+        eventStream("home/stream", queryItems: [
+            URLQueryItem(name: "plugin", value: provider),
+            URLQueryItem(name: "page", value: String(page)),
+        ]) { $0.type == "done" || $0.type == "error" }
     }
 
     /// Progressive search over NDJSON: each provider has a 5 s barrier.
     nonisolated func searchStream(_ query: String, plugins: [String]? = nil) -> AsyncThrowingStream<SearchStreamEventDto, Error> {
-        eventStream(path: "search/stream") { client, continuation in
-            var queryItems = [URLQueryItem(name: "q", value: query)]
-            if let plugins, !plugins.isEmpty {
-                queryItems.append(URLQueryItem(name: "plugins", value: plugins.joined(separator: ",")))
-            }
-            let request = try await client.makeRequest("search/stream", queryItems: queryItems)
-            let (bytes, response) = try await Self.session.bytes(for: request)
-            try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" })
+        var queryItems = [URLQueryItem(name: "q", value: query)]
+        if let plugins, !plugins.isEmpty {
+            queryItems.append(URLQueryItem(name: "plugins", value: plugins.joined(separator: ",")))
         }
+        return eventStream("search/stream", queryItems: queryItems) { $0.type == "done" }
     }
 
     /// - Parameter refresh: bypass the daemon's 10-minute details cache (⌘R).
@@ -414,24 +404,12 @@ actor DaemonClient {
 
     /// One provider-test result as each finishes (`POST /test/run`).
     nonisolated func providerTestStream(providers: [String] = [], query: String? = nil) -> AsyncThrowingStream<ProviderTestEventDto, Error> {
-        eventStream(path: nil) { client, continuation in
-            let body = try JSONEncoder().encode(ProviderTestRequestDto(providers: providers, query: query))
-            let request = try await client.makeRequest("test/run", body: body)
-            let (bytes, response) = try await Self.session.bytes(for: request)
-            try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" })
-        }
+        eventStream("test/run", body: ProviderTestRequestDto(providers: providers, query: query), isDemand: false) { $0.type == "done" }
     }
 
     /// Progressive link resolution over NDJSON `POST /links/stream`.
     nonisolated func linksStream(provider: String, data: String, refresh: Bool = false, budgetMs: Int? = nil) -> AsyncThrowingStream<LinksStreamEventDto, Error> {
-        eventStream(path: "links/stream") { client, continuation in
-            let body = try JSONEncoder().encode(LinksRequestDto(plugin: provider, data: data, refresh: refresh, budgetMs: budgetMs))
-            let request = try await client.makeRequest("links/stream", body: body)
-            let (bytes, response) = try await Self.session.bytes(for: request)
-            try Self.validate(response, data: nil)
-            try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation) { $0.type == "done" })
-        }
+        eventStream("links/stream", body: LinksRequestDto(plugin: provider, data: data, refresh: refresh, budgetMs: budgetMs)) { $0.type == "done" }
     }
 
     // MARK: - Anti-bot solve bridge
@@ -524,18 +502,27 @@ actor DaemonClient {
         return request
     }
 
-    /// Owns producer completion and cancellation for every NDJSON endpoint.
-    /// A nil path preserves provider diagnostics' passive demand accounting.
+    /// The events of an NDJSON endpoint, until the one that `isDone`. A refusal
+    /// throws with the engine's reason, as an ordinary request's does.
+    /// - Parameter isDemand: false for provider diagnostics, which say nothing
+    ///   about the app being in use.
     nonisolated private func eventStream<Event: Decodable & Sendable>(
-        path: String?,
-        produce: @escaping @Sendable (DaemonClient, AsyncThrowingStream<Event, Error>.Continuation) async throws -> Void
+        _ path: String, queryItems: [URLQueryItem] = [], body: (any Encodable & Sendable)? = nil, isDemand: Bool = true,
+        isDone: @escaping @Sendable (Event) -> Bool
     ) -> AsyncThrowingStream<Event, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                let demand = path.map(EngineDemand.begin)
+                let demand = isDemand ? EngineDemand.begin(path) : nil
                 defer { demand?.end() }
                 do {
-                    try await produce(self, continuation)
+                    let request = try await self.makeRequest(path, queryItems: queryItems, body: body.map { try JSONEncoder().encode($0) })
+                    let (bytes, response) = try await Self.session.bytes(for: request)
+                    var refusal = Data()
+                    if (response as? HTTPURLResponse)?.statusCode != 200 {
+                        for try await byte in bytes.prefix(64 * 1024) { refusal.append(byte) }
+                    }
+                    try Self.validate(response, data: refusal)
+                    try await Self.requireDone(Self.consumeEvents(NDJSONLines(bytes), into: continuation, isDone: isDone))
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -604,17 +591,17 @@ actor DaemonClient {
         return data
     }
 
-    nonisolated static func validate(_ response: URLResponse, data: Data?) throws {
+    nonisolated static func validate(_ response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw DaemonError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 423 { throw DaemonError.appLocked }
-            if let typed = data.flatMap({ try? JSONDecoder().decode(ExtensionErrorDto.self, from: $0) }) {
+            if let typed = try? JSONDecoder().decode(ExtensionErrorDto.self, from: data) {
                 throw DaemonError.extensionFailure(code: typed.code, message: typed.error)
             }
-            let errorObj = data.flatMap { try? JSONDecoder().decode(ErrorResponseDto.self, from: $0) }
+            let errorObj = try? JSONDecoder().decode(ErrorResponseDto.self, from: data)
             if errorObj?.error == "locked" { throw DaemonError.appLocked }
             if let failure = errorObj?.failure { throw DaemonError.operationFailure(failure) }
-            let detail = errorObj?.detail ?? errorObj?.error ?? data.flatMap { String(data: $0, encoding: .utf8) }
+            let detail = errorObj?.detail ?? errorObj?.error ?? (data.isEmpty ? nil : String(data: data, encoding: .utf8))
             DaemonLog.client("ipc.http_error", fields: ["status": String(http.statusCode), "error": errorObj?.error ?? ""])
             throw DaemonError.http(statusCode: http.statusCode, detail: detail)
         }

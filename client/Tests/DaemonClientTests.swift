@@ -220,6 +220,28 @@ final class DaemonClientTests: XCTestCase {
         XCTAssertNil(request["budgetMs"])
     }
 
+    func testARefusedStreamKeepsTheEnginesReason() async throws {
+        let server = try RangeHTTPServer()
+        // The fixture answers a refusal with the text "error".
+        server.set("/links/stream", .init(body: Data(), status: 422))
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: server.port, token: "t"))
+        do {
+            for try await _ in client.linksStream(provider: "inst:Provider", data: "episode") {}
+            XCTFail("a refusal must be thrown")
+        } catch { XCTAssertEqual(error.localizedDescription, "error") }
+
+        let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(URL(string: "http://127.0.0.1/links/stream")), statusCode: 422,
+                                                     httpVersion: nil, headerFields: nil))
+        let reason = "The extension is turned off. Turn it on in Settings ▸ Extensions."
+        XCTAssertThrowsError(try DaemonClient.validate(response, data: Data(#"{"error":"provider_unavailable","detail":"\#(reason)"}"#.utf8))) {
+            XCTAssertEqual($0.localizedDescription, reason)
+        }
+        XCTAssertThrowsError(try DaemonClient.validate(response, data: Data())) {
+            XCTAssertEqual($0.localizedDescription, "The engine couldn't complete that request (error 422).")
+        }
+    }
+
     // MARK: - Stream completion
 
     private struct Lines: AsyncSequence, Sendable {
