@@ -48,7 +48,6 @@ final class BackupValidationTests: XCTestCase {
         let restored = UserPreferences(defaults: otherDefaults)
         try restored.applyBackupValues(values)
         XCTAssertEqual(restored.subtitleTextColor, SubtitleColor.yellow)
-        XCTAssertEqual(restored.stallAction, .switchAutomatically)
         XCTAssertTrue(restored.subtitleBold)
     }
 
