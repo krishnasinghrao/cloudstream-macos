@@ -28,7 +28,7 @@ final class EpisodeUpdateChecker {
     private let requestNotificationAuthorization: @MainActor () async -> Bool
     private let deliverNotification: @MainActor (UNNotificationRequest) async throws -> Void
     private var loop: Task<Void, Never>?
-    private var run: Task<Void, Never>?
+    private var run: Task<Bool, Never>?
     var isRunning: Bool { run != nil }
 
     init(library: LibraryStore = .shared, preferences: UserPreferences = .shared,
