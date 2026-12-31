@@ -917,7 +917,7 @@ final class DownloadService {
         guard !held.isEmpty || isInternetHeld else { return }
         let drives = self.drives
         let free = await Task.detached(priority: .utility) {
-            Set(held.filter { DownloadService.destinationProblem($0.directory, part: $0.part, total: $0.total, drives: drives)?.isHold != true }.map(\.id))
+            Set(held.filter { DownloadService.destinationProblem($0.directory, part: $0.part, total: $0.total, drives: drives)?.isHold != true }.map { $0.id })
         }.value
         if isInternetHeld, await internetWorks() { endInternetHold() }
         guard !isTerminating else { return }

@@ -127,7 +127,7 @@ unscrambled is written, not even for a moment.
   the name of the file (`-/decryption_key <file>`, a small patch in
   `scripts/media-patches`). ffmpeg's own output, which could quote a key, is
   only read for the kind of error and never logged.
-- **Nowhere else:** not in the downloads list, logs, the diagnostics export,
+- **Nowhere else:** not in the downloads list, logs, the exported logs,
   or backups (`KeyedDownloadTests`). Nothing passes it to Spotlight or to an AI
   client.
 - **No part left open:** ffmpeg marks a track as encrypted even where its MP4
