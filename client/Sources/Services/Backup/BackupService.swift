@@ -118,11 +118,7 @@ final class BackupService {
     }
 
     var backupsDirectory: URL {
-        if let backupsDirectoryOverride { return backupsDirectoryOverride }
-        if let isolated = AppEnvironment.directory("Backups") { return isolated }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("CloudStream/Backups", isDirectory: true)
+        backupsDirectoryOverride ?? AppEnvironment.supportDirectory("Backups")
     }
 
     // MARK: Build & write
