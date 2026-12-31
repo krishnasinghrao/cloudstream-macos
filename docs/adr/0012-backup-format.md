@@ -208,3 +208,15 @@ stays is the verified copy before titles get a new identity; the newest five of
 each kind are kept, as for mirrored titles. A title that couldn't be given its
 identity never keeps the library shut: it opens as it was, and the banner offers
 to try again.
+
+## Backups off the main thread, and a library that won't open (2026-12-31)
+
+The daily backups and the copy before a restore are read and written off the
+main thread, one run at a time; none starts while a restore writes the library,
+and a restore begins only after its copy is finished. An extension setup that
+waits to be finished is kept as its lists alone, not with the whole backup.
+
+A library file that can't be opened can be set aside: its files, stills and
+chosen posters move to `Damaged Library <date>` beside the backups' folder,
+nothing is deleted, and an empty library opens in its place, to be filled from a
+daily backup.
