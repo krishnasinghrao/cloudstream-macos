@@ -38,7 +38,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -231,7 +230,7 @@ object ProviderExecutor {
         val key = searchCacheKey(provider, query)
         if (fresh) return runSearch(provider, query, starts, key, expected)
         cachedSearch(key)?.let { return it }
-        return joinSearchFlight(key) { runSearch(provider, query, starts, key, expected) }
+        return searchFlights.join(key) { runSearch(provider, query, starts, key, expected) }
     }
 
     private suspend fun runSearch(provider: MainAPI, query: String, starts: FanOutStarts?,
@@ -299,42 +298,11 @@ object ProviderExecutor {
         synchronized(searchCache) { if (cacheGeneration.get() == generation) searchCache[key] = CachedSearch(result, now()) }
     }
 
-    /** One search shared by identical requests in flight (the last caller to leave stops it). */
-    private class SearchFlight {
-        val result = CompletableDeferred<ProviderSearchResult>()
-        var job: Job? = null
-        var waiting = 0
-    }
+    /** Where shared loads run, outside any one caller. */
+    private val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val searchFlights = HashMap<String, SearchFlight>()
-
-    private suspend fun joinSearchFlight(key: String, search: suspend () -> ProviderSearchResult): ProviderSearchResult {
-        val flight = synchronized(searchFlights) {
-            val flight = searchFlights[key]?.takeIf { !it.result.isCompleted } ?: SearchFlight().also { flight ->
-                searchFlights[key] = flight
-                flight.job = flightScope.launch {
-                    val outcome = runCatching { search() }
-                    synchronized(searchFlights) { if (searchFlights[key] === flight) searchFlights.remove(key) }
-                    outcome.fold({ flight.result.complete(it) }, { flight.result.completeExceptionally(it) })
-                }
-            }
-            flight.waiting += 1
-            flight
-        }
-        try {
-            return flight.result.await()
-        } finally {
-            val abandoned = synchronized(searchFlights) {
-                flight.waiting -= 1
-                if (flight.waiting == 0 && !flight.result.isCompleted) {
-                    if (searchFlights[key] === flight) searchFlights.remove(key)
-                    flight.job
-                } else null
-            }
-            // The last caller leaves once the search has stopped, as when it ran the search itself.
-            abandoned?.let { withContext(kotlinx.coroutines.NonCancellable) { it.cancelAndJoin() } }
-        }
-    }
+    /** One search shared by identical requests in flight. */
+    private val searchFlights = Flights<ProviderSearchResult>(flightScope)
 
     private suspend fun executeSearch(provider: MainAPI, query: String): ProviderSearchResult {
         val start = System.nanoTime()
@@ -362,11 +330,8 @@ object ProviderExecutor {
     // ------------------------------------------------------------------ home
 
     /**
-     * Provider homepage shelves via MainAPI.getMainPage(page, request).
-     * Providers without a homepage throw NotImplementedError from the base
-     * method; that surfaces as an empty home response, not a crash.
-     */
-    /**
+     * Provider homepage shelves via MainAPI.getMainPage(page, request); empty
+     * for a provider without a homepage.
      * @param onShelf called with each homepage request's sections as soon as
      *   they load, so a first Home can show its first shelves without waiting
      *   for the slowest one (`/home/stream`). The returned page is the same
@@ -494,14 +459,21 @@ object ProviderExecutor {
     private val cacheGeneration = java.util.concurrent.atomic.AtomicLong()
 
     /**
-     * Takes running searches, details loads and link resolutions whose key
-     * [matches] out of the join tables: callers already waiting keep their answer, but a new request
-     * starts its own load on the extension as it is now.
+     * Drops what is remembered under a key that [matches], and takes running
+     * loads out of the join tables: callers already waiting keep their answer,
+     * but a new request starts its own load on the extension as it is now.
      */
-    private fun forgetFlights(matches: (String) -> Boolean) {
-        synchronized(searchFlights) { searchFlights.keys.removeAll(matches) }
-        synchronized(detailsFlights) { detailsFlights.keys.removeAll(matches) }
+    private fun forget(matches: (String) -> Boolean) {
+        cacheGeneration.incrementAndGet()
+        searchFlights.forget(matches)
+        detailsFlights.forget(matches)
         synchronized(linksFlights) { linksFlights.keys.removeAll(matches) }
+        synchronized(detailsCache) { detailsCache.removeAll(matches) }
+        synchronized(searchCache) { searchCache.removeAll(matches) }
+        synchronized(linksCache) {
+            linksCache.removeAll(matches)
+            linksRevisions.keys.removeAll(matches)
+        }
     }
 
     /**
@@ -510,39 +482,15 @@ object ProviderExecutor {
      * replaced plugin never serves its predecessor's results.
      */
     fun invalidateCaches() {
-        cacheGeneration.incrementAndGet()
-        forgetFlights { true }
-        synchronized(detailsCache) { detailsCache.clear() }
-        synchronized(searchCache) { searchCache.clear() }
-        synchronized(linksCache) { linksCache.clear(); linksRevisions.clear() }
+        forget { true }
         DaemonLog.info("provider.caches_invalidated")
     }
 
     /** Drops cached responses produced by one provider (extension or built-in). */
-    fun invalidateProvider(providerId: String) {
-        val prefix = "$providerId\u0000"
-        cacheGeneration.incrementAndGet()
-        forgetFlights { it.startsWith(prefix) }
-        synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
-        synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
-        synchronized(linksCache) {
-            linksCache.removeAll { it.startsWith(prefix) }
-            linksRevisions.keys.removeAll { it.startsWith(prefix) }
-        }
-    }
+    fun invalidateProvider(providerId: String) = forget { it.startsWith("$providerId\u0000") }
 
     /** Drops cached responses produced by one installation's providers. */
-    fun invalidateCaches(installationId: String) {
-        val prefix = "$installationId:"
-        cacheGeneration.incrementAndGet()
-        forgetFlights { it.startsWith(prefix) }
-        synchronized(detailsCache) { detailsCache.removeAll { it.startsWith(prefix) } }
-        synchronized(searchCache) { searchCache.removeAll { it.startsWith(prefix) } }
-        synchronized(linksCache) {
-            linksCache.removeAll { it.startsWith(prefix) }
-            linksRevisions.keys.removeAll { it.startsWith(prefix) }
-        }
-    }
+    fun invalidateCaches(installationId: String) = forget { it.startsWith("$installationId:") }
 
     /**
      * Loads full media details for one provider result URL.
@@ -551,55 +499,16 @@ object ProviderExecutor {
     suspend fun loadDetails(provider: MainAPI, url: String, refresh: Boolean = false): DetailsDto {
         if (refresh) return fetchDetails(provider, url)
         cachedDetails(provider, url)?.let { return it }
-        return joinDetailsFlight(provider, url)
+        return detailsFlights.join(detailsCacheKey(provider, url)) { fetchDetails(provider, url) }
     }
 
     /**
      * One load shared by identical requests in flight: opening a title while
      * the episode check or the background metadata fill is loading it waits
-     * for that load instead of running the extension a second time. As with
-     * links, the load runs outside any one caller and the last
-     * caller to leave stops it. A refresh never joins: it must be a new load.
+     * for that load instead of running the extension a second time. A refresh
+     * never joins: it must be a new load.
      */
-    private class DetailsFlight {
-        val result = CompletableDeferred<DetailsDto>()
-        var job: Job? = null
-        var waiting = 0
-    }
-
-    private val detailsFlights = HashMap<String, DetailsFlight>()
-
-    private suspend fun joinDetailsFlight(provider: MainAPI, url: String): DetailsDto {
-        val key = detailsCacheKey(provider, url)
-        val flight = synchronized(detailsFlights) {
-            val flight = detailsFlights[key]?.takeIf { !it.result.isCompleted } ?: DetailsFlight().also { flight ->
-                detailsFlights[key] = flight
-                flight.job = flightScope.launch {
-                    val outcome = runCatching { fetchDetails(provider, url) }
-                    // Leave the table before answering: a caller that has its
-                    // answer and asks again must start a new load, never join
-                    // this finished one (a failure would be served again).
-                    synchronized(detailsFlights) { if (detailsFlights[key] === flight) detailsFlights.remove(key) }
-                    outcome.fold({ flight.result.complete(it) }, { flight.result.completeExceptionally(it) })
-                }
-            }
-            flight.waiting += 1
-            flight
-        }
-        try {
-            return flight.result.await()
-        } finally {
-            val abandoned = synchronized(detailsFlights) {
-                flight.waiting -= 1
-                if (flight.waiting == 0 && !flight.result.isCompleted) {
-                    if (detailsFlights[key] === flight) detailsFlights.remove(key)
-                    flight.job
-                } else null
-            }
-            // The last caller leaves once the load has stopped, as when it ran the load itself.
-            abandoned?.let { withContext(kotlinx.coroutines.NonCancellable) { it.cancelAndJoin() } }
-        }
-    }
+    private val detailsFlights = Flights<DetailsDto>(flightScope)
 
     private suspend fun fetchDetails(provider: MainAPI, url: String): DetailsDto {
         val generation = cacheGeneration.get()
@@ -622,10 +531,6 @@ object ProviderExecutor {
 
     // ------------------------------------------------------------------ links
 
-    /**
-     * Resolves stream links and subtitles for an episode/movie data string.
-     * Links are sorted by quality (failover order) and sanitized (SEC-04).
-     */
     /**
      * Resolved-link cache. Re-opening an episode,
      * mirror retries, and the client's next-episode prefetch hit this instead
@@ -775,7 +680,6 @@ object ProviderExecutor {
     }
 
     private val linksFlights = HashMap<String, LinksFlight>()
-    private val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun report(flight: LinksFlight, item: Any) = synchronized(linksFlights) {
         if (flight.done) return@synchronized

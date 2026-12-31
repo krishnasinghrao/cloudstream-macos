@@ -48,11 +48,6 @@ internal class AnswerCache<T : Any>(
 
     fun removeAll(matches: (String) -> Boolean) = entries.keys.filter(matches).forEach(::remove)
 
-    fun clear() {
-        entries.clear()
-        text = 0
-    }
-
     companion object {
         const val MAX_TEXT = 16L * 1024 * 1024
     }
