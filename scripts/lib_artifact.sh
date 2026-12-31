@@ -180,8 +180,7 @@ selftest_bundle() {
     mkdir -p "$home/tmp"
     # Flags mirror DaemonSupervisor.makeBundledLaunch; change both together.
     if ! output="$(cd "$resources" && env -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS -u _JAVA_OPTIONS -u CLASSPATH \
-            runtime/bin/java --add-modules=jdk.incubator.foreign --enable-native-access=ALL-UNNAMED \
-            -XX:TieredStopAtLevel=1 -Xms16m -Xmx192m -XX:MaxDirectMemorySize=64m \
+            runtime/bin/java -XX:TieredStopAtLevel=1 -Xms16m -Xmx192m -XX:MaxDirectMemorySize=64m \
             -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData \
             -XX:SharedArchiveFile="$resources/tools/daemon.jsa" -Xshare:on \
             -Djava.net.useSystemProxies=true \

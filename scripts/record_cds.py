@@ -111,8 +111,6 @@ def record(java: Path, jar: Path, archive: Path, *, base: Path | None = None,
                 process = subprocess.Popen(
                     [
                         str(java.resolve()),
-                        "--add-modules=jdk.incubator.foreign",
-                        "--enable-native-access=ALL-UNNAMED",
                         "-XX:TieredStopAtLevel=1",
                         "-Xms16m",
                         "-Xmx128m",

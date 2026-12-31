@@ -217,13 +217,11 @@ for the independently compiled legacy-store and process-kill fixtures.
 
 ## Durability
 
-The engine's atomic writes call `FileChannel.force` and then
-`fcntl(F_FULLFSYNC)` through the JDK 17 foreign-function API
-(`FullFsync.java`), so a committed write survives power loss, not only a
-crash. The engine (and the workers, which share its AppCDS archive) run with
-`--add-modules=jdk.incubator.foreign --enable-native-access=ALL-UNNAMED`; the
-bundled runtime includes that module. If the call is unavailable the engine
-logs `storage.fullfsync_unavailable` once and keeps the `fsync` guarantee.
+The engine's atomic writes call `FileChannel.force` on the file and on its folder.
+On macOS that is `fcntl(F_FULLFSYNC)`, which empties the drive's own cache, so a
+committed write survives a power loss, not only a crash. Settings that an
+extension saves, and notes that the engine can work out again, are replaced whole
+too, but without that wait: only a power loss can take the last change.
 
 ## Player benchmarks
 

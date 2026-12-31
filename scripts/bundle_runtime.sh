@@ -33,8 +33,7 @@ fi
 # jdk.zipfs: extensions may open archives through the zip filesystem.
 # jdk.charsets: providers decode pages in legacy (non-UTF) encodings.
 # Management modules preserve SystemClock CPU time and ActivityManager memory APIs.
-# jdk.incubator.foreign: F_FULLFSYNC for durable commits (engine FullFsync.java).
-REQUIRED_MODULES="java.base,java.logging,java.naming,java.net.http,java.sql,java.xml,java.desktop,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,jdk.charsets,java.management,jdk.management,jdk.incubator.foreign"
+REQUIRED_MODULES="java.base,java.logging,java.naming,java.net.http,java.sql,java.xml,java.desktop,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,jdk.charsets,java.management,jdk.management"
 
 echo "==> Assembling minimal OpenJDK runtime (~35 MB) via jlink"
 rm -rf "$OUTPUT_DIR"
