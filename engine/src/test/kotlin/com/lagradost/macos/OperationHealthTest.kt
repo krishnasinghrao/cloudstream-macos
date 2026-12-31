@@ -27,6 +27,19 @@ class OperationHealthTest {
         ExtensionTestSupport.resetHome()
     }
 
+    @Test fun `an extension's own process notes nothing, the engine does`() {
+        val record = DaemonState.InstalledExtension("a".repeat(64), repo.url, "Fixture", "b".repeat(64), "generation", "c".repeat(64), 1,
+            RepositoryService.SitePlugin(name = "Fixture"))
+        val provider = RemoteProvider(com.lagradost.macos.worker.WorkerHandle(record, java.io.File("unused.cs3"), WorkerLauncher(sandboxed = false), false),
+            com.lagradost.macos.worker.ProviderDescriptor("Site", "https://site.example"))
+        fun noted() = OperationHealth.forGeneration(record.id, record.generation).size
+        ProviderExecutor.remembersAnswers = false
+        try { OperationHealth.success(provider, OperationHealth.Stage.SEARCH) } finally { ProviderExecutor.remembersAnswers = true }
+        assertEquals(0, noted())
+        OperationHealth.success(provider, OperationHealth.Stage.SEARCH)
+        assertEquals(1, noted())
+    }
+
     @Test fun `registered is not running and health is per stage and per version`() = runBlocking<Unit> {
         val fetcher = repo.publish(mapOf("Fixture" to ExtensionTestSupport.extension("fixture")), revision = 1)
         val manager = ExtensionTestSupport.use(InstallationManager(WorkerExtensionRuntime(WorkerLauncher(sandboxed = false)), fetcher))

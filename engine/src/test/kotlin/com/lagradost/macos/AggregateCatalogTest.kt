@@ -39,6 +39,14 @@ class AggregateCatalogTest {
         assertEquals(setOf(childA, childB), shared.map { it.repositoryUrl }.toSet())
     }
 
+    @Test fun `a repository whose text mentions a page's tags is no web page`() = runBlocking<Unit> {
+        val outcome = RepositoryService.sync(childA, RepositoryFetcher { url, _ ->
+            RepositoryDocument((if (url == childA) """{"name":"child","description":"fills <body> and <head>","manifestVersion":1,"pluginLists":["list.json"]}"""
+                else list("E" to 1)).toByteArray(), url)
+        })
+        assertEquals(listOf("E"), outcome.plugins.map { it.internalName })
+    }
+
     private fun aggregate(children: () -> List<String>, broken: () -> Set<String> = { emptySet() }) = RepositoryFetcher { url, _ ->
         val body = when {
             url == page -> children().joinToString("", "<html><body>", "</body></html>") { """<a href="$it">x</a>""" }
@@ -54,7 +62,7 @@ class AggregateCatalogTest {
 
     private suspend fun refreshed(): Set<String> {
         val synced = mutableSetOf<String>()
-        try { BackgroundRefresh.runOnce { synced += it } } finally { BackgroundRefresh.resetForTest() }
+        try { BackgroundRefresh.runOnce(System.currentTimeMillis() + BackgroundRefresh.INTERVAL_MS) { synced += it } } finally { BackgroundRefresh.resetForTest() }
         return synced
     }
 

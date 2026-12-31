@@ -34,8 +34,8 @@ data class HealthDto(
 /** How extension code is hosted (ADR-0016). */
 @Serializable
 data class IsolationHealthDto(
-    /** `worker` or `in-process`. */
-    val mode: String = "in-process",
+    /** Always `worker`: a process of its own for each extension. */
+    val mode: String = "worker",
     /** Workers run inside the macOS sandbox. */
     val sandboxed: Boolean = false,
     val runningWorkers: Int = 0,

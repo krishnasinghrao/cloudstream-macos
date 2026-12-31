@@ -70,8 +70,10 @@ class CatalogTrustTest {
     @Test fun `display metadata cannot authorize forged artifact and corrupt stored evidence is rejected`() = runBlocking<Unit> {
         RepositoryService.sync(fixture.url, fixture.fetcher())
         val original = DaemonState.snapshot().repos.single()
+        assertNull(original.pluginsJson, "the catalog is saved once")
+        assertEquals("Fixture", RepositoryService.getRepoPlugins(fixture.url).single().internalName)
         val forged = "f".repeat(64)
-        DaemonState.update { it.copy(repos = listOf(original.copy(pluginsJson = original.pluginsJson!!.replace(fixture.hash, forged)))) }
+        DaemonState.update { it.copy(repos = listOf(original.copy(pluginsJson = original.authenticatedLists.single().body.replace(fixture.hash, forged)))) }
         assertFalse(authorized(forged))
         assertTrue(authorized(fixture.hash))
         val evidence = original.authenticatedLists.single()

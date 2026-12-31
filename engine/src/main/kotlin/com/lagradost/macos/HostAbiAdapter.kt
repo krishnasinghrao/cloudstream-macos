@@ -8,7 +8,10 @@ import org.objectweb.asm.Handle
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import java.io.ByteArrayInputStream
+import java.security.Provider
+import java.util.regex.Pattern
 import java.util.zip.ZipInputStream
+import javax.crypto.Cipher
 
 /**
  * Android DEX/dex2jar sanitizes Kotlin JVM member names such as constructor-impl.
@@ -22,10 +25,15 @@ import java.util.zip.ZipInputStream
  * the extension could not load. A read of a `$stable` the host class lacks is
  * replaced by 0, the mask Compose itself assigns a stable class: only the
  * extension's own Compose recomposition hints depend on it.
+ *
+ * Calls that Android answers otherwise than Java go to [AndroidJava].
  */
 internal object HostAbiAdapter {
     private const val MAX_BYTES = 64 * 1024 * 1024
     private const val COMPOSE_STABILITY = "\$stable"
+    private const val ANDROID_JAVA = "com/lagradost/macos/AndroidJava"
+    /** Static calls with a namesake of the same signature in [AndroidJava]. */
+    private val ANDROID_CALLS = setOf("javax/crypto/Cipher.getInstance", "java/util/regex/Pattern.compile")
 
     /** The JAR's entries, with every class adapted. */
     fun adapt(input: ByteArray): MutableMap<String, ByteArray> {
@@ -49,7 +57,12 @@ internal object HostAbiAdapter {
         return entries
     }
 
-    internal fun adaptClass(input: ByteArray): ByteArray {
+    internal fun adaptClass(input: ByteArray): ByteArray =
+        try { adaptClass(input, regexes = true) }
+        // The few bytes added before each Regex were too many for a method near the size limit.
+        catch (_: IndexOutOfBoundsException) { adaptClass(input, regexes = false) }
+
+    private fun adaptClass(input: ByteArray, regexes: Boolean): ByteArray {
         val reader = ClassReader(input)
         val writer = ClassWriter(reader, 0)
         fun member(owner: String, name: String, descriptor: String, static: Boolean): String {
@@ -80,6 +93,7 @@ internal object HostAbiAdapter {
             override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?): MethodVisitor {
                 val delegate = super.visitMethod(access, name, descriptor, signature, exceptions)
                 return object : MethodVisitor(Opcodes.ASM9, delegate) {
+                    private var deeper = false
                     override fun visitFieldInsn(opcode: Int, owner: String, name: String, descriptor: String) {
                         // Same stack effect (pushes one int): maxs and frames stay valid.
                         if (opcode == Opcodes.GETSTATIC && name == COMPOSE_STABILITY && descriptor == "I" && missingHostField(owner, name)) {
@@ -87,8 +101,24 @@ internal object HostAbiAdapter {
                         } else super.visitFieldInsn(opcode, owner, name, descriptor)
                     }
                     override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
+                        if (opcode == Opcodes.INVOKESTATIC && "$owner.$name" in ANDROID_CALLS) {
+                            return super.visitMethodInsn(opcode, ANDROID_JAVA, name, descriptor, false)
+                        }
+                        if (regexes && owner == "kotlin/text/Regex" && name == "<init>") when (descriptor) {
+                            "(Ljava/lang/String;)V" ->
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, ANDROID_JAVA, "pattern", "(Ljava/lang/String;)Ljava/lang/String;", false)
+                            "(Ljava/lang/String;Lkotlin/text/RegexOption;)V", "(Ljava/lang/String;Ljava/util/Set;)V" -> {
+                                // pattern, options -> options, new pattern -> new pattern, options
+                                super.visitInsn(Opcodes.DUP_X1)
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, ANDROID_JAVA, "pattern",
+                                    descriptor.substringBefore(')') + ")Ljava/lang/String;", false)
+                                super.visitInsn(Opcodes.SWAP)
+                                deeper = true
+                            }
+                        }
                         super.visitMethodInsn(opcode, owner, member(owner, name, descriptor, opcode == Opcodes.INVOKESTATIC), descriptor, isInterface)
                     }
+                    override fun visitMaxs(maxStack: Int, maxLocals: Int) { super.visitMaxs(if (deeper) maxStack + 1 else maxStack, maxLocals) }
                     override fun visitLdcInsn(value: Any?) { super.visitLdcInsn(constant(value)) }
                     override fun visitInvokeDynamicInsn(name: String, descriptor: String, bootstrapMethodHandle: Handle, vararg bootstrapMethodArguments: Any) {
                         super.visitInvokeDynamicInsn(name, descriptor, handle(bootstrapMethodHandle), *bootstrapMethodArguments.map(::constant).toTypedArray())
@@ -116,5 +146,41 @@ internal object HostAbiAdapter {
         val info = HostTypes.provided(owner) ?: return emptyList()
         return info.methods.filter { it.access and (Opcodes.ACC_PUBLIC or Opcodes.ACC_PROTECTED) != 0 } +
             info.parents.flatMap { methods(it, visited) }
+    }
+}
+
+/**
+ * What an extension's calls of Java's own classes lead to where Android's
+ * answer otherwise ([HostAbiAdapter]); public because that code runs in the
+ * extension's class loader.
+ *
+ * - Android takes `PKCS7Padding` as a name of the padding Java calls `PKCS5Padding`,
+ *   and has a provider named `BC`.
+ * - In Android's patterns `\w`, `\d`, `\s` and `\b` know every script, and a
+ *   script is named without `Is`: `\p{Han}`.
+ */
+object AndroidJava {
+    @JvmStatic fun getInstance(transformation: String): Cipher = Cipher.getInstance(padding(transformation))
+    @JvmStatic fun getInstance(transformation: String, provider: String): Cipher =
+        if (provider == "BC") getInstance(transformation) else Cipher.getInstance(padding(transformation), provider)
+    @JvmStatic fun getInstance(transformation: String, provider: Provider): Cipher = Cipher.getInstance(padding(transformation), provider)
+
+    private fun padding(transformation: String) = transformation.replace("PKCS7Padding", "PKCS5Padding", ignoreCase = true)
+
+    @JvmStatic fun compile(regex: String): Pattern = compile(regex, 0)
+    @JvmStatic fun compile(regex: String, flags: Int): Pattern =
+        if (flags and Pattern.LITERAL != 0) Pattern.compile(regex, flags)
+        else Pattern.compile(scripts(regex), flags or Pattern.UNICODE_CHARACTER_CLASS)
+
+    /** The pattern for a Kotlin `Regex`, which has no option for this. */
+    @JvmStatic fun pattern(regex: String): String = "(?U)" + scripts(regex)
+    @JvmStatic fun pattern(regex: String, option: RegexOption): String = if (option == RegexOption.LITERAL) regex else pattern(regex)
+    @JvmStatic fun pattern(regex: String, options: Set<*>): String = if (RegexOption.LITERAL in options) regex else pattern(regex)
+
+    private val PROPERTY = Regex("""\\([pP])\{(\w+)\}""")
+
+    private fun scripts(regex: String): String = PROPERTY.replace(regex) { match ->
+        val name = match.groupValues[2]
+        if (runCatching { Character.UnicodeScript.forName(name) }.isSuccess) "\\${match.groupValues[1]}{Is$name}" else match.value
     }
 }

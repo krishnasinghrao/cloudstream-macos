@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.VPNStatus
 import com.lagradost.cloudstream3.plugins.BasePlugin
+import com.lagradost.macos.AnswerText
 import com.lagradost.macos.ArtifactStore
 import com.lagradost.macos.AtomicFiles
 import com.lagradost.macos.CloudDirs
@@ -24,6 +25,7 @@ import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.models.SubtitleDto
+import com.lagradost.macos.textLength
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,8 +47,6 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -68,8 +68,6 @@ internal class WorkerHandle(
     private val initTimeoutMs: Long = INIT_TIMEOUT_MS,
 ) {
     private val lifecycleLock = Any()
-    /** Its worker was stopped for working while nobody asked it for anything: not started ahead until it is asked again. */
-    @Volatile var restless = false
     private val callers = java.util.concurrent.atomic.AtomicInteger()
     val awaitingOrActiveCalls: Int get() = callers.get()
     private val expected = java.util.concurrent.atomic.AtomicInteger()
@@ -217,7 +215,6 @@ internal class WorkerHandle(
             val slot = WorkerPool.admit(this, if (waitForCapacity) WorkerPool.capacityWaitMs else 0L).also { reservation = it }
             val admitted = System.nanoTime()
             val home = homePreparation?.invoke() ?: prepareHome()
-            val prepared = System.nanoTime()
             currentCoroutineContext().ensureActive()
             check(!retired) { "This extension version was replaced or removed." }
             // Its own way out, which ends with the process.
@@ -230,6 +227,7 @@ internal class WorkerHandle(
                 // The worker's agent is not used: the app's WebKit always solves as SolveBridge.SOLVER_USER_AGENT.
                 solve = { request -> SolveBridge.solveForWorker(request.targetUrl, record.id) },
                 extract = { request -> com.lagradost.macos.ExtractorRouter.answer(record.id, request) },
+                claimsExactly = { url -> com.lagradost.macos.ExtractorRouter.claimsExactly(url, record.id) },
                 resolveMedia = { spec -> com.lagradost.macos.MediaResolveBridge.resolve(spec) },
                 webView = { request -> com.lagradost.macos.WebViewSessionBridge.handle(views, request) },
                 onExit = { exited, expected, reason ->
@@ -251,8 +249,7 @@ internal class WorkerHandle(
             startedCacheMb = network.httpCacheMb
             val providerConfig = ProviderOverrides.workerConfig(record.id)
             val request = InitRequest(current, artifact.canonicalPath, reuseTranslation || current.jarHashes.isNotEmpty(),
-                network, providerConfig, egress = egress)
-            val spawned = System.nanoTime()
+                forWorker(network), providerConfig, egress = egress)
             val answer = try {
                 worker.call(Op.INIT, FrameCodec.json.encodeToJsonElement(InitRequest.serializer(), request), initTimeoutMs)
             } catch (failure: WorkerFailure) {
@@ -262,9 +259,7 @@ internal class WorkerHandle(
                 if (failure.kind == WorkerFailure.Kind.TIMEOUT) worker.kill("The extension did not finish loading in time.")
                 throw failure
             }
-            val result = FrameCodec.json.decodeFromJsonElement(InitResult.serializer(), answer)
-            val initialized = System.nanoTime()
-            validate(result)
+            val result = accepted(FrameCodec.json.decodeFromJsonElement(InitResult.serializer(), answer))
             currentCoroutineContext().ensureActive()
             if (result.jarHashes != current.jarHashes) WorkerPool.onTranslation(record.id, record.generation, result.jarHashes)
             result.compatibility?.takeIf { it != current.compatibility }?.let { WorkerPool.onAssessment(record.id, record.generation, it) }
@@ -281,13 +276,8 @@ internal class WorkerHandle(
                 "ms" to (now - begun) / 1_000_000, "waitMs" to (admitted - begun) / 1_000_000,
                 // ms since this extension's last process ended, absent for the
                 // first start: a small one is a restart that wasn't needed.
-                "sinceStopMs" to WorkerPool.sinceStop(record.id, before = begun),
-                // Where the rest went: preparing its home, launching the
-                // process, the INIT call (which waits for the JVM to boot), and
-                // the worker's own account of that call (boot, network,
-                // runtime, load), so a slow start can be traced to its part.
-                "homeMs" to (prepared - admitted) / 1_000_000, "spawnMs" to (spawned - prepared) / 1_000_000,
-                "initMs" to (initialized - spawned) / 1_000_000) +
+                "sinceStopMs" to WorkerPool.sinceStop(record.id, before = begun)) +
+                // Where the rest went, by the worker's own account (boot, network, load).
                 result.phasesMs.entries.associate { (name, ms) -> "${name}Ms" to ms })
             // Said once for a version: every later start of it lacks the same parts.
             val leftOut = PluginBridge.partsTooLarge(result.unsupportedFeatures)
@@ -369,7 +359,7 @@ internal class WorkerHandle(
     private suspend fun sendNetwork(worker: WorkerClient, settings: DaemonState.NetworkSettings) {
         if (settings.httpCacheMb != startedCacheMb) worker.requestRecycle("cache_size")
         worker.call(Op.NETWORK, FrameCodec.json.encodeToJsonElement(DaemonState.NetworkSettings.serializer(),
-            settings.copy(httpCacheMb = startedCacheMb)), RECONFIGURE_TIMEOUT_MS)
+            forWorker(settings).copy(httpCacheMb = startedCacheMb)), RECONFIGURE_TIMEOUT_MS)
     }
 
     /** Changed network settings for the running worker, if there is one: a later start reads them itself. */
@@ -386,18 +376,7 @@ internal class WorkerHandle(
      */
     fun expectProviders(names: Set<String>) { givenProviders = names }
 
-    private fun validate(result: InitResult) {
-        val names = result.providers.map { it.name }
-        require(names.size <= 128 && names.distinct().size == names.size && names.all { it.isNotBlank() && it.length <= 200 }) {
-            "The extension registered invalid providers."
-        }
-        require(result.extractors.size <= 256 && result.extractors.all { it.name.length <= 200 && it.mainUrl.length <= 2_000 }) {
-            "The extension registered invalid extractors."
-        }
-        require(result.jarHashes.all { com.lagradost.macos.RepositoryService.normalizedHash(it) == it }) { "Invalid translation digest" }
-    }
-
-    /** Worker home: translation cache, Context storage and temp; migrates pre-worker data once. */
+    /** Worker home: translation cache, Context storage and temp. */
     private fun prepareHome(): File {
         val home = homeFor(record.id)
         // The extension owns what is in its home. A link it left in place of
@@ -407,12 +386,7 @@ internal class WorkerHandle(
             SafeFiles.dropUnlessRealDirectory(File(home, path))
         }
         val data = File(home, "extension-data/${record.id}")
-        val legacy = File(CloudDirs.extensionDataDir, record.id)
-        com.lagradost.macos.OwnerOnly.mkdirs(File(home, "tmp"))
-        if (!data.exists() && legacy.isDirectory) {
-            com.lagradost.macos.OwnerOnly.mkdirs(data.parentFile)
-            runCatching { Files.move(legacy.toPath(), data.toPath(), StandardCopyOption.ATOMIC_MOVE) }
-        }
+        clearTemporary(home, data)
         // Keep only this generation's (and the rollback generation's) translations.
         val keep = listOfNotNull(record.artifactHash, record.previous?.artifactHash).map { ArtifactStore.translationKey(it) }
         val translations = File(home, "cache/plugins")
@@ -425,8 +399,6 @@ internal class WorkerHandle(
     suspend fun <T> call(type: String, request: JsonElement, serializer: KSerializer<T>, timeoutMs: Long,
         waitForCapacity: Boolean = true, onEvent: ((JsonElement) -> Unit)? = null): T {
         callers.incrementAndGet()
-        restless = false
-        WorkerPool.noteDemand()
         if (type == Op.DETAILS || type == Op.LINKS) lastTitleUse = System.currentTimeMillis()
         try {
             while (true) {
@@ -467,6 +439,63 @@ internal class WorkerHandle(
         private const val RECONFIGURE_TIMEOUT_MS = 10_000L
         /** Pause before retrying call admission after losing a race with eviction. */
         const val ADMISSION_RETRY_MS = 20L
+        /** Without the DNS choice: the egress proxy resolves the names, and a private server's address says who uses it. */
+        internal fun forWorker(settings: DaemonState.NetworkSettings) = settings.copy(dns = "system", customDohUrl = null)
+
+        /** The parts of a start a worker times. */
+        private val PHASES = setOf("boot", "network", "load")
+
+        /**
+         * What the engine takes over of what a worker says of itself. It goes
+         * into the one saved state of all extensions, so each text has a limit:
+         * what names something is refused past it, the rest is cut.
+         */
+        internal fun accepted(result: InitResult): InitResult {
+            val names = result.providers.map { it.name }
+            require(names.size <= 128 && names.distinct().size == names.size && names.all { it.isNotBlank() && it.length <= 200 } &&
+                result.providers.all { it.mainUrl.length <= WorkerDescriptors.MAX_MAIN_URL }) {
+                "The extension registered invalid providers."
+            }
+            require(result.extractors.size <= 256 && result.extractors.all { it.name.length <= 200 && it.mainUrl.length <= WorkerDescriptors.MAX_MAIN_URL }) {
+                "The extension registered invalid extractors."
+            }
+            // One for each DEX file; a shortened list would be translated afresh at every start.
+            require(result.jarHashes.size <= 64 && result.jarHashes.all { com.lagradost.macos.RepositoryService.normalizedHash(it) == it }) { "Invalid translation digest" }
+            return result.copy(
+                providers = result.providers.map { provider ->
+                    provider.copy(lang = provider.lang.take(WorkerDescriptors.MAX_LANG),
+                        supportedTypes = provider.supportedTypes.filter { type -> TvType.entries.any { it.name == type } }.distinct(),
+                        vpnStatus = provider.vpnStatus.takeIf { status -> VPNStatus.entries.any { it.name == status } } ?: VPNStatus.None.name)
+                },
+                unsupportedFeatures = result.unsupportedFeatures.take(32).map { it.take(300) },
+                compatibility = result.compatibility?.let { report ->
+                    report.copy(profile = report.profile.take(100), truncated = report.truncated || report.missing.size > 64,
+                        missing = report.missing.take(64).map { part ->
+                            part.copy(type = part.type.take(300), role = part.role.take(20), filledIn = part.filledIn?.take(20),
+                                referencedBy = part.referencedBy.take(8).map { it.take(300) })
+                        })
+                },
+                phasesMs = result.phasesMs.filterKeys { it in PHASES },
+            )
+        }
+
+        /**
+         * Empties the temporary folder in [home], and a cache folder in the
+         * storage at [data] that has grown past [MAX_CACHE_BYTES], as Android
+         * does when it needs the room. The extension wrote there: links go as links.
+         */
+        internal fun clearTemporary(home: File, data: File) {
+            SafeFiles.deleteTree(File(home, "tmp"))
+            com.lagradost.macos.OwnerOnly.mkdirs(File(home, "tmp"))
+            for (parent in listOf(data, File(data, "external"))) {
+                val cache = File(parent, "cache")
+                if (!SafeFiles.isRealDirectory(parent)) break
+                if (SafeFiles.isRealDirectory(cache) && SafeFiles.size(cache) > MAX_CACHE_BYTES) SafeFiles.deleteTree(cache)
+            }
+        }
+
+        private const val MAX_CACHE_BYTES = 100L * 1024 * 1024
+
         fun homeFor(installationId: String): File {
             require(com.lagradost.macos.RepositoryService.normalizedHash(installationId) == installationId) { "Invalid installation identity" }
             val home = File(CloudDirs.home, "workers/$installationId")
@@ -493,69 +522,8 @@ internal object WorkerPool {
     private val defaultLimits = limitsFor(physicalMemoryBytes)
 
     @Volatile var maxRunning = defaultLimits.first
-    /** An idle worker stops after this long; see [keepWarm] for the recent ones. */
+    /** An idle worker stops after this long, whoever used it: the next start takes about a second. */
     @Volatile var idleStopMs = 5 * 60_000L
-    /**
-     * The most recently used workers stay this long instead: a worker's cold
-     * start costs about 9 s even with the class archive (13 Dec log), and the
-     * extensions just used are the ones a user comes back to. The rest still
-     * stop after [idleStopMs], and the memory checks apply to all of them.
-     */
-    @Volatile var warmIdleStopMs = DEFAULT_WARM_IDLE_STOP_MS
-    /**
-     * The best-ranked extensions (WorkerWarmth: use, library titles, recency)
-     * stay running this long when idle, and are started ahead.
-     */
-    const val DEFAULT_WARM_IDLE_STOP_MS = 3 * 60 * 60_000L
-    /** How many of the best-ranked workers [warmIdleStopMs] covers, by this Mac's memory. */
-    @Volatile var keepWarm = WorkerWarmth.keepWarmCount(physicalMemoryBytes, defaultLimits.first)
-    /**
-     * With no call to any extension for this long, nobody uses the app: it is
-     * minimized, or open behind other work. Nothing is kept warm then, and
-     * nothing started ahead. The first call after it brings the warm ones back.
-     */
-    @Volatile var restAfterMs = DEFAULT_REST_AFTER_MS
-    const val DEFAULT_REST_AFTER_MS = 15 * 60_000L
-    @Volatile private var lastDemand = System.currentTimeMillis()
-
-    fun isResting(now: Long = System.currentTimeMillis()): Boolean = now - lastDemand > restAfterMs
-
-    /** An extension is asked for something. */
-    internal fun noteDemand(now: Long = System.currentTimeMillis()) {
-        val rested = isResting(now)
-        lastDemand = now
-        if (rested && !shuttingDown) scope.launch { WorkerWarmth.wake() }
-    }
-
-    /**
-     * An idle worker that uses more of a processor core than this is stopped,
-     * warm or not: an extension's own timers and threads go on after its last
-     * call.
-     */
-    @Volatile var maxIdleCpuShare = DEFAULT_MAX_IDLE_CPU_SHARE
-    const val DEFAULT_MAX_IDLE_CPU_SHARE = 0.05
-    /** By PID: the time used when it was last looked at, and when. Only the reaper uses it. */
-    private val idleCpu = HashMap<Long, Pair<Long, Long>>()
-
-    /**
-     * Which of [idle] worked through the time since the last look, in percent
-     * of a core. One that was called since then starts over.
-     */
-    private fun busyWhileIdle(idle: List<Pair<Reservation, Long>>, usage: Map<Long, ProcessUsage>, now: Long): Map<Reservation, Int> {
-        val before = HashMap(idleCpu)
-        idleCpu.clear()
-        return idle.mapNotNull { (slot, pid) ->
-            val used = usage[pid]?.cpuMs ?: return@mapNotNull null
-            idleCpu[pid] = used to now
-            val (then, at) = before[pid] ?: return@mapNotNull null
-            val elapsed = now - at
-            if (elapsed < MIN_CPU_WINDOW_MS || (slot.client?.lastUsed ?: now) > at) return@mapNotNull null
-            val share = (used - then).toDouble() / elapsed
-            if (share > maxIdleCpuShare) slot to (share * 100).toInt() else null
-        }.toMap()
-    }
-    private const val MIN_CPU_WINDOW_MS = 30_000L
-
     /**
      * An idle worker whose resident memory has grown past this is restarted:
      * long sessions with many loaded classes and caches
@@ -568,10 +536,8 @@ internal object WorkerPool {
     /** A worker that answered this recently is likely to be asked again. */
     const val RECENT_USE_MS = 2 * 60_000L
     const val RECYCLE_GRACE_MS = RECENT_USE_MS
-    /** What a process holds in memory, and the processor time it has used since it began. */
-    internal data class ProcessUsage(val residentBytes: Long, val cpuMs: Long = 0)
-    /** Usage of each process by PID, measured together; unknown ones are absent (tests replace it). */
-    @Volatile internal var processUsage: (List<Long>) -> Map<Long, ProcessUsage> = ::measuredUsage
+    /** What each process holds in memory, by PID, measured together; unknown ones are absent (tests replace it). */
+    @Volatile internal var residentBytes: (List<Long>) -> Map<Long, Long> = ::measuredResidentBytes
     /** Workers allowed past [maxRunning] while every running one is busy. */
     @Volatile var overflow = defaultLimits.second
     /**
@@ -610,11 +576,9 @@ internal object WorkerPool {
             maxRunning = maxRunning,
             overflow = overflow,
             runningWorkers = runningCount(),
-            keepWarm = keepWarm,
             physicalMemoryBytes = physicalMemoryBytes,
             maxIdleResidentBytes = maxIdleResidentBytes,
             idleStopMs = idleStopMs,
-            warmIdleStopMs = warmIdleStopMs,
         )
     /**
      * How long a start may wait for a busy worker to finish before capacity is
@@ -664,12 +628,27 @@ internal object WorkerPool {
         private set
     val isShuttingDown: Boolean get() = shuttingDown
 
-    /** Whether [installationId]'s worker runs or starts for a call, is pinned, or was used within [recentMs]. */
-    fun isInUse(installationId: String, recentMs: Long, now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
+    /** Whether [installationId]'s worker runs or starts for a call, or is pinned for the player. */
+    fun isInUse(installationId: String, now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
         reservations.values.any { slot ->
             slot.handle.record.id == installationId && slot.state != State.RELEASED &&
-                (slot.calls > 0 || slot.handle.awaitingOrActiveCalls > 0 || isPinned(slot.handle, now) || now - (slot.client?.lastUsed ?: 0L) < recentMs)
+                (slot.calls > 0 || slot.handle.awaitingOrActiveCalls > 0 || isPinned(slot.handle, now))
         }
+    }
+
+    /** Whether someone waits for an extension or plays from one, or hardly a place is free: nothing is started ahead then. */
+    fun isBusy(now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
+        pins.values.any { it.expiresAt > now } || reservations.size >= maxRunning - 1 ||
+            reservations.values.any { it.state == State.STARTING || it.calls > 0 || it.handle.awaitingOrActiveCalls > 0 }
+    }
+
+    /** Stops [handle]'s worker, started ahead, unless someone wants it by now; returns once its process has ended. */
+    suspend fun stopIfIdle(handle: WorkerHandle) {
+        val slot = synchronized(poolLock) {
+            reservations[handle]?.takeIf { isIdle(it) && !isPinned(handle) && !handle.expectsCall }?.also { it.state = State.STOPPING }
+        } ?: return
+        handle.stop()
+        slot.released.await()
     }
 
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -771,19 +750,14 @@ internal object WorkerPool {
     /**
      * The idle worker to stop for another one, or null: among those with a
      * queued call only if [expectingCall], else never one of them. First any
-     * unused for [RECENT_USE_MS]; of the recent ones the extensions worth
-     * keeping running (WorkerWarmth) and the one whose title is open go last.
-     * The caller holds [poolLock].
+     * unused for [RECENT_USE_MS]; of the recent ones the one whose title is
+     * open goes last. The caller holds [poolLock].
      */
     private fun idleVictim(now: Long, expectingCall: Boolean): Reservation? {
         val idle = reservations.values.filter { isIdle(it) && !isPinned(it.handle, now) && it.handle.expectsCall == expectingCall }
-        if (idle.size < 2) return idle.firstOrNull()
-        val warm = WorkerWarmth.ranked(reservations.values.filter { it.state == State.RUNNING }.map { it.handle }, now)
-            .take(keepWarm.coerceAtLeast(0)).toSet()
         return idle.minWithOrNull(compareBy<Reservation>(
             { usedRecently(it, now) },
             { now - it.handle.lastTitleUse < RECENT_USE_MS },
-            { it.handle in warm },
             { it.client?.lastUsed ?: 0L },
         ))
     }
@@ -968,18 +942,6 @@ internal object WorkerPool {
         DaemonLog.info("worker.unpinned", mapOf("installation" to pin.handle.installationId))
     }
 
-    /**
-     * Starts [handle]'s worker in the background so the first request finds it
-     * running (the Home provider while the app starts). A retired
-     * handle, a running worker or a pool that is shutting down is left alone.
-     */
-    fun warm(handle: WorkerHandle): Boolean {
-        if (handle.retired || handle.running || shuttingDown) return false
-        scope.launch { runCatching { handle.ensure() } }
-        DaemonLog.info("worker.warm", mapOf("installation" to handle.installationId))
-        return true
-    }
-
     fun unpinAll() {
         val dropped = synchronized(poolLock) { pins.values.toList().also { pins.clear() } }
         dropped.forEach { DaemonLog.info("worker.unpinned", mapOf("installation" to it.handle.installationId, "reason" to "all")) }
@@ -998,64 +960,46 @@ internal object WorkerPool {
         val due = candidates.mapNotNull { (slot, pid) ->
             if (pid == null || now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) null else slot to pid
         }
-        val usage = if (due.isEmpty()) emptyMap() else processUsage(due.map { it.second })
+        val sizes = if (due.isEmpty()) emptyMap() else residentBytes(due.map { it.second })
         val oversized = due.mapNotNull { (slot, pid) ->
-            val bytes = usage[pid]?.residentBytes ?: return@mapNotNull null
-            if (bytes > maxIdleResidentBytes) slot to bytes else null
+            sizes[pid]?.takeIf { it > maxIdleResidentBytes }?.let { slot to it }
         }.toMap()
-        val busy = busyWhileIdle(due, usage, now)
         val victims = synchronized(poolLock) {
-            val running = reservations.values.filter { it.state == State.RUNNING && it.client != null }
-            val warm = if (isResting(now)) emptySet()
-                else WorkerWarmth.ranked(running.map { it.handle }, now).take(keepWarm.coerceAtLeast(0)).toSet()
-            val recent = running.filter { it.handle in warm }.toSet()
             reservations.values.filter {
-                val limit = if (it in recent) warmIdleStopMs else idleStopMs
-                idle(it) && (now - (it.client?.lastUsed ?: now) > limit || it in oversized || it in busy || it.client?.recycleRequested == true)
-            }
-                .onEach { it.state = State.STOPPING }
+                idle(it) && (now - (it.client?.lastUsed ?: now) > idleStopMs || it in oversized || it.client?.recycleRequested == true)
+            }.onEach { it.state = State.STOPPING }
         }
         victims.forEach {
             val bytes = oversized[it]
             val reason = it.client?.recycleReason
             if (bytes != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "residentMb" to bytes / (1024 * 1024)))
             else if (reason != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "reason" to reason))
-            else if (it in busy) {
-                it.handle.restless = true
-                DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId, "reason" to "busy", "cpuPercent" to busy.getValue(it)))
-            } else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
+            else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
             it.handle.stop()
         }
         return victims.map { it.handle.installationId }
     }
 
     /**
-     * `ps` reports resident size in KiB and processor time as
-     * `[[days-]hours:]minutes:seconds[.hundredths]`; one call covers every PID,
-     * instead of a process per worker each minute. The engine itself is not
-     * sandboxed. PIDs that are gone are absent from the result.
+     * `ps` reports resident size in KiB; one call covers every PID, instead of
+     * a process per worker each minute. The engine itself is not sandboxed.
+     * PIDs that are gone are absent from the result.
      */
-    private fun measuredUsage(pids: List<Long>): Map<Long, ProcessUsage> = runCatching {
+    private fun measuredResidentBytes(pids: List<Long>): Map<Long, Long> = runCatching {
         // One PID ps can't take would fail the whole call.
         val valid = pids.filter { it in 1..Int.MAX_VALUE }
         if (valid.isEmpty()) return@runCatching emptyMap()
-        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=,time=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
-        val text = process.inputStream.bufferedReader().use { it.readText() }
+        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
+        // Waited for before it is read, or a hanging one would hold the reaper; the few lines fit the pipe.
         if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); return@runCatching emptyMap() }
+        val text = process.inputStream.bufferedReader().use { it.readText() }
         text.lineSequence().mapNotNull { line ->
             val fields = line.trim().split(Regex("\\s+"))
             val pid = fields.getOrNull(0)?.toLongOrNull()
             val kib = fields.getOrNull(1)?.toLongOrNull()
-            val time = fields.getOrNull(2)?.let(::cpuMsOf)
-            if (pid != null && kib != null && time != null && pid in valid) pid to ProcessUsage(kib * 1024, time) else null
+            if (pid != null && kib != null && pid in valid) pid to kib * 1024 else null
         }.toMap()
     }.getOrDefault(emptyMap())
-
-    internal fun cpuMsOf(time: String): Long? {
-        val days = time.substringBefore('-', "0").toLongOrNull() ?: return null
-        val seconds = time.substringAfter('-').split(':').fold(0.0) { sum, part -> sum * 60 + (part.toDoubleOrNull() ?: return null) }
-        return days * 86_400_000 + Math.round(seconds * 1000)
-    }
 
     /**
      * Engine shutdown: recorded before workers are stopped, so their exits —
@@ -1099,7 +1043,7 @@ internal object WorkerPool {
     /** Returns false when this version already had the raised cap. */
     fun raiseHeap(installationId: String, artifactHash: String = ""): Boolean {
         if (raisedHeap.put(installationId, artifactHash) == artifactHash) return false
-        if (artifactHash.isNotEmpty()) runCatching { AtomicFiles.write(File(raisedHeapDir, installationId).toPath(), artifactHash.toByteArray()) }
+        if (artifactHash.isNotEmpty()) runCatching { AtomicFiles.write(File(raisedHeapDir, installationId).toPath(), artifactHash.toByteArray(), durable = false) }
         DaemonLog.warn("worker.heap_raised", mapOf("installation" to installationId, "heapMb" to WorkerLauncher.RAISED_HEAP_MB))
         return true
     }
@@ -1155,16 +1099,9 @@ internal object WorkerPool {
         // Tests of a full pool count on it stopping an idle worker at once; those of the burst set it.
         burst = 0
         idleStopMs = 5 * 60_000L
-        warmIdleStopMs = 20 * 60_000L
-        WorkerWarmth.resetForTest()
-        // Tests that idle-stop by [idleStopMs] keep nothing warm; one test sets it.
-        keepWarm = 0
         capacityWaitMs = DEFAULT_CAPACITY_WAIT_MS
         maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
-        processUsage = ::measuredUsage
-        maxIdleCpuShare = DEFAULT_MAX_IDLE_CPU_SHARE
-        restAfterMs = DEFAULT_REST_AFTER_MS
-        lastDemand = System.currentTimeMillis()
+        residentBytes = ::measuredResidentBytes
     }
 }
 
@@ -1205,7 +1142,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     /** Null when the provider reported a failure (mirrors the in-process result). */
     suspend fun remoteSearch(query: String, timeoutMs: Long): List<SearchResultDto>? {
         val payload = handle.call(Op.SEARCH, json(SearchRequest(name, query)), SearchResponsePayload.serializer(), timeoutMs)
-        payload.failure?.let { throw com.lagradost.macos.OperationException(it) }
+        payload.failure?.let { throw com.lagradost.macos.OperationException(reported(listOf(it)).single()) }
         if (payload.error != null) throw com.lagradost.macos.OperationFailures.capture(this, "search", IllegalStateException())
         return payload.results?.let(::fitResults)?.map(::clean)
     }
@@ -1224,8 +1161,12 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         }
         return home.copy(provider = name, providerId = providerId, page = page,
             lists = keptShelves(home.lists).map { list -> list.copy(items = list.items.map(::clean)) },
-            failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) })
+            failedSections = home.failedSections.take(MAX_SHELVES).map { it.take(MAX_SECTION_NAME) }, failures = reported(home.failures))
     }
+
+    /** Failures inside an answer, in the engine's words like one that ended the call. */
+    private fun reported(failures: List<com.lagradost.macos.models.OperationFailureDto>) =
+        failures.take(MAX_FAILURES).map { com.lagradost.macos.OperationFailures.fromWorker(it, handle.installationId, providerId) }
 
     suspend fun remoteDetails(url: String, timeoutMs: Long): DetailsDto? {
         val details = handle.call(Op.DETAILS, json(DetailsRequest(name, url)), DetailsResponsePayload.serializer(), timeoutMs).details
@@ -1237,17 +1178,39 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     suspend fun remoteLinks(data: String, timeoutMs: Long, onLink: (StreamLinkDto) -> Unit, onSubtitle: (SubtitleDto) -> Unit, refresh: Boolean = false, budgetMs: Long? = null): LinksResponseDto {
         var links = 0
         var subtitles = 0
+        val streamed = TextRoom()
         val response = handle.call(Op.LINKS, json(LinksRequest(name, data, refresh, budgetMs)), LinksResponseDto.serializer(), timeoutMs) { element ->
             val event = FrameCodec.json.decodeFromJsonElement(LinkEvent.serializer(), element)
-            event.link?.let { if (++links <= MAX_LINKS) onLink(clean(it)) }
-            event.subtitle?.let { if (++subtitles <= MAX_SUBTITLES) onSubtitle(clean(it)) }
+            event.link?.let { if (++links <= MAX_LINKS && streamed.takes(it)) onLink(clean(it)) }
+            event.subtitle?.let { if (++subtitles <= MAX_SUBTITLES && streamed.takes(it)) onSubtitle(clean(it)) }
         }
-        return response.copy(provider = name, providerId = providerId,
-            links = response.links.take(MAX_LINKS).map(::clean), subtitles = response.subtitles.take(MAX_SUBTITLES).map(::clean),
+        val whole = TextRoom()
+        val keptLinks = response.links.take(MAX_LINKS).filter { whole.takes(it) }.map(::clean)
+        val keptSubtitles = response.subtitles.take(MAX_SUBTITLES).filter { whole.takes(it) }.map(::clean)
+        val dropped = maxOf(streamed.dropped, whole.dropped)
+        if (dropped > 0) DaemonLog.warn("links.too_long", mapOf("installation" to handle.installationId, "dropped" to dropped))
+        return response.copy(provider = name, providerId = providerId, links = keptLinks, subtitles = keptSubtitles,
+            failures = reported(response.failures),
             skipped = response.skipped.take(LinksResponseDto.MAX_SKIPPED).map {
                 it.copy(source = it.source.take(200), name = it.name.take(200),
                     reason = it.reason.takeIf { reason -> reason in setOf("torrent", "drm", "invalid") } ?: "invalid")
             })
+    }
+
+    /** What one answer's links and subtitles may still say: an extension decides how long each text is. */
+    internal class TextRoom {
+        private var left = AnswerText.MAX_ANSWER_CHARS
+        var dropped = 0
+            private set
+
+        fun takes(link: StreamLinkDto): Boolean = takes(link.textLength())
+        fun takes(subtitle: SubtitleDto): Boolean = takes(subtitle.textLength())
+
+        private fun takes(chars: Int): Boolean {
+            val fits = chars <= minOf(AnswerText.MAX_LINK_CHARS, left)
+            if (fits) left -= chars else dropped++
+            return fits
+        }
     }
 
     override suspend fun extractorVerifierJob(extractorData: String?) {
@@ -1270,10 +1233,18 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     companion object {
         /**
          * What the engine keeps of a homepage. The worker sends no more than
-         * this either: a whole channel list would not fit a frame.
+         * this either: a whole channel list would not fit a frame. Of the
+         * cards no more text in all than [MAX_RESULTS_BYTES].
          */
-        fun keptShelves(lists: List<HomePageListDto>): List<HomePageListDto> =
-            lists.take(MAX_SHELVES).map { it.copy(items = it.items.take(MAX_SHELF_ITEMS)) }
+        fun keptShelves(lists: List<HomePageListDto>): List<HomePageListDto> {
+            var total = 0L
+            return lists.take(MAX_SHELVES).map { shelf ->
+                shelf.copy(name = shelf.name.take(MAX_NAME), items = shelf.items.take(MAX_SHELF_ITEMS).filter { item ->
+                    val size = encodedBytes(item)
+                    (total + size <= MAX_RESULTS_BYTES).also { fits -> if (fits) total += size }
+                })
+            }
+        }
 
         /**
          * What the engine keeps of a search answer, and all a worker sends of
@@ -1359,7 +1330,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
          */
         fun cleanLink(raw: StreamLinkDto): StreamLinkDto {
             val normalize = com.lagradost.macos.MediaResourcePolicy::normalizedURL
-            val link = raw.copy(url = normalize(raw.url), playlist = raw.playlist.map(normalize),
+            val link = raw.copy(url = normalize(raw.url), name = raw.name.take(MAX_NAME), source = raw.source.take(MAX_NAME), playlist = raw.playlist.map(normalize),
                 headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(raw.headers),
                 audioTracks = raw.audioTracks.map {
                     it.copy(url = normalize(it.url), headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(it.headers))
@@ -1375,7 +1346,11 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         fun cleanSubtitle(subtitle: SubtitleDto): SubtitleDto {
             val url = com.lagradost.macos.MediaResourcePolicy.normalizedURL(subtitle.url)
             com.lagradost.macos.MediaResourcePolicy.remoteURL(url, "subtitle.url")
-            return subtitle.copy(url = URLSanitizer.sanitizeStream(url))
+            // Without headers that can't be sent it may still load, as before.
+            val headers = runCatching {
+                com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(subtitle.headers).also(com.lagradost.macos.MediaResourcePolicy::headers)
+            }.getOrDefault(emptyMap())
+            return subtitle.copy(url = URLSanitizer.sanitizeStream(url), headers = headers)
         }
 
         const val MAX_RESULTS = 500
@@ -1396,6 +1371,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         private const val RESULT_KEYS_BYTES = 200L
         const val MAX_LINKS = 500
         const val MAX_SUBTITLES = 200
+        private const val MAX_FAILURES = 8
         const val VERIFY_TIMEOUT_MS = 6 * 60 * 60 * 1000L
     }
 }

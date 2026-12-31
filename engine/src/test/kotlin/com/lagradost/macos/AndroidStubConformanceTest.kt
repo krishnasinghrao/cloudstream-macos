@@ -326,6 +326,19 @@ class AndroidStubConformanceTest {
         assertEquals("y", prefs.getString("other", null))
     }
 
+    @Test fun `a setting that can't be written stays readable, and only commit says so`() {
+        val dir = File(CloudDirs.extensionDataDir, "full-disk")
+        val prefs = Context(dir).getSharedPreferences("s", 0)
+        assertTrue(prefs.edit().putString("a", "1").commit())
+        val folder = File(dir, "shared_prefs")
+        assertTrue(folder.deleteRecursively())
+        folder.writeText("in the way")
+        prefs.edit().putString("b", "2").apply()
+        assertEquals("2", prefs.getString("b", null))
+        assertFalse(prefs.edit().putString("c", "3").commit())
+        assertEquals("3", prefs.getString("c", null), "as on Android, until the process ends")
+    }
+
     @Test fun `the device id is random, kept, and another one for each extension`() {
         fun id(extension: String) = android.provider.Settings.Secure.getString(
             Context(File(CloudDirs.extensionDataDir, extension)).getContentResolver(), android.provider.Settings.Secure.ANDROID_ID)

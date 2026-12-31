@@ -92,14 +92,15 @@ class InstallationLifecycleTest {
         assertTrue(RepositoryService.isInstallable(2) && RepositoryService.isInstallable(4) && !RepositoryService.isInstallable(0))
     }
 
-    @Test fun `older catalog versions require explicit downgrade`() = runBlocking<Unit> {
+    @Test fun `an older catalog version never replaces the installed one`() = runBlocking<Unit> {
         publish(v2, 1, version = 5)
         val manager = manager()
         manager.install(repo.url, "Ext")
         publish(v1, 2, version = 4)
         assertEquals("older_in_catalog", RepositoryService.getRepoPlugins(repo.url).single().updateState)
         assertEquals(ExtensionException.Code.DOWNGRADE, assertFailsWith<ExtensionException> { manager.update(id) }.code)
-        assertEquals(ArtifactDigest.sha256(v1), manager.install(repo.url, "Ext", allowDowngrade = true).artifactHash)
+        assertEquals(ExtensionException.Code.DOWNGRADE, assertFailsWith<ExtensionException> { manager.install(repo.url, "Ext") }.code)
+        assertEquals(ArtifactDigest.sha256(v2), DaemonState.snapshot().installations.getValue(id).artifactHash)
     }
 
     @Test fun `publisher revocation unloads, survives restart and is lifted when re-enabled remotely`() = runBlocking<Unit> {
@@ -298,6 +299,49 @@ class InstallationLifecycleTest {
         assertNull(manager().updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR).single().error)
         assertNull(DaemonState.snapshot().installations.getValue(id).failedUpdate)
         assertFalse(RepositoryService.installedPlugin(id)!!.updateAvailable)
+    }
+
+    @Test fun `an extension that brings no source says so`() = runBlocking<Unit> {
+        publish(v1, 1, version = 1)
+        val manager = manager()
+        runtime.providers = emptyList()
+        manager.install(repo.url, "Ext")
+        assertEquals(InstallationManager.NO_SOURCE_MESSAGE, RepositoryService.installedPlugin(id)!!.lastError)
+        manager.setEnabled(id, false)
+        runtime.providers = listOf("Source")
+        manager.setEnabled(id, true)
+        assertNull(RepositoryService.installedPlugin(id)!!.lastError)
+    }
+
+    @Test fun `a version the user went back from is not installed again by itself`() = runBlocking<Unit> {
+        publish(v1, 1, version = 1)
+        val manager = manager()
+        val first = manager.install(repo.url, "Ext")
+        publish(v2, 2, version = 2)
+        manager.update(id)
+        manager.rollback(id)
+        assertEquals(emptyList(), manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR))
+        // Nor after an update of the app, which gives a version that didn't fit another try.
+        DaemonState.update { state ->
+            val record = state.installations.getValue(id)
+            state.copy(installations = state.installations + (id to record.copy(failedUpdate = record.failedUpdate?.copy(profile = "older"))))
+        }
+        DaemonState.load()
+        assertEquals(emptyList(), manager().updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR))
+        assertEquals(first.artifactHash, DaemonState.snapshot().installations.getValue(id).artifactHash)
+        val shown = RepositoryService.installedPlugin(id)!!
+        assertTrue(shown.updateAvailable, "still offered")
+        assertNull(shown.updateError, "going back is no failure")
+
+        // The user's own click installs it and takes the refusal back.
+        assertEquals(2, manager().update(id).metadata.version)
+        assertNull(DaemonState.snapshot().installations.getValue(id).failedUpdate)
+
+        // A newer version is applied as ever.
+        manager().rollback(id)
+        publish("extension version three".toByteArray(), 3, version = 3)
+        assertNull(manager().updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR).single().error)
+        assertEquals(3, DaemonState.snapshot().installations.getValue(id).metadata.version)
     }
 
     @Test fun `an update that only failed this once is shown and tried again`() = runBlocking<Unit> {
@@ -675,20 +719,24 @@ class InstallationLifecycleTest {
         assertNull(runtime.generation(id))
     }
 
-    @Test fun `a load interrupted by a crash quarantines that generation at next start`() = runBlocking<Unit> {
+    @Test fun `an engine that ended while it loaded an extension loads it at the next start`() = runBlocking<Unit> {
         publish(v1, 1)
-        val manager = manager()
-        val record = manager.install(repo.url, "Ext")
-        runtime.remove(id)
-        LoadingMarkers.begin(record) // simulate the engine dying while loading
-        val result = manager.restoreAll()
-        assertEquals(1, result.quarantined)
-        assertNotNull(DaemonState.snapshot().installations.getValue(id).quarantinedReason)
-        assertNull(runtime.generation(id))
-        assertEquals("quarantined", RepositoryService.installedPlugins().single().state)
-        assertTrue(manager.retry(id))
+        manager().install(repo.url, "Ext")
+        // The new engine has the same files and none of the old one's memory.
+        runtime = FakeRuntime()
+        val entered = CompletableDeferred<Unit>()
+        val never = CountDownLatch(1)
+        runtime.onPrepare = { entered.complete(Unit); never.await(10, TimeUnit.SECONDS); error("the engine was ended") }
+        val ending = launch(Dispatchers.IO) { manager().restoreAll() }
+        withTimeout(5_000) { entered.await() }
+
+        runtime = FakeRuntime()
+        DaemonState.load()
+        assertEquals(1, manager().restoreAll().restored)
         assertNull(DaemonState.snapshot().installations.getValue(id).quarantinedReason)
         assertNotNull(runtime.generation(id))
+        never.countDown()
+        ending.join()
     }
 
     @Test fun `safe mode loads nothing but keeps receipts manageable`() = runBlocking<Unit> {
@@ -750,21 +798,6 @@ class InstallationLifecycleTest {
         assertFalse(source.exists())
     }
 
-    @Test fun `legacy cached artifacts are adopted once a catalog lists them`() = runBlocking<Unit> {
-        CloudDirs.cs3StoreDir.mkdirs()
-        ExtensionTestSupport.sourceFile(ArtifactDigest.sha256(v1)).writeBytes(v1)
-        val manager = manager()
-        manager.migrateLegacyArtifacts()
-        assertEquals(1, DaemonState.snapshot().unmatchedLegacyArtifacts.size)
-        publish(v1, 1)
-        manager.migrateLegacyArtifacts()
-        val adopted = DaemonState.snapshot().installations.getValue(id)
-        assertEquals(ArtifactDigest.sha256(v1), adopted.artifactHash)
-        assertTrue(DaemonState.snapshot().unmatchedLegacyArtifacts.isEmpty())
-        assertNotNull(runtime.generation(id))
-        assertTrue(AuditLog.recent().any { "extension.migrate" in it })
-    }
-
     @Test fun `failed syncs are recorded for the repository without changing trust`() = runBlocking<Unit> {
         publish(v1, 1)
         val before = DaemonState.snapshot()
@@ -775,14 +808,13 @@ class InstallationLifecycleTest {
         assertEquals(before.withoutAttempts(), DaemonState.snapshot().withoutAttempts())
     }
 
-    @Test fun `audit log is hash chained and detects edits`() = runBlocking<Unit> {
+    @Test fun `audit events stand in their own file and in the engine's log`() = runBlocking<Unit> {
+        DaemonLog.init()
         publish(v1, 1)
-        manager().install(repo.url, "Ext")
-        assertTrue(AuditLog.verify())
-        val file = File(CloudDirs.stateDir, "audit.log")
-        val lines = file.readLines()
-        assertTrue(lines.size >= 2)
-        file.writeText((listOf(lines.first().replace("\"actor\":\"", "\"actor\":\"forged-")) + lines.drop(1)).joinToString("\n") + "\n")
-        assertFalse(AuditLog.verify())
+        val record = manager().install(repo.url, "Ext")
+        for (file in listOf(File(CloudDirs.stateDir, "audit.log"), File(CloudDirs.logDir, "daemon.log"))) {
+            val line = file.readLines().last { "\"extension.install\"" in it }
+            assertTrue(record.id in line && "\"actor\":\"user\"" in line, line)
+        }
     }
 }

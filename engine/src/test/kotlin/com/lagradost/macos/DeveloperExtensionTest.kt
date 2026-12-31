@@ -83,5 +83,9 @@ class DeveloperExtensionTest {
         val link = File(dir, "Link.cs3").toPath().also { Files.createSymbolicLink(it, target.toPath()) }
         assertEquals(400, http.post("/extensions/developer/install", """{"path":"$link"}""").status, "symbolic links are refused")
         assertEquals(400, http.post("/extensions/developer/install", """{"path":"relative/My.cs3"}""").status)
+        val large = file("Large.cs3", "").also { java.io.RandomAccessFile(it, "rw").use { file -> file.setLength(RepositoryTransport.MAX_ARTIFACT_BYTES + 1L) } }
+        assertEquals(400, install(http, large).status)
+        assertEquals(200, install(http, file("MyExt.CS3", "v1")).status)
+        assertNotNull(DaemonState.snapshot().installations[id], "the ending is not part of the name")
     }
 }

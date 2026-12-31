@@ -17,13 +17,11 @@ internal object ExtensionTestSupport {
         CloudDirs.home.deleteRecursively()
         CloudDirs.home.mkdirs()
         DaemonState.load()
-        AuditLog.resetForTest()
         DaemonRuntime.resetForTest()
         ProviderOverrides.clearForTest()
         ProviderExecutor.invalidateCaches()
-        RateLimiter.resetForTest()
         OperationHealth.clearForTest()
-        RepositoryService.installations = RepositoryService.defaultInstallations()
+        RepositoryService.installations = InstallationManager(BridgeExtensionRuntime, RepositoryService.transport)
     }
 
     /** Routes and sync hooks use [manager] until the next reset. */

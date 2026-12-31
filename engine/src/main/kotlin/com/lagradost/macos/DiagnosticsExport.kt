@@ -28,7 +28,7 @@ internal object DiagnosticsExport {
      * no leading word boundary; JSON keys may be quoted. The name is read from
      * its start only: from every letter of a long hex line it takes half a second.
      */
-    private val keyValue = Regex("""(?i)(["']?)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)""")
+    private val keyValue = Regex("""(?i)(["']?)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("(?:[^"\\]++|\\.)*+(?:"|\\?$)|'(?:[^'\\]++|\\.)*+(?:'|\\?$)|[^\s,;&"'}\]]+)""")
     /** A path segment that looks like a credential: long, and mixing letters with digits. */
     private val opaqueSegment = Regex("""^[A-Za-z0-9_~.=-]{24,}$""")
 
@@ -137,10 +137,7 @@ internal object DiagnosticsExport {
                 }
             })
             put("disabledProviders", JsonArray(state.disabledProviders.sorted().map(::JsonPrimitive)))
-            put("audit", buildJsonObject {
-                put("chainVerified", AuditLog.verify())
-                put("entries", JsonArray(AuditLog.recent(200).map(::JsonPrimitive)))
-            })
+            put("audit", JsonArray(AuditLog.recent(200).map(::JsonPrimitive)))
             put("log", JsonArray(recentLogLines().map { JsonPrimitive(redactLogText(it)) }))
         }
         return redact(raw) as JsonObject

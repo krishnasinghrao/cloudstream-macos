@@ -11,6 +11,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
@@ -20,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -59,26 +62,6 @@ internal interface ExtensionRuntime {
     fun isCurrent(record: DaemonState.InstalledExtension): Boolean
 }
 
-internal object BridgeExtensionRuntime : ExtensionRuntime {
-    private class Prepared(val descriptor: PluginBridge.LoadedPlugin) : PreparedExtension {
-        override val providerNames = descriptor.providers.map { it.name }
-        override val extractorCount = descriptor.extractorCount
-        override val jarHashes = descriptor.jarHashes
-        override val unsupportedFeatures = descriptor.unsupportedFeatures
-        override val providerDescriptors = descriptor.providers.map { with(com.lagradost.macos.worker.WorkerDescriptors) { it.descriptor() } }
-        override val compatibility = descriptor.compatibility
-        override val extractorDescriptors = descriptor.extractors.map { com.lagradost.macos.worker.WorkerDescriptors.extractor(it) }
-    }
-    override fun prepare(record: DaemonState.InstalledExtension, artifact: File, reuseTranslation: Boolean): PreparedExtension =
-        Prepared(PluginBridge.prepare(record, artifact, reuseTranslation))
-    override fun publish(record: DaemonState.InstalledExtension, prepared: PreparedExtension): AutoCloseable? =
-        PluginBridge.publish((prepared as Prepared).descriptor)?.let { AutoCloseable { PluginBridge.retire(it) } }
-    override fun discard(prepared: PreparedExtension) { PluginBridge.discard((prepared as Prepared).descriptor) }
-    override fun remove(id: String): AutoCloseable? = PluginBridge.detach(id)?.let { AutoCloseable { PluginBridge.retire(it) } }
-    override fun isCurrent(record: DaemonState.InstalledExtension): Boolean =
-        PluginBridge.loadedInstallation(record.id)?.generation == record.generation
-}
-
 /**
  * The only authority for installing, updating, enabling and removing
  * extension code. Every operation on one installation is serialized (callers
@@ -86,11 +69,11 @@ internal object BridgeExtensionRuntime : ExtensionRuntime {
  * the previous generation serves until both succeed.
  */
 internal class InstallationManager(
-    private val runtime: ExtensionRuntime,
+    internal val runtime: ExtensionRuntime,
     private val fetcher: RepositoryFetcher,
     private val proofs: InstallationProofStore = InstallationProofStore(),
     /** Whether a call or the player still needs the extension's running worker. */
-    private val inUse: (id: String) -> Boolean = { com.lagradost.macos.worker.WorkerPool.isInUse(it, recentMs = 0) },
+    private val inUse: (id: String) -> Boolean = { com.lagradost.macos.worker.WorkerPool.isInUse(it) },
     /** How often relearning looks whether the extension is still in use. */
     private val inUseRecheckMs: Long = 5_000,
     /** Monotonic, so that a Mac that slept doesn't count the time (tests replace it). */
@@ -99,16 +82,19 @@ internal class InstallationManager(
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
-    /** Runtime hosting extension code (the worker runtime answers `/extract` for extension extractors). */
-    val runtimeForExtract: ExtensionRuntime get() = runtime
     private val errors = ConcurrentHashMap<String, String>()
     /** The last update of each installation that did not start, of any kind; those worth a restart are saved as well. */
     private val failedUpdates = ConcurrentHashMap<String, DaemonState.FailedUpdate>()
 
-    @Volatile var restoreState: RestoreState = RestoreState()
-        private set
+    private val restoring = MutableStateFlow(RestoreState())
+    val restoreState: RestoreState get() = restoring.value
 
-    data class RestoreState(val phase: String = "idle", val restored: Int = 0, val failed: Int = 0, val quarantined: Int = 0)
+    /** Returns once the extensions are restored, or can't be, or [timeoutMs] have passed. */
+    suspend fun awaitRestored(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs) { restoring.first { it.phase != "idle" && it.phase != "restoring" } }
+    }
+
+    data class RestoreState(val phase: String = "idle", val restored: Int = 0, val failed: Int = 0)
 
     private fun read() = DaemonState.snapshot()
     private fun write(transform: (DaemonState.PersistedState) -> DaemonState.PersistedState) = DaemonState.update(transform)
@@ -118,6 +104,12 @@ internal class InstallationManager(
 
     fun lastError(id: String): String? = errors[id]
     fun isRunning(record: DaemonState.InstalledExtension) = runtime.isCurrent(record)
+
+    /** [record] started: no error, unless it brought nothing that could be searched or played. */
+    private fun noteStarted(record: DaemonState.InstalledExtension) {
+        if (record.providerNames.isEmpty() && record.extractorCount == 0) errors[record.id] = NO_SOURCE_MESSAGE
+        else errors.remove(record.id)
+    }
 
     private data class CatalogEntry(
         val repo: DaemonState.PersistedRepository,
@@ -146,9 +138,9 @@ internal class InstallationManager(
     // ------------------------------------------------------------------ install / update / rollback
 
     suspend fun install(repoUrl: String, internalName: String, requestedUrl: String = "", requestedHash: String? = null,
-        allowDowngrade: Boolean = false, actor: String = "user"): DaemonState.InstalledExtension {
+        actor: String = "user"): DaemonState.InstalledExtension {
         val id = InstallationProofStore.installationId(repoUrl, internalName)
-        return withOperation(id) { installLocked(id, repoUrl, internalName, requestedUrl, requestedHash, allowDowngrade, actor) }
+        return withOperation(id) { installLocked(id, repoUrl, internalName, requestedUrl, requestedHash, actor) }
     }
 
     suspend fun update(id: String, actor: String = "user"): DaemonState.InstalledExtension {
@@ -157,7 +149,7 @@ internal class InstallationManager(
     }
 
     private suspend fun installLocked(id: String, repoUrl: String, internalName: String, requestedUrl: String,
-        requestedHash: String?, allowDowngrade: Boolean, actor: String): DaemonState.InstalledExtension {
+        requestedHash: String?, actor: String): DaemonState.InstalledExtension {
         requireHealthy()
         val initial = read()
         val entry = catalogEntry(initial, repoUrl, internalName, requireFresh = true)
@@ -176,7 +168,7 @@ internal class InstallationManager(
             DaemonState.ArtifactVerification.LOCAL_OBSERVATION else DaemonState.ArtifactVerification.legacy(entry.tier)
         DaemonRuntime.policy.requireVerification(mode)
         val old = initial.installations[id]
-        if (old != null && !allowDowngrade && plugin.version >= 0 && old.metadata.version >= 0 && plugin.version < old.metadata.version) {
+        if (old != null && plugin.version >= 0 && old.metadata.version >= 0 && plugin.version < old.metadata.version) {
             throw ExtensionException(ExtensionException.Code.DOWNGRADE, "The catalog offers an older version than the one installed.")
         }
         if (old != null && declaredHash != null && old.artifactHash == declaredHash && old.tier == entry.tier && old.metadata == plugin &&
@@ -234,7 +226,7 @@ internal class InstallationManager(
      * provides more, gets a fresh try.
      */
     fun updateError(record: DaemonState.InstalledExtension, entry: RepositoryService.SitePlugin): String? =
-        listOfNotNull(failedUpdates[record.id], record.failedUpdate).firstOrNull { it.isAbout(entry) }?.message
+        listOfNotNull(failedUpdates[record.id], record.failedUpdate).firstOrNull { !it.declined && it.isAbout(entry) }?.message
 
     /**
      * The new version did not start, so [old] stays. Kept for the Extensions
@@ -270,7 +262,7 @@ internal class InstallationManager(
         DaemonRuntime.policy.requireRepository(DaemonState.DEVELOPER_SOURCE, userInitiated = false)
         DaemonRuntime.policy.requireTier(DaemonState.TrustTier.DEVELOPER)
         require(bytes.isNotEmpty() && bytes.size <= RepositoryTransport.MAX_ARTIFACT_BYTES) { "The file is empty or larger than 32 MiB." }
-        val internalName = fileName.substringAfterLast('/').removeSuffix(".cs3")
+        val internalName = fileName.substringAfterLast('/').let { if (it.endsWith(".cs3", ignoreCase = true)) it.dropLast(4) else it }
         require(internalName.matches(Regex("[A-Za-z0-9._-]{1,128}")) && !internalName.startsWith(".")) {
             "Use a file name made of letters, digits, dots, dashes or underscores."
         }
@@ -315,7 +307,8 @@ internal class InstallationManager(
             jarHashes = previous.jarHashes, providerDescriptors = previous.providerDescriptors,
             extractorDescriptors = previous.extractorDescriptors,
             verificationMode = previous.verificationMode, publisherHash = previous.publisherHash, proofFormatVersion = previous.proofFormatVersion,
-            previous = old.asPrevious(), revokedReason = null, quarantinedReason = null)
+            previous = old.asPrevious(), revokedReason = null, quarantinedReason = null,
+            failedUpdate = DaemonState.FailedUpdate(old.metadata.version, RepositoryService.normalizedHash(old.metadata.fileHash), message = "", declined = true))
         val anchor = read().repositoryTrust[old.repositoryUrl]
         try { proofs.verify(candidate, anchor) } catch (failure: Exception) {
             throw ExtensionException(ExtensionException.Code.UNTRUSTED, "The earlier version is no longer trusted.", failure)
@@ -389,7 +382,8 @@ internal class InstallationManager(
                     throw ExtensionException.from(failure)
                 }
             }
-            errors.remove(id)
+            if (prepared !== NotPrepared) noteStarted(complete)
+            else errors.remove(id)
             failedUpdates.remove(id)
         } finally {
             if (!published && prepared !== NotPrepared) runCatching { runtime.discard(prepared) }
@@ -436,8 +430,6 @@ internal class InstallationManager(
         errors.remove(id)
         forgetProviderChanges(id)
         if (removeData) ExtensionStorage.delete(id)
-        // A removed extension is no longer ranked for starting ahead.
-        com.lagradost.macos.worker.WorkerWarmth.forget(id)
         AuditLog.record("extension.uninstall", mapOf("installation" to id, "repository" to record.repositoryUrl,
             "extension" to record.internalName, "sha256" to record.artifactHash), actor)
         collectGarbage()
@@ -490,14 +482,12 @@ internal class InstallationManager(
         if (DaemonRuntime.safeMode) { errors[id] = "Safe mode is on; extensions are not loaded."; return false }
         record.revokedReason?.let { errors[id] = it; return false }
         record.quarantinedReason?.let { errors[id] = it; return false }
-        if (runtime.isCurrent(record)) { errors.remove(id); return true }
-        var marked = false
+        if (runtime.isCurrent(record)) { noteStarted(record); return true }
         return try {
             DaemonRuntime.policy.requireRepository(record.repositoryUrl, userInitiated = false)
             DaemonRuntime.policy.requireTier(record.tier, record.repositoryUrl)
             val anchor = read().repositoryTrust[record.repositoryUrl]
             proofs.verify(record, anchor)
-            LoadingMarkers.begin(record); marked = true
             val artifact = ArtifactStore.source(record.artifactHash)
             val prepared = if (prepareTimeoutMs == null) runtime.prepare(record, artifact, reuseTranslation = true)
                 else prepareWithin(prepareTimeoutMs, record, artifact)
@@ -525,7 +515,7 @@ internal class InstallationManager(
             } finally {
                 if (!published) runCatching { runtime.discard(prepared) }
             }
-            errors.remove(id)
+            noteStarted(record.learnedFrom(prepared))
             true
         } catch (failure: Throwable) {
             if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
@@ -538,8 +528,6 @@ internal class InstallationManager(
             errors[id] = message
             DaemonLog.warn("installation.restore_failed", mapOf("installation" to id, "error" to failure.javaClass.simpleName))
             false
-        } finally {
-            if (marked) runCatching { LoadingMarkers.end(record) }
         }
     }
 
@@ -557,23 +545,11 @@ internal class InstallationManager(
         }
     }
 
-    /** Startup: quarantine generations that crashed the engine while loading,
-     * then restore enabled receipts in the background with bounded parallelism. */
+    /** Startup: restores enabled receipts in the background with bounded parallelism. */
     suspend fun restoreAll(parallelism: Int = 4, perExtensionTimeoutMs: Long = 20_000): RestoreState {
-        if (DaemonState.recoveryError != null) return RestoreState("recovery").also { restoreState = it }
-        restoreState = RestoreState("restoring")
-        var quarantined = 0
-        LoadingMarkers.leftovers().forEach { (id, generation) ->
-            val record = read().installations[id]
-            if (record != null && record.generation == generation && record.quarantinedReason == null) {
-                write { it.copy(installations = it.installations + (id to record.copy(
-                    quarantinedReason = "The engine stopped while this extension was loading. Retry to load it again."))) }
-                AuditLog.record("extension.quarantine", mapOf("installation" to id, "generation" to generation), "system")
-                quarantined++
-            }
-        }
-        LoadingMarkers.clearAll()
-        if (DaemonRuntime.safeMode) return RestoreState("safe_mode", quarantined = quarantined).also { restoreState = it }
+        if (DaemonState.recoveryError != null) return RestoreState("recovery").also { restoring.value = it }
+        restoring.value = RestoreState("restoring")
+        if (DaemonRuntime.safeMode) return RestoreState("safe_mode").also { restoring.value = it }
         val targets = read().installations.values.filter { it.enabled && it.revokedReason == null && it.quarantinedReason == null }
         val gate = Semaphore(parallelism.coerceAtLeast(1))
         val results = coroutineScope {
@@ -589,7 +565,7 @@ internal class InstallationManager(
                 }
             }.awaitAll()
         }
-        return RestoreState("ready", results.count { it }, results.count { !it }, quarantined).also { restoreState = it }
+        return RestoreState("ready", results.count { it }, results.count { !it }).also { restoring.value = it }
     }
 
     // ------------------------------------------------------------------ reconciliation after sync
@@ -638,7 +614,6 @@ internal class InstallationManager(
                 if (next == current) return@withOperation
                 write { it.copy(installations = it.installations + (id to next)) }
                 if (next.revokedReason != null && current.revokedReason == null) {
-                    ExtensionLifecycle.locked { runtime.remove(id) }?.let { runCatching { it.close() } }
                     errors[id] = next.revokedReason
                     AuditLog.record("extension.revoke", mapOf("installation" to id, "reason" to next.revokedReason), actor)
                 } else if (next.revokedReason == null && current.revokedReason != null) {
@@ -669,9 +644,10 @@ internal class InstallationManager(
      * Applies available updates. Automatic runs are conservative for hashless
      * entries: only a higher catalog version is applied; an
      * always-update (-1) or republished entry stays offered to the user. So
-     * does one this engine can't run: it is not downloaded again and again.
-     */
-    /** @param defer an update this answers true for waits: the background refresh holds back extensions in use. */
+     * does one this engine can't run, which is not downloaded again and again,
+     * and one the user went back from.
+     *
+     * @param defer an update this answers true for waits: the background refresh holds back extensions in use. */
     suspend fun updateAll(repoUrl: String? = null, actor: String = "user",
         defer: (DaemonState.InstalledExtension) -> Boolean = { false }): List<UpdateResult> =
         availableUpdates(repoUrl).filter { record -> actor != AUTO_UPDATE_ACTOR || automaticallyUpdatable(record) }.map { record ->
@@ -685,68 +661,12 @@ internal class InstallationManager(
 
     private fun automaticallyUpdatable(record: DaemonState.InstalledExtension): Boolean {
         val entry = RepositoryService.CatalogCache(read()).entry(record.repositoryUrl, record.internalName) ?: return false
-        if (record.failedUpdate?.let { it.incompatible && it.isAbout(entry) } == true) return false
+        if (record.failedUpdate?.let { (it.incompatible || it.declined) && it.isAbout(entry) } == true) return false
         if (RepositoryService.normalizedHash(entry.fileHash) != null) return true
         return entry.version >= 0 && record.metadata.version >= 0 && entry.version > record.metadata.version
     }
 
     // ------------------------------------------------------------------ migration & storage
-
-    /** Pre-receipt versions executed any cached artifact. Record those
-     * artifacts once, then adopt each one that exactly one saved catalog lists
-     * (consent is recorded as a migration for the repository it came from). */
-    suspend fun migrateLegacyArtifacts() {
-        if (DaemonState.recoveryError != null) return
-        val initial = read()
-        if (LEGACY_MIGRATION !in initial.completedMigrations) {
-            val owned = initial.installations.values.flatMap { listOfNotNull(it.artifactHash, it.previous?.artifactHash) }.toSet()
-            val pending = ArtifactStore.storedSources().filterKeys { it !in owned }.map { (hash, size) -> DaemonState.LegacyArtifact(hash, size) }
-            write { it.copy(completedMigrations = it.completedMigrations + LEGACY_MIGRATION, unmatchedLegacyArtifacts = pending) }
-        }
-        for (artifact in read().unmatchedLegacyArtifacts) {
-            val state = read()
-            val matches = state.repos.flatMap { repo ->
-                val catalog = runCatching { CatalogTrust.restoreCatalog(repo, state.repositoryTrust[repo.url], requireFresh = true) }.getOrNull()
-                    ?: return@flatMap emptyList()
-                if (!runCatching { DaemonRuntime.policy.requireRepository(repo.url, false); DaemonRuntime.policy.requireTier(catalog.tier, repo.url) }.isSuccess) {
-                    return@flatMap emptyList()
-                }
-                catalog.plugins.filter { RepositoryService.normalizedHash(it.fileHash) == artifact.artifactHash && RepositoryService.isInstallable(it.status) }
-                    .map { Triple(repo, catalog.tier, it) }
-            }
-            val (repo, tier, plugin) = matches.singleOrNull() ?: continue
-            val id = InstallationProofStore.installationId(repo.url, plugin.internalName)
-            withOperation(id) {
-                val latest = read()
-                if (latest.installations.containsKey(id)) {
-                    write { s -> s.copy(unmatchedLegacyArtifacts = s.unmatchedLegacyArtifacts - artifact) }
-                    return@withOperation
-                }
-                val source = ArtifactStore.source(artifact.artifactHash)
-                if (!source.isFile || ArtifactDigest.sha256(source) != artifact.artifactHash) {
-                    write { s -> s.copy(unmatchedLegacyArtifacts = s.unmatchedLegacyArtifacts - artifact) }
-                    return@withOperation
-                }
-                val consented = if (tier == DaemonState.TrustTier.COMMUNITY && repo.consent == null)
-                    repo.copy(consent = DaemonState.RepositoryConsent(System.currentTimeMillis(), "migration")) else repo
-                val proofHash = runCatching { proofs.put(consented, latest.repositoryTrust[repo.url]) }.getOrNull() ?: return@withOperation
-                val record = DaemonState.InstalledExtension(id, repo.url, plugin.internalName, artifact.artifactHash,
-                    UUID.randomUUID().toString(), proofHash, System.currentTimeMillis(), plugin, tier = tier)
-                write { s -> s.copy(
-                    repos = s.repos.map { if (it.url == repo.url) it.copy(consent = it.consent ?: consented.consent) else it },
-                    installations = s.installations + (id to record),
-                    unmatchedLegacyArtifacts = s.unmatchedLegacyArtifacts - artifact) }
-                AuditLog.record("extension.migrate", mapOf("installation" to id, "repository" to repo.url, "sha256" to artifact.artifactHash), "system")
-                restoreOffCaller(id, clearQuarantine = false)
-            }
-        }
-    }
-
-    /** User chose not to restore the remaining legacy artifacts. */
-    fun dismissLegacyArtifacts() {
-        write { it.copy(unmatchedLegacyArtifacts = emptyList()) }
-        collectGarbage()
-    }
 
     /** A worker produced new translation digests for the current generation; record them for cache reuse.
      * Asynchronous: the restore that started the worker may still hold this installation's lock. */
@@ -944,7 +864,7 @@ internal class InstallationManager(
     companion object {
         const val REVOKED_BY_PUBLISHER = "The publisher disabled this extension."
         const val REVOKED_KEY_CHANGED = "The repository's signing key changed and this version is no longer listed. Update or uninstall it."
-        const val LEGACY_MIGRATION = "cache-to-receipts-v1"
+        const val NO_SOURCE_MESSAGE = "This extension registered no source, so there is nothing it can find or play. It may need a setting first."
         /** Actor of updates the engine applies on its own. */
         const val AUTO_UPDATE_ACTOR = "auto-update"
         /** Artifact downloads running at once, across every installation manager in the process. */

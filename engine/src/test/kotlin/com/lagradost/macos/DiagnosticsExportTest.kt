@@ -1,7 +1,6 @@
 package com.lagradost.macos
 
 import com.lagradost.macos.models.HealthDto
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -39,6 +38,8 @@ class DiagnosticsExportTest {
             "X-Auth-Token: header-secret" to "header-secret",
             "'refreshToken': 'quoted-secret'" to "quoted-secret",
             "token: plain-token" to "plain-token",
+            """{"password":"first\"plain-rest"}""" to "plain-rest",
+            """{"password":"cut-off\"plain-rest""" to "plain-rest",
         )
         for ((line, secret) in samples) {
             val redacted = DiagnosticsExport.redactText(line)
@@ -142,7 +143,7 @@ class DiagnosticsExportTest {
         val bundle = DiagnosticsExport.build(HealthDto(uptimeMs = 1, providersLoaded = 0))
         val text = bundle.toString()
         assertEquals(record.id, bundle["extensions"]!!.jsonArray.single().jsonObject["installationId"]!!.jsonPrimitive.content)
-        assertEquals(JsonPrimitive(true), bundle["audit"]!!.jsonObject["chainVerified"])
+        assertTrue(bundle["audit"]!!.jsonArray.any { "extension.install" in it.jsonPrimitive.content })
         assertFalse("token=leak" in text)
         assertFalse("c=1" in text)
     }

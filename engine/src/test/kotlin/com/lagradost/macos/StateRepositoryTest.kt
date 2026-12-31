@@ -13,7 +13,7 @@ class StateRepositoryTest {
         finally { root.deleteRecursively() }
     }
 
-    @Test fun `failed disk commit preserves memory and previous disk generation`() = withStore { store, root ->
+    @Test fun `a write that fails before the rename is an ordinary error and the next one succeeds`() = withStore { store, root ->
         store.load()
         store.update { it.copy(disabledProviders = setOf("disabled")) }
         val savedDir = File(root, "saved")
@@ -21,13 +21,36 @@ class StateRepositoryTest {
         store.file.parentFile.writeText("not a directory")
         assertFailsWith<IOException> { store.update { it.copy(disabledProviders = emptySet()) } }
         assertEquals(setOf("disabled"), store.snapshot().disabledProviders)
-        assertNotNull(store.recoveryError)
-        assertFailsWith<IllegalStateException> { store.update { it } }
+        assertNull(store.recoveryError, "nothing was changed, so nothing is switched off")
         assertTrue(store.file.parentFile.delete())
         assertTrue(savedDir.renameTo(store.file.parentFile))
+        store.update { it.copy(disabledProviders = setOf("next")) }
+        val restarted = StateRepository(store.file)
+        restarted.load()
+        assertEquals(setOf("next"), restarted.snapshot().disabledProviders)
+    }
+
+    @Test fun `a write that fails at the rename stops further changes`() = withStore { store, _ ->
         store.load()
-        assertNull(store.recoveryError)
+        store.update { it.copy(disabledProviders = setOf("disabled")) }
+        // A folder with something in it can't be replaced by a file.
+        assertTrue(store.file.delete())
+        File(store.file, "in the way").apply { parentFile.mkdirs(); writeText("x") }
+        assertFailsWith<IOException> { store.update { it.copy(disabledProviders = emptySet()) } }
+        assertNotNull(store.recoveryError)
         assertEquals(setOf("disabled"), store.snapshot().disabledProviders)
+        assertFailsWith<IllegalStateException> { store.update { it } }
+    }
+
+    @Test fun `the state before the last change is kept beside it`() = withStore { store, _ ->
+        store.load()
+        store.update { it.copy(disabledProviders = setOf("first")) }
+        val first = store.file.readText()
+        store.update { it.copy(disabledProviders = setOf("second")) }
+        assertEquals(first, store.backupFile.readText())
+        store.update { it.copy(disabledProviders = setOf("third")) }
+        assertTrue("second" in store.backupFile.readText())
+        assertTrue("third" in store.file.readText())
     }
 
     @Test fun `an interrupted thread still commits`() = withStore { store, _ ->
