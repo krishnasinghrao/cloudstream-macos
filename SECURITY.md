@@ -10,7 +10,7 @@ Instead, please report security vulnerabilities via [**GitHub private vulnerabil
 
 ## Supported Versions
 
-Security fixes go into the latest release only. If you are on an older version, update from **Settings ▸ General ▸ Check for Updates** or download the newest release before reporting.
+Security fixes go into the latest release only. If you are on an older version, update from **CloudStream ▸ Check for Updates…** or download the newest release before reporting.
 
 ---
 
