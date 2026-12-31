@@ -278,6 +278,26 @@ class WorkerCancellationTest {
         }
     }
 
+    @Test fun `an extension has two site checks at a time, the next waits for its turn`() = runBlocking<Unit> {
+        val exit = CompletableDeferred<Pair<Boolean, String>>()
+        val asked = java.util.concurrent.LinkedBlockingQueue<CompletableDeferred<String?>>()
+        val worker = WorkerClient("cancel-fixture", listOf("/usr/bin/python3", script.path, home.path), home,
+            solve = { CompletableDeferred<String?>().also { asked += it }.await() },
+            onExit = { _, expected, reason -> exit.complete(expected to reason) })
+        try {
+            val call = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(5_000, "checked", solves = 3), 20_000) }
+            until { asked.size == 2 }
+            delay(300)
+            assertEquals(2, asked.size, "the third waits")
+            asked.first().complete("a=1")
+            until { asked.size == 3 }
+            assertEquals(JsonPrimitive("checked"), call.await())
+        } finally {
+            worker.kill("test cleanup")
+            withTimeout(5_000) { exit.await() }
+        }
+    }
+
     private companion object {
         /** Answers each request on its own thread after `sleepMs`; records and ignores `cancel`. */
         val WORKER = """

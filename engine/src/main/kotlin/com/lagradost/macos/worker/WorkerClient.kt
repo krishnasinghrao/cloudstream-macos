@@ -87,7 +87,6 @@ internal class WorkerClient(
     private val pending = ConcurrentHashMap<Long, Pending>()
     private val ids = AtomicLong(0)
     private val stopping = AtomicBoolean(false)
-    private val solvesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     /** Challenges, pages and extractions this worker is waiting on, withdrawn when no caller is left to use them. */
     private val withdrawable = ConcurrentHashMap.newKeySet<Deferred<*>>()
     /** All requests this worker started and waits on; set before the reader starts. */
@@ -365,21 +364,18 @@ internal class WorkerClient(
         runCatching { send(Frame(id, Op.RESULT, FrameCodec.json.encodeToJsonElement(serializer, value))) }
     }
 
+    /** Challenges the app solves at once for this worker: of its places one stays free for the other extensions. */
+    private val solveSlots = Semaphore(MAX_SOLVES)
+
     private suspend fun answerSolve(id: Long, request: SolveRequest) {
-        if (solvesInFlight.incrementAndGet() > MAX_SOLVES) {
-            solvesInFlight.decrementAndGet()
-            return refuse(id, "Too many pending challenges", "capacity")
-        }
-        try {
-            // A challenge outliving every call that could use it would only hold a solver slot.
-            val budget = liveCallRemainingMs()
-            val cookies = if (budget < MIN_SOLVE_BUDGET_MS) null else try {
-                withTimeoutOrNull(budget) { awaitWithdrawable { solve(request) } }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) { null }
-            respond(id, SolveResult.serializer(), SolveResult(cookies))
-        } finally { solvesInFlight.decrementAndGet() }
+        // A challenge outliving every call that could use it would only hold a solver slot.
+        val budget = liveCallRemainingMs()
+        val solved = if (budget < MIN_SOLVE_BUDGET_MS) null else try {
+            admitted(solveSlots, budget) { remaining -> SolveResult(withTimeoutOrNull(remaining) { solve(request) }) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { null }
+        respond(id, SolveResult.serializer(), solved ?: SolveResult())
     }
 
     /** [block], or null when it was withdrawn ([withdrawUnused]). */
@@ -582,7 +578,7 @@ internal class WorkerClient(
         const val MAX_WORKER_REQUESTS = 128
         /** Text a request that names one address may hold, so that many waiting ones stay small. */
         private const val MAX_ADDRESS_CHARS = 64 * 1024
-        private const val MAX_SOLVES = 4
+        private const val MAX_SOLVES = 2
         private const val MIN_SOLVE_BUDGET_MS = 2_000L
         /** Nested extractions one worker may have running. */
         const val MAX_NESTED_EXTRACTS = 4
