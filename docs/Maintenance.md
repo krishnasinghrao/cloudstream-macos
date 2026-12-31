@@ -148,8 +148,9 @@ the commands and paths it names exist.
 `scripts/check_contribution.py` refuses what a program can recognise: another
 author or committer, a credit line, a bare `@name`, a raised version. The `rules`
 job of `ci.yml` runs it on the commits a pull request adds, on its title and on
-its description, and `ci-ok` needs that job. `make setup` installs the same
-checks as Git hooks. History before a pull request is never judged: old commits
+its description, and `ci-ok` needs that job. The script tests, which also check
+the documents, run on every change, documents alone included. `make setup`
+installs the same checks as Git hooks. History before a pull request is never judged: old commits
 keep some names and are not rewritten. Dependabot's own pull requests, the
 release workflows' branches and GitHub's merge commits pass as they are. An edit
 made on github.com doesn't, because GitHub puts the account's name on it.
@@ -240,7 +241,9 @@ request that changes one of the files in `PLAYER` (`scripts/ci_changes.py`):
 one of GitHub's Macs plays the set with the app from before the change, another
 with the app from the change, and the job summary shows both numbers
 (`.github/workflows/player-tests.yml`). `ci-ok` fails when something that
-should play doesn't, or when the change is clearly worse.
+should play doesn't, or when the change is clearly worse. A release plays it
+against the last release when a player file changed in between, so many small
+losses can't add up unseen.
 
 | Part | What it measures |
 |---|---|
