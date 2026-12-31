@@ -175,6 +175,9 @@ fun main(args: Array<String>) {
     Thread.currentThread().join()
 }
 
+/** How long `/health?untilRestored=1` waits for the extensions to be restored, under the app's own request time. */
+private const val RESTORE_WAIT_MS = 25_000L
+
 fun Application.module() {
     install(ContentNegotiation) {
         json(Json {
@@ -199,7 +202,8 @@ fun Application.module() {
             return@intercept
         }
         val path = call.request.path()
-        if (path == "/health") return@intercept
+        // The form that waits (untilRestored) needs the token, so that no stranger can park requests here.
+        if (path == "/health" && call.request.queryParameters["untilRestored"] == null) return@intercept
         // A relayed media resource is read by the native player, which sends
         // one header set to every origin and so must not hold the token. Its
         // 256-bit id, issued to the authenticated client, is the credential.
@@ -218,6 +222,8 @@ fun Application.module() {
             finish()
             return@intercept
         }
+
+        if (path == "/health") return@intercept
 
         // SEC-08: reject data and execution requests while application is locked.
         // Downloads keep running behind the lock, so the routes they use stay open.
@@ -242,6 +248,7 @@ fun Application.module() {
     routing {
         get("/health") {
             Metrics.recordRequest("health")
+            if (call.request.queryParameters["untilRestored"] == "1") RepositoryService.installations.awaitRestored(RESTORE_WAIT_MS)
             call.respond(
                 HealthDto(
                     uptimeMs = System.currentTimeMillis() - Metrics.startedAtMs,

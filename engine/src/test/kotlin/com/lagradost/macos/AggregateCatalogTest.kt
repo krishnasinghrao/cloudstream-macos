@@ -54,7 +54,7 @@ class AggregateCatalogTest {
 
     private suspend fun refreshed(): Set<String> {
         val synced = mutableSetOf<String>()
-        try { BackgroundRefresh.runOnce { synced += it } } finally { BackgroundRefresh.resetForTest() }
+        try { BackgroundRefresh.runOnce(System.currentTimeMillis() + BackgroundRefresh.INTERVAL_MS) { synced += it } } finally { BackgroundRefresh.resetForTest() }
         return synced
     }
 

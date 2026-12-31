@@ -34,6 +34,19 @@ class ExtensionRoutesTest {
         assertEquals(200, http.get("/health", auth = false).status)
     }
 
+    @Test fun `health answers at once, or when asked to, after the extensions are restored`() = RouteHarness().use { http ->
+        fun phase(response: RouteHarness.Response) = response.json.obj().getValue("extensions").obj().str("phase")
+        assertEquals("idle", phase(http.get("/health")))
+        assertEquals(401, http.get("/health?untilRestored=1", auth = false).status)
+        val waiting = java.util.concurrent.CompletableFuture.supplyAsync { http.get("/health?untilRestored=1") }
+        Thread.sleep(300)
+        assertFalse(waiting.isDone)
+        runBlocking { RepositoryService.installations.restoreAll() }
+        val answer = waiting.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(200, answer.status)
+        assertEquals("ready", phase(answer))
+    }
+
     @Test fun `install then installed list reports receipt metadata without paths`() = RouteHarness().use { http ->
         val installed = http.post("/plugins/install", """{"repoUrl":"${repo.url}","internalName":"Ext"}""")
         assertEquals(200, installed.status, installed.body)

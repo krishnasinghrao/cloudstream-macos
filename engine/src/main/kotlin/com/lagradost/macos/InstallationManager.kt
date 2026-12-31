@@ -11,6 +11,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
@@ -20,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -105,8 +108,13 @@ internal class InstallationManager(
     /** The last update of each installation that did not start, of any kind; those worth a restart are saved as well. */
     private val failedUpdates = ConcurrentHashMap<String, DaemonState.FailedUpdate>()
 
-    @Volatile var restoreState: RestoreState = RestoreState()
-        private set
+    private val restoring = MutableStateFlow(RestoreState())
+    val restoreState: RestoreState get() = restoring.value
+
+    /** Returns once the extensions are restored, or can't be, or [timeoutMs] have passed. */
+    suspend fun awaitRestored(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs) { restoring.first { it.phase != "idle" && it.phase != "restoring" } }
+    }
 
     data class RestoreState(val phase: String = "idle", val restored: Int = 0, val failed: Int = 0, val quarantined: Int = 0)
 
@@ -559,8 +567,8 @@ internal class InstallationManager(
     /** Startup: quarantine generations that crashed the engine while loading,
      * then restore enabled receipts in the background with bounded parallelism. */
     suspend fun restoreAll(parallelism: Int = 4, perExtensionTimeoutMs: Long = 20_000): RestoreState {
-        if (DaemonState.recoveryError != null) return RestoreState("recovery").also { restoreState = it }
-        restoreState = RestoreState("restoring")
+        if (DaemonState.recoveryError != null) return RestoreState("recovery").also { restoring.value = it }
+        restoring.value = RestoreState("restoring")
         var quarantined = 0
         LoadingMarkers.leftovers().forEach { (id, generation) ->
             val record = read().installations[id]
@@ -572,7 +580,7 @@ internal class InstallationManager(
             }
         }
         LoadingMarkers.clearAll()
-        if (DaemonRuntime.safeMode) return RestoreState("safe_mode", quarantined = quarantined).also { restoreState = it }
+        if (DaemonRuntime.safeMode) return RestoreState("safe_mode", quarantined = quarantined).also { restoring.value = it }
         val targets = read().installations.values.filter { it.enabled && it.revokedReason == null && it.quarantinedReason == null }
         val gate = Semaphore(parallelism.coerceAtLeast(1))
         val results = coroutineScope {
@@ -588,7 +596,7 @@ internal class InstallationManager(
                 }
             }.awaitAll()
         }
-        return RestoreState("ready", results.count { it }, results.count { !it }, quarantined).also { restoreState = it }
+        return RestoreState("ready", results.count { it }, results.count { !it }, quarantined).also { restoring.value = it }
     }
 
     // ------------------------------------------------------------------ reconciliation after sync
