@@ -61,12 +61,11 @@ object NetworkSetup {
     /**
      * Normalises [settings] (unknown resolver → system, cache clamped) and
      * rebuilds both clients. Throws [IllegalArgumentException] for a custom
-     * resolver without a valid https URL. [step] is told when each part of
-     * the build is done (`clients`, `cache`, `dns`), so a worker can time them.
+     * resolver without a valid https URL.
      */
     @Synchronized
     @OptIn(UnsafeSSL::class) // the engine owns the insecure client and applies the same DNS/cache stack to it
-    fun apply(settings: NetworkSettings, step: (String) -> Unit = {}): NetworkSettings {
+    fun apply(settings: NetworkSettings): NetworkSettings {
         val normalized = normalize(settings)
         // Android parity (upstream #2655, stable since 4.8.0): `app` verifies
         // certificates and `insecureApp` does not. Extensions opt into the
@@ -76,11 +75,8 @@ object NetworkSetup {
         // never use it: both are built from `verified`.
         val (pristineVerified, insecure) = pristine ?: run {
             val verifiedBase = app.baseClient
-            step("app")
             val insecureBuilder = insecureApp.baseClient.newBuilder()
-            step("insecureApp")
             insecureBuilder.ignoreAllSSLErrors()
-            step("insecureTls")
             (verifiedBase to insecureBuilder.build()).also { pristine = it }
         }
         // Verified traffic also trusts the roots the Mac trusts (SystemTrust):
@@ -89,14 +85,12 @@ object NetworkSetup {
         val verified = SystemTrust.current?.let { trust ->
             pristineVerified.newBuilder().sslSocketFactory(trust.sslContext.socketFactory, trust.trustManager).build()
         } ?: pristineVerified
-        step("clients")
 
         val cacheBytes = normalized.httpCacheMb * MB
         if (cache?.maxSize() != cacheBytes) {
             runCatching { cache?.close() }
             cache = if (cacheBytes > 0) Cache(cacheDir.apply { mkdirs() }, cacheBytes) else null
         }
-        step("cache")
 
         // The resolver's own queries go over the pristine client: no cache, no
         // interceptors, and no recursion through the DoH resolver itself.
@@ -108,7 +102,6 @@ object NetworkSetup {
                 .connectTimeout(2, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build(),
         )
         resolver = dns as? CachingDns
-        step("dns")
 
         app.baseClient = rebuild(verified, dns)
         insecureApp.baseClient = rebuild(insecure, dns)

@@ -233,6 +233,7 @@ internal object ExtractorRouter {
      * Rebuilds a library link. Playlist links (segment lists with durations)
      * don't survive the DTO and are skipped.
      */
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     internal suspend fun toExtractorLink(dto: StreamLinkDto): ExtractorLink? {
         if (dto.isPlaylist) return null
         val type = runCatching { ExtractorLinkType.valueOf(dto.type) }.getOrNull() ?: return null
