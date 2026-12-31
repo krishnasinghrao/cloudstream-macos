@@ -452,7 +452,7 @@ internal class WorkerHandle(
          */
         internal fun accepted(result: InitResult): InitResult {
             val names = result.providers.map { it.name }
-            require(names.size <= 128 && names.distinct().size == names.size && names.all { it.isNotBlank() && it.length <= 200 } &&
+            require(names.size <= 128 && names.distinct().size == names.size && names.all { it.isNotBlank() && it.length <= 200 && !PluginBridge.isProviderId(it) } &&
                 result.providers.all { it.mainUrl.length <= WorkerDescriptors.MAX_MAIN_URL }) {
                 "The extension registered invalid providers."
             }

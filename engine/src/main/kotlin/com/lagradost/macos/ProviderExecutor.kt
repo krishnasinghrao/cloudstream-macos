@@ -66,7 +66,7 @@ object ProviderExecutor {
     fun providers(filter: List<String>? = null): List<MainAPI> =
         usable(PluginBridge.allProviders()).filter { provider ->
             filter == null || filter.isEmpty() ||
-                PluginBridge.providerId(provider) in filter || provider.name in filter || provider.sourcePlugin in filter
+                provider.sourcePlugin in filter || filter.any { PluginBridge.names(it, provider) }
         }
 
     /** Exact provider ID, or a provider name when it is unambiguous. */
@@ -90,7 +90,7 @@ object ProviderExecutor {
         val needle = idOrName.trim()
         if (needle.isEmpty()) return Unavailable("not_given", "No provider was given for this title.")
         val loaded = PluginBridge.allProviders()
-        if (loaded.count { it.name == needle } > 1) {
+        if (loaded.count { PluginBridge.names(needle, it) } > 1) {
             return Unavailable("ambiguous", "More than one installed provider is named “$needle”. Choose which one owns this title (Library ▸ Choose Provider…).")
         }
         // An ID is `<installationId>:<name>`; a bare name comes from older or imported records.

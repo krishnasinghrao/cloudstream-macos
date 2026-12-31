@@ -14,8 +14,7 @@ class ProviderIdentityTest {
     private val first = "1".repeat(64)
     private val second = "2".repeat(64)
 
-    private class Movies(owner: String, val verifier: (suspend () -> Unit)? = null) : MainAPI() {
-        override var name = "Movies"
+    private class Movies(owner: String, override var name: String = "Movies", val verifier: (suspend () -> Unit)? = null) : MainAPI() {
         override var mainUrl = "https://$owner.invalid"
         override val supportedTypes = setOf(TvType.Movie)
         init { sourcePlugin = owner }
@@ -47,6 +46,31 @@ class ProviderIdentityTest {
             assertFalse(DaemonState.isProviderEnabled("$first:Movies"))
             assertTrue(DaemonState.isProviderEnabled("$second:Movies"))
         } finally { DaemonState.setProviderEnabled("$first:Movies", true) }
+    }
+
+    @Test fun `an ID finds the provider with that ID only, never one by its name`() {
+        val named = Movies(second, name = "$first:Movies")
+        PluginBridge.publish(generation(second, named))
+        assertNull(PluginBridge.findProvider("$first:Movies"))
+        assertNull(PluginBridge.findProvider(" $first:Movies "))
+        assertNull(ProviderExecutor.findProvider("$first:Movies"))
+        assertTrue(ProviderExecutor.providers(listOf("$first:Movies")).isEmpty())
+        assertSame(named, PluginBridge.findProvider("$second:$first:Movies"), "its own ID still finds it")
+        assertEquals(listOf<MainAPI>(named), ProviderExecutor.providers(listOf(second)), "and so does its extension's")
+
+        val loaded = Movies(first)
+        PluginBridge.publish(generation(first, loaded))
+        assertSame(loaded, PluginBridge.findProvider("$first:Movies"))
+        assertEquals(listOf<MainAPI>(loaded), ProviderExecutor.providers(listOf("$first:Movies")))
+        assertSame(loaded, PluginBridge.findProvider("Movies"), "a plain name still works")
+        assertEquals(listOf<MainAPI>(loaded), ProviderExecutor.providers(listOf("Movies")))
+    }
+
+    @Test fun `names with a colon or a short code in them stay names`() {
+        for (name in listOf("Movies: HD", "abc123", "f".repeat(63) + ":x", "F".repeat(64))) assertFalse(PluginBridge.isProviderId(name), name)
+        val provider = Movies(first, name = "Movies: HD")
+        PluginBridge.publish(generation(first, provider))
+        assertSame(provider, PluginBridge.findProvider("Movies: HD"))
     }
 
     @Test fun `verifier jobs are cancelled when their generation retires`() = runBlocking<Unit> {

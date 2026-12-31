@@ -83,6 +83,17 @@ class WorkerCredentialTest {
         assertEquals("https://account.invalid|none", live(provider), "an empty value from an older caller is a clear")
     }
 
+    @Test fun `a credential sent while the extension is off is there once it is switched on`() = runBlocking<Unit> {
+        val provider = install()
+        val id = PluginBridge.providerId(provider)
+        val installation = provider.handle.installationId
+        RepositoryService.installations.setEnabled(installation, false)
+        assertNull(PluginBridge.findProvider(id))
+        assertNotNull(ProviderOverrides.configurePending(id, "waiting-secret", reset = false))
+        assertTrue(RepositoryService.installations.setEnabled(installation, true))
+        assertEquals("https://account.invalid|waiting-secret", live(assertIs<RemoteProvider>(PluginBridge.findProvider(id))))
+    }
+
     @Test fun `a worker that does not accept a clear is stopped and restarts without the secret`() = runBlocking<Unit> {
         val provider = install()
         ProviderOverrides.configure(provider, url = null, credential = "held-secret", reset = false)

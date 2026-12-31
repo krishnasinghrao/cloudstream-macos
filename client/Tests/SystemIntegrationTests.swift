@@ -58,10 +58,32 @@ final class SystemIntegrationTests: XCTestCase {
         let reads = Mutex<[Bool]>([])
         ProviderCredentialStore.readObserver.withLock { $0 = { let onMain = Thread.isMainThread; reads.withLock { $0.append(onMain) } } }
         defer { ProviderCredentialStore.readObserver.withLock { $0 = nil } }
-        _ = await ProviderCredentialStore.resendAll(availableProviderIds: [provider])
+        _ = await ProviderCredentialStore.resendAll(for: [installed(provider)])
         let observed = reads.withLock { $0 }
         XCTAssertGreaterThanOrEqual(observed.count, 2, "the stored IDs and the credential were read")
         XCTAssertFalse(observed.contains(true), "no Keychain read ran on the main thread")
+    }
+
+    /// The engine keeps the credential of an extension that is off until it loads.
+    func testCredentialsAreResentForExtensionsThatAreOff() async throws {
+        let run = UUID().uuidString
+        let on = "\(run)-on:Provider", off = "\(run)-off:Provider", gone = "\(run)-gone:Provider"
+        for id in [on, off, gone] { try ProviderCredentialStore.save("secret", for: id) }
+        defer { for id in [on, off, gone] { ProviderCredentialStore.delete(for: id) } }
+        let sent = Mutex<[String]>([])
+        let failures = await ProviderCredentialStore.resendAll(for: [installed(on), installed(off, state: "disabled")]) { request in
+            sent.withLock { $0.append("\(request.providerId)=\(request.credentials ?? "")") }
+            let waits = request.providerId == off
+            return PluginConfigResponseDto(providerId: request.providerId, mainUrl: "", applied: !waits, detail: nil, pending: waits)
+        }
+        XCTAssertEqual(sent.withLock { Set($0) }, ["\(on)=secret", "\(off)=secret"], "none for an extension that isn't installed")
+        XCTAssertTrue(failures.isEmpty)
+    }
+
+    private func installed(_ providerId: String, state: String = "running") -> PluginDto {
+        PluginDto(id: providerId, name: "Ext", internalName: "Ext", version: 1, apiVersion: 1, language: nil, description: nil,
+                  authors: [], tvTypes: [], iconUrl: nil, repositoryUrl: nil, mainUrl: nil, fileSize: 0, sha256: nil,
+                  providers: ["Provider"], enabled: state != "disabled", verified: true, lastError: nil, state: state, providerIds: [providerId])
     }
 
     func testExternalPlayerArgumentsCarryHeaders() throws {

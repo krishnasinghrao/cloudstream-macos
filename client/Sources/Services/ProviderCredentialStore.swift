@@ -42,17 +42,22 @@ enum ProviderCredentialStore {
         return GenericPasswordKeychain.accounts(service: service)
     }
 
-    /// Re-applies stored credentials to a freshly started engine. Providers
-    /// that are not installed (yet) are skipped and retried next start.
+    /// Re-applies stored credentials to a freshly started engine, for every
+    /// installed extension: the engine holds those of one that is off or failed
+    /// until it loads. Providers that are not installed (yet) are skipped and
+    /// retried next start.
     @discardableResult
-    static func resendAll(availableProviderIds: Set<String>? = nil) async -> [String: String] {
+    static func resendAll(
+        for extensions: [PluginDto],
+        send: @Sendable (PluginConfigRequestDto) async throws -> PluginConfigResponseDto = { try await DaemonClient.shared.configureProvider($0) }
+    ) async -> [String: String] {
+        let installed = Set(extensions.flatMap { $0.providerIds ?? [] })
         var failures: [String: String] = [:]
         // Keychain reads can block (a locked keychain, an access prompt):
         // they never run on the caller's actor, which is the main one.
         let stored = await Task.detached(priority: .utility) { storedProviderIds().sorted() }.value
-        for providerId in stored {
+        for providerId in stored where installed.contains(providerId) {
             guard !Task.isCancelled else { break }
-            guard availableProviderIds.map({ $0.contains(providerId) }) ?? true else { continue }
             let credResult = await Task.detached(priority: .utility) { () -> GenericPasswordKeychain.ReadResult in
                 readObserver.withLock { $0 }?()
                 if AppEnvironment.isIsolated() {
@@ -64,8 +69,7 @@ enum ProviderCredentialStore {
             case .found(let data):
                 guard let credential = String(data: data, encoding: .utf8) else { continue }
                 do {
-                    let result = try await DaemonClient.shared.configureProvider(
-                        PluginConfigRequestDto(providerId: providerId, credentials: .set(credential)))
+                    let result = try await send(PluginConfigRequestDto(providerId: providerId, credentials: .set(credential)))
                     if !result.accepted { failures[providerId] = result.detail ?? "The provider did not accept its credentials." }
                 } catch {
                     guard !Task.isCancelled else { break }

@@ -41,7 +41,8 @@ stopped once, after its identity and data root are confirmed.
 - **Provider ID** — `<installationId>:<providerName>` (built-in providers use the
   name). Every result carrying `provider` also carries `providerId`; follow-up
   `plugin`/`providerId` parameters accept either, but a bare name resolves only
-  when exactly one provider has it.
+  when exactly one provider has it. What begins like an installation ID (64
+  lower-case hex digits) is read as an ID only.
 
 ## Errors (v4)
 
@@ -120,7 +121,7 @@ retries by `retryable` only; codes are added without a version bump.
 | `/plugins/retry` | POST | yes | Body `{installationId}` → clears quarantine and loads the committed generation |
 | `/plugins/setEnabled` | POST | yes | Body `{installationId, enabled}` → `PluginDto`. Extension-level; persisted in the receipt (disabled extensions never load) |
 | `/plugins/uninstall` | POST | yes | Body `{installationId}`. Removes the receipt, unloads, deletes the extension's private data; unreferenced blobs are collected |
-| `/plugins/config` | POST | yes | Body `{providerId, url?, credentials?, reset = false, clearUrl = false, clearCredentials = false}` → `{providerId, mainUrl, applied, detail?, pending = false, retryable = false}`. Each setting is unchanged (absent), set (non-empty) or cleared (flag, or an empty value). A cleared credential is removed from the running provider at once and never falls back to the previous one. The address persists; credentials are memory-only (the client keeps them in the Keychain and re-sends them after each start and again when restore finishes). `applied`: the running provider uses the settings now. `pending`: accepted and held, effective when the extension next loads — a provider not loaded yet, a default address that needs a reload, or a running extension that did not accept the change and was therefore stopped. A URL needs the loaded provider |
+| `/plugins/config` | POST | yes | Body `{providerId, url?, credentials?, reset = false, clearUrl = false, clearCredentials = false}` → `{providerId, mainUrl, applied, detail?, pending = false, retryable = false}`. Each setting is unchanged (absent), set (non-empty) or cleared (flag, or an empty value). A cleared credential is removed from the running provider at once and never falls back to the previous one. The address persists; credentials are memory-only (the client keeps them in the Keychain and re-sends them after each start and again when restore finishes, for every installed extension, also one that is switched off or failed). `applied`: the running provider uses the settings now. `pending`: accepted and held, effective when the extension next loads — a provider not loaded yet, a default address that needs a reload, or a running extension that did not accept the change and was therefore stopped. A URL needs the loaded provider |
 | `/providers` | GET | yes | Enabled providers with `providerId` |
 | `/providers/all` | GET | yes | Every loaded provider with `providerId` and `enabled` |
 | `/providers/setEnabled` | POST | yes | Body `{providerId, enabled}` — provider-level toggle within a multi-provider extension |
