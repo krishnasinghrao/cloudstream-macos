@@ -4,6 +4,9 @@ import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.extractorApis
+import com.lagradost.macos.models.AudioTrackDto
+import com.lagradost.macos.models.ClearKeyDto
+import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.worker.ExtractRequest
 import com.lagradost.macos.worker.ExtractorDescriptor
 import com.lagradost.macos.worker.RemoteProvider
@@ -133,6 +136,16 @@ class ExtractorRoutingTest {
         val response = ProviderExecutor.loadLinks(consumerProvider(), "https://host.invalid/v/1")
         assertEquals(emptyList(), response.links)
         assertEquals("provider_no_data", response.failures.single().code)
+    }
+
+    @Test fun `a link keeps every field on its way through another extension`() = runBlocking<Unit> {
+        val link = StreamLinkDto(url = "https://cdn.invalid/a.mpd", name = "Name", source = "Source", quality = 1080, type = "DASH",
+            headers = mapOf("User-Agent" to "UA", "Cookie" to "a=1", "referer" to "https://site.invalid/"), extractorData = "data",
+            audioTracks = listOf(AudioTrackDto("https://cdn.invalid/a.m4a", "English", "en", mapOf("User-Agent" to "UA", "Cookie" to "b=2"))))
+        for (drm in listOf(null, ClearKeyDto(kid = "0".repeat(32), key = "a1".repeat(16)), ClearKeyDto(key = "a1".repeat(16)))) {
+            val expected = link.copy(drm = drm)
+            assertEquals(expected, LinkIntake().link(assertNotNull(ExtractorRouter.toExtractorLink(expected))))
+        }
     }
 
     @Test fun `an extractor claims addresses only by a host it names`() {

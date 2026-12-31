@@ -4,9 +4,11 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.newAudioFile
 import com.lagradost.cloudstream3.newSubtitleFile
+import com.lagradost.cloudstream3.utils.CLEARKEY_DRM_UUID
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Levenshtein
+import com.lagradost.cloudstream3.utils.newDrmExtractorLink
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.schemaStripRegex
 import com.lagradost.macos.models.LinksResponseDto
@@ -236,12 +238,19 @@ internal object ExtractorRouter {
         val audio = dto.audioTracks.map { track ->
             newAudioFile(track.url) { headers = track.headers; label = track.label; language = track.language }
         }
-        return newExtractorLink(dto.source, dto.name, dto.url, type) {
+        val rest: suspend ExtractorLink.() -> Unit = {
             this.quality = dto.quality
             this.headers = dto.headers.filterKeys { !it.equals("referer", ignoreCase = true) }
             this.referer = referer
             this.extractorData = dto.extractorData
             this.audioTracks = audio
+        }
+        // The key in the link is the only protection that crosses ([LinkIntake.clearKey]).
+        val drm = dto.drm ?: return newExtractorLink(dto.source, dto.name, dto.url, type, rest)
+        return newDrmExtractorLink(dto.source, dto.name, dto.url, type, CLEARKEY_DRM_UUID) {
+            rest()
+            this.kid = drm.kid
+            this.key = drm.key
         }
     }
 }
