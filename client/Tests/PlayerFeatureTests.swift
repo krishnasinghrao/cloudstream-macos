@@ -1596,6 +1596,11 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertEqual(lookup("dns_failure").message, "The provider’s site couldn’t be found.")
         XCTAssertNil(lookup("worker_terminated").message, "nothing the person can make sense of")
         XCTAssertNil(EmptyLookup(detail: "Unknown").message)
+        XCTAssertEqual(lookup("missing_host_class").message, "The provider returned no data for this operation.", "the engine's own sentence")
+        let refused = EmptyLookup(DaemonClient.DaemonError.http(statusCode: 422, detail: "This extension is switched off."))
+        XCTAssertEqual(refused.message, "This extension is switched off.")
+        XCTAssertFalse(again(refused))
+        XCTAssertNil(EmptyLookup(DaemonClient.DaemonError.http(statusCode: 422, detail: nil)).message)
     }
 
     /// Try Again goes to a source that has not had its turn before it loads

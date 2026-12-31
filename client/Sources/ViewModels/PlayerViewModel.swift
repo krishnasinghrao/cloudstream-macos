@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import SwiftUI
 
@@ -973,7 +974,7 @@ final class PlayerViewModel {
         } catch {
             guard generation == playGeneration, !Task.isCancelled else { return true }
             if resolution?.started != true, resolution?.links.isEmpty ?? true {
-                return foundNothing(EmptyLookup(detail: error.localizedDescription))
+                return foundNothing(EmptyLookup(error))
             }
         }
 
@@ -1913,8 +1914,10 @@ final class PlayerViewModel {
         endStartTimeline("failed")
         errorDetail = detail
         failureSparesSource = sparesSource || offline
-        error = (offline ? nil : lookup?.message)
+        let message = (offline ? nil : lookup?.message)
             ?? Self.failureMessage(offline: offline, live: isLive || (session == nil && requestedLive))
+        error = message
+        if !AppLock.shared.isLocked { AccessibilityNotification.Announcement(message).post() }
         phase = .failed
         isBuffering = false
         seekTarget = nil

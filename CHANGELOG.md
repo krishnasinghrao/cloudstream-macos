@@ -25,6 +25,8 @@ on real sources, and only its fixes came out, with the version after it.
   any more. A slow one stays until you pick another, or a lower quality, under Quality & Sources.
 - **Picking another quality of a stream** opens it anew at the same place, with a short pause.
 - The setting "When a source keeps buffering" is gone, since nothing is left for it to decide.
+- **The player says why** when an extension is switched off, can't work on a Mac, or is busy, and
+  VoiceOver reads the message.
 
 ### Fixed
 

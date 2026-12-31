@@ -136,7 +136,7 @@ struct GiveUpPolicy: Sendable {
         /// The user picked this link, now or for this start.
         var handPicked = false
         /// The links were fetched ahead (a prepared or prefetched episode,
-        /// the page's early search), not just now.
+        /// a search begun before Play), not just now.
         var fetchedAhead = false
     }
 
@@ -208,6 +208,13 @@ struct EmptyLookup: Equatable, Sendable {
         mayPass = failure.retryable
     }
 
+    init(_ error: Error) {
+        detail = error.localizedDescription
+        // The engine's own sentence for a provider it can't ask, such as one
+        // whose extension is switched off.
+        if case .http(422, _?) = error as? DaemonClient.DaemonError { code = "refused" }
+    }
+
     /// Some sites turn a lookup away for a moment, and the extension then
     /// reports that it found nothing. One that said "too many requests" is
     /// left alone, and a search that took long already had its chance.
@@ -222,12 +229,14 @@ struct EmptyLookup: Equatable, Sendable {
         case "provider_no_data":
             // The engine's own words when it knows more than that.
             detail == "The provider returned no data for this operation." ? "The provider has nothing to play here right now." : detail
-        case "unsupported_sources": detail
         case "remote_http_failure": status.map { "The provider’s site answered with an error (\($0))." }
         case "timeout", "network_timeout": "The provider took too long to answer."
         case "dns_failure": "The provider’s site couldn’t be found."
         case "tls_failure", "connection_refused", "connection_reset", "network_failure": "The provider’s site couldn’t be reached."
-        default: nil
+        // Nothing a person can act on.
+        case nil, "provider_failure", "worker_terminated", "worker_out_of_memory", "worker_storage_error": nil
+        // The engine has a plain sentence for every other one.
+        default: detail
         }
     }
 }
