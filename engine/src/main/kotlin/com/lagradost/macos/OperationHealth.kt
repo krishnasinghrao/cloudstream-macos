@@ -110,7 +110,7 @@ internal object OperationHealth {
             outcomes.entries.map { Saved(it.key, it.value.copy(stderrTail = emptyList())) }
         }
         runCatching {
-            AtomicFiles.write(file.toPath(), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Saved.serializer()), snapshot).toByteArray())
+            AtomicFiles.write(file.toPath(), json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Saved.serializer()), snapshot).toByteArray(), durable = false)
         }.onFailure { DaemonLog.warn("operation_health.save_failed", mapOf("error" to it.javaClass.simpleName)) }
     }
 

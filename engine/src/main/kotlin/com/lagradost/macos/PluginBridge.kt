@@ -260,7 +260,7 @@ object PluginBridge {
         runCatching {
             val text = oversizedJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(OversizedRecord.serializer()),
                 oversized.map(OversizedRecord::of))
-            AtomicFiles.write(file, text.toByteArray())
+            AtomicFiles.write(file, text.toByteArray(), durable = false)
         }
     }
 

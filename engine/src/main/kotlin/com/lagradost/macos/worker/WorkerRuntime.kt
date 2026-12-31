@@ -1025,7 +1025,7 @@ internal object WorkerPool {
     /** Returns false when this version already had the raised cap. */
     fun raiseHeap(installationId: String, artifactHash: String = ""): Boolean {
         if (raisedHeap.put(installationId, artifactHash) == artifactHash) return false
-        if (artifactHash.isNotEmpty()) runCatching { AtomicFiles.write(File(raisedHeapDir, installationId).toPath(), artifactHash.toByteArray()) }
+        if (artifactHash.isNotEmpty()) runCatching { AtomicFiles.write(File(raisedHeapDir, installationId).toPath(), artifactHash.toByteArray(), durable = false) }
         DaemonLog.warn("worker.heap_raised", mapOf("installation" to installationId, "heapMb" to WorkerLauncher.RAISED_HEAP_MB))
         return true
     }
