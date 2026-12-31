@@ -27,6 +27,13 @@ on real sources, and only its fixes came out, with the version after it.
 - The setting "When a source keeps buffering" is gone, since nothing is left for it to decide.
 - **The player says why** when an extension is switched off, can't work on a Mac, or is busy, and
   VoiceOver reads the message.
+- **A stream with several qualities is one source** in Quality & Sources, with all of its qualities
+  and languages under Quality of This Source. It came as one source for each quality, some without
+  sound, and the largest always played first.
+- **Quality of This Source** is there too when a title has only one source, for the next
+  episode, and for live channels.
+- **The quality a stream starts with** is measured better on lines to distant servers, which
+  begin slowly.
 
 ### Fixed
 
@@ -52,6 +59,10 @@ on real sources, and only its fixes came out, with the version after it.
 - **Subtitle Appearance** stays open while you use it. It went away with the control bar.
 - **Small player repairs**: subtitles found late stay when a source loads again, the first timeline
   preview shows the place you point at, and a preview takes no more data than it needs.
+- **Maximum quality and Download quality** hold inside a stream with several qualities. They
+  chose only among sources, and the largest quality was played or saved.
+- **Timeline previews of a stream** load its smallest quality instead of its largest.
+- **A source of unknown quality** comes after the others. It was taken for a 400p one.
 
 ## 1.7.2
 

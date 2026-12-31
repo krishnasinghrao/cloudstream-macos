@@ -585,8 +585,8 @@ final class MetalVideoView: NSView {
         let split = Self.splitHeaders(headers)
         let userAgent = split.userAgent ?? defaultUserAgent ?? ""
         // Only the entry that was actually queued, and only while it still is.
-        let switchesToQueued = usesQueuedNext && queuedNextURL == resource.url
-        queuedNextURL = nil
+        let next = usesQueuedNext && queuedNext?.url == resource.url && queuedNext?.options != nil ? queuedNext : nil
+        forgetQueuedNext()
         let loadTag = nextCommandTag(.load)
         // A new file starts from the standard buffer until its own bitrate is known.
         bufferPlan = .standard
@@ -609,17 +609,18 @@ final class MetalVideoView: NSView {
                        startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: direct)
         }
 
-        if switchesToQueued {
+        if let next {
             watch(loaders.advance())
             // The queued entry was opened (and buffered) ahead of time with
             // these same headers; switching to it keeps that work.
-            requestOptions = RequestOptions(for: resource.url, split: split, userAgent: userAgent)
+            requestOptions = next.options
             core.enqueueLoad { mpv in
                 Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
                 Self.setPauseWait(mpv, careful: false)
                 Self.commandAsync(mpv, ["playlist-next", "force"], tag: loadTag)
             }
             requestRedraw()
+            if let found = next.qualities { onQualities?(found.ladder, found.quality.bandwidth, found.rate) }
             return
         }
         moreConnections = loading.moreConnections
@@ -634,7 +635,7 @@ final class MetalVideoView: NSView {
         loader?.start()
         var args = ["loadfile", entry?.address ?? resource.url, "replace"]
         if let ladder, let quality {
-            args[1] = "lavf://" + ladder.address(of: quality)
+            args[1] = PlaybackResource.stream(ladder, quality).url
         }
         // An address that holds the playlist has no name to tell it by.
         let format = quality == nil ? "" : "hls"
@@ -673,7 +674,7 @@ final class MetalVideoView: NSView {
         }
         requestRedraw()
         guard ladder == nil, let plan = loading.hls else { return }
-        lookForQualities(plan, of: resource, headers: headers, userAgent: userAgent) { [weak self] ladder in
+        lookForQualities(plan, upTo: loading.maxHeight, of: resource, headers: headers, userAgent: userAgent) { [weak self] ladder in
             guard let self else { return }
             var one = loading
             one.hls = ladder
@@ -696,12 +697,12 @@ final class MetalVideoView: NSView {
     /// The player opens the address at once, as always. When it turns out to
     /// hold several qualities, that is stopped, since the player would read the
     /// start of each of them, and the one the line carries loads instead.
-    private func lookForQualities(_ plan: HLSPlan, of resource: PlaybackResource, headers: [String: String], userAgent: String,
+    private func lookForQualities(_ plan: HLSPlan, upTo limit: Int, of resource: PlaybackResource, headers: [String: String], userAgent: String,
                                   load: @escaping @MainActor (HLSPlan) -> Void) {
         guard let scout = HLSScout.make(for: resource, headers: headers, userAgent: userAgent, isCertain: plan.isCertain) else { return }
         self.scout = scout
         scoutTask = Task { [weak self] in
-            let found = await scout.look(known: plan.rate, onLadder: { [weak self] in await self?.stopOpening(for: scout) })
+            let found = await scout.look(known: plan.rate, upTo: limit, onLadder: { [weak self] in await self?.stopOpening(for: scout) })
             guard let self, !Task.isCancelled, self.scout === scout else { return }
             scoutHeard = scout.hasAnswer
             scoutAsked = scout.askedToWait
@@ -778,8 +779,23 @@ final class MetalVideoView: NSView {
         return [String(format: "start=%.3f", position)] + (exactly ? [] : ["hr-seek=no"])
     }
 
-    /// What `queueNext` appended, until it is used or dropped.
-    private var queuedNextURL: String?
+    /// What `queueNext` was given, until it is used or dropped.
+    private struct QueuedNext {
+        let url: String
+        /// How it asks; nil until mpv has the entry.
+        var options: RequestOptions?
+        /// The qualities it offers and the one that was opened.
+        var qualities: HLSScout.Finding?
+    }
+
+    private var queuedNext: QueuedNext?
+    private var nextScoutTask: Task<Void, Never>?
+
+    private func forgetQueuedNext() {
+        nextScoutTask?.cancel()
+        nextScoutTask = nil
+        queuedNext = nil
+    }
 
     private var initialVolume: Double = 100
     private var initialMuted = false
@@ -941,27 +957,49 @@ final class MetalVideoView: NSView {
     /// it opened. They are set for the whole player, because mpv opens ahead
     /// with the options in force, not with the entry's, and throws away what it
     /// opened when the entry brings an option of FFmpeg's (`demuxer-lavf-o`).
-    /// - Parameter isFile: one file, which the loader may read.
-    func queueNext(url: String, headers: [String: String], isFile: Bool = true) {
+    /// A stream in pieces is looked at first, so that one quality is opened.
+    func queueNext(url: String, headers: [String: String], loading: MediaLoading = .init()) {
         guard let mpv = mpvHandle else { return }
-        queuedNextURL = url
+        forgetQueuedNext()
+        queuedNext = QueuedNext(url: url)
         Self.commandAsync(mpv, ["playlist-clear"])
+        let userAgent = Self.splitHeaders(headers).userAgent ?? defaultUserAgent ?? ""
+        guard let plan = loading.hls, let resource = try? PlaybackResource.remote(url),
+              let scout = HLSScout.make(for: resource, headers: headers, userAgent: userAgent, isCertain: plan.isCertain) else {
+            appendNext(url: url, headers: headers, isFile: loading.isFile, found: nil)
+            return
+        }
+        nextScoutTask = Task { [weak self] in
+            var found = await scout.look(known: plan.rate, upTo: loading.maxHeight)
+            // Only what was measured now is news.
+            if plan.rate != nil { found?.rate = nil }
+            guard let self, !Task.isCancelled else { return }
+            appendNext(url: url, headers: headers, isFile: loading.isFile, found: found)
+        }
+    }
+
+    private func appendNext(url: String, headers: [String: String], isFile: Bool, found: HLSScout.Finding?) {
+        guard let mpv = mpvHandle else { return }
         let split = Self.splitHeaders(headers)
         let userAgent = split.userAgent ?? defaultUserAgent ?? ""
-        Self.apply(RequestOptions(for: url, split: split, userAgent: userAgent), to: mpv)
-        var next: MediaLoaderSlot.Entry?
-        if isFile, readsThroughLoader, let resource = try? PlaybackResource.remote(url) {
-            next = loaders.setNext(MediaLoader.make(for: resource, headers: headers, userAgent: userAgent, moreConnections: moreConnections))
-        }
-        Self.commandAsync(mpv, ["loadfile", next?.address ?? url, "append", "-1",
+        let options = RequestOptions(for: url, split: split, userAgent: userAgent,
+                                     demuxer: Self.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent, decryption: nil, cookies: found?.ladder.cookies),
+                                     format: found == nil ? "" : "hls")
+        queuedNext = QueuedNext(url: url, options: options, qualities: found)
+        Self.apply(options, to: mpv)
+        let resource = isFile && readsThroughLoader ? (try? PlaybackResource.remote(url)) : nil
+        let next = loaders.setNext(resource.flatMap {
+            MediaLoader.make(for: $0, headers: headers, userAgent: userAgent, moreConnections: moreConnections)
+        })
+        Self.commandAsync(mpv, ["loadfile", next?.address ?? found.map { PlaybackResource.stream($0.ladder, $0.quality).url } ?? url, "append", "-1",
                                 "demuxer-max-bytes=\(Self.preloadBufferBytes),cache-secs=\(Self.preloadSeconds)" + (isFile ? "" : ",cache-on-disk=no")])
     }
 
     /// Drops a queued next episode (seek back, a different episode, close, or
     /// something more to open for the playing one, which wants its own headers).
     func cancelQueuedNext() {
-        guard queuedNextURL != nil else { return }
-        queuedNextURL = nil
+        guard queuedNext != nil else { return }
+        forgetQueuedNext()
         _ = loaders.setNext(nil)
         guard let mpv = mpvHandle else { return }
         Self.commandAsync(mpv, ["playlist-clear"])
@@ -2052,6 +2090,7 @@ final class MetalVideoView: NSView {
     /// never come. Off the main thread.
     func shutdown(whenDestroyed: @escaping @Sendable () -> Void) {
         cancelScout()
+        forgetQueuedNext()
         startPaceTask?.cancel()
         stopDisplayLink()
         if let observedWindow {

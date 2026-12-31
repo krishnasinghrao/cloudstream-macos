@@ -24,7 +24,7 @@ protocol PlayerTransport: AnyObject {
     /// A clean frame, without subtitles, for the gallery.
     func takeStill(to url: URL)
     func frameStep(forward: Bool)
-    func queueNext(url: String, headers: [String: String], isFile: Bool)
+    func queueNext(url: String, headers: [String: String], loading: MediaLoading)
     func cancelQueuedNext()
     /// The model has committed to another file; the outgoing file's events
     /// must no longer reach it.
@@ -1331,8 +1331,11 @@ final class PlayerViewModel {
 
     private func streamRequest(number: Int, resource: PlaybackResource, audioTracks: [PlaybackAudio], link: StreamLinkDto, startAt: Double?,
                                headers: [String: String]? = nil) -> StreamLoadRequest {
-        let isFile = !isLive && StreamFit.isSingleFile(link)
         let cap = hlsBitrateCap(for: link)
+        var loading = self.loading(of: link)
+        if qualitiesOf == link.url { loading.hls?.wanted = pickedQuality ?? playingQuality }
+        if changesQuality { loading.hls?.ladder = ladder }
+        loading.startsExactly = changesQuality
         return StreamLoadRequest(
             id: number,
             resource: resource,
@@ -1345,14 +1348,16 @@ final class PlayerViewModel {
             languages: TrackSelectionPolicy.languages(
                 remembered: titlePrefs, preferredSubtitleLanguages: preferences.preferredSubtitleLanguages,
                 autoSelectSubtitles: preferences.autoSelectSubtitles),
-            loading: MediaLoading(isFile: isFile, moreConnections: preferences.usesMoreConnections, aheadOnDisk: isFile,
-                                  // A live channel can't change its quality later, so it starts as the player chooses.
-                                  hls: !isLive && link.drm == nil && StreamFit.isAdaptive(link) ? HLSPlan(
-                                      isCertain: true, rate: SourceLearning.host(of: link).flatMap { connectionSpeed.rate(of: $0) },
-                                      wanted: qualitiesOf == link.url ? pickedQuality ?? playingQuality : nil,
-                                      ladder: changesQuality ? ladder : nil) : nil,
-                                  startsExactly: changesQuality),
+            loading: loading,
         )
+    }
+
+    private func loading(of link: StreamLinkDto) -> MediaLoading {
+        let isFile = !isLive && StreamFit.isSingleFile(link)
+        return MediaLoading(isFile: isFile, moreConnections: preferences.usesMoreConnections, aheadOnDisk: isFile,
+                            hls: link.drm == nil && StreamFit.isAdaptive(link) ? HLSPlan(
+                                isCertain: true, rate: SourceLearning.host(of: link).flatMap { connectionSpeed.rate(of: $0) }) : nil,
+                            maxHeight: preferences.playbackMaxQuality)
     }
 
     /// `request` is the playing file from here on; what belonged to the last
@@ -1377,8 +1382,7 @@ final class PlayerViewModel {
         // timeline to preview.
         // Another quality of the same stream has the same previews.
         if !changesQuality {
-            scrubPreviews.configure(source: isLive ? nil : ScrubPreviewSource(
-                id: request.id, resource: request.resource, headers: request.headers, decryption: request.decryption))
+            scrubPreviews.configure(source: previewSource(of: request, ladder: ladder))
         }
         bufferedUntil = nil
         pendingResumeCheck = request.startAt
@@ -3904,7 +3908,7 @@ final class PlayerViewModel {
               (try? MediaResourcePolicy.validate(best)) != nil,
               let plan = try? Self.loadPlan(for: best), plan.audioTracks.isEmpty else { return }
         queuedNext = (next.data, best, plan.resource.url)
-        videoView?.queueNext(url: plan.resource.url, headers: best.headers, isFile: StreamFit.isSingleFile(best))
+        videoView?.queueNext(url: plan.resource.url, headers: best.headers, loading: loading(of: best))
         DaemonLog.client("player.preload_queued", fields: ["remaining": String(Int(clock.duration - elapsed))])
     }
 
@@ -4211,9 +4215,20 @@ extension PlayerViewModel {
         guard let link = activeLink else { return }
         if let rate, let host = activeHost { connectionSpeed.record(host: host, bytesPerSecond: rate) }
         qualitiesOf = link.url
+        if ladder != self.ladder, let loadRequest { scrubPreviews.configure(source: previewSource(of: loadRequest, ladder: ladder)) }
         self.ladder = ladder
         streamQualities = ladder.qualities.reversed()
         playingQuality = playing
+    }
+
+    /// Something to choose under Quality & Sources.
+    var offersSourcesOrQualities: Bool { (session?.links.count ?? 0) > 1 || streamQualities.count > 1 }
+
+    /// Previews are small: a stream's lowest quality is enough for them.
+    private func previewSource(of request: StreamLoadRequest, ladder: HLSLadder?) -> ScrubPreviewSource? {
+        guard !isLive else { return nil }
+        return ScrubPreviewSource(id: request.id, resource: ladder.map { PlaybackResource.stream($0, $0.qualities[0]) } ?? request.resource,
+                                  headers: request.headers, decryption: request.decryption, cookies: ladder?.cookies)
     }
 
     /// The menu's name for a quality, with its speed where two have the same size.
@@ -4239,7 +4254,8 @@ extension PlayerViewModel {
     func selectQuality(_ bandwidth: Int?) {
         guard let session, let ladder, bandwidth != pickedQuality else { return }
         pickedQuality = bandwidth
-        let wanted = bandwidth ?? ladder.best(for: activeHost.flatMap { connectionSpeed.rate(of: $0) }.map { $0 * 8 } ?? .infinity).bandwidth
+        let speed = activeHost.flatMap { connectionSpeed.rate(of: $0) }.map { $0 * 8 } ?? .infinity
+        let wanted = bandwidth ?? ladder.best(for: speed, upTo: preferences.playbackMaxQuality).bandwidth
         guard wanted != playingQuality else { return }
         playingQuality = wanted
         changesQuality = true

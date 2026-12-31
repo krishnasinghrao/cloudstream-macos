@@ -50,9 +50,9 @@ enum LinkRanker {
     }
 
     /// Closest quality at-or-below the cap first, then above it (ascending),
-    /// unknown (0) qualities last. Cap 0 = highest first.
+    /// unknown (0 or the library's 400) qualities last. Cap 0 = highest first.
     static func qualityRank(_ quality: Int, cap: Int) -> (Int, Int) {
-        guard quality > 0 else { return (2, 0) }
+        guard quality > 0, quality != StreamFit.unknownQuality else { return (2, 0) }
         guard cap > 0 else { return (0, -quality) }
         if quality <= cap { return (0, cap - quality) }
         return (1, quality - cap)
@@ -93,7 +93,9 @@ enum LinkRanker {
             let tier = sourceTier(link, prefs)
             let avoided = tier.0 == 2
             let score: Double = avoided ? 0 : -(learned[learningKey(link)] ?? 0)
-            let quality = qualityRank(link.quality, cap: prefs.maxQuality)
+            var quality = qualityRank(link.quality, cap: prefs.maxQuality)
+            // A stream with several qualities is named after its best one and may well hold the one wanted.
+            if quality.0 == 1, StreamFit.isAdaptive(link) { quality.1 = 0 }
             let first: First = (isDolbyVisionOnly(link) ? 1 : 0, avoided ? 1 : 0)
             let then: Then = (tier.0, tier.1, quality.0, quality.1, score, offset)
             return (link: link, first: first, then: then)

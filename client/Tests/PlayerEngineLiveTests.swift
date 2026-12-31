@@ -614,7 +614,7 @@ final class PlayerEngineLiveTests: XCTestCase {
         view.onPlaybackRestart = { restarts += 1 }
         view.setup(streamURL: "\(base)/master.m3u8", headers: ["Referer": "https://ref.example/"], subtitles: [], audioTracks: [], startAt: nil)
         try await waitUntil(timeout: 10) { restarts > 0 }
-        view.queueNext(url: next, headers: headers, isFile: false)
+        view.queueNext(url: next, headers: headers, loading: .init(isFile: false, hls: nil))
         func ahead() -> [[String: String]] { server.requests().filter { $0["Referer"] == "https://next.example/" } }
         try await waitUntil(timeout: 10) { ahead().count > 1 }
         XCTAssertEqual(ahead().first?["_path"], "/next.m3u8")
@@ -629,11 +629,60 @@ final class PlayerEngineLiveTests: XCTestCase {
 
         // A subtitle that comes while another episode is queued still belongs to this one.
         try "WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nLate\n".write(to: directory.appendingPathComponent("late.vtt"), atomically: true, encoding: .utf8)
-        view.queueNext(url: "\(base)/master.m3u8", headers: ["Referer": "https://ref.example/"], isFile: false)
+        view.queueNext(url: "\(base)/master.m3u8", headers: ["Referer": "https://ref.example/"], loading: .init(isFile: false, hls: nil))
         view.addSubtitles([try .remote(SubtitleDto(url: "\(base)/late.vtt", language: "en", label: "Late", mimeType: "text/vtt"))])
         func late() -> [String: String]? { server.requests().first { $0["_path"] == "/late.vtt" } }
         try await waitUntil(timeout: 5) { late() != nil }
         XCTAssertEqual(late()?["Referer"], "https://next.example/")
+    }
+
+    /// A next episode with several qualities: one of them is opened ahead, and
+    /// the menu has them all once it plays.
+    func testTheNextEpisodeOpensOneQualityAheadAndOffersAll() async throws {
+        try requireEngine()
+        // Lets the app read a playlist from this Mac, as in the player test set.
+        setenv("CS_PLAYER_SET_PLAN", "1", 1)
+        defer { unsetenv("CS_PLAYER_SET_PLAN") }
+        let directory = try hlsFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for name in ["low", "high"] {
+            try FileManager.default.copyItem(at: directory.appendingPathComponent("master.m3u8"), to: directory.appendingPathComponent("\(name).m3u8"))
+        }
+        try """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+            low.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720
+            high.m3u8
+
+            """.write(to: directory.appendingPathComponent("next.m3u8"), atomically: true, encoding: .utf8)
+        let server = try HeaderLoggingServer(directory: directory.path)
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(server.port)", next = "\(base)/next.m3u8"
+        func asked(_ path: String) -> Int { server.requests().filter { $0["_path"] == path }.count }
+
+        let view = makeHostedView()
+        var restarts = 0
+        var offered: [(count: Int, playing: Int)] = []
+        view.onPlaybackRestart = { restarts += 1 }
+        view.onQualities = { ladder, playing, _ in offered.append((ladder.qualities.count, playing)) }
+        view.setup(streamURL: "\(base)/master.m3u8", headers: [:], subtitles: [], audioTracks: [], startAt: nil)
+        try await waitUntil(timeout: 10) { restarts > 0 }
+        let loading = MediaLoading(isFile: false, hls: HLSPlan(isCertain: true, rate: 50_000_000))
+        view.queueNext(url: next, headers: [:], loading: loading)
+        try await waitUntil(timeout: 10) { asked("/high.m3u8") > 0 }
+        XCTAssertEqual(asked("/high.m3u8"), 1)
+        XCTAssertEqual(asked("/low.m3u8"), 0, "one quality only")
+        XCTAssertTrue(offered.isEmpty, "the playing video has none")
+
+        let before = restarts
+        view.loadStream(resource: try .remote(next), headers: [:], startAt: nil, usesQueuedNext: true, loading: loading)
+        XCTAssertEqual(offered.first?.count, 2)
+        XCTAssertEqual(offered.first?.playing, 2_000_000)
+        try await waitUntil(timeout: 5) { restarts > before }
+        XCTAssertGreaterThan(restarts, before)
+        XCTAssertEqual(asked("/high.m3u8"), 1, "what was opened ahead is used")
+        XCTAssertEqual(asked("/next.m3u8"), 1, "and nothing is read twice")
     }
 
     /// The fixture as HLS, in a folder the caller removes.

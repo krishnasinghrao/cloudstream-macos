@@ -37,7 +37,12 @@ final class FakeTransport: PlayerTransport {
     var queued: [String] = []
     var queueCancels = 0
     var queuedHeaders: [[String: String]] = []
-    func queueNext(url: String, headers: [String: String], isFile: Bool) { queued.append(url); queuedHeaders.append(headers) }
+    func queueNext(url: String, headers: [String: String], loading: MediaLoading) {
+        queued.append(url)
+        queuedHeaders.append(headers)
+        queuedLoading = loading
+    }
+    var queuedLoading: MediaLoading?
     func cancelQueuedNext() { queueCancels += 1 }
     func shutdown() {}
     var bufferPlans: [StreamFit.BufferPlan] = []
@@ -437,6 +442,21 @@ final class PlayerFeatureTests: XCTestCase {
 
     private func nextEpisodeResponse(_ provider: String, _ url: String) -> LinksResponseDto {
         LinksResponseDto(provider: provider, links: [StreamLinkDto(url: url, name: "A", source: "a", quality: 1080, type: "video")], subtitles: [])
+    }
+
+    func testTheNextEpisodesQualityIsChosenLikeAnyOther() {
+        let (vm, fake) = start(persists: true, url: "u/preload-q-\(UUID().uuidString)")
+        let limit = vm.preferences.playbackMaxQuality
+        vm.preferences.playbackMaxQuality = 720
+        defer { vm.preferences.playbackMaxQuality = limit; vm.close() }
+        vm.handleProgress(elapsed: 1400, duration: 1440)
+        vm.prepareNextEpisode(data: episode(2).data, links: [
+            StreamLinkDto(url: "https://cdn/ep2.m3u8", name: "A", source: "a", quality: 1080, type: "M3U8"),
+        ])
+        XCTAssertEqual(fake.queued, ["https://cdn/ep2.m3u8"])
+        XCTAssertEqual(fake.queuedLoading?.isFile, false)
+        XCTAssertEqual(fake.queuedLoading?.hls?.isCertain, true)
+        XCTAssertEqual(fake.queuedLoading?.maxHeight, 720)
     }
 
     func testALongSubtitleListLeavesRoomForTheUsersOwnFileAndLanguage() {

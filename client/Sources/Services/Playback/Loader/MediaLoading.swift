@@ -13,6 +13,9 @@ struct MediaLoading: Equatable, Sendable {
     /// For a stream in pieces: its qualities are read before one starts. Nil
     /// leaves the stream to the player as it is.
     var hls: HLSPlan? = HLSPlan()
+    /// Settings, "Maximum quality": the largest height a stream in pieces is
+    /// started with; 0 is any.
+    var maxHeight = 0
     /// The first picture has to be the one asked for, however long that takes.
     var startsExactly = false
 }

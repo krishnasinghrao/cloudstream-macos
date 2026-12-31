@@ -10,6 +10,8 @@ struct HLSLadder: Equatable, Sendable {
         /// What it needs at its peaks (bits/s).
         let bandwidth: Int
         let height: Int?
+        /// Its size among the usual ones: a wide film of 1920 by 800 is a 1080p one.
+        let size: Int?
         fileprivate let stream: String
         /// Where its own playlist is.
         let address: URL
@@ -62,14 +64,16 @@ struct HLSLadder: Equatable, Sendable {
                 stream = nil
                 guard let bandwidth = Self.attribute("BANDWIDTH", in: header).flatMap(Int.init), bandwidth > 0,
                       let address = URL(string: line, relativeTo: base)?.absoluteURL, Self.isWeb(address) else { continue }
-                let height = Self.attribute("RESOLUTION", in: header)?.lowercased().split(separator: "x").last.flatMap { Int($0) }
+                let picture = Self.attribute("RESOLUTION", in: header)?.lowercased().split(separator: "x").compactMap { Int($0) } ?? []
+                let height = picture.last
+                let size = picture.count == 2 ? max(picture[1], Int((Double(min(picture[0], 1 << 20)) * 9 / 16).rounded())) : height
                 let groups = ["AUDIO", "VIDEO", "SUBTITLES", "CLOSED-CAPTIONS"].compactMap { type in
                     Self.attribute(type, in: header).map { "\(type)/\($0)" }
                 }
                 // Sound alone is offered for radio-like use, not as a quality of the picture.
                 let codecs = Self.attribute("CODECS", in: header)?.lowercased() ?? ""
                 if height == nil, !codecs.isEmpty, codecs.split(separator: ",").allSatisfy(Self.isSound) { continue }
-                found.append(Quality(bandwidth: bandwidth, height: height, stream: header, address: address, groups: Set(groups)))
+                found.append(Quality(bandwidth: bandwidth, height: height, size: size, stream: header, address: address, groups: Set(groups)))
             }
         }
         // The same speed twice is a second address for one quality.
@@ -119,6 +123,15 @@ struct HLSLadder: Equatable, Sendable {
         return line.replacingCharacters(in: range, with: "\"\(url.absoluteString)\"")
     }
 
+    /// The sound that belongs to `quality` when it is apart: the stream's own
+    /// choice, else the first one.
+    func sound(of quality: Quality) -> (address: String, label: String?, language: String?)? {
+        let tracks = media.filter { $0.group.hasPrefix("AUDIO/") && quality.groups.contains($0.group) }.map(\.line)
+        guard let line = tracks.first(where: { Self.attribute("DEFAULT", in: $0) == "YES" }) ?? tracks.first,
+              let address = Self.attribute("URI", in: line) else { return nil }
+        return (address, Self.attribute("NAME", in: line), Self.attribute("LANGUAGE", in: line))
+    }
+
     // MARK: Handing it to the player
 
     /// The master playlist with one quality and the tracks that belong to it.
@@ -142,7 +155,9 @@ struct HLSLadder: Equatable, Sendable {
 
     /// The best quality that needs no more than its share of `speed` (bits/s),
     /// else the lowest there is.
-    func best(for speed: Double) -> Quality {
-        qualities.last { Double($0.bandwidth) <= speed * Self.share } ?? qualities[0]
+    /// - Parameter limit: "Maximum quality" in Settings, as a height; 0 is none.
+    func best(for speed: Double = .infinity, upTo limit: Int) -> Quality {
+        let offered = limit > 0 ? qualities.filter { ($0.size ?? 0) <= limit } : qualities
+        return offered.last { Double($0.bandwidth) <= speed * Self.share } ?? offered.first ?? qualities[0]
     }
 }

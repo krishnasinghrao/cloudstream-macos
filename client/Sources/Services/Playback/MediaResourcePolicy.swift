@@ -187,6 +187,11 @@ struct PlaybackResource: Equatable, Sendable {
         return Self(url: "edl://" + segments.map(edlQuoted).joined(separator: ";"), origin: .generatedRemote)
     }
 
+    /// One quality of a stream, as a playlist that the address itself holds.
+    static func stream(_ ladder: HLSLadder, _ quality: HLSLadder.Quality) -> Self {
+        Self(url: "lavf://" + ladder.address(of: quality), origin: .generatedRemote)
+    }
+
     /// - Parameter relayed: engine relay addresses for the video followed by
     ///   each audio track, when the resources need separate request headers.
     ///   Track metadata and the codec guess still come from the provider's

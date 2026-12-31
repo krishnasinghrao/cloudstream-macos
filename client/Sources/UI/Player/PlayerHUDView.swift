@@ -112,7 +112,7 @@ struct PlayerHUDView: View {
             Menu("Aspect Ratio") {
                 PlayerAspectPicker(player: player)
             }
-            if session.links.count > 1 {
+            if player.offersSourcesOrQualities {
                 Menu("Quality & Sources") {
                     PlayerMirrorPicker(session: session, player: player)
                 }
@@ -250,7 +250,7 @@ struct PlayerHUDView: View {
             .help("Aspect Ratio")
             .accessibilityLabel("Aspect Ratio")
 
-            if session.links.count > 1 {
+            if player.offersSourcesOrQualities {
                 Menu {
                     PlayerMirrorPicker(session: session, player: player)
                 } label: {

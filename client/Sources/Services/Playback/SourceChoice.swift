@@ -21,7 +21,7 @@ enum SourceChoice {
         if let remembered, key == remembered.key, remembered.quality == nil || remembered.quality == link.quality { return true }
         if let learnedScore, learnedScore <= SourceLearning.failsScore { return false }
         if key == preferences.priority.first { return true }
-        return !preferences.avoided.contains(key) && (preferences.maxQuality == 0 || link.quality <= preferences.maxQuality)
+        return !preferences.avoided.contains(key) && (LinkRanker.qualityRank(link.quality, cap: preferences.maxQuality).0 != 1)
     }
 
     /// The title's remembered source or the user's first-priority source:

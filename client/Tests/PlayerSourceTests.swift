@@ -220,6 +220,28 @@ final class PlayerSourceTests: XCTestCase {
         XCTAssertNil(vm.pickedQuality)
     }
 
+    func testAStreamThatIsTheOnlySourceOffersItsQualities() throws {
+        let stream = StreamLinkDto(url: "https://h.example/master.m3u8", name: "h", source: "src-h", quality: 1080, type: "M3U8")
+        let (vm, _) = start([stream])
+        defer { vm.close() }
+        XCTAssertFalse(vm.offersSourcesOrQualities)
+        vm.handleQualities(ladder, playing: 8_000_000, rate: nil)
+        XCTAssertTrue(vm.offersSourcesOrQualities)
+
+        // Its previews come from the lowest one, also after a reload.
+        func preview() throws -> String {
+            let url = try XCTUnwrap(vm.scrubPreviews.source).resource.url
+            let held = url.replacingOccurrences(of: "lavf://" + HLSLadder.addressPrefix, with: "")
+            return String(decoding: try XCTUnwrap(Data(base64Encoded: held)), as: UTF8.self)
+        }
+        XCTAssertTrue(try preview().contains("low.m3u8"))
+        XCTAssertFalse(try preview().contains("high.m3u8"))
+        vm.handlePlaybackRestart()
+        let source = vm.scrubPreviews.source
+        vm.selectQuality(1_900_000)
+        XCTAssertEqual(vm.scrubPreviews.source, source, "another quality of the same stream has the same previews")
+    }
+
     func testAQualityThatCanNotBeLoadedGoesBackToTheStream() {
         let (vm, _) = startStream()
         defer { vm.close() }
@@ -234,7 +256,7 @@ final class PlayerSourceTests: XCTestCase {
     }
 
     /// They may not be read ahead, or start as the player chooses.
-    func testLiveChannelsAndKeyedStreamsOpenAsThePlayerChooses() {
+    func testAKeyedStreamOpensAsThePlayerChooses() {
         let vm = PlayerViewModel()
         vm.showWindow = { _, _ in }
         defer { vm.close() }
@@ -248,6 +270,6 @@ final class PlayerSourceTests: XCTestCase {
         let channel = DetailsDto(provider: "source-test", url: "u/channel", name: "Channel", type: "Live", movieData: "c")
         vm.playResolved(details: channel, episode: nil, links: [stream()])
         XCTAssertTrue(vm.isLive)
-        XCTAssertNil(vm.loadRequest?.loading.hls)
+        XCTAssertNotNil(vm.loadRequest?.loading.hls, "a channel has a choice of quality like any stream")
     }
 }
