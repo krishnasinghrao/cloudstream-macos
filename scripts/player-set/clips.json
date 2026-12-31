@@ -66,7 +66,7 @@
     {"name": "Source stops while it plays", "links": ["stops/minute.mkv", "plain/minute.mkv"], "source": 2, "most": {"waitedSeconds": 27}},
     {"name": "Two qualities, slow line", "links": ["narrow/hls-qualities/index.m3u8"]},
     {"name": "Two qualities, the line gets faster", "links": ["rising/hls-long/index.m3u8"]},
-    {"name": "Two qualities, the line gets slower", "links": ["falling/hls-qualities/index.m3u8"]},
+    {"name": "Two qualities, the line gets slower", "links": ["falling/hls-qualities/index.m3u8"], "most": {"firstMs": 4000, "waitedSeconds": 12}},
     {"name": "DASH from far away, another source on the same line", "links": ["far/dash-far/index.mpd", "far/hls-far/index.m3u8"], "source": 1,
      "headers": {"Referer": "https://player.test/"}},
     {"name": "DASH whose pieces are refused", "links": ["locked/dash-far/index.mpd", "plain/minute.mkv"], "source": 2}
