@@ -82,10 +82,11 @@ internal object BackgroundRefresh {
             }
         }
         updatesDue = deferred.isNotEmpty()
-        // The app announces the updates of the last result: one that only waited must not replace it.
+        // One that only waited is no result.
         if (urls.isEmpty() && updated.isEmpty() && failed.isEmpty()) return null
         return Result(System.currentTimeMillis(), urls.size, syncFailures, updated, failed, deferred).also {
-            last = it
+            // The app announces the updates of the last result; a run without any must not hide them.
+            if (updated.isNotEmpty() || last?.updated.isNullOrEmpty()) last = it
             DaemonLog.info("background_refresh.done", mapOf("repositories" to it.repositories, "notDue" to topLevel.size - urls.size,
                 "syncFailures" to syncFailures, "updated" to updated.size, "updateFailures" to failed.size, "deferred" to deferred.size))
         }

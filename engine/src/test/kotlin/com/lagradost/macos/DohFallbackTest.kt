@@ -47,9 +47,8 @@ class DohFallbackTest {
         resolver = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
             createContext("/dns-query") { exchange ->
                 if (mode == Mode.HTTP_ERROR) {
-                    // With a body, so that the connection isn't cut: that would count as out of reach.
-                    exchange.sendResponseHeaders(503, 1)
-                    exchange.responseBody.use { it.write(0) }
+                    exchange.sendResponseHeaders(503, -1)
+                    exchange.close()
                     return@createContext
                 }
                 val encoded = exchange.requestURI.rawQuery.split('&')
@@ -249,13 +248,11 @@ class DohFallbackTest {
     }
 
     @Test
-    fun `an error the resolver itself sent does not count as out of reach`() {
-        mode = Mode.HTTP_ERROR
-        val dns = dns()
-        repeat(3) { dns.lookup("example.com") }
-        mode = Mode.NXDOMAIN
-        assertFailsWith<UnknownHostException> { dns.lookup("example.com") }
-        assertEquals(3, fallbackCalls.get())
+    fun `private names, which the resolver is not asked for, never switch it off`() {
+        var asked = 0
+        val dns = FallbackDns(Dns { asked++; throw UnknownHostException("private hosts not resolved") }, fallback)
+        repeat(4) { assertEquals(fallbackAnswer, dns.lookup("nas.local")) }
+        assertEquals(4, asked)
     }
 
     @Test

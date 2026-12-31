@@ -391,6 +391,10 @@ internal class WorkerClient(
     private val solveSlots = Semaphore(MAX_SOLVES)
 
     private suspend fun answerSolve(id: Long, request: SolveRequest) {
+        // A site that just failed its check is refused at once, not after the checks that run.
+        if (com.lagradost.macos.SolveBridge.recentlyFailed(request.targetUrl, installationId)) {
+            return respond(id, SolveResult.serializer(), SolveResult())
+        }
         // A challenge outliving every call that could use it would only hold a solver slot.
         val budget = liveCallRemainingMs()
         val solved = if (budget < MIN_SOLVE_BUDGET_MS) null else try {

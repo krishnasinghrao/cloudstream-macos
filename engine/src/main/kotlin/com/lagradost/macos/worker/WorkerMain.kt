@@ -333,7 +333,8 @@ internal object WorkerMain {
         val answer = request(Op.EXTRACT, payload, remaining + com.lagradost.macos.OperationBudget.WORKER_MARGIN_MS)
             ?.takeIf { it.type == Op.RESULT } ?: return false
         val response = runCatching { decode<com.lagradost.macos.models.LinksResponseDto>(answer.payload) }.getOrNull() ?: return false
-        return com.lagradost.macos.ExtractorRouter.deliver(response, onSubtitle, onLink)
+        // The host's own extractor was asked: whatever it found, nobody else is tried, as on Android.
+        return com.lagradost.macos.ExtractorRouter.deliver(response, onSubtitle, onLink) || exactOnly
     }
 }
 

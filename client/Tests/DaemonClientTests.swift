@@ -170,7 +170,7 @@ final class DaemonClientTests: XCTestCase {
 
     func testPostStreamsDecodeEventsAndStopAtDone() async throws {
         let linksBody = """
-        {"type":"link","link":{"url":"https://example.com/video","name":"東京 🎬","source":"test","quality":720,"type":"video"}}
+        {"type":"link","link":{"url":"https://example.com/video","name":"東京 🎬","source":"test","quality":720,"type":"video","headers":{},"extractorData":null,"isPlaylist":false,"playlist":[],"audioTracks":[],"drm":null}}
         invalid-json
         {"type":"done"}
         {"type":"error","error":"must not be yielded after done"}

@@ -160,7 +160,7 @@ fun unresolvedKind(failure: Throwable?): String {
  * same way. Only an [UnknownHostException] ever leaves [lookup]: OkHttp's own
  * caller of [Dns.lookup] catches nothing else.
  *
- * A resolver that couldn't be reached twice in a row isn't asked for
+ * A resolver that gave no answer twice in a row isn't asked for
  * [SKIP_MS]: every name would wait for it first.
  */
 class FallbackDns(
@@ -183,11 +183,9 @@ class FallbackDns(
             primary.lookup(hostname).also { forget() }
         } catch (e: IOException) {
             resolverAnswer(hostname, e)?.let { forget(); throw it }
-            val cause = e.cause ?: e
-            if ((cause is java.net.SocketException || cause is java.io.InterruptedIOException) && unreached.incrementAndGet() >= 2) {
-                skippedUntil = clock() + SKIP_MS
-            }
-            com.lagradost.macos.DaemonLog.warn("network.doh_fallback", mapOf("error" to fallbackReason(e)))
+            val reason = fallbackReason(e)
+            if (reason != DECLINED && unreached.incrementAndGet() >= 2) skippedUntil = clock() + SKIP_MS
+            com.lagradost.macos.DaemonLog.warn("network.doh_fallback", mapOf("error" to reason))
             return fallback.lookup(hostname)
         }
         if (addresses.isNotEmpty() && addresses.all { it.isAnyLocalAddress }) {
@@ -199,6 +197,9 @@ class FallbackDns(
 
     private companion object {
         const val SKIP_MS = 30_000L
+
+        /** A private name, which the resolver is never asked for. */
+        const val DECLINED = "declined"
 
         /**
          * How OkHttp's DnsOverHttps reports the resolver's own verdicts, as an
@@ -249,7 +250,7 @@ class FallbackDns(
 
         /** A short reason for the log, never a name. */
         fun fallbackReason(e: IOException): String = when {
-            e is UnknownHostException && e.message.orEmpty().endsWith("hosts not resolved") -> "declined"
+            e is UnknownHostException && e.message.orEmpty().endsWith("hosts not resolved") -> DECLINED
             else -> (e.cause ?: e).javaClass.simpleName
         }
     }
