@@ -1301,9 +1301,9 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .collection(.favorites))
         reloaded.homeShelf = .page(id: "P1")
         XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .page(id: "P1"))
-        // Earlier versions stored a WatchType raw value; unknown values fall back.
+        // Values no version since 1.0 stored fall back.
         suite.set(WatchType.onHold.rawValue, forKey: "homeShelf")
-        XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .collection(.onHold))
+        XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .default)
         suite.set("page:", forKey: "homeShelf")
         XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .default)
         XCTAssertEqual(reloaded.libraryViewOptions[LibraryCollection.watching.rawValue], options)
