@@ -86,9 +86,9 @@ internal fun SearchResultDto.textLength(): Long =
 
 /** Characters of all text on the page. */
 internal fun DetailsDto.textLength(): Long =
-    length(provider, providerId, url, name, type, posterUrl, backgroundPosterUrl, logoUrl, plot, contentRating, movieData, showStatus, uniqueUrl) +
+    length(provider, providerId, url, name, type, posterUrl, backgroundPosterUrl, logoUrl, plot, contentRating, movieData, showStatus) +
         tags.sumOf { length(it) } +
-        actors.sumOf { length(it.name, it.role, it.image, it.voiceActor, it.voiceActorImage) } +
+        actors.sumOf { length(it.name, it.role, it.image, it.voiceActor) } +
         episodes.sumOf { length(it.data, it.name, it.posterUrl, it.description, it.audio) } +
         recommendations.orEmpty().sumOf { it.textLength() } +
         trailers.orEmpty().sumOf { length(it.url, it.referer) + it.headers.textLength() } +

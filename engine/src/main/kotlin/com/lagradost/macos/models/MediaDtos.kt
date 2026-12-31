@@ -43,7 +43,6 @@ data class ActorDto(
     val image: String? = null,
     /** Voice actor for animation (IPC v3). */
     val voiceActor: String? = null,
-    val voiceActorImage: String? = null,
 )
 
 @Serializable
@@ -78,8 +77,6 @@ data class DetailsDto(
     /** Cross-site identifiers (e.g. "imdb" -> "tt…"); stored only, never called. */
     val syncIds: Map<String, String>? = null,
     val posterHeaders: Map<String, String>? = null,
-    /** Stable identity when a provider rotates result URLs. */
-    val uniqueUrl: String? = null,
 )
 
 @Serializable
@@ -179,14 +176,13 @@ data class LinksResponseDto(
 /**
  * One NDJSON line of POST /links/stream.
  * `link` / `subtitle` events arrive as each extractor produces them; `done`
- * closes the stream; `error` reports an invalid request before any work.
+ * closes the stream, with what failed.
  */
 @Serializable
 data class LinksStreamEventDto(
-    val type: String, // "link" | "subtitle" | "done" | "error"
+    val type: String, // "link" | "subtitle" | "done"
     val link: StreamLinkDto? = null,
     val subtitle: SubtitleDto? = null,
-    val error: String? = null,
     val failures: List<OperationFailureDto> = emptyList(),
     val outcome: String? = null,
     val skipped: List<SkippedLinkDto> = emptyList(),
@@ -292,16 +288,12 @@ data class HomePageDto(
     val lists: List<HomePageListDto> = emptyList(),
     val failures: List<OperationFailureDto> = emptyList(),
     val outcome: String = "success",
-    /** Links left out because the Mac app cannot play them (at most [MAX_SKIPPED]). */
-    val skipped: List<SkippedLinkDto> = emptyList(),
     /**
      * Names of the provider's homepage sections that did not load, in the
      * provider's order, so the app can show each one's error in place.
      */
     val failedSections: List<String> = emptyList(),
-) {
-    companion object { const val MAX_SKIPPED = 64 }
-}
+)
 
 @Serializable
 data class HomePageListDto(

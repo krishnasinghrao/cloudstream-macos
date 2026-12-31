@@ -22,7 +22,4 @@ data class SolvePassedRequestDto(val targetUrl: String)
 data class SolvePendingDto(
     val taskId: String,
     val targetUrl: String,
-    val ageMs: Long,
-    /** The solver must present this User-Agent: clearance is bound to it. */
-    val userAgent: String? = null,
 )

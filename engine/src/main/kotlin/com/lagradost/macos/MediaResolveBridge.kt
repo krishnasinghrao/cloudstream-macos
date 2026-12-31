@@ -56,7 +56,6 @@ data class MediaPendingDto(
     val userAgent: String?,
     val script: String?,
     val timeoutMs: Long,
-    val ageMs: Long,
 )
 
 @Serializable
@@ -179,7 +178,7 @@ internal object MediaResolveBridge {
             if (tasks.size >= MAX_PENDING) throw WorkerCapacityException()
             tasks[task.id] = task
         }
-        PendingSignal.parkedMedia()
+        PendingSignal.parked()
         return task
     }
 
@@ -211,7 +210,7 @@ internal object MediaResolveBridge {
         val now = System.currentTimeMillis()
         return tasks.values.filter { !it.done.isCompleted }.sortedBy { it.createdAt }.map {
             MediaPendingDto(it.id, it.spec.url, it.spec.method.uppercase(), it.spec.headers, it.spec.userAgent, it.spec.script,
-                it.spec.timeoutMs - (now - it.createdAt), now - it.createdAt)
+                it.spec.timeoutMs - (now - it.createdAt))
         }
     }
 

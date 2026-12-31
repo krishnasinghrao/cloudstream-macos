@@ -34,11 +34,6 @@ object SolveBridge {
         val createdAt: Long,
         val deferred: CompletableDeferred<SolvedChallenge>,
         /**
-         * The browser the app's solver presents: always [SOLVER_USER_AGENT],
-         * which every request that then carries the clearance sends too.
-         */
-        val userAgent: String? = SOLVER_USER_AGENT,
-        /**
          * False for a worker's challenge: its cookies go back to that worker only
          * and never into the engine's shared cache, which engine-side and
          * repository requests read.
@@ -145,13 +140,13 @@ object SolveBridge {
         listPending()
         check(pending.size < MAX_PENDING) { "Too many pending challenges" }
         val taskId = UUID.randomUUID().toString()
-        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), SOLVER_USER_AGENT, shared, installation)
+        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), shared, installation)
         pending[taskId] = task
         Metrics.recordSolveCreated()
         // How many others wait for the same site: the app answers them together.
         val sameSite = pending.values.count { origin(it.targetUrl) == origin(targetUrl) } - 1
         DaemonLog.info("solve.parked", fields(taskId, installation) + ("sameSite" to sameSite))
-        PendingSignal.parkedSolve()
+        PendingSignal.parked()
         task
     }
 

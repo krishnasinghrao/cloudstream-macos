@@ -983,7 +983,6 @@ object ProviderExecutor {
                     role = data.roleString ?: data.role?.name?.lowercase()?.replaceFirstChar { it.uppercase() },
                     image = data.actor.image,
                     voiceActor = data.voiceActor?.name,
-                    voiceActorImage = data.voiceActor?.image,
                 )
             },
             contentRating = response.contentRating,
@@ -1015,7 +1014,6 @@ object ProviderExecutor {
                 ?.ifEmpty { null },
             syncIds = response.syncData.filterValues { it.isNotBlank() }.ifEmpty { null },
             posterHeaders = response.posterHeaders?.takeIf { it.isNotEmpty() },
-            uniqueUrl = response.uniqueUrl.takeIf { it.isNotBlank() && it != response.url },
         )
     }
 

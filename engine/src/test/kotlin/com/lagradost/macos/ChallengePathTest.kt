@@ -103,7 +103,6 @@ class ChallengePathTest {
             while (true) { SolveBridge.listPending().firstOrNull { it.targetUrl == target }?.let { return@withTimeout it }; delay(20) }
             @Suppress("UNREACHABLE_CODE") error("unreachable")
         }
-        assertEquals(SolveBridge.SOLVER_USER_AGENT, task.userAgent, "the app's solver presents the one agent the engine sends with the clearance")
         assertTrue(SolveBridge.complete(task.taskId, target, "cf_clearance=w"))
         assertEquals("cf_clearance=w", answer.await())
     }
@@ -175,7 +174,6 @@ class ChallengePathTest {
         delay(200)
         val parked = SolveBridge.listPending().filter { it.targetUrl == url }
         assertEquals(1, parked.size, "one check for the site, not one per request")
-        assertEquals(SolveBridge.SOLVER_USER_AGENT, parked.single().userAgent)
         assertTrue(SolveBridge.complete(parked.single().taskId, url, "cf_clearance=ok"))
         requests.forEach { assertEquals(200 to "real content", it.await()) }
     }

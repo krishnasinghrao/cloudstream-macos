@@ -81,10 +81,8 @@ internal class LinkIntake {
         private const val MAX_NAME = 500
 
         /**
-         * Stream URLs go through [URLSanitizer.sanitizeStream], not the general
-         * sanitizer: CDN signatures frequently cover the whole query string, and
-         * stripping ambiguous keys (`ref`, `crc`, `track`…) turns a valid link
-         * into a 403.
+         * CDN signatures frequently cover the whole query string, and stripping
+         * ambiguous keys (`ref`, `crc`, `track`…) turns a valid link into a 403.
          */
         private fun convert(link: ExtractorLink, drm: ClearKeyDto?): StreamLinkDto = StreamLinkDto(
             url = link.url,

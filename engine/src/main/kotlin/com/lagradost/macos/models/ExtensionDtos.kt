@@ -302,7 +302,6 @@ data class ProviderInfoDto(
     val language: String,
     val tvTypes: List<String> = emptyList(),
     val hasMainPage: Boolean = false,
-    val hasQuickSearch: Boolean = false,
     /** "None" | "MightBeNeeded" | "Torrent" */
     val vpnStatus: String = "None",
 )

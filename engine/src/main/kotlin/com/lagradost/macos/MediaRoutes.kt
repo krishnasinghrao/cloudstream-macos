@@ -90,7 +90,6 @@ private suspend fun ApplicationCall.respondFailure(failure: OperationFailureDto)
 internal fun Route.mediaRoutes() {
 
     get("/providers") {
-        Metrics.recordRequest("providers")
         call.respond(
             ProviderExecutor.providers().map { provider ->
                 ProviderInfoDto(
@@ -101,7 +100,6 @@ internal fun Route.mediaRoutes() {
                     language = provider.lang,
                     tvTypes = provider.supportedTypes.map { it.name }.sorted(),
                     hasMainPage = provider.hasMainPage,
-                    hasQuickSearch = provider.hasQuickSearch,
                     vpnStatus = provider.vpnStatus.name,
                 )
             }.sortedBy { it.name.lowercase() },
@@ -109,7 +107,6 @@ internal fun Route.mediaRoutes() {
     }
 
     get("/search/stream") {
-        Metrics.recordRequest("search/stream")
         val query = call.request.queryParameters["q"].orEmpty().trim()
         if (query.isEmpty()) {
             call.respond(
@@ -151,7 +148,6 @@ internal fun Route.mediaRoutes() {
     }
 
     get("/home") {
-        Metrics.recordRequest("home")
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
         val provider = ProviderExecutor.findProvider(pluginId)
@@ -179,7 +175,6 @@ internal fun Route.mediaRoutes() {
     // soon as it loads, so a first Home shows its first shelves without
     // waiting for the slowest one.
     get("/home/stream") {
-        Metrics.recordRequest("home/stream")
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
         val provider = ProviderExecutor.findProvider(pluginId)
@@ -227,7 +222,6 @@ internal fun Route.mediaRoutes() {
     }
 
     get("/details") {
-        Metrics.recordRequest("details")
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val url = call.request.queryParameters["url"].orEmpty()
         if (pluginId.isBlank() || url.isEmpty()) {
@@ -252,7 +246,6 @@ internal fun Route.mediaRoutes() {
     // POST /links — episode data strings can be multi-KB; a GET URI cannot
     // carry them reliably (contract v2, ipc-api.md).
     post("/links") {
-        Metrics.recordRequest("links")
         val request = call.receive<LinksRequestDto>()
         if (request.data.isEmpty()) {
             call.respond(
@@ -275,7 +268,6 @@ internal fun Route.mediaRoutes() {
 
     // POST /extract — a trailer's address, resolved in the process of the extension that gave it.
     post("/extract") {
-        Metrics.recordRequest("extract")
         val request = call.receive<ExtractRequestDto>()
         val target = request.url.trim()
         if (!(target.startsWith("https://", ignoreCase = true) || target.startsWith("http://", ignoreCase = true)) || target.length > 4096) {
@@ -292,7 +284,6 @@ internal fun Route.mediaRoutes() {
     // POST /links/stream — progressive NDJSON resolution. Each extractor result
     // is written the moment it is produced, so the client can start playback without waiting for the slowest extractor.
     post("/links/stream") {
-        Metrics.recordRequest("links/stream")
         val request = call.receive<LinksRequestDto>()
         if (request.data.isEmpty()) {
             call.respond(
@@ -338,13 +329,11 @@ internal fun Route.mediaRoutes() {
     // POST /links/verify/start|stop — keep-alive for links that carry
     // extractorData while a download/playback uses them (VerifierJobs).
     post("/links/verify/start") {
-        Metrics.recordRequest("links/verify/start")
         val request = call.receive<VerifierStartRequestDto>()
         call.respond(VerifierStartResponseDto(jobId = VerifierJobs.start(request.source, request.extractorData)))
     }
 
     post("/links/verify/stop") {
-        Metrics.recordRequest("links/verify/stop")
         val request = call.receive<VerifierStopRequestDto>()
         VerifierJobs.stop(request.jobId)
         call.respond(mapOf("status" to "ok"))
@@ -353,14 +342,12 @@ internal fun Route.mediaRoutes() {
     // POST /workers/pin|unpin — the player keeps its provider's worker
     // running while it is open.
     post("/workers/pin") {
-        Metrics.recordRequest("workers/pin")
         val request = call.receive<WorkerPinRequestDto>()
         val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
         call.respond(WorkerPinResponseDto(pinId = handle?.let { com.lagradost.macos.worker.WorkerPool.pin(it) }))
     }
 
     post("/workers/unpin") {
-        Metrics.recordRequest("workers/unpin")
         val request = call.receive<WorkerUnpinRequestDto>()
         com.lagradost.macos.worker.WorkerPool.unpin(request.pinId)
         call.respond(mapOf("status" to "ok"))
@@ -374,7 +361,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/media/relay") {
-        Metrics.recordRequest("media/relay")
         val request = call.receive<MediaRelayRequestDto>()
         val registration = try {
             MediaRelay.register(request.resources.map { MediaRelay.Resource(it.url, it.headers) })
@@ -391,7 +377,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/media/relay/revoke") {
-        Metrics.recordRequest("media/relay/revoke")
         MediaRelay.revoke(call.receive<MediaRelayRevokeRequestDto>().sessionId)
         call.respond(mapOf("status" to "ok"))
     }
@@ -405,17 +390,15 @@ internal fun Route.mediaRoutes() {
     head("/media/relay/{id}/{rest...}") { MediaRelay.serve(call, call.parameters["id"].orEmpty(), head = true, rest = relayRest(call)) }
 
     get("/solve/pending") {
-        Metrics.recordRequest("solve/pending")
         val waitMs = call.request.queryParameters["waitMs"]?.toLongOrNull() ?: 0
         call.respond(
-            PendingSignal.awaitSolve(waitMs) { SolveBridge.listPending() }.map { task ->
-                SolvePendingDto(taskId = task.taskId, targetUrl = task.targetUrl, ageMs = task.ageMs, userAgent = task.userAgent)
+            PendingSignal.awaitNonEmpty(waitMs) { SolveBridge.listPending() }.map { task ->
+                SolvePendingDto(taskId = task.taskId, targetUrl = task.targetUrl)
             },
         )
     }
 
     post("/solve-callback") {
-        Metrics.recordRequest("solve-callback")
         val request = call.receive<SolveCallbackRequestDto>()
         val completed = SolveBridge.complete(request.taskId, request.targetUrl, request.cookies)
         if (completed) {
@@ -429,7 +412,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/solve-failed") {
-        Metrics.recordRequest("solve-failed")
         val request = call.receive<SolveFailedRequestDto>()
         if (SolveBridge.fail(request.taskId)) {
             call.respond(mapOf("status" to "ok"))
@@ -442,7 +424,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/solve-passed") {
-        Metrics.recordRequest("solve-passed")
         if (SolveBridge.passedByPerson(call.receive<SolvePassedRequestDto>().targetUrl)) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.BadRequest, ErrorResponseDto(error = "invalid request", detail = "targetUrl must be an HTTPS URL"))
     }
@@ -450,18 +431,15 @@ internal fun Route.mediaRoutes() {
     // ---- Native JavaScript media resolution: the app runs pages in WebKit for WebViewResolver.
 
     get("/media/pending") {
-        Metrics.recordRequest("media/pending")
         val waitMs = call.request.queryParameters["waitMs"]?.toLongOrNull() ?: 0
-        call.respond(PendingSignal.awaitMedia(waitMs) { MediaResolveBridge.pending() })
+        call.respond(PendingSignal.awaitNonEmpty(waitMs) { MediaResolveBridge.pending() })
     }
 
     post("/media/observe") {
-        Metrics.recordRequest("media/observe")
         call.respond(MediaResolveBridge.observe(call.receive<MediaObserveRequestDto>()))
     }
 
     post("/media/complete") {
-        Metrics.recordRequest("media/complete")
         if (MediaResolveBridge.complete(call.receive<MediaCompleteRequestDto>())) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown task"))
     }
@@ -475,24 +453,20 @@ internal fun Route.mediaRoutes() {
      * refuses to load such content without it.
      */
     get("/webview/egress") {
-        Metrics.recordRequest("webview/egress")
         call.respond(com.lagradost.macos.worker.WorkerEgressProxy.webContent.settings)
     }
 
     get("/webview/pending") {
-        Metrics.recordRequest("webview/pending")
         val waitMs = call.request.queryParameters["waitMs"]?.toLongOrNull() ?: 0
-        call.respond(PendingSignal.awaitWebView(waitMs) { WebViewSessionBridge.pending() })
+        call.respond(PendingSignal.awaitNonEmpty(waitMs) { WebViewSessionBridge.pending() })
     }
 
     post("/webview/complete") {
-        Metrics.recordRequest("webview/complete")
         if (WebViewSessionBridge.complete(call.receive<WebViewResultDto>())) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown command"))
     }
 
     post("/webview/event") {
-        Metrics.recordRequest("webview/event")
         if (WebViewSessionBridge.event(call.receive<WebViewEventDto>())) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown session"))
     }
@@ -500,12 +474,10 @@ internal fun Route.mediaRoutes() {
     // ---- Network settings
 
     get("/settings/network") {
-        Metrics.recordRequest("settings/network")
         call.respond(networkSettingsDto())
     }
 
     post("/settings/network") {
-        Metrics.recordRequest("settings/network")
         val request = call.receive<NetworkSettingsDto>()
         val requested = DaemonState.NetworkSettings(
             dns = request.dns,
@@ -530,7 +502,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/settings/network/clearCache") {
-        Metrics.recordRequest("settings/network/clearCache")
         NetworkSetup.clearCache()
         // Every worker keeps its own cache.
         com.lagradost.macos.worker.WorkerPool.clearHttpCaches()
@@ -545,7 +516,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/network/test") {
-        Metrics.recordRequest("network/test")
         val request = call.receive<ConnectivityTestRequestDto>()
         val targets = ProviderExecutor.providers(request.providers.ifEmpty { null })
             .map { it.name to it.mainUrl }
@@ -555,7 +525,6 @@ internal fun Route.mediaRoutes() {
 
     // NDJSON: one result per provider as it finishes, then "done".
     post("/test/run") {
-        Metrics.recordRequest("test/run")
         val request = call.receive<ProviderTestRequestDto>()
         val providers = ProviderExecutor.providers(request.providers.ifEmpty { null })
         val query = request.query?.trim()?.take(100)?.ifEmpty { null } ?: ProviderTester.DEFAULT_QUERY
@@ -578,7 +547,6 @@ internal fun Route.mediaRoutes() {
 
     /** Redacted support bundle; the client saves it where the user chooses. */
     get("/diagnostics/export") {
-        Metrics.recordRequest("diagnostics/export")
         val health = com.lagradost.macos.models.HealthDto(
             uptimeMs = System.currentTimeMillis() - Metrics.startedAtMs,
             providersLoaded = PluginBridge.allProviders().size,
@@ -587,7 +555,6 @@ internal fun Route.mediaRoutes() {
     }
 
     get("/diagnostics") {
-        Metrics.recordRequest("diagnostics")
         call.respond(Metrics.snapshot())
     }
 }
