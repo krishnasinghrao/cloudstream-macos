@@ -47,8 +47,9 @@ class DohFallbackTest {
         resolver = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
             createContext("/dns-query") { exchange ->
                 if (mode == Mode.HTTP_ERROR) {
-                    exchange.sendResponseHeaders(503, -1)
-                    exchange.close()
+                    // With a body, so that the connection isn't cut: that would count as out of reach.
+                    exchange.sendResponseHeaders(503, 1)
+                    exchange.responseBody.use { it.write(0) }
                     return@createContext
                 }
                 val encoded = exchange.requestURI.rawQuery.split('&')

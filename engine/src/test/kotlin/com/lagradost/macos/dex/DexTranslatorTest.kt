@@ -40,7 +40,7 @@ class DexTranslatorTest {
     @Test fun `a method over the JVM's code limit throws and the rest of its class runs`() {
         val method = LargeMethod(blocks = 60, padding = 400, registers = 40)
         val result = DexTranslator.translate(method.reader(), { _, _ -> "java/lang/Object" }) { "${it.name} is too large" }
-        assertEquals(listOf("run"), result.failed.map { it.name })
+        assertEquals(listOf("run"), result.failed.map { it.name }, "written into a JAR of ${result.jar.size} bytes, the class ${classSize(result.jar)}")
         val type = type(result.jar)
         val failure = assertFailsWith<java.lang.reflect.InvocationTargetException> {
             type.getMethod("run", Int::class.javaPrimitiveType).invoke(null, 1)
@@ -56,10 +56,16 @@ class DexTranslatorTest {
         val result = DexTranslator.translate(classWith { code ->
             code.visitRegister(2)
             code.visitStmt2R1N(Op.ADD_INT_LIT8, 0, 1, 0)
-            repeat(jumps) {
+            repeat(jumps / 400) {
+                val negative = DexLabel()
                 val next = DexLabel()
-                code.visitJumpStmt(Op.IF_LTZ, 1, -1, next)
-                code.visitStmt2R1N(Op.ADD_INT_LIT8, 0, 0, 1)
+                repeat(400) {
+                    code.visitJumpStmt(Op.IF_LTZ, 1, -1, negative)
+                    code.visitStmt2R1N(Op.ADD_INT_LIT8, 0, 0, 1)
+                }
+                code.visitJumpStmt(Op.GOTO, -1, -1, next)
+                code.visitLabel(negative)
+                code.visitStmt1R(Op.RETURN, 1)
                 code.visitLabel(next)
             }
             code.visitStmt1R(Op.RETURN, 0)
@@ -93,6 +99,8 @@ class DexTranslatorTest {
             }
         }
     }
+
+    private fun classSize(jar: ByteArray) = ZipInputStream(jar.inputStream()).use { zip -> zip.nextEntry; zip.readBytes().size }
 
     private fun type(jar: ByteArray): Class<*> {
         val classes = ZipInputStream(jar.inputStream()).use { zip ->
