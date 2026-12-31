@@ -197,3 +197,14 @@ are a union, and the titles are listed in the restore result.
 Older application versions cannot read `kind: movie` rows as anything but an
 episode with unfamiliar data and do not know the new fields; v2 was already
 refused by v1 readers. No automatic downgrade is offered.
+
+## No upgrade from before 1.0 (2026-12-31)
+
+1.0.0, the first published version, already wrote the present schema's migration
+record, history rows and download identities. The copy of an older schema, the
+search for it at each opening, the history backfill, the mapping of downloads by
+their path and the separately compiled old model with its script are gone. What
+stays is the verified copy before titles get a new identity; the newest five of
+each kind are kept, as for mirrored titles. A title that couldn't be given its
+identity never keeps the library shut: it opens as it was, and the banner offers
+to try again.

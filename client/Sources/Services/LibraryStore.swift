@@ -57,7 +57,6 @@ final class LibraryStore {
     @ObservationIgnored private var savedTitles: [SavedTitle]?
     @ObservationIgnored private var downloadsContext: ModelContext?
     @ObservationIgnored private let containerFactory: (Schema, [ModelConfiguration]) throws -> ModelContainer
-    @ObservationIgnored private var schemaRecoverySnapshots: [String: URL] = [:]
     private struct ProgressKey: Hashable {
         let owner: ObjectIdentifier
         let item: String
@@ -213,7 +212,6 @@ final class LibraryStore {
         do {
             let schema = Schema(Self.modelTypes)
             let configuration = try configuration(named: Self.defaultStoreName, schema: schema)
-            try preservePreMigrationSchema(configuration)
             container = try containerFactory(schema, [configuration])
             libraryContext = ModelContext(container!)
             libraryContext?.autosaveEnabled = false
@@ -227,8 +225,6 @@ final class LibraryStore {
             sharedStoreHealth = .failed(error.localizedDescription)
             profileStoreHealth = .failed(error.localizedDescription)
         }
-        do { try backfillEpisodeProgressIfNeeded() }
-        catch { profileStoreHealth = .failed(error.localizedDescription) }
         if container != nil {
             removeDownloadOrphansLogged()
             clearLegacyLearnedSourcesLogged()
@@ -268,19 +264,6 @@ final class LibraryStore {
         try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
         return ModelConfiguration(name, schema: schema,
             url: storeDirectory.appendingPathComponent(name + ".store"), cloudKitDatabase: .none)
-    }
-
-    private func preservePreMigrationSchema(_ configuration: ModelConfiguration) throws {
-        guard !inMemory else { return }
-        let source = configuration.url
-        let directory = source.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true)
-        if try SQLiteRecoverySnapshot.needsSchemaRecovery(source) {
-            schemaRecoverySnapshots[source.path] = try SQLiteRecoverySnapshot.create(source: source,
-                directory: directory, reason: "before-provider-identity-schema-v2")
-        } else if FileManager.default.fileExists(atPath: source.path),
-                  let original = try SQLiteRecoverySnapshot.originalSchemaSnapshot(source: source, directory: directory) {
-            schemaRecoverySnapshots[source.path] = original
-        }
     }
 
     /// Models that live in a profile's own store.
@@ -323,7 +306,6 @@ final class LibraryStore {
             if let storeName, storeName != Self.defaultStoreName {
                 let schema = Schema(Self.profileModelTypes)
                 let configuration = try configuration(named: storeName, schema: schema)
-                try preservePreMigrationSchema(configuration)
                 profileContainer = try containerFactory(schema, [configuration])
             } else {
                 guard container != nil else { throw ImportError.storeUnavailable }
@@ -331,11 +313,14 @@ final class LibraryStore {
             }
             libraryContext = (profileContainer ?? container).map(ModelContext.init)
             libraryContext?.autosaveEnabled = false
-            try backfillEpisodeProgressIfNeeded()
-            // Two titles with one identity need a choice by the user, who can
-            // only make it in the open library.
+            // A store that can't be read doesn't open. Titles that couldn't be
+            // tidied up are no reason to keep the library shut: the banner says
+            // so, and two titles with one identity need the user's choice,
+            // which is made in the open library.
+            _ = try withMutation(shared: false) { try $0.fetchCount(FetchDescriptor<StoredMediaItem>()) }
             do { try migrateProviderIdentities(providers: identityProviders) }
             catch ImportError.identityConflict(_) { DaemonLog.client("library.identity_conflict") }
+            catch { DaemonLog.client("library.identity_migration_failed", fields: ["error": error.localizedDescription]) }
             profileStoreHealth = .available
             activeProfileStoreName = storeName ?? Self.defaultStoreName
             intendedProfileStoreName = activeProfileStoreName
@@ -383,7 +368,6 @@ final class LibraryStore {
             let schema = Schema(Self.modelTypes)
             do {
                 let configuration = try configuration(named: Self.defaultStoreName, schema: schema)
-                try preservePreMigrationSchema(configuration)
                 let reopened = try containerFactory(schema, [configuration])
                 container = reopened
                 downloadsContext = ModelContext(reopened)
@@ -471,11 +455,12 @@ final class LibraryStore {
         }
     }
 
-    /// Runs `body` in a context owned by `storeName`'s profile library without
-    /// switching the visible profile. The store must already exist: a deleted
-    /// or never-opened profile is unavailable, not silently recreated.
-    private func withOwnedProfileContext<T>(storeName: String, _ body: (ModelContext) throws -> T) throws -> T {
-        if storeName == activeProfileStoreName { return try withMutation(shared: false, body) }
+    /// Runs `body` in a context owned by `storeName`'s profile library (nil =
+    /// the selected one) without switching the visible profile. The store must
+    /// already exist: a deleted or never-opened profile is unavailable, not
+    /// silently recreated.
+    private func withOwnedProfileContext<T>(storeName: String?, _ body: (ModelContext) throws -> T) throws -> T {
+        guard let storeName, storeName != activeProfileStoreName else { return try withMutation(shared: false, body) }
         guard !inMemory else { throw ImportError.storeUnavailable }
         let owner: ModelContainer
         if storeName == Self.defaultStoreName {
@@ -485,7 +470,6 @@ final class LibraryStore {
             let schema = Schema(Self.profileModelTypes)
             let configuration = try configuration(named: storeName, schema: schema)
             guard FileManager.default.fileExists(atPath: configuration.url.path) else { throw ImportError.storeUnavailable }
-            try preservePreMigrationSchema(configuration)
             owner = try containerFactory(schema, [configuration])
         }
         let context = ModelContext(owner)
@@ -499,36 +483,30 @@ final class LibraryStore {
         }
     }
 
-    /// Files a finished download into the library of the profile that queued
-    /// it, whichever profile is selected now.
-    func markDownloaded(downloadID: UUID, provider: String, url: String, title: String, inProfileStore storeName: String) throws {
-        if storeName == activeProfileStoreName {
-            return try markDownloaded(downloadID: downloadID, provider: provider, url: url, title: title)
-        }
+    /// Files a finished download ("Recently Added") into the library of the
+    /// profile that queued it, whichever is selected now, or into the selected
+    /// one. It gets no watch status unless an entry already exists.
+    func markDownloaded(downloadID: UUID, provider: String, url: String, title: String, inProfileStore storeName: String? = nil) throws {
+        let id = LibraryIdentity.localDownload(downloadID)
         guard try downloadRecords().contains(where: { $0.id == downloadID && $0.destinationPath == url && $0.statusRaw == 4 }) else {
             throw ImportError.identityConflict("The completed download record does not match this file.")
         }
-        let id = LibraryIdentity.localDownload(downloadID)
         try withOwnedProfileContext(storeName: storeName) { context in
             if let existing = try mutationItem(id: id, in: context) {
                 guard existing.mediaType == "Download" else { throw ImportError.identityConflict("The local title identity is already in use.") }
                 existing.providerURL = url
                 existing.providerName = provider
             } else {
-                let item = StoredMediaItem(id: id, title: title, providerName: provider, providerURL: url, mediaType: "Download")
-                item.identityVersion = LibraryIdentity.version
-                item.identityResolution = "local_download"
-                context.insert(item)
+                context.insert(StoredMediaItem(id: id, title: title, providerName: provider, providerURL: url, mediaType: "Download"))
             }
-            try persistenceFault?(.mutationCommit)
-            try context.save()
+            try save(context: context)
         }
     }
 
-    /// Removes a download's library entry from an owning profile that is not
-    /// necessarily selected. A missing profile store has nothing to remove.
-    func removeDownloadedEntry(downloadID: UUID, inProfileStore storeName: String) throws {
-        guard storeName != activeProfileStoreName else { return }
+    /// Removes a download's library entry, so a deleted file leaves no dead
+    /// item behind, from the selected profile or from the one that owns it. A
+    /// missing profile store has nothing to remove.
+    func removeDownloadedEntry(downloadID: UUID, inProfileStore storeName: String? = nil) throws {
         let id = LibraryIdentity.localDownload(downloadID)
         do {
             try withOwnedProfileContext(storeName: storeName) { context in
@@ -536,43 +514,9 @@ final class LibraryStore {
                 let removed = try Self.deleteLocalDownloadRows(itemID: id, in: context)
                 guard item != nil || removed > 0 else { return }
                 if let item { context.delete(item) }
-                try persistenceFault?(.mutationCommit)
-                try context.save()
+                try save(context: context)
             }
-        } catch ImportError.storeUnavailable { return }
-    }
-
-    /// Marks a finished download in the library ("Recently Added") without a
-    /// watch status unless an entry already exists.
-    func markDownloaded(downloadID: UUID, provider: String, url: String, title: String) throws {
-        let id = LibraryIdentity.localDownload(downloadID)
-        guard try downloadRecords().contains(where: { $0.id == downloadID && $0.destinationPath == url && $0.statusRaw == 4 }) else {
-            throw ImportError.identityConflict("The completed download record does not match this file.")
-        }
-        // Upgrade a legacy placeholder before admitting another row for the
-        // same shared record; all dependent user data follows the rekey.
-        if let context {
-            let legacy = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
-                $0.mediaType == "Download" && $0.providerURL == url
-            }))
-            if legacy.contains(where: { $0.downloadRecordID == nil }) {
-                try migrateProviderIdentities(providers: [])
-            }
-        }
-        try withMutation(shared: false) { context in
-            if let existing = try mutationItem(id: id, in: context) {
-                guard existing.mediaType == "Download" else { throw ImportError.identityConflict("The local title identity is already in use.") }
-                existing.providerURL = url
-                existing.providerName = provider
-            } else {
-                let item = StoredMediaItem(id: id, title: title, providerName: provider,
-                    providerURL: url, mediaType: "Download")
-                item.identityVersion = LibraryIdentity.version
-                item.identityResolution = "local_download"
-                context.insert(item)
-            }
-            try save(context: context)
-        }
+        } catch ImportError.storeUnavailable where storeName != nil { return }
     }
 
     /// All download records, newest first (Downloads view).
@@ -690,25 +634,6 @@ final class LibraryStore {
         }
     }
 
-    /// Removes the "Download" library entry `markDownloaded` created, so a
-    /// deleted file doesn't leave a dead library item behind.
-    func removeDownloadedEntry(downloadID: UUID, provider: String, url: String) throws {
-        let candidates = Set(try downloadRecords().filter { $0.destinationPath == url }.map(\.id))
-        let allowLegacy = candidates == [downloadID]
-        try withMutation(shared: false) { context in
-            let id = LibraryIdentity.localDownload(downloadID)
-            let legacyID = allowLegacy ? "\(provider)|local:\(url)" : id
-            let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id || $0.id == legacyID })
-            let matches = (try context.fetch(descriptor))
-            let removed = try Self.deleteLocalDownloadRows(itemID: id, in: context)
-            guard !matches.isEmpty || removed > 0 else { return }
-            for item in matches {
-                context.delete(item)
-            }
-            try save(context: context)
-        }
-    }
-
     /// Deletes a local download's history, playback settings and page
     /// entries: they belong to the file and go with it. Left behind, they
     /// made every backup fail validation.
@@ -766,9 +691,9 @@ final class LibraryStore {
     private func save(context: ModelContext, notify: Bool = true) throws {
         try persistenceFault?(.mutationCommit)
         let changes = context === libraryContext ? Self.changes(in: context) : (gallery: false, other: false)
-        let titles = savedTitles == nil ? nil : TitleChanges(context)
+        let titles = savedTitles == nil || context !== libraryContext ? nil : TitleChanges(context)
         try context.save()
-        if let titles, !titles.isEmpty { apply(titles, savedIn: context) }
+        if let titles, !titles.isEmpty { apply(titles) }
         if notify, context === downloadsContext { downloadsVersion &+= 1 }
         if notify, context === libraryContext, changes.other || !changes.gallery { version += 1 }
         if changes.gallery { galleryVersion &+= 1 }
@@ -794,13 +719,10 @@ final class LibraryStore {
     }
 
     /// Brings `savedTitles` up to what was just saved. Anything that doesn't
-    /// match them exactly (a title of another context, an insert that
-    /// replaced a row with its ID) has them read again instead.
-    private func apply(_ changes: TitleChanges, savedIn context: ModelContext) {
-        guard context === libraryContext, var titles = savedTitles else {
-            savedTitles = nil
-            return
-        }
+    /// match them exactly (an insert that replaced a row with its ID) has them
+    /// read again instead.
+    private func apply(_ changes: TitleChanges) {
+        guard var titles = savedTitles else { return }
         savedTitles = nil
         var updated = 0
         for index in titles.indices {
@@ -2130,28 +2052,15 @@ final class LibraryStore {
     /// Identifies the currently open durable owner without exposing a live model.
     var identityOwnerToken: ObjectIdentifier? { (profileContainer ?? container).map(ObjectIdentifier.init) }
 
-    /// A value report can be inspected before applying any durable change.
-    func identityMigrationPlan(providers: [LibraryIdentityMigration.Provider]) throws -> LibraryIdentityMigration.Report {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        return try identityPlan(in: context, providers: providers)
-    }
-
     private func identityPlan(in context: ModelContext, providers: [LibraryIdentityMigration.Provider], assignments: [String: LibraryIdentityMigration.Provider] = [:]) throws -> LibraryIdentityMigration.Report {
-        let rows = try titles(in: context)
-        let downloads: [LibraryIdentityMigration.Download]
-        if assignments.isEmpty, rows.contains(where: { $0.mediaType == "Download" }) {
-            downloads = try downloadRecords().map { .init(id: $0.id, path: $0.destinationPath) }
-        } else { downloads = [] }
-        var report = LibraryIdentityMigration.plan(items: rows.map {
-            .init(id: $0.id, providerID: $0.providerID, providerName: $0.providerName,
-                  url: $0.providerURL, isDownload: $0.mediaType == "Download", lastUpdated: $0.lastUpdated)
-        }, providers: providers, assignments: assignments, downloads: downloads)
-        guard !report.changes.isEmpty || !report.localChanges.isEmpty || !report.merges.isEmpty else { return report }
+        var report = LibraryIdentityMigration.plan(items: try titles(in: context).filter { $0.mediaType != "Download" }.map {
+            .init(id: $0.id, providerID: $0.providerID, providerName: $0.providerName, url: $0.providerURL, lastUpdated: $0.lastUpdated)
+        }, providers: providers, assignments: assignments)
+        guard report.hasWork else { return report }
         // An explicit choice merges history and settings that meet (#66);
         // an automatic pass never combines durable rows.
         guard assignments.isEmpty else { return report }
-        let mapping = Dictionary(uniqueKeysWithValues: report.changes.map { ($0.oldID, $0.newID) } + report.localChanges.map { ($0.oldID, $0.newID) })
+        let mapping = Dictionary(uniqueKeysWithValues: report.changes.map { ($0.oldID, $0.newID) })
         var episodeKeys = Set<String>()
         for row in try context.fetch(FetchDescriptor<EpisodeProgress>()) {
             let key = EpisodeProgress.key(itemID: mapping[row.itemID] ?? row.itemID, episodeData: row.episodeData)
@@ -2178,7 +2087,6 @@ final class LibraryStore {
         do {
             let report = try performIdentityMigration(providers: providers)
             identityMigrationFailure = nil
-            try markUnresolvedLegacy(Set(report.unresolved.keys))
             foldMirroredTitlesLogged()
             return report
         } catch {
@@ -2225,36 +2133,11 @@ final class LibraryStore {
         } catch { DaemonLog.client("library.mirrored_titles_failed", fields: ["error": error.localizedDescription]) }
     }
 
-    /// Records which legacy rows the last pass could not resolve, so the state
-    /// is visible in backups and diagnostics; a later pass that finds a single
-    /// candidate still resolves them.
-    private func markUnresolvedLegacy(_ ids: Set<String>) throws {
-        guard !ids.isEmpty else { return }
-        try withMutation(shared: false) { context in
-            var changed = false
-            for row in try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.identityResolution == "legacy" }))
-            where ids.contains(row.id) {
-                row.identityResolution = "legacy_unresolved"
-                changed = true
-            }
-            if changed { try save(context: context, notify: false) }
-        }
-    }
-
-    /// Explicit consent resolves only this row: one whose installation was
-    /// never recorded, or whose recorded installation is no longer in the
-    /// catalog (removed, or reinstalled under a new identity). The catalog
-    /// must contain the selected installation; names are never used as
-    /// authority.
-    @discardableResult
-    func reassignProvider(itemID: String, providerID: String,
-                          providers: [LibraryIdentityMigration.Provider]) throws -> LibraryIdentityMigration.Report {
-        try reassignProvider(itemIDs: [itemID], providerID: providerID, providers: providers)
-    }
-
-    /// The same explicit choice for several rows at once (see
-    /// `reassignableSiblings`). Every row must qualify on its own; one that
-    /// does not fails the whole request and nothing is changed.
+    /// Explicit consent resolves only these rows: each one's installation was
+    /// never recorded, or is no longer in the catalog (removed, or reinstalled
+    /// under a new identity). The catalog must contain the selected
+    /// installation; names are never used as authority.
+    /// One row that does not qualify fails the whole request and nothing is changed.
     @discardableResult
     func reassignProvider(itemIDs: [String], providerID: String,
                           providers: [LibraryIdentityMigration.Provider]) throws -> LibraryIdentityMigration.Report {
@@ -2406,43 +2289,27 @@ final class LibraryStore {
         if !mirrors {
             let preview = try identityPlan(in: facade, providers: providers, assignments: assignments)
             guard preview.canApply else { throw ImportError.identityConflict(preview.conflicts.joined(separator: " ")) }
-            guard !preview.changes.isEmpty || !preview.localChanges.isEmpty || !preview.merges.isEmpty else { return preview }
+            guard preview.hasWork else { return preview }
         }
         let transaction = ModelContext(owner)
         transaction.autosaveEnabled = false
         defer { if transaction.hasChanges { transaction.rollback() } }
         var report = mirrors ? try mirrorPlan(in: transaction) : try identityPlan(in: transaction, providers: providers, assignments: assignments)
         guard report.canApply else { throw ImportError.identityConflict(report.conflicts.joined(separator: " ")) }
-        guard !report.changes.isEmpty || !report.localChanges.isEmpty || !report.merges.isEmpty else { return report }
+        guard report.hasWork else { return report }
         if !inMemory {
             try persistenceFault?(.identitySnapshot)
             guard let configuration = owner.configurations.first else { throw ImportError.storeUnavailable }
-            report.recoverySnapshot = try SQLiteRecoverySnapshot.create(source: configuration.url,
-                directory: configuration.url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true),
-                reason: mirrors ? Self.mirrorRecoveryReason : "provider-identity-v2")
-            if mirrors {
-                SQLiteRecoverySnapshot.prune(directory: configuration.url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true),
-                    sourceStore: configuration.url.lastPathComponent, reasonPrefix: Self.mirrorRecoveryReason, keep: 5)
-            }
+            report.recoverySnapshot = try recoveryCopy(of: configuration.url, kind: mirrors ? "title-mirrors" : "provider-identity-v2", keep: 5)
         }
         var renames: [(String, String)] = report.changes.map { ($0.oldID, $0.newID) }
-        renames += report.localChanges.map { ($0.oldID, $0.newID) }
         renames += report.merges.map { ($0.oldID, $0.intoID) }
         let mapping = Dictionary(uniqueKeysWithValues: renames)
         let rows = try transaction.fetch(FetchDescriptor<StoredMediaItem>())
         let changes = Dictionary(uniqueKeysWithValues: report.changes.map { ($0.oldID, $0) })
-        let localChanges = Dictionary(uniqueKeysWithValues: report.localChanges.map { ($0.oldID, $0) })
         for row in rows {
             if let merge = row.mergedIntoID, let remapped = mapping[merge] {
                 row.mergedIntoID = remapped
-            }
-            if let change = localChanges[row.id] {
-                row.legacyItemID = row.legacyItemID ?? row.id
-                row.id = change.newID
-                row.providerID = nil
-                row.identityVersion = LibraryIdentity.version
-                row.identityResolution = "local_download"
-                continue
             }
             guard let change = changes[row.id] else { continue }
             row.legacyItemID = row.legacyItemID ?? row.id
@@ -2574,10 +2441,6 @@ final class LibraryStore {
         marker.keyMappingData = try JSONEncoder().encode(aliases)
         marker.completedAt = Date()
         marker.recoverySnapshotPath = report.recoverySnapshot?.path
-        if let configuration = owner.configurations.first,
-           let schemaRecovery = schemaRecoverySnapshots[configuration.url.path] {
-            marker.schemaRecoverySnapshotPath = schemaRecovery.path
-        }
         if !mirrors { marker.unresolvedCount = report.unresolved.count }
         try persistenceFault?(.identityCommit)
         try transaction.save()
@@ -2628,8 +2491,6 @@ final class LibraryStore {
         }
     }
 
-    nonisolated static let mirrorRecoveryReason = "title-mirrors"
-
     /// Two history rows for one episode: the furthest position, watched if
     /// either was, and the latest time.
     static func foldProgress(_ source: EpisodeProgress, into kept: EpisodeProgress) {
@@ -2668,22 +2529,7 @@ final class LibraryStore {
     private func resolvedItemID(for details: DetailsDto, in context: ModelContext) throws -> String {
         let desired = Self.itemID(for: details)
         if try mutationItem(id: desired, in: context) != nil { return desired }
-        if details.type == "Download" {
-            let url = details.url
-            let matches = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
-                $0.mediaType == "Download" && $0.providerURL == url
-            }))
-            guard matches.count <= 1 else { throw ImportError.identityConflict("Multiple local titles have this file path.") }
-            if let existing = matches.first {
-                if let explicit = details.localDownloadID {
-                    if let known = existing.downloadRecordID { return known == explicit ? existing.id : desired }
-                    let candidates = Set(try downloadRecords().filter { $0.destinationPath == url }.map(\.id))
-                    guard candidates == [explicit] else { return desired }
-                }
-                return existing.id
-            }
-            return desired
-        }
+        if details.type == "Download" { return desired }
         guard let providerID = details.providerId, !providerID.isEmpty else { return desired }
         let url = details.url
         let matches = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
@@ -2762,42 +2608,9 @@ final class LibraryStore {
         return newItem(id: id, from: details, in: context)
     }
 
-    static let historyMigrationName = "history-backfill-v2"
     static let downloadOrphansMigrationName = "download-orphans-v1"
     static let learnedSourcesMigrationName = "learned-sources-v2"
     private static let seriesMediaTypes: Set<String> = ["tvseries", "anime", "cartoon", "asiandrama", "ova"]
-
-    /// One-time history migration per profile store. Its marker commits with
-    /// its rows, so history the user later deletes is never reconstructed.
-    /// Stores created before per-episode history get one row per title's last
-    /// episode (only while no history exists, as before); existing movie
-    /// resume positions get their movie row.
-    private func backfillEpisodeProgressIfNeeded() throws {
-        try withMutation(shared: false) { context in
-            let name = Self.historyMigrationName
-            guard try context.fetchCount(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == name })) == 0 else { return }
-            let hadHistory = try context.fetchCount(FetchDescriptor<EpisodeProgress>()) > 0
-            var created = 0
-            for item in try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.lastEpisodeData != nil || $0.progressSeconds > 0 })) {
-                let row: EpisodeProgress
-                if let data = item.lastEpisodeData, !data.isEmpty {
-                    guard !hadHistory else { continue }
-                    row = EpisodeProgress(itemID: item.id, episodeData: data, season: item.lastSeason, episode: item.lastEpisode)
-                } else if item.progressSeconds > 0, !Self.seriesMediaTypes.contains(item.mediaType.lowercased()) {
-                    row = EpisodeProgress(movieItemID: item.id)
-                } else { continue }
-                row.positionSeconds = item.progressSeconds
-                row.durationSeconds = item.totalDurationSeconds
-                row.watched = WatchProgressPolicy.isWatched(position: item.progressSeconds, duration: item.totalDurationSeconds)
-                row.updatedAt = item.lastUpdated
-                context.insert(row)
-                created += 1
-            }
-            context.insert(LibraryMigrationRecord(name: name))
-            try save(context: context, notify: false)
-            if created > 0 { DaemonLog.client("store.history_backfill", fields: ["count": String(created)]) }
-        }
-    }
 
     /// One-time cleanup per profile store: history, playback
     /// settings and page entries of downloads that no longer exist, left
@@ -5963,13 +5776,17 @@ extension LibraryStore {
             throw ImportError.storeUnavailable
         }
         try flushPendingProgress()
-        let directory = configuration.url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true)
         let tag = reason.filter { $0.isLetter || $0.isNumber || $0 == "_" }.prefix(48)
-        let snapshot = try SQLiteRecoverySnapshot.create(source: configuration.url, directory: directory,
-                                                         reason: Self.mcpRecoveryReasonPrefix + tag)
-        SQLiteRecoverySnapshot.prune(directory: directory, sourceStore: configuration.url.lastPathComponent,
-                                     reasonPrefix: Self.mcpRecoveryReasonPrefix, keep: Self.mcpRecoverySnapshotLimit)
-        return snapshot
+        return try recoveryCopy(of: configuration.url, kind: Self.mcpRecoveryReasonPrefix, tag: String(tag), keep: Self.mcpRecoverySnapshotLimit)
+    }
+
+    /// A verified copy of a store beside it; only the newest `keep` of its
+    /// kind stay.
+    private func recoveryCopy(of store: URL, kind: String, tag: String = "", keep: Int) throws -> URL {
+        let directory = store.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true)
+        let copy = try SQLiteRecoverySnapshot.create(source: store, directory: directory, reason: kind + tag)
+        SQLiteRecoverySnapshot.prune(directory: directory, sourceStore: store.lastPathComponent, reasonPrefix: kind, keep: keep)
+        return copy
     }
 
     nonisolated static let mcpRecoveryReasonPrefix = "mcp-"

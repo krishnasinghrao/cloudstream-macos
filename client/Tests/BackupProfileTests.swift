@@ -958,14 +958,14 @@ final class BackupProfileTests: XCTestCase {
     func testDeletingADownloadDeletesItsHistoryAndSettings() throws {
         let (store, _) = diskStore()
         let id = UUID()
-        let path = try addDownload(store, id)
+        _ = try addDownload(store, id)
         let local = LibraryIdentity.localDownload(id)
         let item = try XCTUnwrap(store.item(id: local))
         try store.recordProgress(details: store.detailsPreview(for: item), episode: nil, progressSeconds: 60, totalDurationSeconds: 600)
         try store.updatePlaybackPrefs(itemID: local) { $0.speed = 1.5 }
         XCTAssertFalse(try store.episodeProgress(itemID: local).isEmpty)
 
-        try store.removeDownloadedEntry(downloadID: id, provider: "P", url: path)
+        try store.removeDownloadedEntry(downloadID: id)
         XCTAssertNil(try store.item(id: local))
         XCTAssertTrue(try store.episodeProgress(itemID: local).isEmpty)
         XCTAssertNil(try store.playbackPrefs(itemID: local))

@@ -189,14 +189,15 @@ unless provisioned: `CS_MPV_ENGINE_TESTS=1` (via `make test-live-player`),
 `CS_LARGE_LIBRARY_TESTS=1`, `CS_LIVE_REPO_TESTS=1` for the engine's live
 repository syncs (targets from `CS_LIVE_REPO_URL`, `CS_LIVE_EXTENSION`,
 `CS_LIVE_QUERY` and `CS_LIVE_CATALOG_URL`, which CI reads from repository
-variables; the project names no third-party repository), the identity script below, and the player benchmarks
+variables; the project names no third-party repository), and the player benchmarks
 (`CS_MPV_BENCH`, `CS_YT_DIR`; `make test-player-bench` provisions them).
 Live extension playback (`CS_LIVE_PLAYBACK_TESTS`) plays links exported to
 `/tmp/cs_live_links.json`, which `scripts/catalog_compat_run.py --installed`
 writes from a copy of your own extensions. `make test-client-full`
 (`scripts/run_full_client_tests.sh`) provisions every tier: fixtures, the
 local CDN, links from the `local-media` fixture extension in a sandboxed
-worker (`LocalMediaLinksTest`), and the identity tool. It then runs every
+worker (`LocalMediaLinksTest`), and a separate debug app process that a test
+kills in the middle of a download. It then runs every
 client and UI test in one pass and fails on any skip. `make test` uses it.
 To rerun part of it with the same provisioning, set `CS_FULL_ONLY_TESTING`
 (space-separated `Target/Class[/test]`). When a live engine fails to start, the
@@ -211,10 +212,7 @@ startup, prerequisites, playback of a small video and bounded shutdown.
 `scripts/idle_cost.py` measures the processor time and wake-ups of a built app that
 nobody uses, state by state; the package workflow runs it with `--check`. On a
 user's Mac, `app.usage` in `client.log` names the ten minutes in which the app, the
-engine or the extensions used more than 3 % of a core. After
-`make project`, use
-`scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
-for the independently compiled legacy-store and process-kill fixtures.
+engine or the extensions used more than 3 % of a core.
 
 ## Durability
 

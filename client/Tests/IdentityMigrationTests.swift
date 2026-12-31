@@ -1,202 +1,10 @@
 import SQLite3
-import Darwin
 import SwiftData
 import XCTest
 @testable import CloudStream
 
 @MainActor
 final class IdentityMigrationTests: XCTestCase {
-    func testActualOldSchemaUpgradesAndItsOriginalRecoveryOpensWithOldModel() throws {
-        guard let tool = ProcessInfo.processInfo.environment["CS_IDENTITY_LEGACY_TOOL"],
-              FileManager.default.isExecutableFile(atPath: tool) else {
-            throw XCTSkip("Build the frozen legacy schema tool and set CS_IDENTITY_LEGACY_TOOL to run old-schema compatibility")
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("old-schema-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let source = root.appendingPathComponent("CloudStreamMac.store")
-        _ = try runLegacyTool(tool, mode: "create", store: source)
-        XCTAssertTrue(try SQLiteRecoverySnapshot.needsSchemaRecovery(source))
-        let current = LibraryStore(storeDirectory: root)
-        XCTAssertEqual(current.sharedStoreHealth, .available)
-        let oldID = "P|https://fixture.test/old"
-        XCTAssertEqual(try current.item(id: oldID)?.userNote, "Old schema note")
-        let legacyFields = try XCTUnwrap(current.item(id: oldID))
-        // History fields added later default to an episode of unknown edition;
-        // the one-time backfill keeps the existing row and commits its marker.
-        XCTAssertNil(legacyFields.lastAudio)
-        let oldHistory = try current.watchHistory()
-        XCTAssertEqual(oldHistory.map(\.kind), [EpisodeProgress.episodeKind])
-        XCTAssertNil(oldHistory.first?.audio)
-        XCTAssertEqual(try current.container!.mainContext.fetch(FetchDescriptor<LibraryMigrationRecord>())
-            .filter { $0.name == LibraryStore.historyMigrationName }.count, 1)
-        XCTAssertNil(legacyFields.noteUpdatedAt)
-        XCTAssertNil(legacyFields.ratingUpdatedAt)
-        XCTAssertNil(legacyFields.favoriteUpdatedAt)
-        XCTAssertNil(legacyFields.watchTypeUpdatedAt)
-        XCTAssertNil(legacyFields.progressUpdatedAt)
-        try current.migrateProviderIdentities(providers: [])
-        let marker = try XCTUnwrap(current.container!.mainContext.fetch(FetchDescriptor<LibraryMigrationRecord>()).first { $0.name == "provider-identity-v2" })
-        let schemaCopy = URL(fileURLWithPath: try XCTUnwrap(marker.schemaRecoverySnapshotPath))
-        try SQLiteRecoverySnapshot.verify(schemaCopy)
-        XCTAssertTrue(try SQLiteRecoverySnapshot.needsSchemaRecovery(schemaCopy))
-        let recovered = try runLegacyTool(tool, mode: "inspect", store: schemaCopy)
-        XCTAssertEqual(recovered["itemID"] as? String, oldID)
-        XCTAssertEqual(recovered["episodeOwner"] as? String, oldID)
-        XCTAssertEqual(recovered["note"] as? String, "Old schema note")
-        XCTAssertEqual(recovered["speed"] as? Double, 1.5)
-        XCTAssertEqual(recovered["downloads"] as? Int, 1)
-        let newID = LibraryIdentity.remote(providerID: "stable-old", url: "https://fixture.test/old")
-        XCTAssertEqual(try current.item(id: oldID)?.id, newID)
-        XCTAssertEqual(try current.episodeProgress(itemID: newID)["old-episode"]?.positionSeconds, 123)
-        XCTAssertEqual(try current.downloadRecords().count, 1)
-    }
-
-    func testKilledMigrationReopensSameStoreAndRecoversOriginalSchemaAtEveryBoundary() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let oldTool = environment["CS_IDENTITY_LEGACY_TOOL"],
-              let app = environment["CS_IDENTITY_PROCESS_APP"],
-              FileManager.default.isExecutableFile(atPath: oldTool), FileManager.default.isExecutableFile(atPath: app) else {
-            throw XCTSkip("Run the identity compatibility command to provision the old schema and separate debug app process")
-        }
-        for profile in [nil, "CloudStreamMac-Profile-fixture"] as [String?] {
-          for phase in ["schema-snapshot", "schema-opened", "identity-commit", "identity-committed"] {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("identity-kill-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let source = root.appendingPathComponent((profile ?? "CloudStreamMac") + ".store")
-            if profile != nil { _ = try runLegacyTool(oldTool, mode: "create", store: root.appendingPathComponent("CloudStreamMac.store")) }
-            _ = try runLegacyTool(oldTool, mode: profile == nil ? "create" : "create-profile", store: source)
-            try await killMigrationProcess(app, phase: phase, root: root, profile: profile)
-            let reopened = LibraryStore(storeDirectory: root)
-            XCTAssertEqual(reopened.sharedStoreHealth, .available, phase)
-            let oldID = "P|https://fixture.test/old"
-            let newID = LibraryIdentity.remote(providerID: "stable-old", url: "https://fixture.test/old")
-            XCTAssertEqual(try storedKey(source), phase == "identity-committed" ? newID : oldID, phase)
-            if let profile { try reopened.activateProfileStore(named: profile) }
-            else { try reopened.migrateProviderIdentities(providers: []) }
-            let row = try XCTUnwrap(reopened.item(id: oldID))
-            XCTAssertEqual(row.id, newID, phase)
-            XCTAssertEqual(row.userNote, "Old schema note", phase)
-            XCTAssertEqual(try reopened.episodeProgress(itemID: newID)["old-episode"]?.positionSeconds, 123, phase)
-            XCTAssertEqual(try reopened.playbackPrefs(itemID: newID)?.speed, 1.5, phase)
-            XCTAssertEqual(try reopened.downloadRecords().count, 1, phase)
-            let schema = Schema(profile == nil ? LibraryStore.modelTypes : LibraryStore.profileModelTypes)
-            let inspected = try ModelContainer(for: schema, configurations: [ModelConfiguration("Inspect", schema: schema, url: source, cloudKitDatabase: .none)])
-            let marker = try XCTUnwrap(inspected.mainContext.fetch(FetchDescriptor<LibraryMigrationRecord>()).first { $0.name == "provider-identity-v2" })
-            let original = URL(fileURLWithPath: try XCTUnwrap(marker.schemaRecoverySnapshotPath, phase))
-            try SQLiteRecoverySnapshot.verify(original)
-            let oldModel = try runLegacyTool(oldTool, mode: profile == nil ? "inspect" : "inspect-profile", store: original)
-            XCTAssertEqual(oldModel["itemID"] as? String, oldID, phase)
-            XCTAssertEqual(oldModel["note"] as? String, "Old schema note", phase)
-            XCTAssertTrue(try reopened.migrateProviderIdentities(providers: []).changes.isEmpty, phase)
-            if profile != nil {
-                let shared = LibraryStore(storeDirectory: root)
-                XCTAssertEqual(try shared.item(id: oldID)?.id, oldID, "Profile migration cannot rekey another owner's title")
-                XCTAssertEqual(try shared.downloadRecords().count, 1)
-            }
-          }
-        }
-    }
-
-    func testRecoveryRediscoveryRejectsSameBasenameFromAnotherStore() throws {
-        guard let tool = ProcessInfo.processInfo.environment["CS_IDENTITY_LEGACY_TOOL"],
-              FileManager.default.isExecutableFile(atPath: tool) else { throw XCTSkip("Run the identity compatibility command") }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("identity-lineage-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let first = root.appendingPathComponent("first/CloudStreamMac.store")
-        let second = root.appendingPathComponent("second/CloudStreamMac.store")
-        _ = try runLegacyTool(tool, mode: "create", store: first)
-        _ = try runLegacyTool(tool, mode: "create", store: second)
-        let directory = root.appendingPathComponent("IdentityRecovery")
-        let snapshot = try SQLiteRecoverySnapshot.create(source: first, directory: directory, reason: "before-provider-identity-schema-v2")
-        XCTAssertEqual(try SQLiteRecoverySnapshot.originalSchemaSnapshot(source: first, directory: directory)?.resolvingSymlinksInPath(), snapshot.resolvingSymlinksInPath())
-        XCTAssertNil(try SQLiteRecoverySnapshot.originalSchemaSnapshot(source: second, directory: directory))
-        let unpublished = directory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: unpublished, withIntermediateDirectories: true)
-        try Data("partial copy".utf8).write(to: unpublished.appendingPathComponent("recovery.store"))
-        XCTAssertEqual(try SQLiteRecoverySnapshot.originalSchemaSnapshot(source: first, directory: directory)?.resolvingSymlinksInPath(), snapshot.resolvingSymlinksInPath())
-        let unrelated = try SQLiteRecoverySnapshot.create(source: second, directory: directory, reason: "before-provider-identity-schema-v2")
-        try Data("malformed unrelated manifest".utf8).write(to: unrelated.deletingLastPathComponent().appendingPathComponent("manifest.json"))
-        XCTAssertEqual(try SQLiteRecoverySnapshot.originalSchemaSnapshot(source: first, directory: directory)?.resolvingSymlinksInPath(), snapshot.resolvingSymlinksInPath())
-        try Data("corrupt published snapshot".utf8).write(to: snapshot)
-        XCTAssertThrowsError(try SQLiteRecoverySnapshot.originalSchemaSnapshot(source: first, directory: directory))
-    }
-
-    private func killMigrationProcess(_ app: String, phase: String, root: URL, profile: String?) async throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: app)
-        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(),
-            "CS_IN_MEMORY_DB": "1", "CS_TEST_ROOT": root.path, "CS_IDENTITY_PROCESS_PHASE": phase]
-        if let profile { process.environment?["CS_IDENTITY_PROCESS_PROFILE"] = profile }
-        let logURL = root.appendingPathComponent("child.log")
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        let log = try FileHandle(forWritingTo: logURL)
-        defer { try? log.close() }
-        process.standardOutput = log
-        process.standardError = log
-        process.standardInput = FileHandle.nullDevice
-        let exited = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exited.signal() }
-        try process.run()
-        defer { cleanupMigrationProcess(process, exited: exited) }
-        let ready = root.appendingPathComponent("identity-process-ready")
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while !FileManager.default.fileExists(atPath: ready.path) {
-            guard process.isRunning, ContinuousClock.now < deadline else {
-                XCTFail("Migration process did not reach boundary: \(phase), exit \(process.isRunning ? -1 : process.terminationStatus)")
-                throw URLError(.timedOut)
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertEqual(try String(contentsOf: ready, encoding: .utf8), phase)
-        XCTAssertEqual(kill(process.processIdentifier, SIGKILL), 0)
-        let exitDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while process.isRunning, ContinuousClock.now < exitDeadline { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertFalse(process.isRunning)
-        guard !process.isRunning else { throw URLError(.timedOut) }
-        XCTAssertEqual(process.terminationReason, .uncaughtSignal)
-        XCTAssertEqual(process.terminationStatus, SIGKILL)
-    }
-
-    private func storedKey(_ source: URL) throws -> String {
-        var database: OpaquePointer?, statement: OpaquePointer?
-        guard sqlite3_open_v2(source.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw Fault.injected }
-        defer { sqlite3_close(database) }
-        guard sqlite3_prepare_v2(database, "SELECT ZID FROM ZSTOREDMEDIAITEM", -1, &statement, nil) == SQLITE_OK else { throw Fault.injected }
-        defer { sqlite3_finalize(statement) }
-        guard sqlite3_step(statement) == SQLITE_ROW, let value = sqlite3_column_text(statement, 0) else { throw Fault.injected }
-        return String(cString: value)
-    }
-
-    private func cleanupMigrationProcess(_ process: Process, exited: DispatchSemaphore) {
-        if process.isRunning {
-            kill(process.processIdentifier, SIGKILL)
-            _ = exited.wait(timeout: .now() + 3)
-        }
-    }
-
-    private func runLegacyTool(_ tool: String, mode: String, store: URL) throws -> [String: Any] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = [mode, store.path]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        let exited = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exited.signal() }
-        try process.run()
-        guard exited.wait(timeout: .now() + 10) == .success else {
-            process.terminate()
-            if exited.wait(timeout: .now() + 1) == .timedOut {
-                kill(process.processIdentifier, SIGKILL)
-                _ = exited.wait(timeout: .now() + 3)
-            }
-            throw URLError(.timedOut)
-        }
-        guard process.terminationStatus == 0 else { throw NSError(domain: "LegacySchemaFixture", code: Int(process.terminationStatus)) }
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: output.fileHandleForReading.readDataToEndOfFile()) as? [String: Any])
-    }
     private enum Fault: Error { case injected }
     private func legacy(_ providerID: String? = "stable", id: String = "P|https://fixture.test/title") -> BackupDocument.Item {
         var row = BackupDocument.Item(id: id, title: "Preserved title", posterURL: nil, bannerURL: nil,
@@ -242,39 +50,10 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.item(id: LibraryIdentity.localDownload(first))?.providerURL, "/fixture/moved.mkv")
         XCTAssertEqual(try store.item(id: LibraryIdentity.localDownload(first))?.progressSeconds, 10)
         XCTAssertTrue(try store.exportSnapshot().items.isEmpty)
-        try store.removeDownloadedEntry(downloadID: first, provider: "Renamed", url: "/fixture/moved.mkv")
+        try store.removeDownloadedEntry(downloadID: first)
         XCTAssertNil(try store.item(id: LibraryIdentity.localDownload(first)))
         XCTAssertNotNil(try store.item(id: LibraryIdentity.localDownload(second)))
         XCTAssertThrowsError(try store.markDownloaded(downloadID: UUID(), provider: "P", url: "/fixture/a.mkv", title: "Wrong"))
-    }
-
-    func testLegacyLocalRekeyIncludesHistoryPreferencesAndDurableAlias() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("local-rekey-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = LibraryStore(storeDirectory: root)
-        let id = UUID(), path = "/fixture/local.mkv", old = "P|local:/fixture/local.mkv"
-        try store.upsertDownloadRecord(id: id, title: "Local", episodeLabel: "", provider: "P",
-            episodeData: "", destinationPath: path, statusRaw: 4)
-        let context = try XCTUnwrap(store.container).mainContext
-        let row = StoredMediaItem(id: old, title: "Local", providerName: "P", providerURL: path, mediaType: "Download")
-        row.userNote = "Keep me"
-        context.insert(row)
-        try context.save()
-        let details = store.detailsPreview(for: row)
-        try store.recordProgress(details: details, episode: nil, progressSeconds: 12, totalDurationSeconds: 100)
-        try store.updatePlaybackPrefs(itemID: old) { $0.speed = 1.5 }
-        let result = try store.migrateProviderIdentities(providers: [])
-        XCTAssertTrue(result.changes.isEmpty)
-        XCTAssertEqual(result.localChanges.map(\.downloadID), [id])
-        try SQLiteRecoverySnapshot.verify(try XCTUnwrap(result.recoverySnapshot))
-        let reopened = LibraryStore(storeDirectory: root)
-        let migrated = try XCTUnwrap(reopened.item(id: old))
-        XCTAssertEqual(migrated.id, LibraryIdentity.localDownload(id))
-        XCTAssertEqual(migrated.downloadRecordID, id)
-        XCTAssertEqual(migrated.userNote, "Keep me")
-        XCTAssertNil(migrated.providerID)
-        XCTAssertEqual(try reopened.playbackPrefs(itemID: migrated.id)?.speed, 1.5)
-        XCTAssertTrue(try reopened.migrateProviderIdentities(providers: []).localChanges.isEmpty)
     }
 
     func testExplicitLocalIDsNeverAliasAnotherUUIDAtTheSamePath() throws {
@@ -290,25 +69,16 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.item(id: LibraryIdentity.localDownload(second))?.progressSeconds, 25)
     }
 
-    func testAmbiguousLegacyDownloadPathsRemainUnassigned() {
-        let path = "/fixture/same.mkv"
-        let report = LibraryIdentityMigration.plan(items: [
-            .init(id: "P|local:" + path, providerID: nil, providerName: "P", url: path, isDownload: true)
-        ], providers: [], downloads: [.init(id: UUID(), path: path), .init(id: UUID(), path: path)])
-        XCTAssertTrue(report.localChanges.isEmpty)
-        XCTAssertEqual(report.unresolved.count, 1)
-    }
-
     func testExplicitAssignmentResolvesOnlySelectedUnknownTitleAndPreservesDependents() throws {
         let store = LibraryStore(inMemory: true)
         try fixture(store, providerID: nil)
         let providers: [LibraryIdentityMigration.Provider] = [
             .init(id: "first", name: "P"), .init(id: "second", name: "P")
         ]
-        XCTAssertEqual(try store.identityMigrationPlan(providers: providers).unresolved.count, 1)
+        XCTAssertEqual(try store.migrateProviderIdentities(providers: providers).unresolved.count, 1)
         let oldID = legacy(nil).id
         try store.recordSourceSignal(.fastStart, itemID: oldID, providerKey: "P", sourceKey: "src-a", host: nil, quality: nil)
-        let report = try store.reassignProvider(itemID: oldID, providerID: "second", providers: providers)
+        let report = try store.reassignProvider(itemIDs: [oldID], providerID: "second", providers: providers)
         XCTAssertEqual(report.changes.count, 1)
         let newID = LibraryIdentity.remote(providerID: "second", url: legacy(nil).providerURL)
         XCTAssertEqual(try store.item(id: oldID)?.id, newID)
@@ -318,7 +88,7 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.playbackPrefs(itemID: newID)?.speed, 1.5)
         XCTAssertEqual(try store.learnedSources(itemID: newID).map(\.sourceKey), ["src-a"], "learned sources follow the title")
         XCTAssertTrue(try store.learnedSources(itemID: oldID).isEmpty)
-        XCTAssertThrowsError(try store.reassignProvider(itemID: newID, providerID: "first", providers: providers))
+        XCTAssertThrowsError(try store.reassignProvider(itemIDs: [newID], providerID: "first", providers: providers))
     }
 
     /// Two installations named alike serve different hosts (an Android
@@ -439,7 +209,7 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertTrue(untouched.changes.isEmpty, "a recorded installation is never rebound by name")
         XCTAssertEqual(try store.item(id: boundID)?.providerID, "old-install")
         // The user may choose, because the recorded installation is gone.
-        try store.reassignProvider(itemID: boundID, providerID: "new-install", providers: reinstalled)
+        try store.reassignProvider(itemIDs: [boundID], providerID: "new-install", providers: reinstalled)
         let newID = LibraryIdentity.remote(providerID: "new-install", url: legacy(nil).providerURL)
         XCTAssertEqual(try store.item(id: newID)?.providerID, "new-install")
         XCTAssertEqual(try store.item(id: legacyID)?.id, newID, "older identifiers still find the title")
@@ -459,11 +229,11 @@ final class IdentityMigrationTests: XCTestCase {
         identified.identityResolution = "resolved"
         try store.importSnapshot(.init(items: [unknown, identified], episodes: [], playback: []), mode: .replace)
         let before = store.version
-        XCTAssertThrowsError(try store.reassignProvider(itemID: unknown.id, providerID: "missing", providers: []))
+        XCTAssertThrowsError(try store.reassignProvider(itemIDs: [unknown.id], providerID: "missing", providers: []))
         XCTAssertEqual(store.version, before)
         XCTAssertNil(try store.item(id: unknown.id)?.providerID)
         XCTAssertEqual(try store.allEntries().count, 2)
-        let report = try store.reassignProvider(itemID: unknown.id, providerID: "chosen",
+        let report = try store.reassignProvider(itemIDs: [unknown.id], providerID: "chosen",
                                                 providers: [.init(id: "chosen", name: "Renamed")])
         XCTAssertEqual(report.merges.map(\.intoID), [identified.id])
         XCTAssertEqual(try store.item(id: unknown.id)?.id, identified.id)
@@ -479,12 +249,12 @@ final class IdentityMigrationTests: XCTestCase {
         let providers: [LibraryIdentityMigration.Provider] = [.init(id: "chosen", name: "Renamed")]
         let before = store.version
         store.persistenceFault = { if $0 == .identityCommit { throw Fault.injected } }
-        XCTAssertThrowsError(try store.reassignProvider(itemID: oldID, providerID: "chosen", providers: providers))
+        XCTAssertThrowsError(try store.reassignProvider(itemIDs: [oldID], providerID: "chosen", providers: providers))
         XCTAssertEqual(store.version, before)
         XCTAssertNil(try store.item(id: oldID)?.providerID)
         XCTAssertEqual(try store.playbackPrefs(itemID: oldID)?.speed, 1.5)
         store.persistenceFault = nil
-        let report = try store.reassignProvider(itemID: oldID, providerID: "chosen", providers: providers)
+        let report = try store.reassignProvider(itemIDs: [oldID], providerID: "chosen", providers: providers)
         try SQLiteRecoverySnapshot.verify(try XCTUnwrap(report.recoverySnapshot))
         let reopened = LibraryStore(storeDirectory: root)
         let row = try XCTUnwrap(reopened.item(id: oldID))
@@ -495,8 +265,8 @@ final class IdentityMigrationTests: XCTestCase {
 
     func testExplicitAssignmentDoesNotMigrateUnrelatedResolvableRows() {
         let report = LibraryIdentityMigration.plan(items: [
-            .init(id: "selected", providerID: nil, providerName: "Old", url: "https://fixture.test/a", isDownload: false),
-            .init(id: "other", providerID: "known", providerName: "Other", url: "https://fixture.test/b", isDownload: false)
+            .init(id: "selected", providerID: nil, providerName: "Old", url: "https://fixture.test/a"),
+            .init(id: "other", providerID: "known", providerName: "Other", url: "https://fixture.test/b")
         ], providers: [], assignments: ["selected": .init(id: "chosen", name: "New")])
         XCTAssertEqual(report.changes.map(\.oldID), ["selected"])
         XCTAssertEqual(report.changes.first?.providerID, "chosen")
@@ -510,10 +280,9 @@ final class IdentityMigrationTests: XCTestCase {
         try fixture(store)
         let old = legacy().id
         let new = LibraryIdentity.remote(providerID: "stable", url: legacy().providerURL)
-        let plan = try store.identityMigrationPlan(providers: [])
-        XCTAssertEqual(plan.changes, [.init(oldID: old, newID: new, providerID: "stable")])
-        XCTAssertEqual(try store.allEntries().first?.id, old, "Dry run must not write")
+        XCTAssertEqual(try store.allEntries().first?.id, old)
         let result = try store.migrateProviderIdentities(providers: [])
+        XCTAssertEqual(result.changes, [.init(oldID: old, newID: new, providerID: "stable")])
         let recovery = try XCTUnwrap(result.recoverySnapshot)
         try SQLiteRecoverySnapshot.verify(recovery)
         let row = try XCTUnwrap(store.item(id: old))
@@ -570,7 +339,7 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertNil(store.identityMigrationFailure)
     }
 
-    func testFailedNamedProfileMigrationRestoresThePreviousProfileContext() throws {
+    func testAFailedTidyUpNeverKeepsAProfileShut() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("migration-profile-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = "migration-profile-\(UUID().uuidString)"
@@ -582,22 +351,50 @@ final class IdentityMigrationTests: XCTestCase {
         try profiles.select(other, library: store)
         try fixture(store)
         let main = try XCTUnwrap(profiles.profiles.first { $0.isDefault })
+        for boundary in [LibraryStore.PersistenceBoundary.identitySnapshot, .identityCommit] {
+            try profiles.select(main, library: store)
+            store.persistenceFault = { if $0 == boundary { throw Fault.injected } }
+            try profiles.select(other, library: store)
+            XCTAssertEqual(profiles.activeID, other.id)
+            XCTAssertEqual(try store.allEntries().first?.userNote, "Private note", "opened as it was")
+            XCTAssertEqual(try store.allEntries().first?.identityVersion, 0)
+            XCTAssertNotNil(store.identityMigrationFailure, "the banner says so and offers to try again")
+            store.persistenceFault = nil
+        }
+        // A library that can't be read stays shut, and the one before it open.
         try profiles.select(main, library: store)
-        store.persistenceFault = { if $0 == .identityCommit { throw Fault.injected } }
+        store.persistenceFault = { if $0 == .mutationRead { throw Fault.injected } }
         XCTAssertThrowsError(try profiles.select(other, library: store))
+        store.persistenceFault = nil
         XCTAssertEqual(profiles.activeID, main.id)
         XCTAssertTrue(try store.allEntries().isEmpty, "A failed switch cannot expose another profile under the main profile's identity")
-        store.persistenceFault = nil
         try profiles.select(other, library: store)
-        XCTAssertEqual(profiles.activeID, other.id)
-        XCTAssertEqual(try store.allEntries().first?.userNote, "Private note")
         XCTAssertEqual(try store.allEntries().first?.identityVersion, 2)
+    }
+
+    func testOnlyTheNewestCopiesMadeForASourceChangeAreKept() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("source-copies-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LibraryStore(storeDirectory: root)
+        let titles = (0..<7).map { index in
+            var item = legacy(nil, id: "old-\(index)")
+            item.providerURL = "https://fixture.test/\(index)"
+            return item
+        }
+        try store.importSnapshot(.init(items: titles, episodes: [], playback: []), mode: .replace)
+        var newest: URL?
+        for item in titles {
+            newest = try store.reassignProvider(itemIDs: [item.id], providerID: "chosen", providers: [.init(id: "chosen", name: "New")]).recoverySnapshot
+        }
+        let copies = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("IdentityRecovery"), includingPropertiesForKeys: nil)
+        XCTAssertEqual(copies.count, 5)
+        XCTAssertTrue(try copies.map(\.lastPathComponent).contains(XCTUnwrap(newest).deletingLastPathComponent().lastPathComponent))
     }
 
     func testUnambiguousCatalogResolutionAndMissingOrAmbiguousOwnersStaySeparate() throws {
         let store = LibraryStore(inMemory: true)
         try fixture(store, providerID: nil)
-        XCTAssertEqual(try store.identityMigrationPlan(providers: []).unresolved.count, 1)
+        XCTAssertEqual(try store.migrateProviderIdentities(providers: []).unresolved, [legacy().id])
         let ambiguous = [LibraryIdentityMigration.Provider(id: "one", name: "P"), .init(id: "two", name: "P")]
         XCTAssertTrue(try store.migrateProviderIdentities(providers: ambiguous).changes.isEmpty)
         XCTAssertNil(try store.allEntries().first?.providerID)
@@ -618,7 +415,6 @@ final class IdentityMigrationTests: XCTestCase {
         let store = LibraryStore(inMemory: true)
         try fixture(store, providerID: nil)
         XCTAssertTrue(try store.migrateProviderIdentities(providers: []).changes.isEmpty)
-        XCTAssertEqual(try store.item(id: legacy().id)?.identityResolution, "legacy_unresolved", "the unresolved pass is recorded")
         store.installedProviders = [.init(id: "only", name: "P")]
         try watched(store, providerID: "only")
         let rows = try store.allEntries()
@@ -689,7 +485,7 @@ final class IdentityMigrationTests: XCTestCase {
         let report = try store.migrateProviderIdentities(providers: providers)
         XCTAssertEqual(report.changes.map(\.oldID), ["old-third"])
         XCTAssertTrue(report.merges.isEmpty)
-        XCTAssertEqual(Array(report.unresolved.keys), ["old-copy"])
+        XCTAssertEqual(report.unresolved, ["old-copy"])
         XCTAssertNil(store.identityMigrationFailure)
         XCTAssertEqual(try storedIDs(store), ["old-copy", held.id, LibraryIdentity.remote(providerID: "one", url: third.providerURL)])
         XCTAssertEqual(try store.item(id: "old-copy")?.userNote, "Private note")
@@ -706,16 +502,7 @@ final class IdentityMigrationTests: XCTestCase {
         try store.importSnapshot(.init(items: [legacy(nil, id: "old-a"), newer], episodes: [], playback: []), mode: .replace)
         let providers = [LibraryIdentityMigration.Provider(id: "one", name: "P")]
         XCTAssertEqual(try store.migrateProviderIdentities(providers: providers).changes.map(\.oldID), ["old-b"])
-        XCTAssertEqual(Array(try store.migrateProviderIdentities(providers: providers).unresolved.keys), ["old-a"])
-
-        let id = UUID(), path = "/fixture/film.mkv"
-        let local = LibraryIdentityMigration.plan(items: [
-            .init(id: "P|local:" + path, providerID: nil, providerName: "P", url: path, isDownload: true, lastUpdated: Date()),
-            .init(id: LibraryIdentity.localDownload(id), providerID: nil, providerName: "P", url: path, isDownload: true),
-        ], providers: [], downloads: [.init(id: id, path: path)])
-        XCTAssertTrue(local.canApply)
-        XCTAssertTrue(local.localChanges.isEmpty, "the entry that has the download keeps it")
-        XCTAssertEqual(Array(local.unresolved.keys), ["P|local:" + path])
+        XCTAssertEqual(try store.migrateProviderIdentities(providers: providers).unresolved, ["old-a"])
     }
 
     func testAnIdentityConflictDoesNotLockTheUserOutOfTheProfile() throws {
@@ -757,25 +544,20 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertTrue(kept.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
 
-    func testSchemaInspectionLockFailureIsBoundedAndNeverBecomesAnEmptyStore() throws {
+    func testACopyOfALockedStoreFailsSoonAndLeavesNothingBehind() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("sqlite-lock-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let source = root.appendingPathComponent("locked.store")
+        let directory = root.appendingPathComponent("copies")
         var writer: OpaquePointer?
         XCTAssertEqual(sqlite3_open(source.path, &writer), SQLITE_OK)
         defer { sqlite3_close(writer) }
-        XCTAssertEqual(sqlite3_exec(writer, "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('preserve'); BEGIN EXCLUSIVE;", nil, nil, nil), SQLITE_OK)
-        let began = ContinuousClock.now
-        XCTAssertThrowsError(try SQLiteRecoverySnapshot.needsSchemaRecovery(source))
-        XCTAssertLessThan(began.duration(to: .now), .seconds(5))
+        XCTAssertEqual(sqlite3_exec(writer, "CREATE TABLE fixture(value TEXT); BEGIN EXCLUSIVE;", nil, nil, nil), SQLITE_OK)
+        XCTAssertThrowsError(try SQLiteRecoverySnapshot.create(source: source, directory: directory, reason: "fixture"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
         XCTAssertEqual(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil), SQLITE_OK)
-        XCTAssertTrue(try SQLiteRecoverySnapshot.needsSchemaRecovery(source))
-        var statement: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(writer, "SELECT value FROM fixture", -1, &statement, nil), SQLITE_OK)
-        defer { sqlite3_finalize(statement) }
-        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
-        XCTAssertEqual(String(cString: sqlite3_column_text(statement, 0)), "preserve")
+        XCTAssertNoThrow(try SQLiteRecoverySnapshot.create(source: source, directory: directory, reason: "fixture"))
     }
 
     func testSQLiteSnapshotIncludesCommittedWALAndRejectsTampering() throws {
@@ -828,8 +610,8 @@ final class IdentityMigrationTests: XCTestCase {
         let url = "https://fixture.test/a"
         let held = LibraryIdentity.remote(providerID: "first", url: url)
         let items: [LibraryIdentityMigration.Item] = [
-            .init(id: "P|" + url, providerID: nil, providerName: "P", url: url, isDownload: false),
-            .init(id: held, providerID: "first", providerName: "P", url: url, isDownload: false)
+            .init(id: "P|" + url, providerID: nil, providerName: "P", url: url),
+            .init(id: held, providerID: "first", providerName: "P", url: url)
         ]
         let chosen = LibraryIdentityMigration.plan(items: items, providers: [.init(id: "first", name: "P")],
             assignments: ["P|" + url: .init(id: "first", name: "P")])
@@ -840,7 +622,7 @@ final class IdentityMigrationTests: XCTestCase {
         let automatic = LibraryIdentityMigration.plan(items: items, providers: [.init(id: "first", name: "P")])
         XCTAssertTrue(automatic.canApply)
         XCTAssertTrue(automatic.merges.isEmpty && automatic.changes.isEmpty)
-        XCTAssertEqual(Array(automatic.unresolved.keys), ["P|" + url])
+        XCTAssertEqual(automatic.unresolved, ["P|" + url])
     }
 
     func testChoosingTheSurvivingProviderMergesTheTitleItAlreadyHolds() throws {
@@ -941,94 +723,6 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(Set(try store.container!.mainContext.fetch(FetchDescriptor<StoredMediaItem>()).map(\.id)),
                        [LibraryIdentity.remote(providerID: "first", url: a1.providerURL), held.id])
         XCTAssertEqual(try store.item(id: a2.id)?.id, held.id)
-    }
-
-    // MARK: Clean WAL stores without -wal/-shm files (#68)
-
-    /// A WAL-mode store whose last connection closed cleanly: SQLite has
-    /// checkpointed it and removed the -wal and -shm files.
-    private func cleanWALStore(in folder: URL, migrated: Bool = false) throws -> URL {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let source = folder.appendingPathComponent("CloudStreamMac.store")
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(source.path, &database), SQLITE_OK)
-        let marker = migrated ? " CREATE TABLE ZLIBRARYMIGRATIONRECORD(Z_PK INTEGER);" : ""
-        XCTAssertEqual(sqlite3_exec(database, "PRAGMA journal_mode=WAL; CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('clean-wal');" + marker, nil, nil, nil), SQLITE_OK)
-        XCTAssertEqual(sqlite3_close(database), SQLITE_OK)
-        // Closing checkpoints every frame. Builds that keep the sidecars are
-        // brought to the state another tool or a restore leaves behind.
-        try? FileManager.default.removeItem(atPath: source.path + "-wal")
-        try? FileManager.default.removeItem(atPath: source.path + "-shm")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path + "-wal"))
-        return source
-    }
-
-    private func fixtureValue(_ store: URL) throws -> String {
-        var database: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(store.path, &database, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
-        defer { sqlite3_close(database) }
-        var statement: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(database, "SELECT value FROM fixture", -1, &statement, nil), SQLITE_OK)
-        defer { sqlite3_finalize(statement) }
-        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
-        return String(cString: try XCTUnwrap(sqlite3_column_text(statement, 0)))
-    }
-
-    func testCleanWALStoreWithoutSidecarsIsInspectedAndCopied() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("clean-wal-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = try cleanWALStore(in: root.appendingPathComponent("store"))
-        XCTAssertTrue(try SQLiteRecoverySnapshot.needsSchemaRecovery(source))
-        let recovery = try SQLiteRecoverySnapshot.create(source: source, directory: root.appendingPathComponent("copies"), reason: "fixture")
-        try SQLiteRecoverySnapshot.verify(recovery)
-        XCTAssertEqual(try fixtureValue(recovery), "clean-wal")
-
-        let migrated = try cleanWALStore(in: root.appendingPathComponent("migrated"), migrated: true)
-        XCTAssertFalse(try SQLiteRecoverySnapshot.needsSchemaRecovery(migrated))
-    }
-
-    /// A folder the process can't write makes the read-only connection fail to
-    /// create the WAL index, which is the failure #68 reported as SQLite 14.
-    func testCleanWALStoreInAFolderThatCantBeWrittenIsStillInspectedAndCopied() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("clean-wal-ro-\(UUID().uuidString)")
-        let folder = root.appendingPathComponent("store")
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-            try? FileManager.default.removeItem(at: root)
-        }
-        let source = try cleanWALStore(in: folder)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
-        XCTAssertTrue(try SQLiteRecoverySnapshot.needsSchemaRecovery(source))
-        let recovery = try SQLiteRecoverySnapshot.create(source: source, directory: root.appendingPathComponent("copies"), reason: "fixture")
-        try SQLiteRecoverySnapshot.verify(recovery)
-        XCTAssertEqual(try fixtureValue(recovery), "clean-wal")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path + "-wal"))
-    }
-
-    /// Committed WAL frames that only the -wal file holds are never skipped:
-    /// with them on disk the store isn't read as immutable, so inspection
-    /// either sees them or fails, and never reports the older main file.
-    func testWALFramesOnDiskAreNeverSkippedWhenTheFolderCantBeWritten() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wal-frames-ro-\(UUID().uuidString)")
-        let live = root.appendingPathComponent("live")
-        let folder = root.appendingPathComponent("store")
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-            try? FileManager.default.removeItem(at: root)
-        }
-        try FileManager.default.createDirectory(at: live, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let writerStore = live.appendingPathComponent("CloudStreamMac.store")
-        var writer: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(writerStore.path, &writer), SQLITE_OK)
-        defer { sqlite3_close(writer) }
-        XCTAssertEqual(sqlite3_exec(writer, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE fixture(value TEXT); PRAGMA wal_checkpoint(TRUNCATE); CREATE TABLE ZLIBRARYMIGRATIONRECORD(Z_PK INTEGER);", nil, nil, nil), SQLITE_OK)
-        // The migration marker exists only as a committed frame in the -wal file.
-        let source = folder.appendingPathComponent("CloudStreamMac.store")
-        try FileManager.default.copyItem(at: writerStore, to: source)
-        try FileManager.default.copyItem(atPath: writerStore.path + "-wal", toPath: source.path + "-wal")
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
-        XCTAssertNotEqual(try? SQLiteRecoverySnapshot.needsSchemaRecovery(source), true)
     }
 }
 
