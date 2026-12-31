@@ -35,8 +35,12 @@ import urllib.request
 IDLE = (1.5, 8, False)
 LIMITS = {"home-front": IDLE, "home-minimized": IDLE, "home-hidden": IDLE, "paused": IDLE, "paused-minimized": IDLE,
           "closed": IDLE, "closed-minimized": IDLE, "playing-minimized": (25, 80, False)}
-# The engine runs without a window of its own: the same in every state.
-ENGINE = (1.5, 40)
+# The engine runs without a window of its own: the same in every state. It wakes
+# about 18 times a second.
+ENGINE = (1.5, 30)
+# MB, the app and its engine together with no video opened yet: twice the goal in
+# docs/Rules.md, because GitHub's Macs differ. It is there to notice a doubling.
+MEMORY = 320
 
 
 def over_limit(name, result):
@@ -54,6 +58,9 @@ def over_limit(name, result):
             found.append(f"{name}: the {who} used {row['cpu_percent']:.2f} % of a core, more than {most} %")
         if row["wakeups_per_second"] > often:
             found.append(f"{name}: the {who} woke the processor {row['wakeups_per_second']:.0f} times a second, more than {often}")
+    memory = sum(row["memory_mb"] for row in result["processes"].values())
+    if name.startswith("home") and memory > MEMORY:
+        found.append(f"{name}: the app and the engine hold {memory} MB, more than {MEMORY} MB")
     if result["display_on"] and not display:
         found.append(f"{name}: the app keeps the display on")
     return found
@@ -95,8 +102,9 @@ def clock(text):
 def processes():
     found = {}
     for line in subprocess.run(["ps", "-axo", "pid=,ppid=,time=,command="], capture_output=True, text=True).stdout.splitlines():
-        pid, parent, spent, command = line.split(None, 3)
-        found[int(pid)] = (int(parent), clock(spent), command)
+        parts = line.split(None, 3)
+        if len(parts) == 4:  # a process that is ending may have no command
+            found[int(parts[0])] = (int(parts[1]), clock(parts[2]), parts[3])
     return found
 
 
@@ -184,9 +192,11 @@ class App:
             except (OSError, ValueError):
                 pass
             if self.process.poll() is not None:
-                sys.exit(f"the app ended while waiting for {what}")
+                break
             time.sleep(0.5)
-        sys.exit(f"no sign of {what} after {limit} s")
+        ended = self.process.poll() is not None
+        self.quit()
+        sys.exit(f"the app ended while waiting for {what}" if ended else f"no sign of {what} after {limit} s")
 
     def install(self, files):
         """Has extension files installed and their processes running, through the engine's own address."""

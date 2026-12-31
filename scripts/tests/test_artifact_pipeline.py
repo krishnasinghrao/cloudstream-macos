@@ -12,6 +12,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 VERIFY = ROOT / "scripts/verify_macho_closure.py"
 PUBLISH = ROOT / "scripts/publish_artifact.sh"
+sys.path.insert(0, str(ROOT / "scripts"))
+import verify_macho_closure  # noqa: E402
 
 
 def sh(*args, **kwargs):
@@ -119,6 +121,35 @@ class ClosureTests(Workspace):
         empty.mkdir()
         (empty / "notes.txt").write_text("no binaries")
         self.assertEqual(self.verify(empty).returncode, 1)
+
+
+class LoadCommandTests(unittest.TestCase):
+    """What `otool -l` prints, read the same way for staging and for the check."""
+
+    def test_a_path_with_a_space_is_read_whole(self):
+        text = textwrap.dedent("""\
+            Load command 4
+                      cmd LC_ID_DYLIB
+                  cmdsize 48
+                     name @rpath/libone.1.dylib (offset 24)
+            Load command 9
+                  cmd LC_BUILD_VERSION
+                minos 15.0
+                  sdk 26.0
+            Load command 11
+                      cmd LC_LOAD_DYLIB
+                     name /Users/me/My Code/lib/libtwo.2.dylib (offset 24)
+               time stamp 2 Thu Jan  1 01:00:02 1970
+            Load command 12
+                      cmd LC_LOAD_DYLIB
+                     name /usr/lib/libSystem.B.dylib (offset 24)
+            Load command 14
+                      cmd LC_RPATH
+                     path /Users/me/My Code/lib (offset 12)
+            """)
+        self.assertEqual(verify_macho_closure.parse_load_commands(text),
+                         (["/Users/me/My Code/lib/libtwo.2.dylib", "/usr/lib/libSystem.B.dylib"], ["/Users/me/My Code/lib"],
+                          "@rpath/libone.1.dylib", "15.0"))
 
 
 class MediaStagingTests(Workspace):
@@ -246,18 +277,18 @@ class BundleSigningAndVerificationTests(Workspace):
                "@rpath/libmpv.dylib", "-o", resources / "Binaries/libmpv.dylib", self.root / "lib.c")
         return app
 
-    def helper(self, app, mode, identity="-"):
+    def helper(self, app, reach, env=None):
         script = f'''set -euo pipefail
 source "{ROOT}/scripts/lib_artifact.sh"
-sign_bundle "{app}" "{identity}"
-verify_bundle "{app}" {mode}
+sign_bundle "{app}"
+verify_bundle "{app}" {reach}
 echo "closure=$NATIVE_CLOSURE"
 '''
-        return sh("bash", "-c", script)
+        return sh("bash", "-c", script, env=env)
 
     def test_every_nested_binary_is_signed_and_the_bundle_verifies(self):
         app = self.full_bundle()
-        result = self.helper(app, "distribution")
+        result = self.helper(app, "portable")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("closure=verified", result.stdout)
         for nested in ("Contents/Frameworks/libdep.dylib", "Contents/Resources/Binaries/ffmpeg",
@@ -271,48 +302,37 @@ echo "closure=$NATIVE_CLOSURE"
     def test_missing_mcp_executable_fails(self):
         app = self.full_bundle()
         (app / "Contents/MacOS/cloudstream-mcp").unlink()
-        result = self.helper(app, "distribution")
+        result = self.helper(app, "portable")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cloudstream-mcp is missing", result.stderr)
 
-    def test_outside_dependency_is_development_only(self):
+    def test_outside_dependency_is_for_this_mac_only(self):
         app = self.full_bundle(outside_dependency=True)
-        development = self.helper(app, "development")
-        self.assertEqual(development.returncode, 0, development.stderr)
-        self.assertIn("closure=not-portable", development.stdout)
-        self.assertIn("not portable", development.stderr)
-        distribution = self.helper(app, "distribution")
-        self.assertNotEqual(distribution.returncode, 0)
-        self.assertIn("must load only from its bundle", distribution.stderr)
+        local = self.helper(app, "local")
+        self.assertEqual(local.returncode, 0, local.stderr)
+        self.assertIn("closure=not-portable", local.stdout)
+        self.assertIn("not portable", local.stderr)
+        portable = self.helper(app, "portable")
+        self.assertNotEqual(portable.returncode, 0)
+        self.assertIn("must load only from its bundle", portable.stderr)
 
     def test_failed_signature_and_missing_entry_point_fail(self):
         app = self.full_bundle()
-        bad = self.helper(app, "development", identity="No Such Identity (XXXXXXXXXX)")
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "codesign").write_text("#!/bin/sh\nexit 1\n")
+        (tools / "codesign").chmod(0o755)
+        bad = self.helper(app, "local", env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
         self.assertNotEqual(bad.returncode, 0, "a signing failure is never ignored")
         (app / "Contents/Resources/Binaries/ffmpeg").unlink()
-        missing = self.helper(app, "development")
+        missing = self.helper(app, "local")
         self.assertNotEqual(missing.returncode, 0)
-
-    def test_distribution_packaging_refuses_to_start_without_usable_credentials(self):
-        package = ROOT / "scripts/package_app.sh"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CS_")}
-        dist = self.root / "dist"
-        missing = sh("bash", package, "--distribution", env={**env, "CS_DIST_DIR": str(dist)})
-        self.assertEqual(missing.returncode, 1)
-        self.assertIn("CS_SIGNING_IDENTITY", missing.stderr)
-        absent = sh("bash", package, "--distribution", env={**env, "CS_DIST_DIR": str(dist),
-                    "CS_SIGNING_IDENTITY": "Developer ID Application: Nobody (0000000000)", "CS_KEYCHAIN_PROFILE": "none"})
-        self.assertEqual(absent.returncode, 1)
-        self.assertIn("signing identity not found", absent.stderr)
-        self.assertNotIn("Building daemon", missing.stdout + absent.stdout, "it fails before building anything")
-        self.assertFalse(dist.exists(), "and before anything could be published")
-        self.assertEqual(sh("bash", package, "--bogus").returncode, 2)
 
 
 class PublisherTests(Workspace):
-    def publish(self, app, build_id, mode="development", extra_env=None, dmg=None):
+    def publish(self, app, build_id, extra_env=None, dmg=None):
         dist = self.root / "dist"
-        command = ["bash", PUBLISH, "--app", app, "--mode", mode, "--dist", dist, "--build-id", build_id]
+        command = ["bash", PUBLISH, "--app", app, "--dist", dist, "--build-id", build_id]
         if dmg:
             command += ["--dmg", dmg]
         return sh(*command, env={**os.environ, **(extra_env or {})}), dist
@@ -333,7 +353,6 @@ class PublisherTests(Workspace):
         self.assertEqual(sh("codesign", "--verify", "--deep", "--strict", dist / "CloudStream.app").returncode, 0)
         info = json.loads((dist / "BUILD_INFO.json").read_text())
         self.assertEqual(info["buildID"], "build-1")
-        self.assertEqual(info["signingMode"], "development")
         self.assertEqual(info["signingAuthority"], "ad-hoc")
         self.assertEqual(info["minimumOS"], "15.0")
         self.assertEqual(info["architecture"], ["arm64"])
@@ -370,51 +389,27 @@ class PublisherTests(Workspace):
         result, _ = self.publish(tampered, "tampered")
         self.assertNotEqual(result.returncode, 0)
 
-        # A development (ad-hoc) app can never be published as a distribution build.
-        result = sh("bash", PUBLISH, "--app", good, "--mode", "distribution", "--dist", dist, "--build-id", "release",
-                    "--closure", "verified")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Developer ID", result.stderr)
-
         self.assertEqual(os.readlink(dist / "current"), "generations/good")
         self.assertEqual(sorted(p.name for p in (dist / "generations").iterdir()), ["good"])
         self.assertFalse((dist / ".publish.lock").exists())
 
-    def test_provenance_files_travel_with_the_generation_and_distribution_needs_a_verified_closure(self):
+    def test_provenance_files_travel_with_the_generation(self):
         app = self.bundle()
         self.sign(app)
         sbom = self.root / "sbom.cdx.json"
         sbom.write_text('{"components": []}')
         dist = self.root / "dist"
-        result = sh("bash", PUBLISH, "--app", app, "--mode", "development", "--dist", dist, "--build-id", "with-sbom",
+        result = sh("bash", PUBLISH, "--app", app, "--dist", dist, "--build-id", "with-sbom",
                     "--closure", "not-portable", "--attach", sbom)
         self.assertEqual(result.returncode, 0, result.stderr)
         info = json.loads((dist / "BUILD_INFO.json").read_text())
         self.assertEqual(info["nativeClosure"], "not-portable")
         self.assertEqual(list(info["provenance"]), ["sbom.cdx.json"])
         self.assertEqual((dist / "current/provenance/sbom.cdx.json").read_text(), '{"components": []}')
-        missing = sh("bash", PUBLISH, "--app", app, "--mode", "development", "--dist", dist, "--build-id", "bad",
+        missing = sh("bash", PUBLISH, "--app", app, "--dist", dist, "--build-id", "bad",
                      "--attach", self.root / "absent.json")
         self.assertNotEqual(missing.returncode, 0)
-        refused = sh("bash", PUBLISH, "--app", app, "--mode", "distribution", "--dist", dist, "--build-id", "rel",
-                     "--closure", "not-portable")
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("verified native closure", refused.stderr)
         self.assertEqual(os.readlink(dist / "current"), "generations/with-sbom")
-
-    def test_legacy_real_directory_is_kept_as_a_generation_not_deleted(self):
-        app = self.bundle()
-        self.sign(app)
-        dist = self.root / "dist"
-        (dist / "CloudStream.app/Contents").mkdir(parents=True)
-        (dist / "CloudStream.app/Contents/old.txt").write_text("previous publisher")
-        (dist / "BUILD_INFO.json").write_text("{}")
-        result, _ = self.publish(app, "new")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        legacy = [p for p in (dist / "generations").iterdir() if p.name.startswith("legacy-")]
-        self.assertEqual(len(legacy), 1)
-        self.assertEqual((legacy[0] / "CloudStream.app/Contents/old.txt").read_text(), "previous publisher")
-        self.assertTrue((dist / "CloudStream.app").is_symlink())
 
     def test_concurrent_publishers_never_mix_generations(self):
         apps = []
@@ -425,7 +420,7 @@ class PublisherTests(Workspace):
             self.sign(app)
             apps.append(app)
         dist = self.root / "dist"
-        processes = [subprocess.Popen(["bash", str(PUBLISH), "--app", str(app), "--mode", "development", "--dist", str(dist),
+        processes = [subprocess.Popen(["bash", str(PUBLISH), "--app", str(app), "--dist", str(dist),
                                        "--build-id", f"build-{index}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                      for index, app in enumerate(apps)]
         for process in processes:

@@ -31,7 +31,7 @@ if [ ! -s "$dir/hls/index.m3u8" ]; then
     run -i "$dir/muxed.mp4" -c copy -f hls -hls_time 6 -hls_playlist_type vod \
         -hls_segment_filename "$dir/hls/seg%04d.ts" "$dir/hls/index.m3u8"
 fi
-# The split "YouTube" stream, in the order the tests label it.
+# The split stream (picture and sound apart), in the order the tests label it.
 make_once "$dir/yt/video.mp4" -i "$dir/v.mp4" -c copy -movflags +faststart
 make_once "$dir/yt/audio0.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 48k -movflags +faststart
 make_once "$dir/yt/audio1.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 128k -movflags +faststart

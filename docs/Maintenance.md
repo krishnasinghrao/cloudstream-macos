@@ -148,8 +148,9 @@ the commands and paths it names exist.
 `scripts/check_contribution.py` refuses what a program can recognise: another
 author or committer, a credit line, a bare `@name`, a raised version. The `rules`
 job of `ci.yml` runs it on the commits a pull request adds, on its title and on
-its description, and `ci-ok` needs that job. `make setup` installs the same
-checks as Git hooks. History before a pull request is never judged: old commits
+its description, and `ci-ok` needs that job. The script tests, which also check
+the documents, run on every change, documents alone included. `make setup`
+installs the same checks as Git hooks. History before a pull request is never judged: old commits
 keep some names and are not rewritten. Dependabot's own pull requests, the
 release workflows' branches and GitHub's merge commits pass as they are. An edit
 made on github.com doesn't, because GitHub puts the account's name on it.
@@ -191,7 +192,8 @@ repository syncs (targets from `CS_LIVE_REPO_URL`, `CS_LIVE_EXTENSION`,
 variables; the project names no third-party repository), the identity script below, and the player benchmarks
 (`CS_MPV_BENCH`, `CS_YT_DIR`; `make test-player-bench` provisions them).
 Live extension playback (`CS_LIVE_PLAYBACK_TESTS`) plays links exported to
-`/tmp/cs_live_links.json`. `make test-client-full`
+`/tmp/cs_live_links.json`, which `scripts/catalog_compat_run.py --installed`
+writes from a copy of your own extensions. `make test-client-full`
 (`scripts/run_full_client_tests.sh`) provisions every tier: fixtures, the
 local CDN, links from the `local-media` fixture extension in a sandboxed
 worker (`LocalMediaLinksTest`), and the identity tool. It then runs every
@@ -216,13 +218,11 @@ for the independently compiled legacy-store and process-kill fixtures.
 
 ## Durability
 
-The engine's atomic writes call `FileChannel.force` and then
-`fcntl(F_FULLFSYNC)` through the JDK 17 foreign-function API
-(`FullFsync.java`), so a committed write survives power loss, not only a
-crash. The engine (and the workers, which share its AppCDS archive) run with
-`--add-modules=jdk.incubator.foreign --enable-native-access=ALL-UNNAMED`; the
-bundled runtime includes that module. If the call is unavailable the engine
-logs `storage.fullfsync_unavailable` once and keeps the `fsync` guarantee.
+The engine's atomic writes call `FileChannel.force` on the file and on its folder.
+On macOS that is `fcntl(F_FULLFSYNC)`, which empties the drive's own cache, so a
+committed write survives a power loss, not only a crash. Settings that an
+extension saves, and notes that the engine can work out again, are replaced whole
+too, but without that wait: only a power loss can take the last change.
 
 ## Player benchmarks
 
@@ -230,7 +230,7 @@ logs `storage.fullfsync_unavailable` once and keeps the `fsync` guarantee.
 media into `/tmp/cs-bench`, serves it from two local CDN simulators (with and
 without range support, `scripts/bench_cdn.py`) and runs
 `PlayerStartupBenchmarkTests` against them, including the split-track
-YouTube-style inputs. The servers are stopped on exit.
+inputs (picture and sound as separate files). The servers are stopped on exit.
 
 ## Player test set
 
@@ -240,7 +240,9 @@ request that changes one of the files in `PLAYER` (`scripts/ci_changes.py`):
 one of GitHub's Macs plays the set with the app from before the change, another
 with the app from the change, and the job summary shows both numbers
 (`.github/workflows/player-tests.yml`). `ci-ok` fails when something that
-should play doesn't, or when the change is clearly worse.
+should play doesn't, or when the change is clearly worse. A release plays it
+against the last release when a player file changed in between, so many small
+losses can't add up unseen.
 
 | Part | What it measures |
 |---|---|
@@ -251,7 +253,7 @@ should play doesn't, or when the change is clearly worse.
 | Previews | Timeline previews while a video loads, from a fast and from a slow server |
 | 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |
 | Closing | Ten videos opened and closed: memory each leaves taken, players never let go |
-| Encryption | TLS 1.2, TLS 1.3 alone, and a certificate that no Mac trusts; reported, never a failure by itself |
+| Encryption | TLS 1.2 must play; TLS 1.3 alone and a certificate that no Mac trusts are only reported |
 
 `scripts/player-set/` holds it: `clips.json` says what is played and what must
 come of it, `make_clips.sh` generates every clip, `server.py` is the bad

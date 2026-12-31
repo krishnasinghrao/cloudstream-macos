@@ -115,6 +115,7 @@ class CommitTests(Repository):
         self.git("reset", "-q", "--hard", "origin/Development")
         self.commit("Change\n\nWrite to sam@example.com")
         self.refuses("an e-mail address")
+        self.assertEqual(rules.message_problems("Update a tool\n\nFrom tool@1.2.3 to tool@1.3.0"), [])
 
     def test_only_the_new_commits_are_judged(self):
         # Development went on with a name in it, as old history has, and the

@@ -23,7 +23,5 @@ SOURCE_MPV="${2:-$MEDIA_PREFIX/lib/libmpv.2.dylib}"
 STAGING="${3:-$SCRIPT_DIR/../client/Resources}"
 
 arguments=(stage "$SOURCE_FFMPEG" "$SOURCE_MPV" "$STAGING")
-# Empty identity -> ad-hoc signatures; release signing happens in package_app.sh.
-if [[ -n "${CS_SIGNING_IDENTITY:-}" ]]; then arguments+=(--sign "$CS_SIGNING_IDENTITY"); fi
 if [[ -n "${CS_MEDIA_MIN_OS:-}" ]]; then arguments+=(--min-os "$CS_MEDIA_MIN_OS"); fi
 exec /usr/bin/python3 "$SCRIPT_DIR/stage_media.py" "${arguments[@]}"

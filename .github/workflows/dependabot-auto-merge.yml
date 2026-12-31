@@ -48,7 +48,7 @@ jobs:
           && !contains(steps.meta.outputs.dependency-names, 'com.github.Blatzar')
           && !contains(steps.meta.outputs.dependency-names, 'com.github.teamnewpipe')
           && !contains(steps.meta.outputs.dependency-names, 'com.github.TeamNewPipe')
-        run: gh pr merge --auto --squash "$PR_URL"
+        run: gh pr merge --auto --merge "$PR_URL"
       - name: Leave minor, major and JitPack updates for a maintainer
         if: >-
           steps.meta.outputs.update-type != 'version-update:semver-patch'

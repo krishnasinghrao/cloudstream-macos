@@ -564,20 +564,18 @@ staged ffmpeg and writes `media-manifest.json`; staged media is trusted only
 when that manifest matches its sources. `bundle_runtime.sh` applies the same
 check to the jlink image and writes `tools/runtime-provenance.json`.
 
-Packaging has two explicit modes. Development is ad-hoc signed and may be
-"not-portable" (it then says so in `BUILD_INFO.json`). Distribution requires a
-usable Developer ID identity and notarization profile before it builds
-anything, a verified closure, a notarized and stapled DMG, and never falls back
-to an unsigned artifact. A JDK built against a package manager's libraries
-(Homebrew OpenJDK links `java.desktop` against `/opt/homebrew`) cannot produce
-a distribution build; a vendor JDK is required.
+Builds are signed ad hoc. A disk image must be portable: it loads only from its
+own bundle, or packaging fails. An app built for this Mac alone may be
+"not-portable" (it then says so in `BUILD_INFO.json`). A JDK built against a
+package manager's libraries (Homebrew OpenJDK links `java.desktop` against
+`/opt/homebrew`) can't produce a portable build; a vendor JDK is required.
 
 The daemon's packed dependency graph is locked in `engine/gradle.lockfile`;
 the media stack is pinned by tag and commit and records
 `media-provenance.json`; its build tools are pinned in
 `scripts/media-build-requirements.txt`. Two clean builds of the daemon jar
 from the same sources are byte-identical; an incrementally compiled jar is
-not, so a distribution build compiles the daemon from clean.
+not. A release is built from a fresh checkout, so it is always a clean build.
 `scripts/dependency_report.py` reports licences and known advisories for the
 packed versions; decisions on advisories are recorded in
 `engine/advisory-triage.json` and explained in

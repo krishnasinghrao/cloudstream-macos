@@ -1,15 +1,18 @@
 """scripts/idle_cost.py: what counts as too much, and whether a state was reached at all."""
 import pathlib
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import idle_cost  # noqa: E402
 
 
-def result(app=(0.1, 0.5), engine=(0.2, 17), display=False):
-    rows = {who: {"cpu_percent": cost[0], "wakeups_per_second": cost[1]} for who, cost in (("app", app), ("engine", engine)) if cost}
+def result(app=(0.1, 0.5), engine=(0.2, 17), display=False, memory=(110, 73)):
+    rows = {who: {"cpu_percent": cost[0], "wakeups_per_second": cost[1], "memory_mb": held}
+            for who, cost, held in (("app", app, memory[0]), ("engine", engine, memory[1])) if cost}
     return {"processes": rows, "display_on": display}
 
 
@@ -28,6 +31,16 @@ class IdleCostTests(unittest.TestCase):
     def test_a_busy_or_missing_process_is_refused(self):
         self.assertIn("engine used 9.00 %", idle_cost.over_limit("home-minimized", result(engine=(9, 17)))[0])
         self.assertIn("wasn't there", idle_cost.over_limit("closed", result(engine=None))[0])
+
+    def test_twice_the_memory_is_refused_until_a_video_was_opened(self):
+        self.assertEqual(idle_cost.over_limit("home-front", result(memory=(250, 150))),
+                         ["home-front: the app and the engine hold 400 MB, more than 320 MB"])
+        self.assertEqual(idle_cost.over_limit("paused", result(memory=(250, 150))), [])
+
+    def test_a_process_that_is_ending_is_left_out(self):
+        listed = subprocess.CompletedProcess([], 0, stdout="    1     0   0:01.50 /sbin/launchd -x\n  812     1   0:00.00 \n")
+        with mock.patch.object(idle_cost.subprocess, "run", return_value=listed):
+            self.assertEqual(idle_cost.processes(), {1: (0, 1.5, "/sbin/launchd -x")})
 
     def test_playing_in_view_has_no_limit(self):
         self.assertEqual(idle_cost.over_limit("playing", result(app=(90, 500), display=True)), [])

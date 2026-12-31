@@ -2,8 +2,8 @@
 # Player startup / resume / A-V sync benchmarks (PlayerStartupBenchmarkTests)
 # against a local CDN simulator: generates the media once into $CS_BENCH_DIR
 # (default /tmp/cs-bench), serves it with and without byte ranges, and runs
-# the benchmark class with CS_MPV_BENCH=1. The "YouTube" inputs are a local
-# split stream with the same shape: one video-only file and five audio formats.
+# the benchmark class with CS_MPV_BENCH=1. The split inputs are
+# picture and sound apart: one video-only file and five audio formats.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 ffmpeg="${CS_FIXTURE_FFMPEG:-$(command -v ffmpeg || true)}"

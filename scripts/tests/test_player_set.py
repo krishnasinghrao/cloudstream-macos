@@ -190,6 +190,9 @@ class ReportTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertEqual(report.compare(PLAN, changed(good, name, **fields))[1], [words] if words else [])
+        for name, problems in (("TLS 1.2, file", ["TLS 1.2, file: no secure connection (open)"]), ("TLS 1.3 only, stream", [])):
+            refused = {"kind": "encryption", "name": name, "played": False, "reason": "open"}
+            self.assertEqual(report.compare(PLAN, good + [refused])[1], problems)
         self.assertIn("alac.mp4: no result", report.compare(PLAN, [r for r in good if r["name"] != "alac.mp4"])[1])
 
     def test_what_got_worse(self):

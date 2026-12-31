@@ -48,13 +48,29 @@ class BuildGateTests(unittest.TestCase):
             (root / "client").mkdir()
             result = subprocess.run(
                 ["make", "test-client"], cwd=root,
-                env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"},
+                env={**os.environ, "CI": "true", "PATH": f"{root}:{os.environ['PATH']}"},
                 capture_output=True, text=True,
             )
             self.assertNotEqual(result.returncode, 0)
             logs = list((root / "client/build/test-results").glob("*/xcodebuild.log"))
             self.assertEqual(len(logs), 1)
             self.assertIn("XCTest-failed", logs[0].read_text())
+
+    def test_make_stops_when_the_jdk_cannot_be_fetched(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "scripts").mkdir()
+            shutil.copy2(ROOT / "Makefile", root / "Makefile")
+            for name, body in (("uname", "echo Darwin"), ("gradlew", "touch gradle-ran"),
+                               ("scripts/fetch_vendor_jdk.sh", "echo no network >&2; exit 1")):
+                (root / name).write_text(f"#!/bin/bash\n{body}\n")
+                (root / name).chmod(0o755)
+            environment = {key: value for key, value in os.environ.items() if key not in ("CI", "CS_KEEP_JAVA_HOME")}
+            result = subprocess.run(["make", "test-engine"], cwd=root, capture_output=True, text=True,
+                                    env={**environment, "PATH": f"{root}:{os.environ['PATH']}"})
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("could not be fetched", result.stderr)
+            self.assertFalse((root / "gradle-ran").exists())
 
     @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler is not installed on this runner")
     def test_actual_swift_compiler_error_is_not_masked(self):

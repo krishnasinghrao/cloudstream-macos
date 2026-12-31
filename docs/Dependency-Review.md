@@ -82,9 +82,9 @@ Under the SEC-09 architectural audit, these advisories are triaged as
    client requests via `kotlinx.serialization.json`.
 2. Extension parsing runs in an isolated, sandboxed child worker process
    (`com.lagradost.macos.MainKt --worker`).
-3. Workers run under strict memory limits (`-Xmx256m`, `-Xss8m`) and call
-   deadlines (`timeoutMs`). Any recursion crash fails only that specific
-   call and is quarantined without impacting the daemon or native UI.
+3. Workers run under strict memory limits (`-Xmx256m`, 512 MB after running
+   out once, and `-Xss8m`) and call deadlines (`timeoutMs`). Any recursion
+   crash fails only that specific call and is quarantined without impacting the daemon or native UI.
 
 ## Licences
 
@@ -136,9 +136,8 @@ Measured on the development Mac (Gradle 9.4.1, Kotlin 2.3.0, Homebrew OpenJDK
   (19,493 entries) and SBOM.
 - A jar from an incremental compile differs from a clean one in 20 class
   files (same entries, order and timestamps): Kotlin's incremental compiler
-  emits equivalent but not identical bytecode. `package_app.sh --distribution`
-  therefore runs `:engine:clean` first; a fresh CI checkout is clean by
-  construction.
+  emits equivalent but not identical bytecode. Releases are built from a fresh
+  CI checkout, which is clean by construction.
 - A version that drifts from the lock fails the build (`gradle.lockfile`).
 
 Not measured: the jlink runtime and the native media stack (not built here),

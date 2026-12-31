@@ -48,7 +48,7 @@ echo "    runtime + tools staged"
 step "Preparing media binaries"
 # shellcheck source=lib_artifact.sh
 source "$REPO_ROOT/scripts/lib_artifact.sh"
-prepare_media development
+prepare_media local
 
 # --- 2. xcodebuild --------------------------------------------------------------
 # Built in DerivedData only. Nothing is copied to dist until the bundle
@@ -67,22 +67,22 @@ APP_BUNDLE="$CLIENT_DIR/build/DerivedData/Build/Products/Release/CloudStream.app
 
 # --- 3. Private candidate: sign, then verify -------------------------------------
 # A copy, so the published app is never the directory Xcode keeps rewriting.
-step "Signing and verifying a private candidate (ad-hoc, development)"
+step "Signing and verifying a private candidate (ad-hoc)"
 CANDIDATE_DIR="$(mktemp -d "$CLIENT_DIR/build/candidate.XXXXXX")"
 trap 'rm -rf "$CANDIDATE_DIR"' EXIT
 APP="$CANDIDATE_DIR/CloudStream.app"
 ditto "$APP_BUNDLE" "$APP"
 bash "$REPO_ROOT/scripts/stage_frameworks.sh" "$APP/Contents"
 record_archive "$APP"
-sign_bundle "$APP" -
-verify_bundle "$APP" development
+sign_bundle "$APP"
+verify_bundle "$APP" local
 selftest_bundle "$APP"
 
 # --- 4. Publish once, after verification -----------------------------------------
 step "Publishing to dist"
 ATTACH=()
 while IFS= read -r line; do ATTACH+=("$line"); done < <(provenance_arguments "$APP")
-PUBLISHED="$("$REPO_ROOT/scripts/publish_artifact.sh" --app "$APP" --mode development --closure "$NATIVE_CLOSURE" \
+PUBLISHED="$("$REPO_ROOT/scripts/publish_artifact.sh" --app "$APP" --closure "$NATIVE_CLOSURE" \
     ${ATTACH[@]+"${ATTACH[@]}"})"
 echo "$PUBLISHED" | sed 's/^/    /'
 GENERATION="$(sed -n 's/^generation=//p' <<<"$PUBLISHED")"

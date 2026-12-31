@@ -71,6 +71,9 @@ None of these is known to be broken. They were never proven outside tests.
 
 - Settings of an extension that its sheet can't show: signing in, servers of
   one's own, settings kept outside SharedPreferences.
+- Extensions that ask a catalogue or tracking service through the library's own
+  clients get nothing from the services this app has no key for. The Android app
+  brings those keys; each needs the app registered with that service.
 - Extensions that look up another extension's sources, or reach Android only by
   reflection.
 - Libraries of 5,000 titles and more: the first letter in a filter takes 2 to 3 s.
