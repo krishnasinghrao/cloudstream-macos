@@ -127,6 +127,12 @@ internal class InstallationManager(
     fun lastError(id: String): String? = errors[id]
     fun isRunning(record: DaemonState.InstalledExtension) = runtime.isCurrent(record)
 
+    /** [record] started: no error, unless it brought nothing that could be searched or played. */
+    private fun noteStarted(record: DaemonState.InstalledExtension) {
+        if (record.providerNames.isEmpty() && record.extractorCount == 0) errors[record.id] = NO_SOURCE_MESSAGE
+        else errors.remove(record.id)
+    }
+
     private data class CatalogEntry(
         val repo: DaemonState.PersistedRepository,
         val tier: DaemonState.TrustTier,
@@ -398,7 +404,8 @@ internal class InstallationManager(
                     throw ExtensionException.from(failure)
                 }
             }
-            errors.remove(id)
+            if (prepared !== NotPrepared) noteStarted(complete)
+            else errors.remove(id)
             failedUpdates.remove(id)
         } finally {
             if (!published && prepared !== NotPrepared) runCatching { runtime.discard(prepared) }
@@ -497,7 +504,7 @@ internal class InstallationManager(
         if (DaemonRuntime.safeMode) { errors[id] = "Safe mode is on; extensions are not loaded."; return false }
         record.revokedReason?.let { errors[id] = it; return false }
         record.quarantinedReason?.let { errors[id] = it; return false }
-        if (runtime.isCurrent(record)) { errors.remove(id); return true }
+        if (runtime.isCurrent(record)) { noteStarted(record); return true }
         var marked = false
         return try {
             DaemonRuntime.policy.requireRepository(record.repositoryUrl, userInitiated = false)
@@ -532,7 +539,7 @@ internal class InstallationManager(
             } finally {
                 if (!published) runCatching { runtime.discard(prepared) }
             }
-            errors.remove(id)
+            noteStarted(record.learnedFrom(prepared))
             true
         } catch (failure: Throwable) {
             if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
@@ -952,6 +959,7 @@ internal class InstallationManager(
     companion object {
         const val REVOKED_BY_PUBLISHER = "The publisher disabled this extension."
         const val REVOKED_KEY_CHANGED = "The repository's signing key changed and this version is no longer listed. Update or uninstall it."
+        const val NO_SOURCE_MESSAGE = "This extension registered no source, so there is nothing it can find or play. It may need a setting first."
         const val LEGACY_MIGRATION = "cache-to-receipts-v1"
         /** Actor of updates the engine applies on its own. */
         const val AUTO_UPDATE_ACTOR = "auto-update"

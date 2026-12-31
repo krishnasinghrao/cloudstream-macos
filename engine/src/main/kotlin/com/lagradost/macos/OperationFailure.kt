@@ -59,7 +59,9 @@ internal object OperationFailures {
         val partMissing = causes.any(TranslationGuard::isUntranslated) ||
             (code == "provider_no_data" && operation in setOf("load", "loadLinks") &&
                 PluginBridge.partsTooLarge(provider?.let(PluginBridge::ownerOf)?.unsupportedFeatures.orEmpty()).isNotEmpty())
-        val message = if (partMissing) PART_MISSING_MESSAGE else messageFor(code, stage, remote?.status)
+        val message = if (partMissing) PART_MISSING_MESSAGE
+            else if (causes.any { it.message == NEEDS_SCREEN_MESSAGE }) NEEDS_SCREEN_MESSAGE
+            else messageFor(code, stage, remote?.status)
         val symbol = linkage?.let(::missingSymbol) ?: missingPart?.part?.take(240)
         val providerId = provider?.let(PluginBridge::providerId)
         return OperationException(OperationFailureDto(code, stage, UUID.randomUUID().toString(), message,
@@ -92,7 +94,7 @@ internal object OperationFailures {
         return OperationFailureDto(code, stage,
             requestId = (runCatching { UUID.fromString(raw.requestId) }.getOrNull() ?: UUID.randomUUID()).toString(),
             publicMessage = when {
-                raw.publicMessage == PART_MISSING_MESSAGE -> PART_MISSING_MESSAGE
+                raw.publicMessage == PART_MISSING_MESSAGE || raw.publicMessage == NEEDS_SCREEN_MESSAGE -> raw.publicMessage
                 code == "unsupported_sources" -> unsupportedMessage(skipped)
                 else -> messageFor(code, stage, status)
             },
@@ -125,6 +127,8 @@ internal object OperationFailures {
 
     private const val MAX_DETAIL_CHARS = 300
     private const val MAX_CAUSE_CHARS = 240
+    internal const val NEEDS_SCREEN_MESSAGE =
+        "This extension needs an Android screen while it starts, which the Mac doesn't have. Try another extension."
     private const val PART_MISSING_MESSAGE =
         "Part of this extension is too large to convert for the Mac, so it can't do everything it does on Android. Try another provider."
 

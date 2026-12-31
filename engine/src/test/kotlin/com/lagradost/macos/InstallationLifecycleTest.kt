@@ -300,6 +300,18 @@ class InstallationLifecycleTest {
         assertFalse(RepositoryService.installedPlugin(id)!!.updateAvailable)
     }
 
+    @Test fun `an extension that brings no source says so`() = runBlocking<Unit> {
+        publish(v1, 1, version = 1)
+        val manager = manager()
+        runtime.providers = emptyList()
+        manager.install(repo.url, "Ext")
+        assertEquals(InstallationManager.NO_SOURCE_MESSAGE, RepositoryService.installedPlugin(id)!!.lastError)
+        manager.setEnabled(id, false)
+        runtime.providers = listOf("Source")
+        manager.setEnabled(id, true)
+        assertNull(RepositoryService.installedPlugin(id)!!.lastError)
+    }
+
     @Test fun `a version the user went back from is not installed again by itself`() = runBlocking<Unit> {
         publish(v1, 1, version = 1)
         val manager = manager()

@@ -156,6 +156,39 @@ class PluginBridgeTest {
         assertEquals(1, PluginBridge.allProviders().count { it.name == "FixtureProvider" })
     }
 
+    private fun source(site: String) = object : com.lagradost.cloudstream3.MainAPI() { override var name = site }
+
+    @Test fun `sources registered shortly after loading count, and nothing waits once there are some`() {
+        val late = PluginBridge.StagedRegistration("owner")
+        val registering = kotlin.concurrent.thread {
+            Thread.sleep(200)
+            late.registerMainAPI(source("one"))
+            Thread.sleep(50)
+            late.registerMainAPI(source("two"))
+        }
+        late.seal(waitMs = 5_000)
+        registering.join()
+        assertEquals(listOf("one", "two"), late.providers.map { it.name })
+        assertFailsWith<IllegalStateException> { late.registerMainAPI(source("three")) }
+
+        val prompt = PluginBridge.StagedRegistration("owner").apply { registerMainAPI(source("one")) }
+        assertTrue(kotlin.system.measureTimeMillis { prompt.seal(waitMs = 5_000) } < 1_000)
+        val none = PluginBridge.StagedRegistration("owner")
+        assertTrue(kotlin.system.measureTimeMillis { none.seal(waitMs = 300) } in 250..3_000)
+    }
+
+    @Test fun `an extension that takes its context for a screen is told apart`() {
+        val context: Any = android.content.Context(File(CloudDirs.extensionDataDir, "screen"))
+        val failure = assertFailsWith<ClassCastException> { (context as android.app.Activity).toString() }
+        assertTrue(PluginBridge.needsScreen(failure))
+        assertTrue(PluginBridge.needsScreen(java.lang.reflect.InvocationTargetException(failure)))
+        assertFalse(PluginBridge.needsScreen(assertFailsWith<ClassCastException> { (context as java.util.Date).toString() }))
+        val shown = OperationFailures.capture(null, "init",
+            PluginBridge.UnsupportedExtensionException(OperationFailures.NEEDS_SCREEN_MESSAGE, failure)).failure
+        assertEquals("unsupported_capability", shown.code)
+        assertEquals(OperationFailures.NEEDS_SCREEN_MESSAGE, OperationFailures.fromWorker(shown, null, null).publicMessage)
+    }
+
     @Test fun `sha256 is stable and hex-encoded`() {
         val a = ArtifactDigest.sha256("cloudstream".toByteArray())
         assertEquals(a, ArtifactDigest.sha256("cloudstream".toByteArray()))
