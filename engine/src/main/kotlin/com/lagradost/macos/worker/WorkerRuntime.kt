@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.VPNStatus
 import com.lagradost.cloudstream3.plugins.BasePlugin
+import com.lagradost.macos.AnswerText
 import com.lagradost.macos.ArtifactStore
 import com.lagradost.macos.AtomicFiles
 import com.lagradost.macos.CloudDirs
@@ -24,6 +25,7 @@ import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
 import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.models.SubtitleDto
+import com.lagradost.macos.textLength
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -260,9 +262,8 @@ internal class WorkerHandle(
                 if (failure.kind == WorkerFailure.Kind.TIMEOUT) worker.kill("The extension did not finish loading in time.")
                 throw failure
             }
-            val result = FrameCodec.json.decodeFromJsonElement(InitResult.serializer(), answer)
+            val result = accepted(FrameCodec.json.decodeFromJsonElement(InitResult.serializer(), answer))
             val initialized = System.nanoTime()
-            validate(result)
             currentCoroutineContext().ensureActive()
             if (result.jarHashes != current.jarHashes) WorkerPool.onTranslation(record.id, record.generation, result.jarHashes)
             result.compatibility?.takeIf { it != current.compatibility }?.let { WorkerPool.onAssessment(record.id, record.generation, it) }
@@ -384,17 +385,6 @@ internal class WorkerHandle(
      */
     fun expectProviders(names: Set<String>) { givenProviders = names }
 
-    private fun validate(result: InitResult) {
-        val names = result.providers.map { it.name }
-        require(names.size <= 128 && names.distinct().size == names.size && names.all { it.isNotBlank() && it.length <= 200 }) {
-            "The extension registered invalid providers."
-        }
-        require(result.extractors.size <= 256 && result.extractors.all { it.name.length <= 200 && it.mainUrl.length <= 2_000 }) {
-            "The extension registered invalid extractors."
-        }
-        require(result.jarHashes.all { com.lagradost.macos.RepositoryService.normalizedHash(it) == it }) { "Invalid translation digest" }
-    }
-
     /** Worker home: translation cache, Context storage and temp; migrates pre-worker data once. */
     private fun prepareHome(): File {
         val home = homeFor(record.id)
@@ -463,6 +453,43 @@ internal class WorkerHandle(
         private const val RECONFIGURE_TIMEOUT_MS = 10_000L
         /** Pause before retrying call admission after losing a race with eviction. */
         const val ADMISSION_RETRY_MS = 20L
+        /** The parts of a start a worker times. */
+        private val PHASES = setOf("boot", "egress", "trust", "app", "insecureApp", "insecureTls", "clients", "cache", "dns", "network", "runtime", "load")
+
+        /**
+         * What the engine takes over of what a worker says of itself. It goes
+         * into the one saved state of all extensions, so each text has a limit:
+         * what names something is refused past it, the rest is cut.
+         */
+        internal fun accepted(result: InitResult): InitResult {
+            val names = result.providers.map { it.name }
+            require(names.size <= 128 && names.distinct().size == names.size && names.all { it.isNotBlank() && it.length <= 200 } &&
+                result.providers.all { it.mainUrl.length <= WorkerDescriptors.MAX_MAIN_URL }) {
+                "The extension registered invalid providers."
+            }
+            require(result.extractors.size <= 256 && result.extractors.all { it.name.length <= 200 && it.mainUrl.length <= WorkerDescriptors.MAX_MAIN_URL }) {
+                "The extension registered invalid extractors."
+            }
+            // One for each DEX file; a shortened list would be translated afresh at every start.
+            require(result.jarHashes.size <= 64 && result.jarHashes.all { com.lagradost.macos.RepositoryService.normalizedHash(it) == it }) { "Invalid translation digest" }
+            return result.copy(
+                providers = result.providers.map { provider ->
+                    provider.copy(lang = provider.lang.take(WorkerDescriptors.MAX_LANG),
+                        supportedTypes = provider.supportedTypes.filter { type -> TvType.entries.any { it.name == type } }.distinct(),
+                        vpnStatus = provider.vpnStatus.takeIf { status -> VPNStatus.entries.any { it.name == status } } ?: VPNStatus.None.name)
+                },
+                unsupportedFeatures = result.unsupportedFeatures.take(32).map { it.take(300) },
+                compatibility = result.compatibility?.let { report ->
+                    report.copy(profile = report.profile.take(100), truncated = report.truncated || report.missing.size > 64,
+                        missing = report.missing.take(64).map { part ->
+                            part.copy(type = part.type.take(300), role = part.role.take(20), filledIn = part.filledIn?.take(20),
+                                referencedBy = part.referencedBy.take(8).map { it.take(300) })
+                        })
+                },
+                phasesMs = result.phasesMs.filterKeys { it in PHASES },
+            )
+        }
+
         fun homeFor(installationId: String): File {
             require(com.lagradost.macos.RepositoryService.normalizedHash(installationId) == installationId) { "Invalid installation identity" }
             val home = File(CloudDirs.home, "workers/$installationId")
@@ -1126,17 +1153,38 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     suspend fun remoteLinks(data: String, timeoutMs: Long, onLink: (StreamLinkDto) -> Unit, onSubtitle: (SubtitleDto) -> Unit, refresh: Boolean = false, budgetMs: Long? = null): LinksResponseDto {
         var links = 0
         var subtitles = 0
+        val streamed = TextRoom()
         val response = handle.call(Op.LINKS, json(LinksRequest(name, data, refresh, budgetMs)), LinksResponseDto.serializer(), timeoutMs) { element ->
             val event = FrameCodec.json.decodeFromJsonElement(LinkEvent.serializer(), element)
-            event.link?.let { if (++links <= MAX_LINKS) onLink(clean(it)) }
-            event.subtitle?.let { if (++subtitles <= MAX_SUBTITLES) onSubtitle(clean(it)) }
+            event.link?.let { if (++links <= MAX_LINKS && streamed.takes(it)) onLink(clean(it)) }
+            event.subtitle?.let { if (++subtitles <= MAX_SUBTITLES && streamed.takes(it)) onSubtitle(clean(it)) }
         }
-        return response.copy(provider = name, providerId = providerId,
-            links = response.links.take(MAX_LINKS).map(::clean), subtitles = response.subtitles.take(MAX_SUBTITLES).map(::clean),
+        val whole = TextRoom()
+        val keptLinks = response.links.take(MAX_LINKS).filter { whole.takes(it) }.map(::clean)
+        val keptSubtitles = response.subtitles.take(MAX_SUBTITLES).filter { whole.takes(it) }.map(::clean)
+        val dropped = maxOf(streamed.dropped, whole.dropped)
+        if (dropped > 0) DaemonLog.warn("links.too_long", mapOf("installation" to handle.installationId, "dropped" to dropped))
+        return response.copy(provider = name, providerId = providerId, links = keptLinks, subtitles = keptSubtitles,
             skipped = response.skipped.take(LinksResponseDto.MAX_SKIPPED).map {
                 it.copy(source = it.source.take(200), name = it.name.take(200),
                     reason = it.reason.takeIf { reason -> reason in setOf("torrent", "drm", "invalid") } ?: "invalid")
             })
+    }
+
+    /** What one answer's links and subtitles may still say: an extension decides how long each text is. */
+    internal class TextRoom {
+        private var left = AnswerText.MAX_ANSWER_CHARS
+        var dropped = 0
+            private set
+
+        fun takes(link: StreamLinkDto): Boolean = takes(link.textLength())
+        fun takes(subtitle: SubtitleDto): Boolean = takes(subtitle.textLength())
+
+        private fun takes(chars: Int): Boolean {
+            val fits = chars <= minOf(AnswerText.MAX_LINK_CHARS, left)
+            if (fits) left -= chars else dropped++
+            return fits
+        }
     }
 
     override suspend fun extractorVerifierJob(extractorData: String?) {
@@ -1159,10 +1207,18 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
     companion object {
         /**
          * What the engine keeps of a homepage. The worker sends no more than
-         * this either: a whole channel list would not fit a frame.
+         * this either: a whole channel list would not fit a frame. Of the
+         * cards no more text in all than [MAX_RESULTS_BYTES].
          */
-        fun keptShelves(lists: List<HomePageListDto>): List<HomePageListDto> =
-            lists.take(MAX_SHELVES).map { it.copy(items = it.items.take(MAX_SHELF_ITEMS)) }
+        fun keptShelves(lists: List<HomePageListDto>): List<HomePageListDto> {
+            var total = 0L
+            return lists.take(MAX_SHELVES).map { shelf ->
+                shelf.copy(name = shelf.name.take(MAX_NAME), items = shelf.items.take(MAX_SHELF_ITEMS).filter { item ->
+                    val size = encodedBytes(item)
+                    (total + size <= MAX_RESULTS_BYTES).also { fits -> if (fits) total += size }
+                })
+            }
+        }
 
         /**
          * What the engine keeps of a search answer, and all a worker sends of
@@ -1248,7 +1304,7 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
          */
         fun cleanLink(raw: StreamLinkDto): StreamLinkDto {
             val normalize = com.lagradost.macos.MediaResourcePolicy::normalizedURL
-            val link = raw.copy(url = normalize(raw.url), playlist = raw.playlist.map(normalize),
+            val link = raw.copy(url = normalize(raw.url), name = raw.name.take(MAX_NAME), source = raw.source.take(MAX_NAME), playlist = raw.playlist.map(normalize),
                 headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(raw.headers),
                 audioTracks = raw.audioTracks.map {
                     it.copy(url = normalize(it.url), headers = com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(it.headers))

@@ -6,15 +6,21 @@ import com.lagradost.macos.models.HomePageDto
 import com.lagradost.macos.models.HomePageListDto
 import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
+import com.lagradost.macos.models.StreamLinkDto
+import com.lagradost.macos.models.SubtitleDto
 import com.lagradost.macos.worker.BoundedLines
 import com.lagradost.macos.worker.DetailsResponsePayload
+import com.lagradost.macos.worker.ExtractorDescriptor
 import com.lagradost.macos.worker.Frame
 import com.lagradost.macos.worker.FrameCodec
 import com.lagradost.macos.worker.FrameWriter
+import com.lagradost.macos.worker.InitResult
 import com.lagradost.macos.worker.Op
+import com.lagradost.macos.worker.ProviderDescriptor
 import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerClient
 import com.lagradost.macos.worker.WorkerFailure
+import com.lagradost.macos.worker.WorkerHandle
 import com.lagradost.macos.worker.WorkerLauncher
 import com.lagradost.macos.worker.WorkerPool
 import kotlinx.coroutines.CompletableDeferred
@@ -423,6 +429,49 @@ class WorkerPipeTest {
         FrameCodec.encode(frame(kept))
         assertEquals(listOf("All" to RemoteProvider.MAX_SHELF_ITEMS, "News" to 3), kept.lists.map { it.name to it.items.size })
         assertEquals(RemoteProvider.MAX_SHELVES, RemoteProvider.keptShelves(List(RemoteProvider.MAX_SHELVES + 1) { home.lists.last() }).size)
+    }
+
+    @Test fun `the cards of a homepage hold no more text than an answer may`() {
+        val heavy = SearchResultDto("Card", "https://site.example/1", "Site", type = "Movie", posterUrl = "https://img.example/" + "p".repeat(30_000))
+        val light = heavy.copy(posterUrl = null)
+        val kept = RemoteProvider.keptShelves(listOf(HomePageListDto("n".repeat(5_000), false, List(200) { heavy }), HomePageListDto("Next", false, listOf(light))))
+        assertTrue(kept.first().items.size in 100..139, "${kept.first().items.size} cards")
+        assertEquals(listOf(light), kept.last().items, "one that still fits is not left out for those that don't")
+        assertEquals(500, kept.first().name.length)
+    }
+
+    @Test fun `a link of endless text is left out and the next one kept, up to a limit for the whole answer`() {
+        val link = StreamLinkDto(url = "https://cdn.example/a.mp4", name = "Server", source = "Site", quality = 720, type = "VIDEO")
+        val room = RemoteProvider.TextRoom()
+        assertFalse(room.takes(link.copy(headers = mapOf("X-Pad" to "p".repeat(600 * 1024)))))
+        assertTrue(room.takes(link))
+        assertTrue(room.takes(SubtitleDto("https://cdn.example/a.vtt", "en")))
+        val taken = List(20) { room.takes(link.copy(headers = mapOf("X-Pad" to "p".repeat(400 * 1024)))) }
+        assertEquals(10, taken.count { it })
+        assertTrue(room.takes(link), "a short one still fits")
+        assertEquals(1 + 10, room.dropped)
+        assertEquals(500, RemoteProvider.cleanLink(link.copy(name = "n".repeat(9_000))).name.length)
+    }
+
+    @Test fun `what a worker says of itself is limited before it is saved`() {
+        val provider = ProviderDescriptor("Site", "https://site.example", supportedTypes = listOf("Movie", "Movie", "NoSuchType"), lang = "l".repeat(99), vpnStatus = "v".repeat(99))
+        val said = InitResult(listOf(provider), extractorCount = 0, jarHashes = listOf("a".repeat(64)))
+        val kept = WorkerHandle.accepted(said.copy(unsupportedFeatures = List(99) { "u".repeat(999) }, phasesMs = mapOf("load" to 5L, "made-up" to 1L),
+            compatibility = CapabilityReport(missing = List(99) { MissingHostType("t".repeat(999), "other", List(99) { "r".repeat(999) }) })))
+        assertEquals(listOf("Movie"), kept.providers.single().supportedTypes)
+        assertEquals(35, kept.providers.single().lang.length)
+        assertEquals("None", kept.providers.single().vpnStatus)
+        assertEquals(32 to 300, kept.unsupportedFeatures.size to kept.unsupportedFeatures.first().length)
+        assertEquals(mapOf("load" to 5L), kept.phasesMs)
+        val report = assertNotNull(kept.compatibility)
+        assertEquals(64 to 300, report.missing.size to report.missing.first().type.length)
+        assertTrue(report.truncated)
+        assertEquals(kept, WorkerHandle.accepted(kept), "an honest answer is taken as it is")
+
+        for (refused in listOf(said.copy(providers = listOf(provider.copy(mainUrl = "https://" + "h".repeat(2_000)))),
+            said.copy(jarHashes = List(65) { "a".repeat(64) }), said.copy(extractors = listOf(ExtractorDescriptor("E", "e".repeat(2_001)))))) {
+            assertFailsWith<IllegalArgumentException> { WorkerHandle.accepted(refused) }
+        }
     }
 
     @Test fun `a very long, richly described episode list fits a frame`() {

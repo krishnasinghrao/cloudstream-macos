@@ -342,16 +342,19 @@ internal object WorkerMain {
 }
 
 internal object WorkerDescriptors {
+    const val MAX_MAIN_URL = 2_000
+    const val MAX_LANG = 35
+
     fun extractor(api: com.lagradost.cloudstream3.utils.ExtractorApi) = ExtractorDescriptor(
         name = api.name.take(200),
-        mainUrl = api.mainUrl.take(2_000),
+        mainUrl = api.mainUrl.take(MAX_MAIN_URL),
         requiresReferer = api.requiresReferer,
     )
 
     fun MainAPI.descriptor() = ProviderDescriptor(
         name = name,
-        mainUrl = mainUrl,
-        lang = lang,
+        mainUrl = mainUrl.take(MAX_MAIN_URL),
+        lang = lang.take(MAX_LANG),
         supportedTypes = supportedTypes.map { it.name }.sorted(),
         hasMainPage = hasMainPage,
         hasQuickSearch = hasQuickSearch,
