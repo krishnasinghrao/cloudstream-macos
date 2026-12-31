@@ -8,7 +8,7 @@ Status: describes the current engine (IPC v7, per-extension sandboxed workers).
 2. **Ephemeral IPC token** — 32 crypto-random bytes generated per launch (`SecRandomCopyBytes`), delivered to the daemon **over stdin** (never argv), kept in memory.
 3. **User files** — library, downloads, documents. Extension workers cannot read them (worker sandbox).
 4. **Extension code** — third-party DEX, translated and executed only inside per-extension sandboxed workers.
-5. **Trust state** — repository keys, catalog revisions, consents and installation receipts (`state.json`, private, atomic, fsynced, backed up; unknown or damaged state enters recovery rather than resetting policy).
+5. **Trust state** — repository keys, catalog revisions, consents and installation receipts (`state.json`, private, atomic, fsynced, backed up; unknown or damaged state enters recovery until the person sets it aside, never resetting policy by itself).
 
 ## Trust boundaries
 
@@ -183,7 +183,7 @@ Repository HTTP uses `RepositoryTransport`: verified TLS, explicit HTTPS redirec
 - **What is sent**, to `opensubtitles.com` and its subdomains over HTTPS only: a title's IMDb or TMDB number, or its name and a film's year; season and episode; the wanted languages; the picked file's number; the app's key and version. Never the source, its address, the extension, or anything from the library. The service sees the Mac's IP address, by which it counts downloads.
 - **The account is optional.** Name, password and token are one Keychain item; the name alone also stands in the preferences. The password goes to the sign-in address only, the token to the API only, the file's own address gets neither, nor the key. Signing out deletes the item and ends the token there. A password that is refused later is deleted and never tried again.
 - **The way there** is the engine's web-content proxy, or macOS's own networking when that isn't up. Redirects and file addresses outside their domain are refused, and an answer is cut off at 4 MiB, a file at 5 MiB, while it arrives.
-- **A file is a stranger's.** It is asked for as SRT and kept only if it is text with timed lines; then it is opened like a file the user added. The files for streamed titles are kept in `Application Support/CloudStream/Subtitles`, named after their release.
+- **A file is a stranger's.** It is asked for as SRT and kept only if it is text with timed lines; then it is opened like a file the user added. The files for streamed titles are kept in `Application Support/CloudStream/Subtitles`, in a folder for each profile, named after their release; they go with the profile, and when its whole history is cleared.
 
 ## Residual risks
 
