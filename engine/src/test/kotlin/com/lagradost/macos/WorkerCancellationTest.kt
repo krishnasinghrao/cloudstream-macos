@@ -52,8 +52,8 @@ class WorkerCancellationTest {
         WorkerClient("cancel-fixture", listOf("/usr/bin/python3", script.path, home.path), home,
             solve = { null }, onExit = { _, expected, reason -> exit.complete(expected to reason) }, onRecycleDue = recycleDue)
 
-    private fun request(sleepMs: Long, value: String, solve: Boolean = false) =
-        buildJsonObject { put("sleepMs", sleepMs); put("value", value); if (solve) put("solve", true) }
+    private fun request(sleepMs: Long, value: String, solves: Int = 0) =
+        buildJsonObject { put("sleepMs", sleepMs); put("value", value); put("solves", solves) }
 
     private suspend fun until(predicate: () -> Boolean) = withTimeout(10_000) { while (!predicate()) delay(10) }
 
@@ -237,7 +237,7 @@ class WorkerCancellationTest {
             onExit = { _, expected, reason -> exit.complete(expected to reason) })
         try {
             val waiting = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(6_000, "waiting"), 20_000) }
-            val skipped = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(6_000, "skipped", solve = true), 20_000) }
+            val skipped = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(6_000, "skipped", solves = 1), 20_000) }
             until { parked.get() == 1 }
             skipped.cancelAndJoin()
             delay(300)
@@ -246,6 +246,32 @@ class WorkerCancellationTest {
             until { withdrawn.get() == 1 }
             until { File(home, "solved").exists() && File(home, "solved").length() > 0 }
             assertFalse(File(home, "solved").readText().replace(" ", "").contains("\"cookies\":\""), "the worker is told unsolved")
+        } finally {
+            worker.kill("test cleanup")
+            withTimeout(5_000) { exit.await() }
+        }
+    }
+
+    /** The extension answered and forgot its page and check: nobody is left to use them. */
+    @Test fun `the answer of the only call withdraws its open site check, one with another call running stays`() = runBlocking<Unit> {
+        val exit = CompletableDeferred<Pair<Boolean, String>>()
+        val parked = java.util.concurrent.atomic.AtomicInteger(0)
+        val withdrawn = java.util.concurrent.atomic.AtomicInteger(0)
+        val worker = WorkerClient("cancel-fixture", listOf("/usr/bin/python3", script.path, home.path), home,
+            solve = {
+                parked.incrementAndGet()
+                try { CompletableDeferred<String?>().await() } catch (e: kotlinx.coroutines.CancellationException) {
+                    withdrawn.incrementAndGet(); throw e
+                }
+            },
+            onExit = { _, expected, reason -> exit.complete(expected to reason) })
+        try {
+            val other = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(2_000, "other"), 20_000) }
+            assertEquals(JsonPrimitive("first"), worker.call(Op.SEARCH, request(500, "first", solves = 1), 20_000))
+            until { parked.get() == 1 }
+            assertEquals(0, withdrawn.get(), "another call still runs")
+            other.await()
+            until { withdrawn.get() == 1 }
         } finally {
             worker.kill("test cleanup")
             withTimeout(5_000) { exit.await() }
@@ -265,9 +291,9 @@ class WorkerCancellationTest {
                     sys.stdout.buffer.flush()
             def answer(frame):
                 request = frame.get('payload') or {}
-                if request.get('solve'):
-                    send({'id': -frame['id'], 'type': 'solve', 'protocolVersion': 2,
-                          'payload': {'targetUrl': 'https://challenge.example/', 'userAgent': None}})
+                for index in range(request.get('solves', 0)):
+                    send({'id': -frame['id'] * 10 - index, 'type': 'solve', 'protocolVersion': 2,
+                          'payload': {'targetUrl': 'https://challenge.example/%d' % index, 'userAgent': None}})
                 time.sleep(request.get('sleepMs', 0) / 1000.0)
                 send({'id': frame['id'], 'type': 'result', 'payload': request.get('value', True), 'protocolVersion': 2})
             cancels = 0

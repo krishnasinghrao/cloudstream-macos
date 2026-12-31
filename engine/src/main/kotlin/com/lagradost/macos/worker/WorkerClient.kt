@@ -169,6 +169,8 @@ internal class WorkerClient(
                 entry.deferred.completeExceptionally(WorkerFailure(WorkerFailure.Kind.TIMEOUT, "The extension did not respond in time."))
             }
         }
+        // Also for a call its caller left: the answer ends the wait, not the full deadline.
+        entry.deferred.invokeOnCompletion { deadline.cancel() }
         var finished = false
         try {
             try {
@@ -219,20 +221,23 @@ internal class WorkerClient(
     }
 
     /**
-     * Once no caller waits on any of this worker's calls (the user
-     * skipped on, the player closed, the last call ran out of time), what it
-     * asked for serves nobody: the call that raised it keeps running only to
-     * finish. Its challenges, pages and extractions are withdrawn, so
-     * the app's solver and page slots, and this worker's own, go to requests
-     * someone wants; the worker is told at once and its call ends sooner.
+     * Once no caller waits on any of this worker's calls (the last one was
+     * answered or ran out of time, the user skipped on, the player closed),
+     * what it asked for serves nobody. Its challenges, pages and extractions
+     * are withdrawn, so the app's solver and page slots, and this worker's
+     * own, go to requests someone wants; the worker is told at once and a call
+     * it still runs ends sooner.
      */
     private fun withdrawUnused() {
-        if (withdrawable.isEmpty() || liveCallRemainingMs() > 0) return
-        val withdrawn = withdrawable.count { it.cancel(); true }
-        DaemonLog.info("worker.requests_withdrawn", mapOf("installation" to installationId, "count" to withdrawn))
+        if (liveCallRemainingMs() > 0) return
+        val open = withdrawable.filter { it.isActive }
+        if (open.isEmpty()) return
+        open.forEach { it.cancel() }
+        DaemonLog.info("worker.requests_withdrawn", mapOf("installation" to installationId, "count" to open.size))
     }
 
     private fun noteCallEnded() {
+        withdrawUnused()
         if (recycleRequested && pending.isEmpty() && !stopping.get()) onRecycleDue()
     }
 
