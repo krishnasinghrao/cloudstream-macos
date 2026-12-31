@@ -15,7 +15,9 @@ import WebKit
 /// * the names the extension registered with `addJavascriptInterface` exist in
 ///   the page as objects whose methods report their calls to the engine, which
 ///   invokes only `@JavascriptInterface` methods. Android returns values from
-///   such calls synchronously; WebKit cannot, so they return `undefined`.
+///   such calls synchronously; WebKit cannot, so they return `undefined`;
+/// * the addresses the page asks for and, with `finished`, its cookies are
+///   reported, for an extension that waits for a video address or a passed check.
 ///
 /// Nothing is shown. The engine bounds sessions, sizes and lifetimes.
 @MainActor
@@ -79,6 +81,19 @@ final class WebViewSessionService {
         /// The last queued page operation: an `eval` runs after the `load` before it.
         private var tail: Task<Void, Never>?
         private var closed = false
+        private var requests = MediaResolverService.PageRequests()
+        /// Events on their way to the engine, sent one after the other so that
+        /// they arrive in the order the page made them.
+        private var queue: [WebViewEventPayload] = []
+        private var queuedText = 0
+        private var queuedCalls = 0
+        private var sender: Task<Void, Never>?
+        private var droppedSome = false
+
+        /// The engine's own limits for a page's calls.
+        static let maxQueuedCalls = 256
+        static let maxArgument = 256 * 1_024
+        static let maxQueuedText = 4 * 1_024 * 1_024
 
         init(id: String, client: WebViewSessionClient) {
             self.id = id
@@ -103,11 +118,19 @@ final class WebViewSessionService {
                 target = url
             } else { target = nil }
             enqueue { [weak self] in
-                guard let self, let view = await self.view() else { return }
+                guard let self else { return }
+                guard let view = await self.view() else {
+                    return self.report(WebViewEventPayload(kind: "finished", url: (target ?? base)?.absoluteString))
+                }
+                self.requests = MediaResolverService.PageRequests()
                 self.install(interfaces: command.interfaces, in: view)
                 if let agent = command.userAgent, !agent.isEmpty { view.customUserAgent = agent }
                 if let html = command.html { view.loadHTMLString(html, baseURL: base) }
-                else if let target { view.load(URLRequest(url: target)) }
+                else if let target {
+                    var request = URLRequest(url: target)
+                    for (name, value) in command.headers { request.setValue(value, forHTTPHeaderField: name) }
+                    view.load(request)
+                }
             }
             return nil
         }
@@ -158,24 +181,32 @@ final class WebViewSessionService {
         func close() {
             closed = true
             tail?.cancel()
+            sender?.cancel()
+            queue.removeAll()
             webView?.navigationDelegate = nil
             webView?.stopLoading()
-            webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandler)
+            webView?.configuration.userContentController.removeAllScriptMessageHandlers()
             webView = nil
         }
 
         private func makeView(_ configuration: WKWebViewConfiguration) {
             configuration.userContentController.add(WeakMessageHandler(self), name: Self.messageHandler)
+            configuration.userContentController.add(MediaResolverService.MessageHandler { [weak self] url, method in
+                self?.observe(url, method: method)
+            }, name: MediaResolverService.MessageHandler.name)
             let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 800), configuration: configuration)
             view.navigationDelegate = self
             webView = view
         }
 
-        /// One object per registered name; each method call is reported.
+        /// The script that reports the page's requests, and one object per
+        /// registered name, whose method calls are reported.
         private func install(interfaces: [String], in view: WKWebView) {
             let controller = view.configuration.userContentController
             controller.removeAllUserScripts()
             controller.addUserScript(WebContentNetworkPolicy.peerConnectionBlock)
+            controller.addUserScript(WKUserScript(source: MediaResolverService.Session.captureScript,
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: false))
             let names = interfaces.filter { $0.range(of: "^[A-Za-z_$][A-Za-z0-9_$]{0,63}$", options: .regularExpression) != nil }
             guard !names.isEmpty, let json = String(data: (try? JSONEncoder().encode(names)) ?? Data(), encoding: .utf8) else { return }
             let source = """
@@ -203,12 +234,42 @@ final class WebViewSessionService {
             guard let url = navigationAction.request.url else { return .cancel }
             let scheme = url.scheme?.lowercased() ?? ""
             // Never this Mac or the local network, whatever the page navigates to.
-            return ["http", "https", "about", "data", "blob"].contains(scheme) &&
-                WebContentNetworkPolicy.shared.allowsNavigation(to: url) ? .allow : .cancel
+            guard ["http", "https", "about", "data", "blob"].contains(scheme),
+                  WebContentNetworkPolicy.shared.allowsNavigation(to: url) else { return .cancel }
+            observe(url.absoluteString, method: navigationAction.request.httpMethod ?? "GET")
+            return .allow
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             report(WebViewEventPayload(kind: "finished", url: webView.url?.absoluteString))
+        }
+
+        // Android calls onPageFinished for a page that failed as well, so the
+        // extension goes on at once instead of waiting out its own limit.
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            reportFailure(error, in: webView)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            reportFailure(error, in: webView)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            report(WebViewEventPayload(kind: "finished", url: webView.url?.absoluteString))
+        }
+
+        private func reportFailure(_ error: Error, in webView: WKWebView) {
+            let error = error as NSError
+            // Replaced by a newer load, or stopped by the navigation policy (WebKit's 102).
+            if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
+            if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
+            let failed = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url
+            report(WebViewEventPayload(kind: "finished", url: failed?.absoluteString))
+        }
+
+        private func observe(_ url: String, method: String) {
+            guard !closed, requests.insert(url) else { return }
+            report(WebViewEventPayload(kind: "request", url: url, method: method))
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -218,10 +279,41 @@ final class WebViewSessionService {
             report(WebViewEventPayload(kind: "call", name: name, method: method, args: Array(args)))
         }
 
+        /// A page can send without end, so what waits is limited. The news that
+        /// a page is complete always goes.
         private func report(_ event: WebViewEventPayload) {
-            let dto = WebViewEventDto(session: id, event: event)
-            let client = client
-            Task.detached { try? await client.reportWebView(dto) }
+            guard !closed else { return }
+            let text = Self.textLength(event)
+            let isCall = event.kind == "call"
+            if event.kind != "finished", queuedText + text > Self.maxQueuedText || (isCall &&
+                (queuedCalls >= Self.maxQueuedCalls || event.args.contains { $0.utf16.count > Self.maxArgument })) {
+                if !droppedSome { DaemonLog.client("webview.events_dropped", fields: ["kind": event.kind]) }
+                droppedSome = true
+                return
+            }
+            if isCall { queuedCalls += 1 }
+            queue.append(event)
+            queuedText += text
+            if sender == nil { sender = Task { [weak self] in await self?.send() } }
+        }
+
+        private func send() async {
+            while !closed, !queue.isEmpty {
+                var event = queue.removeFirst()
+                queuedText -= Self.textLength(event)
+                if event.kind == "call" { queuedCalls -= 1 }
+                if event.kind == "finished", let store = webView?.configuration.websiteDataStore {
+                    let page = event.url.flatMap(URL.init(string:))?.host?.lowercased()
+                    event.cookies = await MediaResolverService.PageRequests.cookieHeaders(
+                        in: store, hosts: requests.hosts + [page].compactMap { $0 })
+                }
+                try? await client.reportWebView(WebViewEventDto(session: id, event: event))
+            }
+            sender = nil
+        }
+
+        private static func textLength(_ event: WebViewEventPayload) -> Int {
+            event.args.reduce(event.url?.utf16.count ?? 0) { $0 + $1.utf16.count }
         }
     }
 

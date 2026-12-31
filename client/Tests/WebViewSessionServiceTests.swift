@@ -8,8 +8,13 @@ final class WebViewSessionServiceTests: XCTestCase {
     private actor FakeEngine: WebViewSessionClient {
         private(set) var results: [String: WebViewResultDto] = [:]
         private(set) var events: [WebViewEventPayload] = []
+        private var slow = false
+        func beSlow() { slow = true }
         func completeWebView(_ result: WebViewResultDto) async throws { results[result.commandId] = result }
-        func reportWebView(_ event: WebViewEventDto) async throws { events.append(event.event) }
+        func reportWebView(_ event: WebViewEventDto) async throws {
+            if slow { try await Task.sleep(for: .milliseconds(Int.random(in: 0...3))) }
+            events.append(event.event)
+        }
     }
 
     override func setUp() async throws {
@@ -73,5 +78,79 @@ final class WebViewSessionServiceTests: XCTestCase {
         XCTAssertNotNil(result?.error)
         service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "destroy"), client: engine)
         XCTAssertEqual(service.sessionCount, before)
+    }
+
+    private func load(_ service: WebViewSessionService, _ engine: FakeEngine, session: String, html: String? = nil, url: String? = nil) {
+        service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "load", url: url,
+            headers: url == nil ? [:] : ["Referer": "https://example.test/"], html: html,
+            baseUrl: html == nil ? nil : "https://example.test/", interfaces: ["Bridge"]), client: engine)
+    }
+
+    func testCallsArriveInTheOrderThePageMadeThemAndAFloodIsBounded() async throws {
+        let service = WebViewSessionService.shared
+        let engine = FakeEngine()
+        await engine.beSlow()
+        let session = UUID().uuidString
+        defer { service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "destroy"), client: engine) }
+        load(service, engine, session: session, html: """
+        <html><body><script>
+          Bridge.big('x'.repeat(\(WebViewSessionService.Session.maxArgument + 1)));
+          for (var i = 0; i < 3000; i++) { Bridge.piece(i); }
+        </script></body></html>
+        """)
+        try await waitUntil(20) { await engine.events.contains { $0.kind == "finished" } }
+        let calls = await engine.events.filter { $0.kind == "call" }
+        XCTAssertFalse(calls.contains { $0.method == "big" }, "the engine takes no argument of that size")
+        let numbers = calls.compactMap { $0.args.first.flatMap(Int.init) }
+        XCTAssertEqual(numbers.first, 0)
+        XCTAssertEqual(numbers, numbers.sorted())
+        XCTAssertGreaterThanOrEqual(numbers.count, WebViewSessionService.Session.maxQueuedCalls)
+        let kinds = await engine.events.map(\.kind)
+        XCTAssertEqual(kinds.lastIndex(of: "finished"), kinds.count - 1, "complete only after what came before it")
+    }
+
+    func testThePagesRequestsAndCookiesReachTheExtension() async throws {
+        let service = WebViewSessionService.shared
+        let engine = FakeEngine()
+        let session = UUID().uuidString
+        defer { service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "destroy"), client: engine) }
+        load(service, engine, session: session, html: """
+        <html><body><script>
+          document.cookie = 'passed=yes';
+          fetch('/api/source.json').catch(function () {});
+          fetch('/api/source.json').catch(function () {});
+          var x = new XMLHttpRequest(); x.open('POST', 'https://media.example.test/list.m3u8'); try { x.send(); } catch (e) {}
+        </script></body></html>
+        """)
+        try await waitUntil { await engine.events.contains { $0.kind == "finished" } }
+        let events = await engine.events
+        let requests = events.filter { $0.kind == "request" }
+        XCTAssertEqual(requests.filter { $0.url == "https://example.test/api/source.json" }.count, 1, "each address once")
+        XCTAssertEqual(requests.first { $0.url == "https://media.example.test/list.m3u8" }?.method, "POST")
+        XCTAssertEqual(events.last { $0.kind == "finished" }?.cookies?["example.test"], "passed=yes")
+    }
+
+    func testAPageThatCannotLoadIsReportedAsFinished() async throws {
+        let service = WebViewSessionService.shared
+        let engine = FakeEngine()
+        let session = UUID().uuidString
+        defer { service.handle(WebViewCommandDto(commandId: UUID().uuidString, session: session, op: "destroy"), client: engine) }
+        // The proxy of setUp refuses every connection.
+        load(service, engine, session: session, url: "https://example.test/watch")
+        try await waitUntil { await engine.events.contains { $0.kind == "finished" } }
+        let events = await engine.events
+        XCTAssertEqual(events.map(\.kind), ["request", "finished"])
+        XCTAssertEqual(events.last?.url, "https://example.test/watch")
+    }
+
+    func testAnAddressCountsOnceAndNoFurtherThanTheLimit() {
+        var requests = MediaResolverService.PageRequests()
+        XCTAssertTrue(requests.insert("https://a.example.test/1"))
+        XCTAssertFalse(requests.insert("https://a.example.test/1"))
+        XCTAssertFalse(requests.insert("data:text/plain,1"))
+        XCTAssertFalse(requests.insert("https://a.example.test/" + String(repeating: "x", count: 8_192)))
+        for number in 2...MediaResolverService.PageRequests.limit { XCTAssertTrue(requests.insert("https://a.example.test/\(number)")) }
+        XCTAssertFalse(requests.insert("https://b.example.test/late"))
+        XCTAssertEqual(requests.hosts, ["a.example.test"])
     }
 }
