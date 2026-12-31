@@ -168,6 +168,12 @@ final class DaemonClientTests: XCTestCase {
                        "https://evil.example/repo.json")
     }
 
+    func testARepositoryAddressInCapitalsIsTheSameAddress() {
+        for raw in ["HTTPS://x.example/r.json", "HTTP://x.example/r.json", "Https://x.example/r.json", "x.example/r.json"] {
+            XCTAssertEqual(DaemonClient.normalizeRepoUrl(raw), "https://x.example/r.json")
+        }
+    }
+
     func testPostStreamsDecodeEventsAndStopAtDone() async throws {
         let linksBody = """
         {"type":"link","link":{"url":"https://example.com/video","name":"東京 🎬","source":"test","quality":720,"type":"video"}}
@@ -186,9 +192,9 @@ final class DaemonClientTests: XCTestCase {
         XCTAssertEqual(links.first?.link?.name, "東京 🎬")
 
         let testsBody = """
-        {"type":"result","result":{"provider":"Café","status":"ok","steps":[]}}
+        {"type":"result","result":{"provider":"Café","providerId":"inst:Café","status":"ok","steps":[]}}
         {"type":"done","total":1}
-        {"type":"result","result":{"provider":"late","status":"ok","steps":[]}}
+        {"type":"result","result":{"provider":"late","providerId":"inst:late","status":"ok","steps":[]}}
 
         """
         let testsServer = try NWListenerMock(body: [Data(testsBody.utf8)])

@@ -81,7 +81,7 @@ object ProviderTester {
             steps.any { it.ok } -> "partial"
             else -> "fail"
         }
-        return ProviderTestResultDto(provider = provider.name, status = status, steps = steps)
+        return ProviderTestResultDto(provider = provider.name, providerId = PluginBridge.providerId(provider), status = status, steps = steps)
     }
 
     /**

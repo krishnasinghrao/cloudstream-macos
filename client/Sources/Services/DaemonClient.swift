@@ -170,9 +170,10 @@ actor DaemonClient {
             }
         }
 
-        if url.hasPrefix("http://") {
-            url = "https://" + url.dropFirst("http://".count)
-        } else if !url.hasPrefix("https://") && (url.contains(".") || url.contains("/")) {
+        let lowercased = url.lowercased()
+        if let scheme = ["http://", "https://"].first(where: { lowercased.hasPrefix($0) }) {
+            url = "https://" + url.dropFirst(scheme.count)
+        } else if (url.contains(".") || url.contains("/")) {
             url = "https://" + url
         }
 
@@ -277,14 +278,6 @@ actor DaemonClient {
     /// Every provider (including disabled ones) with its stable ID.
     func allProviders() async throws -> [ProviderInfoDto] {
         try await get("providers/all")
-    }
-
-    /// Name-based convenience for data without IDs (Android backups, diagnostics):
-    /// applies to every provider currently registered under that name.
-    func setProviderEnabled(named name: String, enabled: Bool) async throws {
-        for provider in try await allProviders() where provider.name == name {
-            try await setProviderEnabled(providerId: provider.providerId ?? provider.name, enabled: enabled)
-        }
     }
 
     func setProviderEnabled(providerId: String, enabled: Bool) async throws {

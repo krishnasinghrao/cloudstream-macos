@@ -36,9 +36,10 @@ struct ProviderTestStepDto: Codable, Sendable, Hashable {
 
 struct ProviderTestResultDto: Codable, Sendable, Hashable, Identifiable {
     let provider: String
+    let providerId: String
     let status: String
     let steps: [ProviderTestStepDto]
-    var id: String { provider }
+    var id: String { providerId }
 }
 
 struct ProviderTestEventDto: Codable, Sendable {

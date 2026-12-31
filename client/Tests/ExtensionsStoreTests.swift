@@ -10,6 +10,8 @@ private actor ExtensionAPIFixture: ExtensionsAPI {
     var installed: [PluginDto] = []
     var failReads = false
     var syncCount = 0
+    private var onSync: (@Sendable () async -> Void)?
+    func duringSync(_ action: (@Sendable () async -> Void)?) { onSync = action }
     var synced: [String] = []
     var skipped: [SkippedRepositoryDto]?
     func skip(_ repositories: [SkippedRepositoryDto]?) { skipped = repositories }
@@ -62,6 +64,7 @@ private actor ExtensionAPIFixture: ExtensionsAPI {
     }
     func syncRepo(_ repoUrl: String) async throws -> RepositoryDto {
         syncCount += 1
+        await onSync?()
         synced.append(repoUrl)
         var repo = repository(repoUrl)
         repositories.removeAll { $0.url == repoUrl }
@@ -254,6 +257,19 @@ final class ExtensionsStoreTests: XCTestCase {
         await store.syncAll()
         let synced = await api.synced
         XCTAssertEqual(synced, ["https://page.invalid", "https://orphan.invalid"], "a child refreshes through its page")
+    }
+
+    func testARepositoryRemovedDuringSyncAllStaysAway() async {
+        let api = ExtensionAPIFixture()
+        let store = ExtensionsStore(api: api)
+        let first = repository("https://first.invalid"), second = repository("https://second.invalid")
+        await api.configure(repositories: [first, second])
+        await store.refresh()
+        await api.duringSync { await store.removeRepository(second) }
+        await store.syncAll()
+        let synced = await api.synced
+        XCTAssertEqual(synced, ["https://first.invalid"])
+        XCTAssertEqual(store.repositories.map(\.url), ["https://first.invalid"])
     }
 
     func testOldEngineResponseCannotPublishAfterReconnect() async {
@@ -530,7 +546,7 @@ final class ExtensionsStoreTests: XCTestCase {
     /// The per-extension diagnostic tests that extension's providers and names the failing stage.
     func testDiagnoseTestsTheExtensionsProvidersAndReportsFailedStages() async throws {
         let api = ExtensionAPIFixture()
-        await api.setTestResults([ProviderTestResultDto(provider: "P", status: "partial", steps: [
+        await api.setTestResults([ProviderTestResultDto(provider: "P", providerId: "diag:P", status: "partial", steps: [
             ProviderTestStepDto(name: "search", ok: true, latencyMs: 5, detail: nil),
             ProviderTestStepDto(name: "links", ok: false, latencyMs: 9, detail: "No links"),
         ])])

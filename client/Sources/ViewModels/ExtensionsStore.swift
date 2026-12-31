@@ -173,7 +173,8 @@ final class ExtensionsStore {
         let targets = repositories.filter { repo in repo.discoveredVia.map { !known.contains($0) } ?? true }
         await perform(key: "sync-all", activity: "Syncing…", activityKey: "sync-all") {
             var failed: [String] = []
-            for repo in targets {
+            // One removed meanwhile would be added again by its sync.
+            for repo in targets where self.repositories.contains(where: { $0.url == repo.url }) {
                 do { _ = try await self.api.syncRepo(repo.url) }
                 catch { failed.append(repo.name.isEmpty ? repo.url : repo.name) }
             }

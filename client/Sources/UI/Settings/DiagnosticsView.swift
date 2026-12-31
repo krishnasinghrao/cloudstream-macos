@@ -252,10 +252,11 @@ struct DiagnosticsView: View {
         Task {
             var failed: [String] = []
             for result in results {
-                do { try await DaemonClient.shared.setProviderEnabled(named: result.provider, enabled: false) }
+                do { try await DaemonClient.shared.setProviderEnabled(providerId: result.providerId, enabled: false) }
                 catch { failed.append(result.provider) }
             }
             _ = await appState.extensions.refresh()
+            if failed.count < results.count { appState.providerSettingsChanged() }
             let summary = Self.disableSummary(done: results.count - failed.count, failed: failed)
             if failed.isEmpty { appState.presentNotice(summary) } else { appState.presentError(summary) }
         }
