@@ -92,14 +92,15 @@ class InstallationLifecycleTest {
         assertTrue(RepositoryService.isInstallable(2) && RepositoryService.isInstallable(4) && !RepositoryService.isInstallable(0))
     }
 
-    @Test fun `older catalog versions require explicit downgrade`() = runBlocking<Unit> {
+    @Test fun `an older catalog version never replaces the installed one`() = runBlocking<Unit> {
         publish(v2, 1, version = 5)
         val manager = manager()
         manager.install(repo.url, "Ext")
         publish(v1, 2, version = 4)
         assertEquals("older_in_catalog", RepositoryService.getRepoPlugins(repo.url).single().updateState)
         assertEquals(ExtensionException.Code.DOWNGRADE, assertFailsWith<ExtensionException> { manager.update(id) }.code)
-        assertEquals(ArtifactDigest.sha256(v1), manager.install(repo.url, "Ext", allowDowngrade = true).artifactHash)
+        assertEquals(ExtensionException.Code.DOWNGRADE, assertFailsWith<ExtensionException> { manager.install(repo.url, "Ext") }.code)
+        assertEquals(ArtifactDigest.sha256(v2), DaemonState.snapshot().installations.getValue(id).artifactHash)
     }
 
     @Test fun `publisher revocation unloads, survives restart and is lifted when re-enabled remotely`() = runBlocking<Unit> {

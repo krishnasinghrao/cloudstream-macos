@@ -8,7 +8,6 @@ data class RepositoryDto(
     val url: String,
     val description: String? = null,
     val iconUrl: String? = null,
-    val manifestVersion: Int = 0,
     val pluginCount: Int = 0,
     val status: String,
     val error: String? = null,
@@ -25,7 +24,6 @@ data class RepositoryDto(
     /** Installing needs the user's first-time consent ([consented] records it). */
     val consentRequired: Boolean = true,
     val lastSyncedAt: Long? = null,
-    val lastAttemptAt: Long? = null,
     val installedCount: Int = 0,
     val discoveredVia: String? = null,
     val allowedByPolicy: Boolean = true,
@@ -37,10 +35,7 @@ data class RepositoryDto(
 data class SkippedRepositoryDto(val url: String, val reason: String)
 
 @Serializable
-data class ReposSyncRequestDto(
-    val repoUrl: String,
-    val installAll: Boolean = false,
-)
+data class ReposSyncRequestDto(val repoUrl: String)
 
 @Serializable
 data class ReposImportRequestDto(val urls: List<String>)
@@ -61,8 +56,6 @@ data class PluginInstallRequestDto(
     val internalName: String,
     val pluginUrl: String = "",
     val fileHash: String? = null,
-    /** Explicitly accept an older catalog version than the installed one. */
-    val allowDowngrade: Boolean = false,
 )
 
 /** Body for update / rollback / retry / uninstall. */
@@ -81,7 +74,6 @@ data class ExtensionSettingsDto(
     /** Non-null when an organization policy fixes the value. */
     val autoUpdateManaged: Boolean = false,
     val allowCommunityTier: Boolean = true,
-    val allowLocalObservation: Boolean = true,
     val allowUserRepositories: Boolean = true,
     val policyManaged: Boolean = false,
     val safeMode: Boolean = false,
@@ -97,10 +89,8 @@ data class ExtensionSettingsDto(
 data class BackgroundRefreshDto(
     val at: Long,
     val repositories: Int,
-    val syncFailures: Int,
     /** Names of extensions updated automatically. */
     val updated: List<String> = emptyList(),
-    val updateFailures: List<String> = emptyList(),
 )
 
 @Serializable
@@ -140,7 +130,6 @@ data class RepoPluginDto(
     /** "none", "update" or "older_in_catalog". */
     val updateState: String = "none",
     val requiresConsent: Boolean = false,
-    val verificationMode: String? = null,
 )
 
 @Serializable
@@ -161,7 +150,6 @@ data class PluginDto(
     val sha256: String? = null,
     val verificationMode: String? = null,
     val publisherHash: String? = null,
-    val proofFormatVersion: Int? = null,
     val providers: List<String> = emptyList(),
     val enabled: Boolean = true,
     /** Whether the repository that published this plugin is signature-verified. */
@@ -170,7 +158,6 @@ data class PluginDto(
     /** running, starting, disabled, failed, revoked, quarantined or safe_mode. */
     val state: String = "running",
     val tier: String = "verified",
-    val installedAt: Long = 0,
     val availableVersion: Int? = null,
     val updateAvailable: Boolean = false,
     /** Why the update offered could not start when it was last tried; the installed version stayed. */
@@ -178,7 +165,6 @@ data class PluginDto(
     val previousVersion: Int? = null,
     val missingFromCatalog: Boolean = false,
     val repositoryPresent: Boolean = true,
-    val extractorCount: Int = 0,
     val providerIds: List<String> = emptyList(),
     val unsupportedFeatures: List<String> = emptyList(),
     /** Static host-compatibility evidence; null until the extension has been translated. */

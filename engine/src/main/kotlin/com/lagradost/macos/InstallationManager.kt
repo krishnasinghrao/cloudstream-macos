@@ -160,9 +160,9 @@ internal class InstallationManager(
     // ------------------------------------------------------------------ install / update / rollback
 
     suspend fun install(repoUrl: String, internalName: String, requestedUrl: String = "", requestedHash: String? = null,
-        allowDowngrade: Boolean = false, actor: String = "user"): DaemonState.InstalledExtension {
+        actor: String = "user"): DaemonState.InstalledExtension {
         val id = InstallationProofStore.installationId(repoUrl, internalName)
-        return withOperation(id) { installLocked(id, repoUrl, internalName, requestedUrl, requestedHash, allowDowngrade, actor) }
+        return withOperation(id) { installLocked(id, repoUrl, internalName, requestedUrl, requestedHash, actor) }
     }
 
     suspend fun update(id: String, actor: String = "user"): DaemonState.InstalledExtension {
@@ -171,7 +171,7 @@ internal class InstallationManager(
     }
 
     private suspend fun installLocked(id: String, repoUrl: String, internalName: String, requestedUrl: String,
-        requestedHash: String?, allowDowngrade: Boolean, actor: String): DaemonState.InstalledExtension {
+        requestedHash: String?, actor: String): DaemonState.InstalledExtension {
         requireHealthy()
         val initial = read()
         val entry = catalogEntry(initial, repoUrl, internalName, requireFresh = true)
@@ -190,7 +190,7 @@ internal class InstallationManager(
             DaemonState.ArtifactVerification.LOCAL_OBSERVATION else DaemonState.ArtifactVerification.legacy(entry.tier)
         DaemonRuntime.policy.requireVerification(mode)
         val old = initial.installations[id]
-        if (old != null && !allowDowngrade && plugin.version >= 0 && old.metadata.version >= 0 && plugin.version < old.metadata.version) {
+        if (old != null && plugin.version >= 0 && old.metadata.version >= 0 && plugin.version < old.metadata.version) {
             throw ExtensionException(ExtensionException.Code.DOWNGRADE, "The catalog offers an older version than the one installed.")
         }
         if (old != null && declaredHash != null && old.artifactHash == declaredHash && old.tier == entry.tier && old.metadata == plugin &&

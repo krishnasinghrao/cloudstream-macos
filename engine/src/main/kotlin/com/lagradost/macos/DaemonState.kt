@@ -81,7 +81,8 @@ object DaemonState {
         val providerDescriptors: List<com.lagradost.macos.worker.ProviderDescriptor> = emptyList(),
         val verificationMode: ArtifactVerification = ArtifactVerification.legacy(tier),
         val publisherHash: String? = RepositoryService.normalizedHash(metadata.fileHash),
-        val proofFormatVersion: Int = 1,        val extractorDescriptors: List<com.lagradost.macos.worker.ExtractorDescriptor> = emptyList(),
+        val proofFormatVersion: Int = 1,
+        val extractorDescriptors: List<com.lagradost.macos.worker.ExtractorDescriptor> = emptyList(),
     )
 
     @Serializable

@@ -16,7 +16,7 @@ class ArtifactIntegrityTest {
         requests++
         RepositoryDocument(bytes, requested)
     }
-    private suspend fun fetch(plugin: RepositoryService.SitePlugin): File = RepositoryService.fetchVerifiedCs3(plugin, fetcher)
+    private suspend fun fetch(plugin: RepositoryService.SitePlugin): File = RepositoryService.fetchArtifact(plugin, fetcher, allowLocalObservation = false).file
 
     @BeforeTest fun before() {
         ExtensionTestSupport.resetHome()

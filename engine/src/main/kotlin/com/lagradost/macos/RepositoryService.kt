@@ -106,7 +106,6 @@ object RepositoryService {
         return RepositoryDto(
             name = manifest?.name ?: repo.url.substringAfterLast('/'), url = repo.url,
             description = manifest?.description, iconUrl = manifest?.iconUrl,
-            manifestVersion = manifest?.manifestVersion ?: 0,
             pluginCount = plugins.count { isInstallable(it.status) },
             status = when {
                 integrityError != null -> "needs_sync"
@@ -121,7 +120,6 @@ object RepositoryService {
             consented = repo.consent != null,
             consentRequired = policy.needsConsent(if (repo.signed) DaemonState.TrustTier.VERIFIED else DaemonState.TrustTier.COMMUNITY, repo.url),
             lastSyncedAt = repo.lastSyncedAt.takeIf { it > 0 },
-            lastAttemptAt = repo.lastAttemptAt.takeIf { it > 0 },
             installedCount = state.installations.values.count { it.repositoryUrl == repo.url },
             discoveredVia = repo.discoveredVia,
             allowedByPolicy = policy.repositoryAllowed(repo.url) &&
@@ -474,7 +472,6 @@ object RepositoryService {
                     url = repoUrl,
                     description = syntheticManifest.description,
                     iconUrl = null,
-                    manifestVersion = 1,
                     pluginCount = enabledPlugins.size,
                     status = "ok",
                     error = null,
@@ -563,7 +560,6 @@ object RepositoryService {
                 url = repoUrl,
                 description = manifest.description,
                 iconUrl = manifest.iconUrl,
-                manifestVersion = manifest.manifestVersion,
                 pluginCount = enabledPlugins.size,
                 status = "ok",
                 error = null,
@@ -638,8 +634,6 @@ object RepositoryService {
                 installedVersion = installed?.metadata?.version,
                 updateState = updateState.name.lowercase(),
                 requiresConsent = blocked == CONSENT_REQUIRED_REASON,
-                verificationMode = if (tier == DaemonState.TrustTier.VERIFIED) "signed_catalog"
-                    else if (normalizedHash(plugin.fileHash) != null) "publisher_digest" else "local_observation",
             )
         }
     }
@@ -704,10 +698,10 @@ object RepositoryService {
             description = plugin.description, authors = plugin.authors, tvTypes = plugin.tvTypes.orEmpty(),
             iconUrl = plugin.iconUrl, repositoryUrl = record.repositoryUrl, mainUrl = loaded?.providers?.firstOrNull()?.mainUrl,
             fileSize = plugin.fileSize ?: 0, sha256 = record.artifactHash, providers = record.providerNames,
-            verificationMode = record.verificationMode.name.lowercase(), publisherHash = record.publisherHash, proofFormatVersion = record.proofFormatVersion,
+            verificationMode = record.verificationMode.name.lowercase(), publisherHash = record.publisherHash,
             enabled = record.enabled, verified = record.tier == DaemonState.TrustTier.VERIFIED && DaemonRuntime.policy.keyPinned(record.repositoryUrl),
             lastError = record.revokedReason ?: record.quarantinedReason ?: error,
-            state = runState, tier = record.tier.wire(record.repositoryUrl), installedAt = record.installedAt,
+            state = runState, tier = record.tier.wire(record.repositoryUrl),
             availableVersion = latest?.version?.takeIf { updateState != UpdatePolicy.State.NONE },
             updateAvailable = updateState == UpdatePolicy.State.UPDATE,
             updateError = latest?.takeIf { updateState == UpdatePolicy.State.UPDATE }?.let { installations.updateError(record, it) },
@@ -715,7 +709,6 @@ object RepositoryService {
             missingFromCatalog = record.missingFromCatalog,
             // Developer imports never had a repository; "repository removed" would be misleading.
             repositoryPresent = repo != null || record.tier == DaemonState.TrustTier.DEVELOPER,
-            extractorCount = record.extractorCount,
             providerIds = loaded?.providers?.map(PluginBridge::providerId) ?: record.providerNames.map { "${record.id}:$it" },
             unsupportedFeatures = loaded?.unsupportedFeatures.orEmpty(),
             process = process,
@@ -763,15 +756,9 @@ object RepositoryService {
 
     /**
      * SEC-07 gate: downloads the plugin and verifies its SHA-256 against the
-     * repository catalog digest.
+     * repository catalog digest. Without one it is only taken when
+     * [allowLocalObservation] is set, and its own digest is what counts from then on.
      */
-    suspend fun fetchVerifiedCs3(plugin: SitePlugin): File = fetchVerifiedCs3(plugin, transport)
-
-    internal suspend fun fetchVerifiedCs3(plugin: SitePlugin, fetcher: RepositoryFetcher): File =
-        fetchArtifact(plugin, fetcher, allowLocalObservation = false).file
-
-    internal data class DownloadedArtifact(val file: File, val hash: String, val effectiveUrl: String)
-
     internal suspend fun fetchArtifact(plugin: SitePlugin, fetcher: RepositoryFetcher, allowLocalObservation: Boolean): DownloadedArtifact {
         val expected = normalizedHash(plugin.fileHash)
         if (!plugin.fileHash.isNullOrBlank() && expected == null) throw SecurityException("Invalid publisher SHA-256 digest")
@@ -790,6 +777,8 @@ object RepositoryService {
         AtomicFiles.write(file.toPath(), body)
         return DownloadedArtifact(file, hash, effectiveUrl)
     }
+
+    internal data class DownloadedArtifact(val file: File, val hash: String, val effectiveUrl: String)
 
     internal fun normalizedHash(raw: String?): String? {
         val value = raw?.trim()?.lowercase()?.removePrefix("sha256-") ?: return null

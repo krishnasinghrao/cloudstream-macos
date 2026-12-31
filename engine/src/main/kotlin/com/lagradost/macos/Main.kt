@@ -247,7 +247,6 @@ fun Application.module() {
 
     routing {
         get("/health") {
-            Metrics.recordRequest("health")
             if (call.request.queryParameters["untilRestored"] == "1") RepositoryService.installations.awaitRestored(RESTORE_WAIT_MS)
             call.respond(
                 HealthDto(
@@ -263,10 +262,6 @@ fun Application.module() {
                     proof = call.request.headers[EngineHandshake.NONCE_HEADER]?.let { EngineHandshake.proof(bearerToken, it) },
                 ),
             )
-        }
-
-        get("/lock") {
-            call.respond(AppLockResponseDto(locked = DaemonLock.isLocked))
         }
 
         post("/lock") {
