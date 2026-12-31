@@ -158,17 +158,9 @@ struct MediaDetailView: View {
         // both levels they fought in full screen and clipped the toolbar.
         .task(id: RefreshKey(version: LibraryStore.shared.version, episodes: details.episodes.count, last: details.episodes.last?.data)) {
             refreshLibraryState()
-            // Starts finding the links the Play button would need;
-            // not while the player is busy: it finds its own.
-            if !appState.player.isActive {
-                TitleWarmup.shared.findLinksEarly(details, data: details.isSeries ? nextPick?.episode.data : details.movieData)
-            }
         }
         .onAppear { windowSession.holdEdits(of: pageID, commit: saveNote) }
-        .onDisappear {
-            TitleWarmup.shared.pageClosed(details)
-            windowSession.releaseEdits(of: pageID)
-        }
+        .onDisappear { windowSession.releaseEdits(of: pageID) }
         .userActivity(UserActivityType.viewTitle) { activity in
             activity.title = details.name
             activity.isEligibleForHandoff = true

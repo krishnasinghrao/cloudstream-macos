@@ -1536,37 +1536,67 @@ final class LibraryStore {
         catch is CancellationError { return }
         catch { appState.presentError("Couldn't resume: \(error.localizedDescription)"); return }
         let local = request.mediaType == "Download"
-        guard local || appState.isEngineBootstrapped else {
-            appState.presentError("The engine is still preparing providers. Try again when it is ready.")
-            return
+        let page = DetailCoordinate.libraryItem(id: item.id, provider: item.providerName, providerID: item.providerID, url: item.providerURL)
+        startPlay(request.title, needsEngine: !local, appState: appState) { [weak self] start in
+            var data = request.episodeData
+            // The library doesn't keep a film's data; the page it was opened on last does.
+            if !local, data == nil { data = await appState.savedDetails(for: page)?.movieData }
+            guard let self, start.isCurrent() else { return }
+            let search = local ? nil : TitleWarmup.shared.startSearch(provider: request.provider, detailsURL: request.url, data: data)
+            defer { TitleWarmup.shared.end(search) }
+            await self.resume(request: request, isAuthorized: start.isCurrent,
+                loadDetails: { provider, url in
+                    let details = try await DaemonClient.shared.details(provider: provider, url: url)
+                    TitleWarmup.shared.pageLoaded(search, details: details)
+                    return details
+                }, play: start.play, reportError: start.report)
         }
-        let engine = appState.connection.generation
+    }
+
+    /// What a press that opened the player's window goes on with.
+    private struct PlayStart {
+        /// The window is still open, the app unlocked and the engine the same.
+        let isCurrent: @MainActor () -> Bool
+        let play: @MainActor (DetailsDto, EpisodeDto?, Double?) async -> Void
+        let report: @MainActor (String) -> Void
+    }
+
+    /// Opens the player at once; `run` finds what to play behind its spinner,
+    /// once the engine is ready. Locking, switching profile, an engine restart
+    /// or closing the window ends it.
+    private func startPlay(_ title: String, needsEngine: Bool, appState: AppState, _ run: @escaping @MainActor (PlayStart) async -> Void) {
         let lock = AppLock.shared.generation
         let id = UUID()
-        // The player window opens now; details load behind its spinner.
-        let pending = appState.player.beginPending(title: request.title)
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer { self.resumeTasks.removeValue(forKey: id) }
+        let pending = appState.player.beginPending(title: title)
+        resumeTasks[id] = Task { [weak self] in
+            defer { self?.resumeTasks.removeValue(forKey: id) }
             // No-op once `play()` took over; otherwise the spinner would stay.
             defer { if let pending { appState.player.endPending(pending) } }
-            await self.resume(request: request,
-                isAuthorized: { !AppLock.shared.isLocked && AppLock.shared.generation == lock
-                    && (local || (appState.isEngineBootstrapped && appState.connection.generation == engine)) },
-                loadDetails: { try await DaemonClient.shared.details(provider: $0, url: $1) },
-                play: { details, episode, position in
-                    // The user closed the pending window meanwhile.
-                    if let pending, !appState.player.isPending(pending) { return }
-                    await appState.player.play(details: details, episode: episode,
-                        resumeAt: position, preferences: UserPreferences.shared,
-                        localMediaURL: details.type == "Download" ? URL(fileURLWithPath: details.url) : nil)
-                }, reportError: {
-                    // Close first: the alert must not sit behind a spinner window.
-                    if let pending { appState.player.endPending(pending) }
-                    appState.presentError($0)
-                })
+            let report: @MainActor (String) -> Void = {
+                // Close first: the alert must not sit behind a spinner window.
+                if let pending { appState.player.endPending(pending) }
+                appState.presentError($0)
+            }
+            let isOpen: @MainActor () -> Bool = {
+                !Task.isCancelled && !AppLock.shared.isLocked && AppLock.shared.generation == lock
+                    && (pending.map { appState.player.isPending($0) } ?? true)
+            }
+            if needsEngine {
+                do { try await appState.waitForUsableEngine() } catch {
+                    if isOpen(), !(error is CancellationError) { report("Couldn't play \(title): \(error.localizedDescription)") }
+                    return
+                }
+            }
+            let engine = appState.connection.generation
+            let isCurrent: @MainActor () -> Bool = {
+                isOpen() && (!needsEngine || appState.isEngineBootstrapped && appState.connection.generation == engine)
+            }
+            guard isCurrent() else { return }
+            await run(PlayStart(isCurrent: isCurrent, play: { details, episode, position in
+                await appState.player.play(details: details, episode: episode, resumeAt: position, preferences: UserPreferences.shared,
+                                           localMediaURL: details.type == "Download" ? URL(fileURLWithPath: details.url) : nil)
+            }, report: report))
         }
-        resumeTasks[id] = task
     }
 
     func resume(request: ResumeRequest, isAuthorized: @escaping @MainActor () -> Bool,
@@ -4596,7 +4626,8 @@ extension LibraryStore {
     func playPageEpisode(_ entry: LibraryPageEntry, appState: AppState) {
         guard let data = entry.episodeData else { return }
         let (itemID, season, number, audio) = (entry.itemID, entry.season, entry.episode, entry.audio)
-        openAndPlay(entry.title, provider: entry.providerID ?? entry.providerName, url: entry.providerURL, appState: appState) { store, details in
+        openAndPlay(entry.title, provider: entry.providerID ?? entry.providerName, url: entry.providerURL, appState: appState,
+                    savedData: { _ in data }) { store, details in
             let episode = try Self.resumeEpisode(in: details, data: data, season: season, episode: number, audio: audio)
             let progress = try store.episodeProgress(itemID: itemID, episodes: details.episodes)[episode.data]
             return (episode, progress?.isResumable == true ? progress?.positionSeconds : nil)
@@ -4604,39 +4635,33 @@ extension LibraryStore {
     }
 
     /// Opens the player at once and loads the title's page behind its
-    /// spinner; `start` picks the episode and position from the page. Locking,
-    /// switching profile, an engine restart or closing the window ends it.
+    /// spinner; `start` picks the episode and position from the page.
+    /// - Parameter savedData: the data it will probably play, known before the
+    ///   page has loaded.
     private func openAndPlay(_ title: String, provider: String, url: String, appState: AppState,
-                             start: @escaping @MainActor (LibraryStore, DetailsDto) throws -> (episode: EpisodeDto?, position: Double?)) {
+                             savedData: @escaping @MainActor (LibraryStore) async -> String?,
+                             start pick: @escaping @MainActor (LibraryStore, DetailsDto) throws -> (episode: EpisodeDto?, position: Double?)) {
         guard !AppLock.shared.isLocked else { return }
-        guard appState.isEngineBootstrapped else {
-            appState.presentError("The engine is still preparing providers. Try again when it is ready.")
-            return
-        }
         let owner: ProfileOperationContext
         do { owner = try captureProfileOperation() }
         catch { appState.presentError("Couldn't play: \(error.localizedDescription)"); return }
-        let engine = appState.connection.generation
-        let lock = AppLock.shared.generation
-        let id = UUID()
-        let pending = appState.player.beginPending(title: title)
-        resumeTasks[id] = Task { [weak self] in
+        startPlay(title, needsEngine: true, appState: appState) { [weak self] start in
             guard let self else { return }
-            defer { self.resumeTasks.removeValue(forKey: id) }
-            defer { if let pending { appState.player.endPending(pending) } }
-            let current = { !Task.isCancelled && self.owns(owner) && !AppLock.shared.isLocked && AppLock.shared.generation == lock
-                && appState.isEngineBootstrapped && appState.connection.generation == engine }
+            let data = await savedData(self)
+            let current = { self.owns(owner) && start.isCurrent() }
+            guard current() else { return }
+            let search = TitleWarmup.shared.startSearch(provider: provider, detailsURL: url, data: data)
+            defer { TitleWarmup.shared.end(search) }
             do {
                 let details = try await DaemonClient.shared.details(provider: provider, url: url)
                 guard details.type != "Download", details.localDownloadID == nil else { throw ResumeError.invalidRemoteDetails }
                 guard current() else { return }
-                let (episode, position) = try start(self, details)
-                if let pending, !appState.player.isPending(pending) { return }
-                await appState.player.play(details: details, episode: episode, resumeAt: position, preferences: UserPreferences.shared)
+                TitleWarmup.shared.pageLoaded(search, details: details)
+                let (episode, position) = try pick(self, details)
+                await start.play(details, episode, position)
             } catch {
                 guard current(), !(error is CancellationError) else { return }
-                if let pending { appState.player.endPending(pending) }
-                appState.presentError("Couldn't play \(title): \(error.localizedDescription)")
+                start.report("Couldn't play \(title): \(error.localizedDescription)")
             }
         }
     }
@@ -6123,7 +6148,11 @@ extension LibraryStore {
     /// player opens at once and the title's page loads behind its spinner.
     func playSuggestion(_ title: RecommendationTitle, appState: AppState) {
         guard let source = title.sources.first else { return }
-        openAndPlay(title.name, provider: source.providerID ?? source.providerName, url: source.url, appState: appState) { store, details in
+        let page = DetailCoordinate.libraryItem(id: source.id, provider: source.providerName, providerID: source.providerID, url: source.url)
+        openAndPlay(title.name, provider: source.providerID ?? source.providerName, url: source.url, appState: appState, savedData: { store in
+            guard let saved = await appState.savedDetails(for: page) else { return nil }
+            return saved.isSeries ? (try? store.startingPoint(in: saved, itemID: source.id))?.episode?.data : saved.movieData
+        }) { store, details in
             try store.startingPoint(in: details, itemID: source.id)
         }
     }
