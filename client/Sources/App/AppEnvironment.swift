@@ -37,6 +37,14 @@ enum AppEnvironment {
         root()?.appendingPathComponent(component, isDirectory: true)
     }
 
+    /// Application Support/CloudStream/`component`, or the same folder under the isolated test root.
+    static func supportDirectory(_ component: String) -> URL {
+        if let isolated = directory(component) { return isolated }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return support.appendingPathComponent("CloudStream", isDirectory: true).appendingPathComponent(component, isDirectory: true)
+    }
+
     /// A crash-fixture child process (debug builds only) keeps its stores on
     /// disk under its private root, so a second process can reopen exactly
     /// what the killed one left. Every other isolated run stays in memory.

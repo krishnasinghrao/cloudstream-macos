@@ -15,7 +15,7 @@ struct RootView: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { true }
 
     @Environment(AppState.self) private var appState
-    @State private var windowSession = WindowSession()
+    @State private var windowSession = WindowSession(waitForEngine: { try await AppState.shared.waitForUsableEngine() })
     @State private var showOnboarding = !UserPreferences.shared.onboardingComplete && !AppLock.shared.isLocked
 
     /// A still open over this window; not while it fills the screen in
@@ -187,6 +187,8 @@ private struct ProblemBanners: View {
     /// Height of the title bar + toolbar, so banners sit below the toolbar's
     /// search field instead of covering it.
     @State private var toolbarInset: CGFloat = 52
+    @State private var asksAboutExtensions = false
+    @State private var asksAboutLibrary = false
 
     private var libraryFailure: String? {
         LibraryStore.shared.readFailure ?? LibraryStore.shared.pendingProgressFailure ?? LibraryStore.shared.identityMigrationFailure
@@ -195,12 +197,17 @@ private struct ProblemBanners: View {
     var body: some View {
         let isLocked = AppLock.shared.isLocked
         VStack(alignment: .trailing, spacing: 8) {
-            if appState.player.session == nil, !isLocked {
+            // Also while a video plays: it has a window of its own.
+            if !isLocked {
                 if let transient = appState.transientError {
                     ErrorBanner(message: transient, isTransient: true) {
                         appState.dismissTransientError()
                     }
                     .transition(bannerTransition(reduceMotion: reduceMotion))
+                } else if appState.isExtensionListDamaged {
+                    ErrorBanner(message: "CloudStream's list of extensions is damaged, so none of them runs.", isTransient: false,
+                                actionTitle: "Repair…") { asksAboutExtensions = true }
+                        .transition(bannerTransition(reduceMotion: reduceMotion))
                 } else if case .error(let message) = appState.daemonState {
                     ErrorBanner(message: message, isTransient: false,
                                 actionTitle: "Retry") { DaemonSupervisor.shared.restart() }
@@ -215,23 +222,57 @@ private struct ProblemBanners: View {
         .padding(.top, toolbarInset + 8)
         .ignoresSafeArea()
         .background(ToolbarInsetReader(inset: $toolbarInset).frame(width: 0, height: 0))
+        .confirmationDialog("Start again without extensions?", isPresented: $asksAboutExtensions) {
+            Button("Start Without Extensions", role: .destructive) { appState.startWithoutExtensions() }
+            Button("Try Again") { DaemonSupervisor.shared.restart() }
+        } message: {
+            Text("The damaged list is kept under another name. Your library stays. To get the repositories back, choose Settings ▸ General ▸ Import Backup, then install the extensions again.")
+        }
+        .confirmationDialog("Set the damaged library aside?", isPresented: $asksAboutLibrary) {
+            Button("Set Aside and Import a Backup…", role: .destructive) {
+                let isOpen = LibraryStore.shared.perform {
+                    _ = try LibraryStore.shared.setDamagedLibraryAside(profileStoreName: activeStoreName)
+                    try DownloadService.shared.retryRestoringQueue()
+                }
+                if isOpen { BackupService.shared.importInteractively(appState: appState) }
+            }
+            Button("Try Again", action: retryLibrary)
+        } message: {
+            Text("macOS can't open the file that holds this profile's library. It is kept under another name, and CloudStream starts with an empty one that you can fill from a daily backup.")
+        }
+        .onLock {
+            asksAboutExtensions = false
+            asksAboutLibrary = false
+        }
+    }
+
+    private var activeStoreName: String? {
+        let profile = ProfileStore.shared.active
+        return profile.isDefault ? nil : profile.storeName
+    }
+
+    private func retryLibrary() {
+        LibraryStore.shared.perform {
+            try LibraryStore.shared.retryLibrary(profileStoreName: activeStoreName)
+            try DownloadService.shared.retryRestoringQueue()
+        }
     }
 
     private func libraryBanner(_ failure: String) -> some View {
-        let isIdentityUpdate = LibraryStore.shared.readFailure == nil && LibraryStore.shared.pendingProgressFailure == nil
-        return ErrorBanner(message: isIdentityUpdate ? "Couldn't update the library: \(failure)" : LibraryStore.shared.readFailure == nil
-            ? "Couldn't save playback progress: \(failure)" : "Couldn't load the library: \(failure)", isTransient: false,
-            actionTitle: isIdentityUpdate ? "Retry Library Update" : LibraryStore.shared.readFailure == nil ? "Retry Saving" : "Retry Library") {
-            let profile = ProfileStore.shared.active
-            LibraryStore.shared.perform {
-                if isIdentityUpdate {
-                    try LibraryStore.shared.migrateProviderIdentities(providers: LibraryIdentityMigration.catalog(plugins: appState.providers))
-                    return
+        let store = LibraryStore.shared
+        return Group {
+            if store.readFailure != nil {
+                ErrorBanner(message: "Couldn't load the library: \(failure)", isTransient: false,
+                            actionTitle: store.canSetLibraryAside ? "Repair Library…" : "Retry Library") {
+                    if store.canSetLibraryAside { asksAboutLibrary = true } else { retryLibrary() }
                 }
-                try LibraryStore.shared.flushPendingProgress()
-                if LibraryStore.shared.readFailure != nil {
-                    try LibraryStore.shared.retryOpeningStores(profileStoreName: profile.isDefault ? nil : profile.storeName)
-                    try DownloadService.shared.retryRestoringQueue()
+            } else if store.pendingProgressFailure != nil {
+                ErrorBanner(message: "Couldn't save playback progress: \(failure)", isTransient: false, actionTitle: "Retry Saving") {
+                    store.perform { try store.flushPendingProgress() }
+                }
+            } else {
+                ErrorBanner(message: "Couldn't update the library: \(failure)", isTransient: false, actionTitle: "Retry Library Update") {
+                    store.perform { try store.migrateProviderIdentities(providers: LibraryIdentityMigration.catalog(plugins: appState.providers)) }
                 }
             }
         }
@@ -350,7 +391,7 @@ struct DetailsDestinationView: View {
                     Button("Retry") { reloadToken += 1 }
                 }
             } else {
-                ProgressView()
+                ProgressView { if !appState.isEngineBootstrapped { Text("Starting…") } }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -361,9 +402,10 @@ struct DetailsDestinationView: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(runsUnderToolbar ? .hidden : .visible, for: .windowToolbar)
         // Details shown from an earlier engine or provider configuration are
-        // revalidated as soon as a usable engine can answer.
+        // revalidated as soon as a usable engine can answer, and a page that
+        // failed for want of one is loaded.
         .onChange(of: appState.isEngineBootstrapped) { _, usable in
-            if usable, appState.detailsAreStale(for: coordinate) { reloadToken += 1 }
+            if usable, (details == nil && loadError != nil) || appState.detailsAreStale(for: coordinate) { reloadToken += 1 }
         }
         .onChange(of: appState.extensions.providerGeneration) { _, _ in
             if appState.isEngineBootstrapped, appState.detailsAreStale(for: coordinate) { reloadToken += 1 }

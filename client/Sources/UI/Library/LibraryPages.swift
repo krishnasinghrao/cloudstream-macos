@@ -25,72 +25,31 @@ struct PageEditorSheet: View {
     let request: PageEditorRequest
     @Environment(WindowSession.self) private var windowSession
     @Environment(AppState.self) private var appState
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var failure: String?
-    @FocusState private var nameFocused: Bool
 
-    private var isRename: Bool {
-        if case .rename = request.mode { return true }
-        return false
+    private var currentName: String? {
+        if case .rename(_, let currentName) = request.mode { return currentName }
+        return nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(isRename ? "Rename Page" : "New Page").font(.headline)
-            TextField("Name", text: $name, prompt: Text("Favorite Episodes"))
-                .textFieldStyle(.roundedBorder)
-                .focused($nameFocused)
-                .onSubmit(save)
-                .onChange(of: name) { failure = nil }
-            if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.red)
-            } else if !isRename {
-                Text("Pages hold the titles and single episodes you choose. Right-click any title or episode and choose Add to Page.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(isRename ? "Rename" : "Create", action: save)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(LibraryPage.normalizedName(name) == nil)
-            }
-        }
-        .padding(20)
-        .frame(width: 380)
-        .onAppear {
-            if case .rename(_, let currentName) = request.mode { name = currentName }
-            nameFocused = true
-        }
-        .onChange(of: ProfileStore.shared.activeID) { dismiss() }
-        .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { dismiss() } }
+        NameSheet(title: currentName == nil ? "New Page" : "Rename Page", prompt: "Favorite Episodes",
+                  hint: "Pages hold the titles and single episodes you choose. Right-click any title or episode and choose Add to Page.",
+                  currentName: currentName, save: save)
     }
 
-    private func save() {
-        guard LibraryPage.normalizedName(name) != nil else { return }
+    private func save(_ name: String) throws {
         let store = LibraryStore.shared
-        do {
-            switch request.mode {
-            case .rename(let pageID, _):
-                try store.renamePage(id: pageID, to: name)
-            case .create(let addition):
-                let pageID = try store.createPage(named: name)
-                if let addition {
-                    try store.setPageMembership(pageID: pageID, details: addition.details, episode: addition.episode, isMember: true)
-                    appState.presentNotice("Added to “\(LibraryPage.normalizedName(name) ?? name)”")
-                } else {
-                    windowSession.navigateTo(.page(pageID))
-                }
+        switch request.mode {
+        case .rename(let pageID, _):
+            try store.renamePage(id: pageID, to: name)
+        case .create(let addition):
+            let pageID = try store.createPage(named: name)
+            if let addition {
+                try store.setPageMembership(pageID: pageID, details: addition.details, episode: addition.episode, isMember: true)
+                appState.presentNotice("Added to “\(name)”")
+            } else {
+                windowSession.navigateTo(.page(pageID))
             }
-            dismiss()
-        } catch {
-            failure = error.localizedDescription
         }
     }
 }

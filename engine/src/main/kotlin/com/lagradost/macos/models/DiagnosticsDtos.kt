@@ -39,6 +39,7 @@ data class ProviderTestStepDto(
 @Serializable
 data class ProviderTestResultDto(
     val provider: String,
+    val providerId: String,
     /** "pass" | "partial" | "fail" */
     val status: String,
     val steps: List<ProviderTestStepDto> = emptyList(),

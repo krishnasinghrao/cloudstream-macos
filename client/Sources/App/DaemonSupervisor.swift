@@ -316,7 +316,8 @@ final class DaemonSupervisor {
 
     private func dataRootInUse(_ outcome: StaleEngineReaper.Outcome) {
         guard wantsEngine, launch == nil else { return }
-        if case .reaped = outcome {
+        // Stopped, or gone by itself just now: the data is free again.
+        if outcome != .heldByAnotherOwner {
             requestTransition()
             return
         }
@@ -392,7 +393,8 @@ final class DaemonSupervisor {
                 // Credentials and the token reach the engine only after it proved itself.
                 await DaemonClient.shared.updateEndpoint(.init(port: current.endpoint.port, token: current.endpoint.token))
                 if await MainActor.run(body: { AppLock.shared.isLocked }) {
-                    _ = try? await DaemonClient.shared.setAppLock(locked: true)
+                    // In line with the app's other lock messages, so that an unlock can't be overtaken.
+                    await AppLock.shared.syncDaemonLockState()
                 }
                 guard !Task.isCancelled, isCurrent(current) else { return }
                 endpoint = current.endpoint

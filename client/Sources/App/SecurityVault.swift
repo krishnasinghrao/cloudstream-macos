@@ -1,9 +1,10 @@
 import Foundation
 import Security
 
-/// SEC-02: Ephemeral bearer token generation.
+/// SEC-02: 32 secure random bytes as hex. The AI server's token and the
+/// engine check's nonces are made here too.
 ///
-/// The token is 32 cryptographically secure random bytes (64 hex chars),
+/// The engine's token is 32 cryptographically secure random bytes (64 hex chars),
 /// generated in Swift at every app launch via `SecRandomCopyBytes`, passed to
 /// the daemon over **stdin** (never argv — `ps` is world-readable), kept
 /// strictly in memory, and never written to persistent disk, defaults, or

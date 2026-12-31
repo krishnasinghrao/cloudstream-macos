@@ -2,7 +2,6 @@ import Foundation
 
 /// Abstraction between the stdio JSON-RPC 2.0 server and the running app's bridge.
 protocol MCPBackendClient: Sendable {
-    func listTools() async throws -> [MCPToolDefinition]
     func callTool(name: String, arguments: [String: MCPJSONValue]?) async throws -> MCPToolCallResponse
 }
 
@@ -37,14 +36,6 @@ enum MCPBackendError: LocalizedError, Sendable, Equatable {
             return "CloudStream's MCP bridge sent an answer that could not be read."
         case .timedOut:
             return "CloudStream did not answer in time. A confirmation may still be waiting in the app."
-        }
-    }
-
-    /// Errors that mean the app can't answer right now, so the bundled catalog stands in for `tools/list`.
-    var allowsCatalogFallback: Bool {
-        switch self {
-        case .bridgeUnavailable, .missingToken, .unauthorized, .locked, .timedOut: return true
-        case .forbidden, .http, .payloadTooLarge, .badResponse: return false
         }
     }
 }
@@ -180,16 +171,6 @@ final class MCPBridgeHTTPClient: MCPBackendClient, @unchecked Sendable {
         return String(data: data.prefix(500), encoding: .utf8)
     }
 
-    func listTools() async throws -> [MCPToolDefinition] {
-        let request = try makeRequest(path: "/mcp/tools", timeout: 10)
-        let data = try await perform(request)
-        do {
-            return try JSONDecoder().decode([MCPToolDefinition].self, from: data)
-        } catch {
-            throw MCPBackendError.badResponse
-        }
-    }
-
     func callTool(name: String, arguments: [String: MCPJSONValue]?) async throws -> MCPToolCallResponse {
         let body = try JSONEncoder().encode(MCPToolCallRequest(name: name, arguments: arguments))
         guard body.count <= MCPLimits.maxBridgeRequestBytes else {
@@ -280,12 +261,11 @@ struct MCPLineFramer {
 /// response, as the MCP specification asks.
 actor MCPJSONRPCServer {
     private let backend: any MCPBackendClient
-    private let fallbackTools: [MCPToolDefinition]
+    private let tools: [MCPToolDefinition]
     private let writeLine: @Sendable (Data) -> Void
     /// True for one-request-one-answer transports (Streamable HTTP): `tools/call` answers from `handleLine`.
     private let inlineToolCalls: Bool
     private var inFlight: [String: Task<Void, Never>] = [:]
-    private(set) var negotiatedProtocolVersion: String?
 
     static let instructions = """
     CloudStream is a media library and player on this Mac. Every tool result is a JSON envelope: \
@@ -298,12 +278,12 @@ actor MCPJSONRPCServer {
 
     init(
         backend: any MCPBackendClient,
-        fallbackTools: [MCPToolDefinition] = MCPToolCatalog.all,
+        tools: [MCPToolDefinition] = MCPToolCatalog.all,
         inlineToolCalls: Bool = false,
         writeLine: @escaping @Sendable (Data) -> Void
     ) {
         self.backend = backend
-        self.fallbackTools = fallbackTools
+        self.tools = tools
         self.inlineToolCalls = inlineToolCalls
         self.writeLine = writeLine
     }
@@ -388,7 +368,6 @@ actor MCPJSONRPCServer {
             let requested = paramsObject["protocolVersion"]?.stringValue
             let version = requested.flatMap { MCPLimits.supportedProtocolVersions.contains($0) ? $0 : nil }
                 ?? MCPLimits.protocolVersion
-            negotiatedProtocolVersion = version
             var result: [String: MCPJSONValue] = [
                 "protocolVersion": .string(version),
                 "capabilities": .object([
@@ -422,14 +401,6 @@ actor MCPJSONRPCServer {
 
         case "tools/list":
             guard let id else { return nil }
-            let tools: [MCPToolDefinition]
-            do {
-                tools = try await backend.listTools()
-            } catch let error as MCPBackendError where error.allowsCatalogFallback {
-                tools = fallbackTools
-            } catch {
-                return emitError(id: id, code: MCPJSONRPCErrorCode.internalError, message: error.localizedDescription)
-            }
             return emitResult(id: id, result: Self.finish(["tools": .array(tools.map { $0.mcpWireObject() })], modern: modern, cacheable: true))
 
         case "tools/call":

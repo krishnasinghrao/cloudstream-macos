@@ -165,7 +165,9 @@ final class AppLock {
         let active = ProfileStore.shared.active
         if (profile.requiresUnlock || active.requiresUnlock), profile.id != active.id {
             let reason = profile.requiresUnlock ? "switch to \(profile.name)" : "leave \(active.name)"
-            guard case .success = await authenticator(reason) else { return false }
+            let authority = generation
+            // The app may have locked while the prompt was open.
+            guard case .success = await authenticator(reason), !isLocked, generation == authority else { return false }
         }
         do {
             WindowSessionRegistry.shared.commitEdits()

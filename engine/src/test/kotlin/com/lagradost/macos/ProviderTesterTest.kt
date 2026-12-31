@@ -63,8 +63,9 @@ class ProviderTesterTest {
 
     @Test
     fun `healthy provider passes every step`() = runBlocking {
-        val result = ProviderTester.test(Fixture("Healthy"))
+        val result = ProviderTester.test(Fixture("Healthy").apply { sourcePlugin = "inst" })
         assertEquals("pass", result.status)
+        assertEquals("inst:Healthy", result.providerId, "two extensions may bring a provider of one name")
         assertEquals(listOf("search", "details", "links"), result.steps.map { it.name })
     }
 

@@ -37,6 +37,21 @@ final class EnginePolicyTests: XCTestCase {
         let ready = AsyncStream<EngineConnection> { $0.yield(connection); $0.finish() }
         try await EngineConnection.awaitUsable(in: ready)
     }
+
+    func testADamagedExtensionListIsKeptUnderAnotherName() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("engine-state-\(UUID().uuidString)", isDirectory: true)
+        let state = root.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("{\"version\":3,".utf8).write(to: state.appendingPathComponent("state.json"))
+        try EngineDataRoot.setStateAside(in: root)
+        let kept = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        XCTAssertTrue(kept.lastPathComponent.hasPrefix("state damaged "), kept.lastPathComponent)
+        XCTAssertFalse(kept.lastPathComponent.contains(":"))
+        XCTAssertEqual(try Data(contentsOf: kept.appendingPathComponent("state.json")), Data("{\"version\":3,".utf8), "the bytes stay")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: state.path), "the engine makes a new one")
+    }
+
     func testRecoveryUsesCappedBackoffFiniteBudgetAndMonotonicCrashWindow() {
         var policy = EngineRecoveryPolicy()
         policy.maximumRetries = 4

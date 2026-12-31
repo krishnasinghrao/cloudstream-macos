@@ -41,7 +41,7 @@ rather than claiming it.
 | **Idle CPU** | `< 0.5%` for each process | About 0.1 % (app) and 0.2 % (engine), without extensions: on Home, minimized, hidden, with a paused video and after one (the build of 27 December 2026 on GitHub's Mac). CI fails a package that is far over it (`scripts/idle_cost.py`) |
 | **Idle memory** | `< 160 MB`, app and engine together, without extensions | Not settled: 51 or 150 MB for the app in two samples, 73 MB for the engine. A running extension adds a process of 260 to 360 MB, which is why few run at once on a Mac with 8 GB. CI fails a package that holds twice the goal on Home |
 | **App window** | `< 200 ms` to the first window with the saved library | Not measured from the click |
-| **Engine ready** | `< 1,200 ms` to the first `/health` answer | Not measured on a user's Mac |
+| **Engine ready** | `< 1,200 ms` to the first `/health` answer | Not yet measured on a user's Mac: `engine.answered` in `client.log` has it, counted from the app's start |
 | **4K playback, downloads** | `< 2.5%` CPU for 4K HEVC with hardware decoding, `< 1.0%` for a download that ffmpeg copies | Not measured: GitHub's Macs have no hardware decoding |
 
 Decoded artwork counts against the idle RAM budget only after macOS reports memory pressure: the cache keeps up to 256 MB while the app is in use, trims to 128 MB when the app is in the background (half of each on a Mac with less than 12 GB, because Core Animation holds a second copy of every drawn picture), and to 48 MB under memory pressure. Card-sized thumbnails on disk make the trimmed artwork cheap to bring back.

@@ -105,10 +105,14 @@ actor OpenSubtitlesAccount {
     func session(rejected: String? = nil) async throws -> OpenSubtitlesSession? {
         guard let login = try current() else { return nil }
         if let session = validSession(login), session.token != rejected { return session }
-        if let renewal {
-            do { return try await renewal.value } catch OpenSubtitlesError.wrongPassword { throw OpenSubtitlesError.signInAgain }
-        }
         let mine = generation
+        if let renewal {
+            let renewed: OpenSubtitlesSession
+            do { renewed = try await renewal.value } catch OpenSubtitlesError.wrongPassword { throw OpenSubtitlesError.signInAgain }
+            // Signed out, or in as someone else, during the wait.
+            guard mine == generation else { throw CancellationError() }
+            return renewed
+        }
         let client = client
         let task = Task { try await client.logIn(username: login.username, password: login.password) }
         renewal = task

@@ -171,7 +171,7 @@ final class ArtworkLoader {
         if !force, let request, completion?.request == request, completion?.asset != nil { return }
         completion = nil
         guard let request else { return }
-        let image = await cache.image(for: request.url, headers: request.headers, rendition: request.rendition, urgent: urgent)
+        let image = await cache.image(for: request.url, headers: request.headers, rendition: request.rendition, urgent: urgent, retry: force)
         guard !Task.isCancelled, generation == token else { return }
         completion = Completion(request: request, asset: image.flatMap { ArtworkAsset(image: $0) })
     }
@@ -183,6 +183,31 @@ final class ArtworkLoader {
     func release() {
         generation = UUID()
         completion = nil
+    }
+}
+
+/// Raised when the network is back or a new engine, whose proxy carries all
+/// artwork, is ready: pictures on screen that failed without it are asked for
+/// again. Those that are there aren't touched.
+@Observable @MainActor
+final class ArtworkRetry {
+    static let shared = ArtworkRetry()
+    private(set) var generation = 0
+
+    func bump() {
+        ImageCache.shared.forgetFailures()
+        generation += 1
+    }
+}
+
+extension View {
+    /// Loads a view's artwork, and again after a failure `ArtworkRetry` covers.
+    func loadsArtwork(_ request: ArtworkRequest?, with loader: ArtworkLoader, cache: ImageCache = .shared, urgent: Bool = false) -> some View {
+        task(id: request) { await loader.load(request, cache: cache, urgent: urgent) }
+            .onChange(of: ArtworkRetry.shared.generation) {
+                guard case .failure = loader.phase(for: request, cache: cache) else { return }
+                Task { await loader.load(request, cache: cache, urgent: urgent) }
+            }
     }
 }
 

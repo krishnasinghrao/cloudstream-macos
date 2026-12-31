@@ -298,7 +298,5 @@ final class LibraryPagesTests: XCTestCase {
             XCTAssertEqual(HomeShelf(storageValue: shelf.storageValue), shelf)
         }
         XCTAssertNil(HomeShelf(storageValue: "nonsense"))
-        XCTAssertEqual(UserPreferences.homeShelf(from: WatchType.completed.rawValue), .collection(.completed))
-        XCTAssertEqual(UserPreferences.homeShelf(from: nil), .default)
     }
 }

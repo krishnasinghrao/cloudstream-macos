@@ -168,6 +168,12 @@ final class DaemonClientTests: XCTestCase {
                        "https://evil.example/repo.json")
     }
 
+    func testARepositoryAddressInCapitalsIsTheSameAddress() {
+        for raw in ["HTTPS://x.example/r.json", "HTTP://x.example/r.json", "Https://x.example/r.json", "x.example/r.json"] {
+            XCTAssertEqual(DaemonClient.normalizeRepoUrl(raw), "https://x.example/r.json")
+        }
+    }
+
     func testPostStreamsDecodeEventsAndStopAtDone() async throws {
         let linksBody = """
         {"type":"link","link":{"url":"https://example.com/video","name":"東京 🎬","source":"test","quality":720,"type":"video"}}
@@ -186,9 +192,9 @@ final class DaemonClientTests: XCTestCase {
         XCTAssertEqual(links.first?.link?.name, "東京 🎬")
 
         let testsBody = """
-        {"type":"result","result":{"provider":"Café","status":"ok","steps":[]}}
+        {"type":"result","result":{"provider":"Café","providerId":"inst:Café","status":"ok","steps":[]}}
         {"type":"done","total":1}
-        {"type":"result","result":{"provider":"late","status":"ok","steps":[]}}
+        {"type":"result","result":{"provider":"late","providerId":"inst:late","status":"ok","steps":[]}}
 
         """
         let testsServer = try NWListenerMock(body: [Data(testsBody.utf8)])
@@ -218,6 +224,28 @@ final class DaemonClientTests: XCTestCase {
         XCTAssertEqual(request["data"] as? String, "episode")
         XCTAssertEqual(request["refresh"] as? Bool, false, "ordinary resolution keeps the engine's caches")
         XCTAssertNil(request["budgetMs"])
+    }
+
+    func testARefusedStreamKeepsTheEnginesReason() async throws {
+        let server = try RangeHTTPServer()
+        // The fixture answers a refusal with the text "error".
+        server.set("/links/stream", .init(body: Data(), status: 422))
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: server.port, token: "t"))
+        do {
+            for try await _ in client.linksStream(provider: "inst:Provider", data: "episode") {}
+            XCTFail("a refusal must be thrown")
+        } catch { XCTAssertEqual(error.localizedDescription, "error") }
+
+        let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(URL(string: "http://127.0.0.1/links/stream")), statusCode: 422,
+                                                     httpVersion: nil, headerFields: nil))
+        let reason = "The extension is turned off. Turn it on in Settings ▸ Extensions."
+        XCTAssertThrowsError(try DaemonClient.validate(response, data: Data(#"{"error":"provider_unavailable","detail":"\#(reason)"}"#.utf8))) {
+            XCTAssertEqual($0.localizedDescription, reason)
+        }
+        XCTAssertThrowsError(try DaemonClient.validate(response, data: Data())) {
+            XCTAssertEqual($0.localizedDescription, "The engine couldn't complete that request (error 422).")
+        }
     }
 
     // MARK: - Stream completion

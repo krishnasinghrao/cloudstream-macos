@@ -1,4 +1,4 @@
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v6).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 struct IsolationHealthDto: Codable, Sendable, Hashable {
     /// `worker` (one sandboxed process per extension) or `in-process`.

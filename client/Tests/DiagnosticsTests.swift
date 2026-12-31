@@ -4,16 +4,13 @@ import XCTest
 /// Log handling and test reports.
 final class DiagnosticsTests: XCTestCase {
     @MainActor
-    func testSupportBundleSerializesMissingEngineValuesAsNull() async throws {
-        await DaemonClient.shared.clearEndpoint()
-        let state = AppState.shared
-        let data = await DiagnosticsExporter.bundle(appState: state)
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let application = try XCTUnwrap(root["app"] as? [String: Any])
-        XCTAssertEqual(root["format"] as? String, "cloudstream-support-bundle-v1")
-        XCTAssertTrue(application["isolationMode"] is NSNull)
-        XCTAssertTrue(application["extensionsSandboxed"] is NSNull)
-        XCTAssertNotNil(root["engine"], "an unavailable engine must still produce an inspectable support bundle")
+    func testAnExportSaysWhatRanBeforeItsLogs() throws {
+        let text = DiagnosticsView.exportText(appState: .shared, tests: [
+            ProviderTestResultDto(provider: "P", providerId: "inst:P", status: "pass", steps: []),
+        ])
+        let parts = ["CloudStream for Mac diagnostics", "safe mode off", "== Extensions ==", "P: PASS", "== Engine log ==", "== App log =="]
+        let places = try parts.map { part in try XCTUnwrap(text.range(of: part), part).lowerBound }
+        XCTAssertEqual(places, places.sorted())
     }
 
     func testRedactorRemovesSecrets() {
@@ -98,7 +95,7 @@ final class DiagnosticsTests: XCTestCase {
 
     @MainActor
     func testReportFormatting() {
-        let result = ProviderTestResultDto(provider: "P", status: "partial", steps: [
+        let result = ProviderTestResultDto(provider: "P", providerId: "inst:P", status: "partial", steps: [
             ProviderTestStepDto(name: "search", ok: true, latencyMs: 120, detail: "3 results"),
             ProviderTestStepDto(name: "links", ok: false, latencyMs: nil, detail: "0 streams"),
         ])
@@ -107,6 +104,13 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(report.contains("✓ search (120 ms): 3 results"))
         XCTAssertTrue(report.contains("✗ links: 0 streams"))
         XCTAssertNil(ProviderStatDto(provider: "x", success: 0, failure: 0, lastError: nil, lastLatencyMs: 0).successRate)
+    }
+
+    @MainActor
+    func testAFailedSignInNamesTheProviderAndTheReason() {
+        let id = String(repeating: "3fa9", count: 16)
+        XCTAssertEqual(AppState.credentialMessage(["\(id):Films": "Keychain is locked or inaccessible."]),
+                       "Couldn't sign in again to Films: Keychain is locked or inaccessible. Check them in Extensions.")
     }
 
     @MainActor

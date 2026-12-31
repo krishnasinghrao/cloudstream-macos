@@ -52,7 +52,6 @@ final class ExtensionsStore {
     private(set) var repositoryActivities: [String: String] = [:]
     private(set) var pendingEnabled: [String: Bool] = [:]
     private(set) var catalogRevision: UInt64 = 0
-    private(set) var lastUpdateResults: [UpdateResultDto] = []
     var operationError: String?
     var refreshError: String?
 
@@ -67,6 +66,8 @@ final class ExtensionsStore {
     @ObservationIgnored private var providerFingerprint: [String] = []
     /// Called after `plugins` holds a changed provider set.
     @ObservationIgnored var onProvidersChanged: (@MainActor () -> Void)?
+    /// Called after a refresh that read everything, so after each change made here.
+    @ObservationIgnored var onRefreshed: (@MainActor () -> Void)?
     /// Called after an uninstall or a repository removal took extensions
     /// away, with the provider IDs and names they registered and those of
     /// the extensions still installed.
@@ -137,6 +138,7 @@ final class ExtensionsStore {
             announceBackgroundUpdates(loadedSettings.lastBackgroundRefresh)
         }
         refreshError = errors.isEmpty ? nil : "Couldn't refresh saved extensions: " + errors.joined(separator: "; ")
+        if errors.isEmpty { onRefreshed?() }
         return errors.isEmpty
     }
 
@@ -173,7 +175,8 @@ final class ExtensionsStore {
         let targets = repositories.filter { repo in repo.discoveredVia.map { !known.contains($0) } ?? true }
         await perform(key: "sync-all", activity: "Syncing…", activityKey: "sync-all") {
             var failed: [String] = []
-            for repo in targets {
+            // One removed meanwhile would be added again by its sync.
+            for repo in targets where self.repositories.contains(where: { $0.url == repo.url }) {
                 do { _ = try await self.api.syncRepo(repo.url) }
                 catch { failed.append(repo.name.isEmpty ? repo.url : repo.name) }
             }
@@ -224,8 +227,9 @@ final class ExtensionsStore {
         }
     }
 
-    func update(_ plugin: PluginDto) async {
-        await perform(key: plugin.id, activity: "Updating…") { _ = try await self.api.updatePlugin(plugin.id) }
+    /// Downloads an extension again; the engine keeps the installed version when the file is unchanged.
+    func update(_ plugin: PluginDto, activity: String = "Updating…") async {
+        await perform(key: plugin.id, activity: activity) { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
     /// User-requested diagnostic: runs every stage for this extension's providers. Each stage's
@@ -241,11 +245,6 @@ final class ExtensionsStore {
             }
             if !failed.isEmpty { self.operationError = "Test found problems: " + failed.joined(separator: " · ") }
         }
-    }
-
-    /// Downloads a hashless extension again; the engine keeps the installed version when the file is unchanged.
-    func recheck(_ plugin: PluginDto) async {
-        await perform(key: plugin.id, activity: "Checking for changes…") { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
     /// One notification per engine refresh that updated extensions automatically.
@@ -272,7 +271,6 @@ final class ExtensionsStore {
     func updateAll() async {
         await perform(key: "update-all", activity: "Updating…", activityKey: "update-all") {
             let results = try await self.api.updateAllPlugins(repoUrl: nil)
-            self.lastUpdateResults = results
             let failed = results.filter { $0.error != nil }
             if !failed.isEmpty {
                 self.operationError = failed.map { "\($0.name): \($0.error ?? "failed")" }.joined(separator: "\n")
@@ -443,14 +441,7 @@ final class RepositoryCatalogStore {
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var repositoryURL: String?
 
-    /// Posts the automatic-update summary; replaceable in tests.
-    @ObservationIgnored var notifyAutoUpdates: @MainActor ([String]) -> Void = ExtensionsStore.postAutoUpdateNotification
-    @ObservationIgnored private let defaults: UserDefaults
-
-    init(api: any ExtensionsAPI = DaemonClient.shared, defaults: UserDefaults = AppEnvironment.defaults) {
-        self.api = api
-        self.defaults = defaults
-    }
+    init(api: any ExtensionsAPI = DaemonClient.shared) { self.api = api }
 
     func load(repoURL: String) async {
         generation &+= 1

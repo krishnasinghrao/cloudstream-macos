@@ -118,9 +118,9 @@ final class ReviewFixesTests: XCTestCase {
                       "a frame written moments ago may be about to be filed")
         XCTAssertTrue(manager.fileExists(atPath: files.imageURL(stillID: kept.id, storeName: storeName).path))
         XCTAssertTrue(manager.fileExists(atPath: notes.path), "files that aren't a still's image are left alone")
-        XCTAssertEqual(GalleryFiles.stillID(ofFile: "\(orphan).thumb.jpg"), orphan)
-        XCTAssertNil(GalleryFiles.stillID(ofFile: "../\(orphan).png"))
-        XCTAssertNil(GalleryFiles.stillID(ofFile: "cover.png"))
+        XCTAssertEqual(GalleryFiles.id(ofFile: "\(orphan).thumb.jpg"), orphan)
+        XCTAssertNil(GalleryFiles.id(ofFile: "../\(orphan).png"))
+        XCTAssertNil(GalleryFiles.id(ofFile: "cover.png"))
     }
 
     // MARK: M-3 and L-10: posters found later reach page cards
@@ -366,9 +366,9 @@ final class ReviewFixesTests: XCTestCase {
 
     func testAPickedImageReportsItsRealSize() throws {
         let large = GalleryFixture.png(width: 3000, height: 2000)
-        XCTAssertEqual(CustomPosterFiles.pixelSize(of: large), CGSize(width: 3000, height: 2000),
+        XCTAssertEqual(BoundedImageDecoder.pixelSize(of: large), CGSize(width: 3000, height: 2000),
                        "not the 1024-pixel preview's size")
-        XCTAssertNil(CustomPosterFiles.pixelSize(of: Data("not an image".utf8)))
+        XCTAssertNil(BoundedImageDecoder.pixelSize(of: Data("not an image".utf8)))
         // An upright portrait stored on its side (EXIF orientation 6).
         let context = CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -376,7 +376,7 @@ final class ReviewFixesTests: XCTestCase {
         let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
         CGImageDestinationAddImage(destination, context.makeImage()!, [kCGImagePropertyOrientation: 6] as CFDictionary)
         CGImageDestinationFinalize(destination)
-        XCTAssertEqual(CustomPosterFiles.pixelSize(of: data as Data), CGSize(width: 200, height: 300))
+        XCTAssertEqual(BoundedImageDecoder.pixelSize(of: data as Data), CGSize(width: 200, height: 300))
     }
 
     // MARK: L-9: links don't start playback

@@ -16,6 +16,8 @@ final class EpisodeUpdateChecker {
     /// First run after launch waits for the engine and the user's first clicks.
     static let launchDelay: Duration = .seconds(90)
     static let runInterval: Duration = .seconds(60 * 60)
+    /// After a run that couldn't start or was cut off: asleep, offline, playing.
+    static let retryInterval: Duration = .seconds(2 * 60)
 
     private let library: LibraryStore
     private let preferences: UserPreferences
@@ -59,8 +61,10 @@ final class EpisodeUpdateChecker {
         loop = Task { [weak self] in
             do { try await Task.sleep(for: Self.launchDelay) } catch { return }
             while !Task.isCancelled {
-                await self?.runOnce(appState: appState)
-                do { try await Task.sleep(for: Self.runInterval) } catch { return }
+                let ran = await self?.runOnce(canCheck: { appState.mayUseExtensionsInBackground },
+                                              engineGeneration: { appState.connection.generation },
+                                              reportError: { appState.presentError($0) })
+                do { try await Task.sleep(for: ran == false ? Self.retryInterval : Self.runInterval) } catch { return }
             }
         }
     }
@@ -73,7 +77,7 @@ final class EpisodeUpdateChecker {
         cancelCurrentRun()
     }
 
-    /// One batch. Provider-dependent work requires restored, usable providers.
+    /// One batch at the user's own word, also while a video plays.
     func runOnce(appState: AppState) async {
         await runOnce(canCheck: { appState.isEngineBootstrapped && ConnectivityMonitor.shared.isOnline },
                       engineGeneration: { appState.connection.generation },
@@ -82,44 +86,47 @@ final class EpisodeUpdateChecker {
 
     /// The task belongs to the checker, including manual checks. Value snapshots
     /// and a captured store/lock/engine generation fence every suspension.
+    /// - Returns: false when it couldn't start or was cut off; what was not
+    ///   asked is still due then.
+    @discardableResult
     func runOnce(canCheck: @escaping @MainActor () -> Bool, engineGeneration: @escaping @MainActor () -> UInt64,
-                 reportError: @escaping @MainActor (String) -> Void) async {
-        guard preferences.checkForNewEpisodes, run == nil, canCheck(),
-              let lockGeneration = authorization() else { return }
+                 reportError: @escaping @MainActor (String) -> Void) async -> Bool {
+        guard preferences.checkForNewEpisodes else { return true }
+        guard run == nil, canCheck(), let lockGeneration = authorization() else { return false }
         let owner: LibraryStore.ProfileOperationContext
         let due: [Candidate]
         do {
             owner = try library.captureProfileOperation()
             due = try library.titlesDueForEpisodeCheck(olderThan: Self.recheckInterval, limit: Self.batchSize)
                 .map { Candidate(id: $0.id, title: $0.title, provider: $0.providerKey, url: $0.providerURL) }
-        } catch { reportError("Couldn’t read the library: \(error.localizedDescription)"); return }
+        } catch { reportError("Couldn’t read the library: \(error.localizedDescription)"); return true }
         let engine = engineGeneration()
         let current = {
             !Task.isCancelled && self.library.owns(owner) && self.authorization() == lockGeneration
                 && canCheck() && engineGeneration() == engine && self.preferences.checkForNewEpisodes
         }
-        let task = Task {
+        let task = Task { () -> Bool in
             var found: [(title: String, count: Int)] = []
             for (index, item) in due.enumerated() {
-                guard current() else { return }
+                guard current() else { return false }
                 if self.backoff.isPaused(item.provider) {
                     // Its site stopped resolving: check the title again later, without asking now.
                     try? self.library.recordEpisodeCheckAttempt(itemID: item.id)
                     continue
                 }
                 if index > 0 {
-                    do { try await Task.sleep(for: self.spacingDuration) } catch { return }
-                    guard current() else { return }
+                    do { try await Task.sleep(for: self.spacingDuration) } catch { return false }
+                    guard current() else { return false }
                 }
                 let details: DetailsDto
                 do { details = try await self.loadDetails(item.provider, item.url) }
                 catch {
-                    guard current() else { return }
+                    guard current() else { return false }
                     self.backoff.recordFailure(item.provider, error: error)
                     try? self.library.recordEpisodeCheckAttempt(itemID: item.id)
                     continue
                 }
-                guard current() else { return }
+                guard current() else { return false }
                 self.backoff.recordSuccess(item.provider)
                 do {
                     // A returned provider payload cannot redirect the check to
@@ -128,13 +135,16 @@ final class EpisodeUpdateChecker {
                     if added > 0 { found.append((item.title, added)) }
                 } catch { reportError("Couldn’t save the episode check: \(error.localizedDescription)") }
             }
-            guard current(), !found.isEmpty else { return }
+            guard current() else { return false }
+            guard !found.isEmpty else { return true }
             DaemonLog.client("episodes.new_found", fields: ["titles": String(found.count)])
             if self.preferences.notifyNewEpisodes { await self.notify(found, isCurrent: current) }
+            return true
         }
         run = task
-        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        let ran = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         run = nil
+        return ran
     }
 
     private struct Candidate {

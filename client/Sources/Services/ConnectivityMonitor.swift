@@ -142,6 +142,7 @@ final class ConnectivityMonitor {
         DaemonLog.client("network.path_changed", fields: ["online": String(online)])
         if online {
             noteNetworkChange()
+            ArtworkRetry.shared.bump()
             DownloadService.shared.resumeAfterNetworkReturn()
         } else {
             DownloadService.shared.suspendForNetworkLoss()

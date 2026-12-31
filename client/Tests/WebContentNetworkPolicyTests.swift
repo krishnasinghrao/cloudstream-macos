@@ -63,10 +63,11 @@ final class WebContentNetworkPolicyTests: XCTestCase {
         }
         for url in ["http://127.0.0.1:8080/x", "http://localhost/", "http://a.localhost/", "http://[::1]:80/", "http://[::ffff:7f00:1]/",
                     "http://169.254.169.254/", "http://[fe80::1]/", "http://192.168.0.1/", "http://user:pw@127.0.0.1/",
-                    "http://printer.local/", "http://router/", "ws://127.0.0.1:9/"] {
+                    "http://printer.local/", "http://router/", "ws://127.0.0.1:9/",
+                    "http://localhost./", "http://a.localhost.:80/", "http://printer.local./", "http://router./"] {
             XCTAssertTrue(blocked(url), url)
         }
-        for url in ["https://example.com/", "https://10.example.com/", "https://cdn.example.org:8443/a?b", "about:blank",
+        for url in ["https://example.com/", "https://example.com./", "https://10.example.com/", "https://cdn.example.org:8443/a?b", "about:blank",
                     "blob:https://example.com/uuid", "data:text/html,x"] {
             XCTAssertFalse(blocked(url), url)
         }

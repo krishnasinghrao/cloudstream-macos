@@ -177,6 +177,24 @@ final class LibraryMetadataTests: XCTestCase {
                      "TMDB is not asked about media it does not list")
     }
 
+    func testATitleWithoutEpisodesIsLookedUpAsAFilm() async throws {
+        let stub = TMDbStub([
+            "/3/movie/11": #"{"release_date":"2020-05-25","runtime":90}"#,
+            "/3/movie/11/images": #"{"posters":[]}"#,
+            "/3/tv/11": #"{"first_air_date":"2020-02-01"}"#,
+        ])
+        let client = TMDbMetadataClient(apiKey: "key", fetch: stub.fetch)
+        func query(_ type: String, _ hasEpisodes: Bool?) throws -> TMDbTitleQuery {
+            try XCTUnwrap(TMDbTitleQuery(title: "Reefs", mediaType: type, year: 2020, tmdbID: 11, imdbID: nil, hasEpisodes: hasEpisodes))
+        }
+        _ = try await client.lookup(try query("Documentary", false))
+        _ = try await client.lookup(try query("Documentary", true))
+        _ = try await client.posters(try query("Anime", false))
+        XCTAssertEqual(stub.paths, ["/3/movie/11", "/3/tv/11", "/3/movie/11", "/3/movie/11/images"])
+        XCTAssertEqual(try query("Documentary", nil).kind, .tv, "not known: as the type says")
+        XCTAssertEqual(try query("TvSeries", false).kind, .tv, "a series whose episodes aren't out yet")
+    }
+
     func testAProviderIDFromAnotherEraIsNotTrusted() async throws {
         let stub = TMDbStub([
             "/3/movie/11": #"{"release_date":"1977-05-25","runtime":121}"#,

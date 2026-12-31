@@ -1,4 +1,4 @@
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v6).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 struct SolvePendingDto: Codable, Sendable, Identifiable {
     let taskId: String

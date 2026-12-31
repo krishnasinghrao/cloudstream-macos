@@ -11,10 +11,6 @@ final class UserPreferences {
     @ObservationIgnored
     private let defaults: UserDefaults
 
-    var activeProvider: String {
-        didSet { defaults.set(activeProvider, forKey: "activeProvider") }
-    }
-
     var downloadDirectory: URL {
         didSet { defaults.set(downloadDirectory.path, forKey: "downloadDirectory") }
     }
@@ -23,9 +19,8 @@ final class UserPreferences {
         didSet { defaults.set(preferredQuality, forKey: "preferredQuality") }
     }
 
-    var subtitleLanguage: String {
-        didSet { defaults.set(subtitleLanguage, forKey: "subtitleLanguage") }
-    }
+    /// The language downloads save subtitles in.
+    var subtitleLanguage: String { preferredSubtitleLanguages.first ?? "en" }
 
     var subtitleFontSize: Double? {
         didSet { defaults.set(subtitleFontSize, forKey: "subtitleFontSize") }
@@ -66,10 +61,6 @@ final class UserPreferences {
     }
 
     static let downloadConcurrencyRange = BackupPreferencePolicy.downloadConcurrencyRange
-
-    var autoAddDownloadsToLibrary: Bool {
-        didSet { defaults.set(autoAddDownloadsToLibrary, forKey: "autoAddDownloadsToLibrary") }
-    }
 
     var onboardingComplete: Bool {
         didSet { defaults.set(onboardingComplete, forKey: "onboardingComplete") }
@@ -271,34 +262,16 @@ final class UserPreferences {
         return Array(sorted.prefix(knownSourcesLimit))
     }
 
-    /// Names only, as older builds kept them: they become sources
-    /// last used at `seen`, from no known extension.
-    static func sourcesFromNames(_ names: [String], seen: Date) -> [KnownSource] {
-        mergingSources([], names.compactMap { name -> KnownSource? in
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : KnownSource(key: LinkRanker.sourceKey(trimmed), displayName: trimmed, lastSeen: seen, providerIDs: [])
-        })
+    private static func loadKnownSources(_ defaults: UserDefaults) -> [KnownSource] {
+        guard let json = defaults.string(forKey: "knownSourceRecords"), let data = json.data(using: .utf8) else { return [] }
+        return (try? JSONDecoder().decode([KnownSource].self, from: data)) ?? []
     }
 
-    static func loadKnownSources(_ defaults: UserDefaults, now: Date = Date()) -> [KnownSource] {
-        if let json = defaults.string(forKey: "knownSourceRecords"), let data = json.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([KnownSource].self, from: data) {
-            return decoded
-        }
-        let names = defaults.stringArray(forKey: "knownSources") ?? []
-        guard !names.isEmpty else { return [] }
-        let migrated = sourcesFromNames(names, seen: now)
-        storeKnownSources(migrated, in: defaults)
-        return migrated
-    }
-
-    /// JSON text, so it travels in backups like any other string; the names
-    /// stay under the old key for older builds.
+    /// JSON text, so it travels in backups like any other string.
     private static func storeKnownSources(_ sources: [KnownSource], in defaults: UserDefaults) {
         if let data = try? JSONEncoder().encode(sources), let json = String(data: data, encoding: .utf8) {
             defaults.set(json, forKey: "knownSourceRecords")
         }
-        defaults.set(sources.map(\.displayName), forKey: "knownSources")
     }
 
     /// Forgets these sources everywhere: the list, Preferred and Avoided.
@@ -415,7 +388,6 @@ final class UserPreferences {
 
     init(defaults: UserDefaults = AppEnvironment.defaults) {
         self.defaults = defaults
-        self.activeProvider = defaults.string(forKey: "activeProvider") ?? ""
         if let raw = defaults.string(forKey: "downloadDirectory"), !raw.isEmpty {
             self.downloadDirectory = URL(fileURLWithPath: raw)
         } else {
@@ -423,17 +395,14 @@ final class UserPreferences {
                 ?? FileManager.default.temporaryDirectory
         }
         self.preferredQuality = defaults.integer(forKey: "preferredQuality")
-        self.subtitleLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
         self.subtitleFontSize = defaults.object(forKey: "subtitleFontSize") as? Double
         self.subtitleOutlineWidth = defaults.object(forKey: "subtitleOutlineWidth") as? Double
-        // Builds ≤ 1.1 persisted ARGB; mpv expects RGBA (SubtitleColor doc).
-        self.subtitleTextColor = SubtitleColor.migratingLegacy(defaults.string(forKey: "subtitleTextColor"))
-        self.subtitleBackgroundColor = SubtitleColor.migratingLegacy(defaults.string(forKey: "subtitleBackgroundColor"))
+        self.subtitleTextColor = defaults.string(forKey: "subtitleTextColor")
+        self.subtitleBackgroundColor = defaults.string(forKey: "subtitleBackgroundColor")
         self.continuousPlayback = defaults.object(forKey: "continuousPlayback") as? Bool ?? true
         self.videoFillsScreen = defaults.bool(forKey: "videoFillsScreen")
         self.maxConcurrentDownloads = Self.clampedConcurrency(defaults.object(forKey: "maxConcurrentDownloads") as? Int, fallback: 3)
         self.maxDownloadsPerProvider = Self.clampedConcurrency(defaults.object(forKey: "maxDownloadsPerProvider") as? Int, fallback: 2)
-        self.autoAddDownloadsToLibrary = defaults.object(forKey: "autoAddDownloadsToLibrary") as? Bool ?? true
         self.onboardingComplete = defaults.bool(forKey: "onboardingComplete")
         self.autoUpdateLibraryStatus = defaults.object(forKey: "autoUpdateLibraryStatus") as? Bool ?? true
         self.resumeBehavior = ResumeBehavior(rawValue: defaults.string(forKey: "resumeBehavior") ?? "") ?? .ask
@@ -471,8 +440,9 @@ final class UserPreferences {
             .flatMap { Self.posterSizeRange.contains($0) ? $0 : nil } ?? Self.standardPosterSize
         self.autoSelectSubtitles = defaults.bool(forKey: "autoSelectSubtitles")
         self.findSubtitlesAutomatically = defaults.bool(forKey: "findSubtitlesAutomatically")
-        let legacyLanguage = defaults.string(forKey: "subtitleLanguage") ?? "en"
-        self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages") ?? [legacyLanguage]
+        // Before the list there was one language.
+        self.preferredSubtitleLanguages = defaults.stringArray(forKey: "preferredSubtitleLanguages")
+            ?? [defaults.string(forKey: "subtitleLanguage") ?? "en"]
         self.subtitleFont = defaults.string(forKey: "subtitleFont")
         self.subtitleBold = defaults.bool(forKey: "subtitleBold")
         self.subtitleShadowOffset = defaults.object(forKey: "subtitleShadowOffset") as? Double ?? 0
@@ -483,7 +453,7 @@ final class UserPreferences {
             self.screenshotDirectory = AppEnvironment.directory("Screenshots") ?? (FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory).appendingPathComponent("CloudStream", isDirectory: true)
         }
-        self.homeShelf = Self.homeShelf(from: defaults.object(forKey: "homeShelf"))
+        self.homeShelf = defaults.string(forKey: "homeShelf").flatMap(HomeShelf.init(storageValue:)) ?? .default
         self.libraryViewOptions = defaults.data(forKey: "libraryViewOptions")
             .flatMap { try? JSONDecoder().decode([String: LibraryViewOptions].self, from: $0) } ?? [:]
         self.galleryViewOptions = defaults.data(forKey: "galleryViewOptions")
@@ -493,15 +463,6 @@ final class UserPreferences {
             self.recentlySearched = decoded
         } else {
             self.recentlySearched = []
-        }
-    }
-
-    /// Earlier versions stored a `WatchType` raw value.
-    static func homeShelf(from stored: Any?) -> HomeShelf {
-        switch stored {
-        case let value as String: HomeShelf(storageValue: value) ?? .default
-        case let value as Int: WatchType(rawValue: value).map { .collection(LibraryCollection($0)) } ?? .default
-        default: .default
         }
     }
 
@@ -537,10 +498,6 @@ final class UserPreferences {
         // Read as the app uses them: the stored value may be from a build
         // that wrote it another way (see `init`).
         if result["stallAction"] != nil { result["stallAction"] = .string(stallAction.rawValue) }
-        if result["subtitleTextColor"] != nil, let subtitleTextColor { result["subtitleTextColor"] = .string(subtitleTextColor) }
-        if result["subtitleBackgroundColor"] != nil, let subtitleBackgroundColor {
-            result["subtitleBackgroundColor"] = .string(subtitleBackgroundColor)
-        }
         let (values, dropped) = BackupPreferencePolicy.usable(result)
         if !dropped.isEmpty { DaemonLog.client("backup.preferences_skipped", fields: ["keys": dropped.joined(separator: ",")]) }
         return values
@@ -564,13 +521,12 @@ final class UserPreferences {
         if let v = bool("videoFillsScreen") { videoFillsScreen = v }
         if let v = int("maxConcurrentDownloads") { maxConcurrentDownloads = Self.clampedConcurrency(v, fallback: maxConcurrentDownloads) }
         if let v = int("maxDownloadsPerProvider") { maxDownloadsPerProvider = Self.clampedConcurrency(v, fallback: maxDownloadsPerProvider) }
-        if let v = bool("autoAddDownloadsToLibrary") { autoAddDownloadsToLibrary = v }
         if let v = int("preferredQuality"), v >= 0 { preferredQuality = v }
-        if let v = string("subtitleLanguage") { subtitleLanguage = v }
+        if values["preferredSubtitleLanguages"] == nil, let v = string("subtitleLanguage") { preferredSubtitleLanguages = [v] }
         if let v = double("subtitleFontSize"), (10...200).contains(v) { subtitleFontSize = v }
         if let v = double("subtitleOutlineWidth"), (0...20).contains(v) { subtitleOutlineWidth = v }
-        if let v = string("subtitleTextColor") { subtitleTextColor = SubtitleColor.migratingLegacy(v) }
-        if let v = string("subtitleBackgroundColor") { subtitleBackgroundColor = SubtitleColor.migratingLegacy(v) }
+        if let v = string("subtitleTextColor") { subtitleTextColor = v }
+        if let v = string("subtitleBackgroundColor") { subtitleBackgroundColor = v }
         if let v = bool("autoUpdateLibraryStatus") { autoUpdateLibraryStatus = v }
         if let v = string("resumeBehavior").flatMap(ResumeBehavior.init(rawValue:)) { resumeBehavior = v }
         if let v = int("nextEpisodeCountdown"), (0...120).contains(v) { nextEpisodeCountdown = v }
@@ -586,8 +542,6 @@ final class UserPreferences {
         if let v = strings("avoidedSources") { avoidedSources = v.map(LinkRanker.sourceKey) }
         if let records = string("knownSourceRecords").flatMap({ Self.sourcesFromBackup($0) }) {
             knownSources = Self.mergingSources(knownSources, records)
-        } else if let v = strings("knownSources") {
-            knownSources = Self.mergingSources(knownSources, Self.sourcesFromNames(v, seen: Date()))
         }
         if let v = bool("autoSelectSubtitles") { autoSelectSubtitles = v }
         if let v = bool("findSubtitlesAutomatically") { findSubtitlesAutomatically = v }
