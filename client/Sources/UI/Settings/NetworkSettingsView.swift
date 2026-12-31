@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Settings ▸ Network: DNS-over-HTTPS
-/// resolver and retries — all applied inside the daemon, where every
-/// provider request is made — plus a per-provider reachability test. The
-/// HTTP cache is in Settings ▸ Storage.
+/// Settings ▸ Network: the DNS-over-HTTPS resolver, applied inside the
+/// daemon, where every provider request is made, and a per-provider
+/// reachability test. The HTTP cache is in Settings ▸ Storage.
 struct NetworkSettingsView: View {
     @Environment(AppState.self) private var appState
 
@@ -62,18 +61,10 @@ struct NetworkSettingsView: View {
                 }
             }
 
-            Toggle("Retry once after a network error", isOn: binding(\.retryOnNetworkError))
-
-            // Shown once the engine reports the setting (an older engine has none).
-            if draft.githubMirror != nil {
-                Toggle("Download repositories through jsDelivr", isOn: Binding(
-                    get: { self.draft?.githubMirror ?? false },
-                    set: { self.draft?.githubMirror = $0; saveError = nil },
-                ))
-                Text("For networks that block GitHub. Repository and extension files hosted on GitHub are fetched from the jsDelivr mirror; every file is still verified exactly as before. The mirror can show updates up to 12 hours late.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Toggle("Download repositories through jsDelivr", isOn: binding(\.githubMirror))
+            Text("For networks that block GitHub. Repository and extension files hosted on GitHub are fetched from the jsDelivr mirror; every file is still verified exactly as before. The mirror can show updates up to 12 hours late.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             HStack {
                 if let saveError {
@@ -159,7 +150,6 @@ struct NetworkSettingsView: View {
     private var hasChanges: Bool {
         guard let saved, let current = effectiveDraft else { return false }
         return current.dns != saved.dns
-            || current.retryOnNetworkError != saved.retryOnNetworkError
             || current.githubMirror != saved.githubMirror
             || (current.dns == "custom" && current.customDohUrl != saved.customDohUrl)
     }
@@ -172,14 +162,14 @@ struct NetworkSettingsView: View {
     /// The picker row: filtering resolvers say so.
     static func resolverLabel(_ option: ResolverOptionDto) -> String {
         if option.id == "system" { return "System Default" }
-        return option.filtering == true ? "\(option.label) (may block streaming sites)" : option.label
+        return option.filtering ? "\(option.label) (may block streaming sites)" : option.label
     }
 
     /// The resolver footer. The system resolver is asked only when the
     /// encrypted one can't be reached, never to second-guess its answer.
     static func resolverFooter(selected: ResolverOptionDto?) -> String {
         var text = "DNS-over-HTTPS resolves provider sites through an encrypted resolver, which gets around many ISP-level blocks. The system resolver is used only if the encrypted resolver can't be reached, not when it blocks a site or says the site doesn't exist."
-        if let selected, selected.filtering == true {
+        if let selected, selected.filtering {
             text += " \(selected.label) blocks some sites, which can include streaming sites. If a provider stops loading, choose Cloudflare or System Default."
         }
         return text

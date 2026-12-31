@@ -117,6 +117,7 @@ enum DetailCoordinate: Hashable {
 final class AppState {
     static let shared = AppState()
 
+    @ObservationIgnored private let launchedAt = ContinuousClock.now
     var windowSession: WindowSession { WindowSessionRegistry.shared.routedSession }
     @ObservationIgnored private var detailsCache = DetailsCache()
     /// Title pages being loaded for a resting pointer (`prefetchDetails`).
@@ -355,7 +356,7 @@ final class AppState {
         credentialRestoreErrors = [:]
         extensions.engineChanged()
         WebViewSolverService.shared.reset()
-        // Its pin went with the old engine.
+        // An early search ended with the old engine.
         TitleWarmup.shared.reset()
         MediaResolverService.shared.reset()
         WebViewSessionService.shared.reset()
@@ -384,7 +385,7 @@ final class AppState {
     }
 
     /// Extensions restore in the background after the engine is reachable.
-    /// Poll /health until that finishes, then refresh the installed list once.
+    /// /health answers when that has finished; then refresh the installed list once.
     private func watchExtensionRestore(generation: UInt64) {
         guard healthWatchTask == nil else { return }
         healthWatchTask = Task { [weak self] in
@@ -393,18 +394,17 @@ final class AppState {
             var watch = EngineConnection.RestoreWatch(now: ContinuousClock.now)
             while !watch.expired(at: ContinuousClock.now) {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
-                let isLocked = AppLock.shared.isLocked
-                var step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: false)
+                var restored = false
                 do {
-                    let health = try await DaemonClient.shared.connectAndVerify()
+                    let health = try await DaemonClient.shared.connectAndVerify(untilRestored: true)
                     guard generation == engineGeneration, !Task.isCancelled else { return }
                     guard connection.acceptHealth(health, generation: generation) else {
                         engineRecoveryError = health.recoveryError
                         return
                     }
                     watch.note(health.extensions, at: ContinuousClock.now)
-                    step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: connection.providersRestored)
-                    if step == .bootstrap {
+                    restored = connection.providersRestored
+                    if EngineConnection.RestoreWatch.step(isLocked: AppLock.shared.isLocked, providersRestored: restored) == .bootstrap {
                         await bootstrap()
                         guard generation == engineGeneration, !Task.isCancelled else { return }
                         if isEngineBootstrapped { return }
@@ -414,6 +414,7 @@ final class AppState {
                     // A transient /health failure does not abandon restoration.
                     DaemonLog.client("engine.restore_health_retry", fields: ["error": error.localizedDescription])
                 }
+                let step = EngineConnection.RestoreWatch.step(isLocked: AppLock.shared.isLocked, providersRestored: restored)
                 do { try await Task.sleep(for: .seconds(step == .hold ? 2 : 1)) } catch { return }
                 if step == .hold { watch.hold(at: ContinuousClock.now) }
             }
@@ -474,7 +475,6 @@ final class AppState {
         }
     }
     @ObservationIgnored private var lastIdentityReconcile: IdentityReconcileFingerprint?
-    @ObservationIgnored private var legacyImportNotice = OncePerGeneration()
     @ObservationIgnored private var lastUnresolvedIdentityCount = 0
 
     /// Whether a saved title has no usable provider installation: none was
@@ -495,41 +495,10 @@ final class AppState {
     }
 
     /// Refreshes the authoritative saved state without remote repository sync.
-    /// The provider whose worker to start at launch: the Home Discover
-    /// provider, only while Home shows Discover and the app is unlocked. A
-    /// hidden Discover section never asks for it, so warming would start an
-    /// extension process for nothing.
-    static func homeWorkerToWarm(preferences: UserPreferences, locked: Bool) -> String? {
-        guard !locked, preferences.showDiscoverOnHome, !preferences.discoverProvider.isEmpty else { return nil }
-        return preferences.discoverProvider
-    }
-
     func bootstrap() async {
         guard isEngineReady else { return }
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
-        // The Home provider's worker starts during the steps below, not after
-        // them, so Home's first request finds it running.
-        if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
-            Task { await DaemonClient.shared.warmWorker(provider: provider) }
-        }
-        // Which extensions the engine keeps running also depends on the library.
-        WorkerWarmthReport.engineStarted()
-        Task { await WorkerWarmthReport.sendIfChanged() }
-        if !preferences.repositoryMigrationComplete {
-            do {
-                try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)
-                guard generation == engineGeneration, !Task.isCancelled else { return }
-                preferences.repositoryMigrationComplete = true
-            } catch {
-                guard generation == engineGeneration, !Task.isCancelled else { return }
-                // Retried on later bootstrap passes, but shown once per engine.
-                DaemonLog.client("repositories.legacy_import_failed", fields: ["error": error.localizedDescription])
-                if legacyImportNotice.shouldShow(generation: generation) {
-                    presentError("Couldn't import saved repositories: \(error.localizedDescription)")
-                }
-            }
-        }
         let refreshed = await extensions.refresh()
         guard generation == engineGeneration, !Task.isCancelled else { return }
         guard refreshed else { watchExtensionRestore(generation: generation); return }
@@ -549,7 +518,11 @@ final class AppState {
         }
         // Still the same healthy engine (no restart raced the sync)?
         if isEngineReady && refreshed {
+            let wasUsable = connection.isUsable
             guard connection.markUsable(generation: generation) else { return }
+            if !wasUsable {
+                DaemonLog.client("engine.usable", fields: ["msSinceLaunch": String(Int((ContinuousClock.now - launchedAt) / .milliseconds(1)))])
+            }
             // Downloads that waited for this engine.
             DownloadService.shared.drainQueue()
             extensionsPollTask?.cancel()
@@ -691,8 +664,7 @@ final class AppState {
     /// view owns rendering the failure — no shared "error of the top of the
     /// path" that smears one screen's error onto the next.
     /// - Parameter refresh: bypass both this cache and the daemon's (⌘R).
-    /// - Parameter background: not the user opening the page (see `DaemonClient.details`).
-    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false, background: Bool = false) async -> Result<DetailsDto, Error> {
+    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false) async -> Result<DetailsDto, Error> {
         if !refresh, let cached = detailsCache.current(coordinate, generation: detailsGeneration) { return .success(cached) }
 
         guard isEngineReady else {
@@ -706,8 +678,7 @@ final class AppState {
             let details = try await DaemonClient.shared.details(
                 provider: coordinate.requestProvider,
                 url: coordinate.url,
-                refresh: refresh,
-                background: background,
+                refresh: refresh
             )
             // Stored under the generation that requested it: a change during
             // the request leaves this entry stale rather than authoritative.
@@ -736,7 +707,7 @@ final class AppState {
               hoverPrefetches.count < Self.maxHoverPrefetches else { return }
         hoverPrefetches.insert(coordinate)
         defer { hoverPrefetches.remove(coordinate) }
-        guard case .success(let details) = await loadDetails(for: coordinate, background: true),
+        guard case .success(let details) = await loadDetails(for: coordinate),
               let logo = TitleLogos.request(details.logoUrl, headers: details.posterHeaders) else { return }
         await ImageCache.shared.prefetch([logo])
     }

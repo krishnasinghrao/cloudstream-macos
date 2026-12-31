@@ -38,6 +38,8 @@ final class MediaResolverServiceTests: XCTestCase {
         private let listener: NWListener
         private let pages: [String: (String, String)]
         private let queue = DispatchQueue(label: "fixture-server")
+        /// Connections for `/hang`, which gets no answer.
+        private var held: [NWConnection] = []
         var port: UInt16 { listener.port?.rawValue ?? 0 }
 
         init(pages: [String: (String, String)]) throws {
@@ -62,9 +64,10 @@ final class MediaResolverServiceTests: XCTestCase {
 
         private func serve(_ connection: NWConnection) {
             connection.start(queue: queue)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [pages] data, _, _, _ in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self, pages] data, _, _, _ in
                 let line = data.flatMap { String(data: $0, encoding: .utf8) }?.split(separator: "\r\n").first ?? ""
                 let path = line.split(separator: " ").dropFirst().first.map(String.init)?.components(separatedBy: "?").first ?? "/"
+                if path == "/hang" { self?.held.append(connection); return }
                 let (type, body) = pages[path] ?? ("text/plain", "")
                 let status = pages[path] == nil ? "404 Not Found" : "200 OK"
                 let response = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\n" +
@@ -84,7 +87,7 @@ final class MediaResolverServiceTests: XCTestCase {
 
     private func task(_ url: String, script: String? = nil, timeoutMs: Int64 = 15_000) -> MediaPendingDto {
         MediaPendingDto(taskId: UUID().uuidString, url: url, method: "GET", headers: [:], userAgent: nil, script: script,
-                        timeoutMs: timeoutMs, ageMs: 0)
+                        timeoutMs: timeoutMs)
     }
 
     private func waitForCompletion(_ engine: FakeEngine, seconds: Double = 20) async -> MediaCompleteRequestDto? {
@@ -153,6 +156,23 @@ final class MediaResolverServiceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(took, .milliseconds(5_900), "it waited for the page, took \(took)")
         XCTAssertLessThan(took, .milliseconds(7_500), "reported with time to spare, took \(took)")
         XCTAssertEqual(completion?.scriptResult, #""Still loading""#)
+    }
+
+    /// On Android the script runs at each request, so a page that never ends
+    /// loading (an advertisement that hangs) still gives its answer.
+    func testTheScriptAnswersOnAPageThatNeverFinishesLoading() async throws {
+        let html = """
+        <html><body><script>setTimeout(() => { window.answer = 'early'; fetch('/api/source.json'); }, 500)</script>
+        <img src="/hang"></body></html>
+        """
+        let server = try FixtureServer(pages: ["/page": ("text/html", html), "/api/source.json": ("application/json", "{}")])
+        try await server.start()
+        defer { server.stop() }
+        let engine = FakeEngine(stopOn: "never")
+        MediaResolverService.shared.start(task("http://127.0.0.1:\(server.port)/page", script: "window.answer || ''", timeoutMs: 8_000),
+                                          client: engine)
+        let completion = await waitForCompletion(engine, seconds: 10)
+        XCTAssertEqual(completion?.scriptResult, #""early""#)
     }
 
     func testAQuietPageTheEngineNoLongerWantsGivesItsSlotBack() async throws {

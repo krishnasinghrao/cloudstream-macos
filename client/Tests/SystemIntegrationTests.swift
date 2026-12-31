@@ -64,17 +64,6 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertFalse(observed.contains(true), "no Keychain read ran on the main thread")
     }
 
-    func testLegacyImportFailureIsShownOncePerEngineGeneration() {
-        // Retried silently on later bootstrap passes, shown again only for a new engine.
-        var notice = OncePerGeneration()
-        XCTAssertTrue(notice.shouldShow(generation: 4))
-        XCTAssertFalse(notice.shouldShow(generation: 4))
-        XCTAssertFalse(notice.shouldShow(generation: 4))
-        XCTAssertTrue(notice.shouldShow(generation: 5), "a restarted engine reports a failure that persists")
-        XCTAssertFalse(notice.shouldShow(generation: 5))
-        XCTAssertEqual(notice.shownGeneration, 5)
-    }
-
     func testExternalPlayerArgumentsCarryHeaders() throws {
         XCTAssertThrowsError(try ExternalPlayer.mpv.arguments(url: "https://cdn/v.m3u8", headers: ["X-Token": "t"], title: nil, startAt: nil),
             "a header other than Referer/User-Agent never goes on argv")

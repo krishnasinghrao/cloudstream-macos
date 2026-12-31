@@ -1888,8 +1888,8 @@ final class PlayerGuardTests: XCTestCase {
     private func foundNothing(_ code: String = "provider_no_data", retryable: Bool = false, status: Int? = nil,
                               message: String = "The provider returned no data for this operation.") -> LinksStreamEventDto {
         var event = LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil)
-        event.failures = [OperationFailureDto(code: code, stage: "extraction", requestId: "r", publicMessage: message, retryable: retryable,
-                                              installationId: nil, providerId: nil, redactedCause: nil, remoteStatus: status, elapsedMs: 1)]
+        event.failures = [OperationFailureDto(code: code, stage: "extraction", publicMessage: message, retryable: retryable,
+                                              installationId: nil, providerId: nil, redactedCause: nil, remoteStatus: status)]
         return event
     }
 
@@ -2529,7 +2529,8 @@ final class PlayerIntentTests: XCTestCase {
         vm.handleProgress(elapsed: 300, duration: 1440)
         vm.handleProgress(elapsed: 305, duration: 1440)
         var asked: [String] = []
-        vm.extractTrailer = { url, _ in
+        vm.extractTrailer = { url, _, provider in
+            XCTAssertEqual(provider, details.providerKey, "the title's own extension resolves its trailer")
             asked.append(url)
             throw URLError(.timedOut)
         }
@@ -2549,7 +2550,7 @@ final class PlayerIntentTests: XCTestCase {
         let refused = StreamLinkDto(url: "file:///etc/hosts", name: "refused", source: "t", quality: 1080, type: "video")
         var links = [refused, link("trailer")]
         var asked = 0
-        vm.extractTrailer = { _, _ in
+        vm.extractTrailer = { _, _, _ in
             asked += 1
             return LinksResponseDto(provider: "t", links: links, subtitles: [
                 SubtitleDto(url: "file:///etc/hosts", language: "en", label: nil, mimeType: nil),
@@ -3179,12 +3180,11 @@ final class LivePlaybackTests: XCTestCase {
         XCTAssertNil(vm.recoveryBudget.deadline)
     }
 
-    func testAManifestSampleWithMissingFieldsStillDecodes() throws {
-        let sample = try JSONDecoder().decode(MediaManifestDto.self, from: Data(#"{"kind":"hls","ended":true}"#.utf8))
+    func testAManifestSampleDecodesWithoutWhatIsNotKnown() throws {
+        let sample = try JSONDecoder().decode(MediaManifestDto.self, from: Data(#"{"kind":"hls","sequence":null,"ended":true,"event":false,"dynamic":false,"windowSeconds":null}"#.utf8))
         XCTAssertTrue(sample.ended)
         XCTAssertFalse(sample.event)
         XCTAssertNil(sample.sequence)
-        XCTAssertFalse(try JSONDecoder().decode(MediaManifestDto.self, from: Data("{}".utf8)).ended)
     }
 }
 

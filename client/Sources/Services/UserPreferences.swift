@@ -15,10 +15,6 @@ final class UserPreferences {
         didSet { defaults.set(activeProvider, forKey: "activeProvider") }
     }
 
-    var repositoryURLs: [String] {
-        didSet { defaults.set(repositoryURLs, forKey: "repositoryURLs") }
-    }
-
     var downloadDirectory: URL {
         didSet { defaults.set(downloadDirectory.path, forKey: "downloadDirectory") }
     }
@@ -420,7 +416,6 @@ final class UserPreferences {
     init(defaults: UserDefaults = AppEnvironment.defaults) {
         self.defaults = defaults
         self.activeProvider = defaults.string(forKey: "activeProvider") ?? ""
-        self.repositoryURLs = defaults.stringArray(forKey: "repositoryURLs") ?? []
         if let raw = defaults.string(forKey: "downloadDirectory"), !raw.isEmpty {
             self.downloadDirectory = URL(fileURLWithPath: raw)
         } else {
@@ -513,11 +508,6 @@ final class UserPreferences {
     private static func clampedConcurrency(_ stored: Int?, fallback: Int) -> Int {
         guard let stored, stored > 0 else { return fallback }
         return min(max(stored, downloadConcurrencyRange.lowerBound), downloadConcurrencyRange.upperBound)
-    }
-
-    var repositoryMigrationComplete: Bool {
-        get { defaults.bool(forKey: "repositoryMigrationComplete.v1") }
-        set { defaults.set(newValue, forKey: "repositoryMigrationComplete.v1") }
     }
 
     func rememberSearch(_ result: SearchResultDto) {

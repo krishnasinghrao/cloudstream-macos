@@ -21,24 +21,6 @@ final class LibraryDiscoveryTests: XCTestCase {
 
     // MARK: Discover
 
-    /// The Home provider's worker is started at launch only when Home
-    /// shows Discover, a provider is chosen and the app is unlocked.
-    func testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover() throws {
-        let suiteName = "warm-" + UUID().uuidString
-        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
-        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
-        let preferences = UserPreferences(defaults: suite)
-        preferences.discoverProvider = "P"
-        preferences.showDiscoverOnHome = true
-        XCTAssertEqual(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "P")
-        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: true), "never while locked")
-        preferences.showDiscoverOnHome = false
-        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "Discover hidden: nothing asks for it")
-        preferences.showDiscoverOnHome = true
-        preferences.discoverProvider = ""
-        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false))
-    }
-
     func testMergeAppendsPagesIntoSameShelfWithoutDuplicates() {
         let page1 = [HomePageListDto(name: "Trending", isHorizontal: false, items: [result("A"), result("B")])]
         let page2 = [
@@ -178,7 +160,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         let preferences = UserPreferences(defaults: suite)
         func provider(_ name: String) -> ProviderInfoDto {
             ProviderInfoDto(name: name, providerId: "id-" + name, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
-                            hasMainPage: true, hasQuickSearch: false, vpnStatus: "None")
+                            hasMainPage: true, vpnStatus: "None")
         }
         let list = ProviderList()
         let store = DiscoverStore(savedPages: HomePageStore(file: nil), loadProviders: { await list.value })
@@ -978,40 +960,6 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertFalse(first.isRunning)
     }
 
-    func testLibraryTitlesAreCountedByProviderForTheEngine() throws {
-        let store = LibraryStore(inMemory: true)
-        try store.upsertLibraryEntry(details: movie("u/a", year: 2001, provider: "Alpha"), watchType: .watching)
-        try store.upsertLibraryEntry(details: movie("u/b", year: 2002, provider: "Alpha"), watchType: .completed)
-        try store.upsertLibraryEntry(details: movie("u/c", year: 2003, provider: "Beta"), watchType: .planToWatch)
-        XCTAssertEqual(try store.libraryTitlesByProvider(), ["Alpha": 2, "Beta": 1])
-    }
-
-    func testLibraryCountsAreMarkedSentOnlyOnceTheEngineTakesThem() async throws {
-        let store = LibraryStore(inMemory: true)
-        let details = movie("u/a", year: 2001, provider: "Alpha")
-        try store.upsertLibraryEntry(details: details, watchType: .watching)
-        WorkerWarmthReport.engineStarted()
-        var sent: [[String: Int]] = []
-        var accepts = false
-        let send: ([String: Int]) async -> Bool = { counts in sent.append(counts); return accepts }
-
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        XCTAssertEqual(sent, [["Alpha": 1], ["Alpha": 1]], "a send the engine didn't take is tried again")
-
-        accepts = true
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        XCTAssertEqual(sent.count, 3, "unchanged counts the engine has are not sent again")
-
-        try store.removeFromLibrary(details: details)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        XCTAssertEqual(sent.last, [:], "an emptied library is sent, so the engine forgets the old counts")
-        XCTAssertEqual(sent.count, 4)
-        WorkerWarmthReport.engineStarted()
-    }
-
     func testHydratorShowsWhatOneRunLearnedTogether() async throws {
         let store = LibraryStore(inMemory: true)
         for index in 0..<5 {
@@ -1131,9 +1079,9 @@ final class LibraryDiscoveryTests: XCTestCase {
     // MARK: Background back-off after DNS failures
 
     private func dnsFailure() -> DaemonClient.DaemonError {
-        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details", requestId: "r-1",
+        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details",
             publicMessage: "The provider's site address couldn't be found.", retryable: true, installationId: nil,
-            providerId: "P", redactedCause: nil, remoteStatus: nil, elapsedMs: 0))
+            providerId: "P", redactedCause: nil, remoteStatus: nil))
     }
 
     func testProviderBackoffIsOneHourThenSixThenTwentyFour() {

@@ -81,13 +81,18 @@ actor DaemonClient {
     /// Connects and validates the IPC version handshake. The engine proves it
     /// holds the token; the token itself is not sent to /health.
     /// Throws on version mismatch, an unproven listener or daemon unavailability.
-    func connectAndVerify() async throws -> HealthDto {
+    /// - Parameter untilRestored: the engine answers when its extensions are
+    ///   restored, or as things stand after 25 seconds. It holds a request only
+    ///   for the token's owner, so ask this way only once the engine has proven itself.
+    func connectAndVerify(untilRestored: Bool = false) async throws -> HealthDto {
         guard let endpoint else { throw DaemonError.notReady }
-        guard let url = URL(string: "http://127.0.0.1:\(endpoint.port)/health") else { throw DaemonError.badURL("health") }
+        let query = untilRestored ? [URLQueryItem(name: "untilRestored", value: "1")] : []
+        guard let url = Self.requestURL(port: endpoint.port, path: "health", queryItems: query) else { throw DaemonError.badURL("health") }
         let nonce = EngineHealthProbe.makeNonce()
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         request.setValue(nonce, forHTTPHeaderField: EngineHealthProbe.nonceHeader)
+        if untilRestored { request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization") }
         let (data, response) = try await Self.session.data(for: request)
         try Self.validate(response, data: data)
         let health = try JSONDecoder().decode(HealthDto.self, from: data)
@@ -107,12 +112,6 @@ actor DaemonClient {
 
     func repos() async throws -> [RepositoryDto] {
         try await get("repos")
-    }
-
-    func importLegacyRepositories(_ urls: [String]) async throws {
-        struct Import: Encodable { let urls: [String] }
-        struct ImportResponse: Decodable { let status: String }
-        let _: ImportResponse = try await post("repos/import", body: Import(urls: urls))
     }
 
     /// Ordinary repeatable registration (backup restore). Records addresses
@@ -180,9 +179,9 @@ actor DaemonClient {
         return url
     }
 
-    func syncRepo(_ repoUrl: String, installAll: Bool = false) async throws -> RepositoryDto {
+    func syncRepo(_ repoUrl: String) async throws -> RepositoryDto {
         let normalized = Self.normalizeRepoUrl(repoUrl)
-        return try await post("repos/sync", body: ReposSyncRequestDto(repoUrl: normalized, installAll: installAll))
+        return try await post("repos/sync", body: ReposSyncRequestDto(repoUrl: normalized))
     }
 
     func repoPlugins(_ repoUrl: String) async throws -> [RepoPluginDto] {
@@ -263,10 +262,6 @@ actor DaemonClient {
         try await post("extensions/developer/install", body: DeveloperInstallRequestDto(path: path))
     }
 
-    func dismissLegacyExtensions() async throws -> ExtensionSettingsDto {
-        try await post("extensions/legacy/dismiss", body: EmptyBody())
-    }
-
     func workerLimits() async throws -> WorkerLimitsDto {
         try await get("workers/limits")
     }
@@ -337,17 +332,12 @@ actor DaemonClient {
     }
 
     /// - Parameter refresh: bypass the daemon's 10-minute details cache (⌘R).
-    /// - Parameter background: the app's own work (the library's background
-    ///   fill, episode checks, a page loaded for a resting pointer), which the
-    ///   engine doesn't count as using the extension when it ranks which ones
-    ///   to keep running.
-    func details(provider: String, url: String, refresh: Bool = false, background: Bool = false) async throws -> DetailsDto {
+    func details(provider: String, url: String, refresh: Bool = false) async throws -> DetailsDto {
         var items = [
             URLQueryItem(name: "plugin", value: provider),
             URLQueryItem(name: "url", value: url),
         ]
         if refresh { items.append(URLQueryItem(name: "refresh", value: "1")) }
-        if background { items.append(URLQueryItem(name: "background", value: "1")) }
         return try await get("details", queryItems: items)
     }
 
@@ -362,9 +352,9 @@ actor DaemonClient {
         try await post("media/inspect", body: resource)
     }
 
-    /// Runs the daemon's extractors on one URL (trailers).
-    func extract(url: String, referer: String?) async throws -> LinksResponseDto {
-        try await post("extract", body: ExtractRequestDto(url: url, referer: referer))
+    /// Resolves one URL (a trailer) in the worker of the extension that gave it.
+    func extract(url: String, referer: String?, provider: String) async throws -> LinksResponseDto {
+        try await post("extract", body: ExtractRequestDto(plugin: provider, url: url, referer: referer))
     }
 
     /// Starts the provider's `extractorVerifierJob` for a link that carries
@@ -389,23 +379,6 @@ actor DaemonClient {
     func pinWorker(provider: String) async throws -> String? {
         let response: WorkerPinResponseDto = try await post("workers/pin", body: WorkerPinRequestDto(provider: provider))
         return response.pinId
-    }
-
-    /// Starts `provider`'s extension worker in the background so the first
-    /// Home request finds it running. Failures are irrelevant: the
-    /// request itself starts the worker as before.
-    func warmWorker(provider: String) async {
-        let _: Acknowledgement? = try? await post("workers/warm", body: WorkerPinRequestDto(provider: provider))
-    }
-
-    /// Library titles by provider name, one input to which extensions the
-    /// engine keeps running. A failure only means ranking goes by use until
-    /// the counts are sent again.
-    /// - Returns: whether the engine took them.
-    @discardableResult
-    func reportLibraryTitles(_ titles: [String: Int]) async -> Bool {
-        let acknowledged: Acknowledgement? = try? await post("workers/library", body: WorkerLibraryRequestDto(titles: titles))
-        return acknowledged != nil
     }
 
     /// Releases a pin; failures are irrelevant (the engine caps every pin's
@@ -510,6 +483,16 @@ actor DaemonClient {
 
     func clearHTTPCache() async throws -> NetworkSettingsDto {
         try await post("settings/network/clearCache", body: EmptyBody())
+    }
+
+    /// The Mac's network changed, came back or woke with it: the engine drops
+    /// the connections that went quiet and asks its DNS server anew.
+    func networkChanged() async {
+        do {
+            let _: Acknowledgement = try await post("network/changed", body: EmptyBody())
+        } catch {
+            DaemonLog.client("network.engine_not_told", fields: ["error": error.localizedDescription])
+        }
     }
 
     func testConnectivity(providers: [String] = []) async throws -> [ConnectivityResultDto] {

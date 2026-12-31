@@ -161,11 +161,7 @@ struct MediaDetailView: View {
                 TitleWarmup.shared.findLinksEarly(details, data: details.isSeries ? nextPick?.episode.data : details.movieData)
             }
         }
-        // Keeps the show's extension running while its page is open.
-        .onAppear {
-            TitleWarmup.shared.pageOpened(details)
-            windowSession.holdEdits(of: pageID, commit: saveNote)
-        }
+        .onAppear { windowSession.holdEdits(of: pageID, commit: saveNote) }
         .onDisappear {
             TitleWarmup.shared.pageClosed(details)
             windowSession.releaseEdits(of: pageID)
@@ -814,7 +810,7 @@ struct MediaDetailView: View {
     }
 
     private var playButtonTitle: String {
-        // Short numbered label only; an episode *name* (e.g. a full YouTube
+        // Short numbered label only; an episode *name* (which can be a full
         // video title) does not belong in the primary button.
         if details.isSeries {
             guard let pick = nextPick else { return "Play" }

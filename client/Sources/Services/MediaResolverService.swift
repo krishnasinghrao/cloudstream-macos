@@ -62,9 +62,10 @@ final class MediaResolverService {
         private let store = WKWebsiteDataStore.nonPersistent()
         private var webView: WKWebView?
         private var buffer: [MediaObservedRequestDto] = []
-        private var hosts: [String] = []
-        private var reported = Set<String>()
+        private var requests = PageRequests()
         private var scriptResult: String?
+        private var pageCommitted = false
+        private var pageFinished = false
         private var flushTask: Task<Void, Never>?
         private var deadlineTask: Task<Void, Never>?
         private var finished = false
@@ -135,10 +136,7 @@ final class MediaResolverService {
         }
 
         private func observe(_ raw: String, method: String) {
-            guard !finished, raw.count <= 8192, let parsed = URL(string: raw),
-                  ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""), reported.insert(raw).inserted,
-                  reported.count <= 5000 else { return }
-            if let host = parsed.host?.lowercased(), !hosts.contains(host) { hosts.append(host) }
+            guard !finished, requests.insert(raw) else { return }
             buffer.append(MediaObservedRequestDto(url: raw, method: method))
         }
 
@@ -147,8 +145,14 @@ final class MediaResolverService {
             let batch = buffer
             buffer.removeAll()
             lastReport = .now
+            // Android runs the script at each request the page makes.
+            if !batch.isEmpty, pageCommitted, !hasScriptResult { runScript() }
             guard let response = try? await client.observeMedia(taskId: task.taskId, requests: batch) else { return }
-            if !response.known { cancel() } else if response.stop { await complete() }
+            if !response.known { cancel() } else if response.stop {
+                // The engine has its match; what came since is not needed.
+                buffer.removeAll()
+                await complete()
+            }
         }
 
         /// Reports remaining requests, the script result and cookies, then tears down.
@@ -157,7 +161,7 @@ final class MediaResolverService {
             if !buffer.isEmpty { await flush() }
             guard !finished else { return }
             finished = true
-            let cookies = await cookieHeaders()
+            let cookies = await PageRequests.cookieHeaders(in: store, hosts: requests.hosts + [url.host?.lowercased()].compactMap { $0 })
             let pageUrl = webView?.url?.absoluteString
             let userAgent = webView?.customUserAgent
             try? await client.completeMedia(MediaCompleteRequestDto(
@@ -181,21 +185,21 @@ final class MediaResolverService {
             onFinish(task.taskId)
         }
 
-        /// Cookies of this session's own ephemeral store, per host the page used (bounded).
-        private func cookieHeaders() async -> [String: String] {
-            let all = await store.httpCookieStore.allCookies()
-            var result: [String: String] = [:]
-            for host in (hosts + [url.host?.lowercased()].compactMap { $0 }).suffix(16) {
-                let matching = all.filter { cookie in
-                    let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                    let hostMatches = cookie.domain.hasPrefix(".") ? (host == domain || host.hasSuffix("." + domain)) : host == domain
-                    return hostMatches && (cookie.expiresDate.map { $0 > Date() } ?? true) &&
-                        cookie.value.unicodeScalars.allSatisfy { $0.value >= 33 && $0.value <= 126 && $0 != ";" }
+        private var hasScriptResult: Bool { ![nil, "null", "\"\""].contains(scriptResult) }
+
+        /// Runs the extension's script and keeps the first answer that says
+        /// something: before the page is complete, nothing found means "not yet".
+        private func runScript() {
+            guard let script = task.script, !finished, let webView else { return }
+            webView.evaluateJavaScript(script) { [weak self] value, error in
+                MainActor.assumeIsolated {
+                    guard let self, !self.finished else { return }
+                    // Android hands scriptCallback the JSON encoding of the value.
+                    let result = error == nil ? Self.jsonValue(value) : "null"
+                    let saysSomething = result != "null" && result != "\"\""
+                    if saysSomething || (self.pageFinished && self.scriptResult == nil) { self.scriptResult = result }
                 }
-                let header = matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-                if !header.isEmpty, header.utf8.count <= 8000 { result[host] = header }
             }
-            return result
         }
 
         // MARK: Navigation
@@ -214,16 +218,16 @@ final class MediaResolverService {
             }
         }
 
+        nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            MainActor.assumeIsolated { self.pageCommitted = true }
+        }
+
         nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             MainActor.assumeIsolated {
-                guard let script = self.task.script, !self.finished, self.scriptResult == nil else { return }
-                webView.evaluateJavaScript(script) { [weak self] value, error in
-                    MainActor.assumeIsolated {
-                        guard let self, !self.finished else { return }
-                        // Android hands scriptCallback the JSON encoding of the value.
-                        self.scriptResult = error == nil ? Self.jsonValue(value) : "null"
-                    }
-                }
+                // The complete page's own answer counts, also over an earlier one.
+                guard !self.pageFinished || !self.hasScriptResult else { return }
+                self.pageFinished = true
+                self.runScript()
             }
         }
 
@@ -276,6 +280,39 @@ final class MediaResolverService {
           try { new PerformanceObserver(list => list.getEntries().forEach(e => report(e.name))).observe({ type: 'resource', buffered: true }); } catch (e) {}
         })();
         """
+    }
+
+    /// The different web addresses one page asked for, and their hosts.
+    struct PageRequests {
+        static let limit = 5_000
+        private var seen = Set<String>()
+        private(set) var hosts: [String] = []
+
+        /// Whether `raw` is a web address not seen before and there is room for it.
+        mutating func insert(_ raw: String) -> Bool {
+            guard seen.count < Self.limit, raw.utf8.count <= 8_192, let url = URL(string: raw),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""), seen.insert(raw).inserted else { return false }
+            if let host = url.host?.lowercased(), !hosts.contains(host) { hosts.append(host) }
+            return true
+        }
+
+        /// The cookies in `store` as a `Cookie` header for each of the last 16 `hosts`.
+        @MainActor
+        static func cookieHeaders(in store: WKWebsiteDataStore, hosts: [String]) async -> [String: String] {
+            let all = await store.httpCookieStore.allCookies()
+            var result: [String: String] = [:]
+            for host in hosts.suffix(16) {
+                let matching = all.filter { cookie in
+                    let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    let hostMatches = cookie.domain.hasPrefix(".") ? (host == domain || host.hasSuffix("." + domain)) : host == domain
+                    return hostMatches && (cookie.expiresDate.map { $0 > Date() } ?? true) &&
+                        cookie.value.unicodeScalars.allSatisfy { $0.value >= 33 && $0.value <= 126 && $0 != ";" }
+                }
+                let header = matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                if !header.isEmpty, header.utf8.count <= 8000 { result[host] = header }
+            }
+            return result
+        }
     }
 
     /// Separate object: a user content controller retains its handlers.

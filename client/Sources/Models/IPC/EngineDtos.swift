@@ -43,14 +43,12 @@ struct ExtensionHealthDto: Codable, Sendable, Hashable {
 struct OperationFailureDto: Codable, Sendable {
     let code: String
     let stage: String
-    let requestId: String
     let publicMessage: String
     let retryable: Bool
     let installationId: String?
     let providerId: String?
     let redactedCause: String?
     let remoteStatus: Int?
-    let elapsedMs: Int
 }
 
 struct ErrorResponseDto: Codable, Sendable {

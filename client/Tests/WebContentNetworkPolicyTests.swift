@@ -193,7 +193,7 @@ final class WebContentNetworkPolicyTests: XCTestCase {
 
     func testResolverAndSolverRefuseLocalTargets() {
         MediaResolverService.shared.start(MediaPendingDto(taskId: UUID().uuidString, url: "http://127.0.0.1:8080/embed", method: "GET",
-            headers: [:], userAgent: nil, script: nil, timeoutMs: 10_000, ageMs: 0))
+            headers: [:], userAgent: nil, script: nil, timeoutMs: 10_000))
         XCTAssertTrue(MediaResolverService.shared.activeTaskIds.isEmpty)
         XCTAssertFalse(WebViewSolverService.shared.canSolve(targetUrl: "https://localhost/"))
         XCTAssertFalse(WebViewSolverService.shared.canSolve(targetUrl: "https://192.168.1.1/"))

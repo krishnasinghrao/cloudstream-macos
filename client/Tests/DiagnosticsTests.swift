@@ -67,6 +67,16 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(UsageLog.processorSeconds(of: -1))
     }
 
+    @MainActor
+    func testAnExportHoldsEachEngineLineOnce() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("output-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let logged = #"{"event":"daemon.starting"}"#
+        try "=== engine launch A started ===\n\(logged)\nOut of memory\n".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(DiagnosticsView.exportedLines(of: .engineOutput, at: url), ["=== engine launch A started ===", "Out of memory"])
+        XCTAssertTrue(DiagnosticsView.exportedLines(of: .engine, at: url).contains(logged))
+    }
+
     func testLogTailReadsOnlyTheEnd() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("tail-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: url) }

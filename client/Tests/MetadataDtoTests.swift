@@ -17,8 +17,7 @@ final class MetadataDtoTests: XCTestCase {
      "nextAiring":{"episode":7,"unixTime":1900000000,"season":2},
      "seasonNames":[{"season":1,"name":"Arc One","displaySeason":1},{"season":2,"name":"Movie Arc"}],
      "syncIds":{"imdb":"tt1"},
-     "posterHeaders":{"Referer":"https://site"},
-     "uniqueUrl":"stable"}
+     "posterHeaders":{"Referer":"https://site"}}
     """
 
     func testV2PayloadStillDecodes() throws {
@@ -37,7 +36,6 @@ final class MetadataDtoTests: XCTestCase {
         XCTAssertEqual(details.nextAiring?.episode, 7)
         XCTAssertEqual(details.nextAiring?.date, Date(timeIntervalSince1970: 1_900_000_000))
         XCTAssertEqual(details.syncIds?["imdb"], "tt1")
-        XCTAssertEqual(details.uniqueUrl, "stable")
         XCTAssertEqual(details.actors.first?.voiceActor, "V")
     }
 
