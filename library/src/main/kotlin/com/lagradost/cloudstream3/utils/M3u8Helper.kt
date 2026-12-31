@@ -137,48 +137,35 @@ object M3u8Helper2 {
         }
     }
 
+    /**
+     * What a playlist's address offers to play. A stream with several qualities stays whole, with the height of its
+     * best one: a quality cut out of it has no sound when that is apart, none of its other languages, and nothing to
+     * choose from. Only without [returnThis] are they listed one by one, those that can play alone.
+     */
     @Throws
     suspend fun m3u8Generation(
         m3u8: M3u8Helper.M3u8Stream,
         returnThis: Boolean = true
     ): List<M3u8Helper.M3u8Stream> {
-        val list = mutableListOf<M3u8Helper.M3u8Stream>()
         val response = app.get(m3u8.streamUrl, headers = m3u8.headers, verify = false).text
         val parsed = HlsPlaylistParser.parse(m3u8.streamUrl, response)
-
-        var anyFound = false
-        if (parsed != null) {
-            for (video in parsed.variants) {
-                // The m3u8 should not be split it that causes a loss of audio, however this can not be done reliably
-                // Therefore that should be figured out on the extension level, so only "trick play" is checked for
-                if (video.isTrickPlay()) {
-                    //println("Denied m3u8Generation, isTrickPlay = ${video.isTrickPlay()} containsAudio = ${video.containsAudio()}, codec = ${video.format.codecs}, url = ${video.url}")
-                    continue
-                }
-
-                anyFound = true
-                val quality = video.format.height
-                list.add(
-                    M3u8Helper.M3u8Stream(
-                        streamUrl = video.url.toString(),
-                        quality = if (quality > 0) quality else null,
-                        headers = m3u8.headers
-                    )
+        if (parsed == null && !TS_EXTENSION_REGEX.containsMatchIn(response)) {
+            Log.i(TAG, "M3u8 Playlist is not a \"Master Playlist\" nor a \"Media Playlist\". Removing this link as it is invalid and will not open in player: ${m3u8.streamUrl}")
+            return emptyList()
+        }
+        val videos = parsed?.variants.orEmpty().filter { !it.isTrickPlay() }
+        if (parsed != null && !returnThis) {
+            val alone = videos.filter { it.isPlayableStandalone(parsed) }
+            if (alone.isNotEmpty()) return alone.map { video ->
+                M3u8Helper.M3u8Stream(
+                    streamUrl = video.url.toString(),
+                    quality = video.format.height.takeIf { it > 0 },
+                    headers = m3u8.headers
                 )
             }
         }
-
-        // If it is not a "Master Playlist", or if it does not contain any playable "Media Playlist" or if it should return itself
-        if (parsed == null || !anyFound || returnThis) {
-            // Only include it if is a "Media Playlist" (any TS files are found), or if it is a "Master Playlist" (parsing is non null)
-            if (parsed != null || TS_EXTENSION_REGEX.containsMatchIn(response)) {
-                list += m3u8
-            } else {
-                Log.i(TAG, "M3u8 Playlist is not a \"Master Playlist\" nor a \"Media Playlist\". Removing this link as it is invalid and will not open in player: ${m3u8.streamUrl}")
-            }
-        }
-
-        return list
+        val height = videos.maxOfOrNull { it.format.height } ?: 0
+        return listOf(if (height > 0) m3u8.copy(quality = height) else m3u8)
     }
 
     data class TsLink(
