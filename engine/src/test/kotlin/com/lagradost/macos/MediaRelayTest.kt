@@ -490,6 +490,21 @@ class MediaRelayTest {
         assertEquals("https://site.example/", foreign["referer"])
     }
 
+    @Test fun `DASH addresses that begin at the host or at the path are relayed too`() {
+        val number = "${'$'}Number${'$'}"
+        val mpd = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><BaseURL>/video/</BaseURL>""" +
+            """<BaseURL>//cdn.example/video/</BaseURL><Representation><SegmentTemplate media="/seg/$number.m4s" initialization="/init.mp4"/></Representation>""" +
+            """<Representation><SegmentTemplate media="//cdn.example/seg/$number.m4s" initialization="//cdn.example/init.mp4"/></Representation>""" +
+            """<Representation><SegmentTemplate media="/$number.m4s" initialization="init.mp4"/></Representation></AdaptationSet></Period></MPD>"""
+        val rewritten = ManifestRewriter.rewrite(ManifestRewriter.Kind.DASH, mpd, "https://site.example:8443/dash/a.mpd") { "relay($it" }
+        fun attributes(name: String) = Regex("$name=\"([^\"]+)\"").findAll(rewritten).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("relay(https://site.example:8443/seg/$number.m4s", "relay(https://cdn.example/seg/$number.m4s",
+            "relay(https://site.example:8443/$number.m4s"), attributes("media"))
+        assertEquals(listOf("relay(https://site.example:8443/init.mp4", "relay(https://cdn.example/init.mp4", "init.mp4"), attributes("initialization"))
+        val bases = Regex("<BaseURL>([^<]+)</BaseURL>").findAll(rewritten).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("relay(https://site.example:8443/dash/", "relay(https://site.example:8443/video/", "relay(https://cdn.example/video/"), bases)
+    }
+
     @Test fun `a template identifier inside a host name is refused`() = RouteHarness().use { harness ->
         val mpd = """<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet>""" +
             """<Representation id="v"><SegmentTemplate media="http://${'$'}RepresentationID${'$'}.cdn.example/seg.m4s"/></Representation>""" +
