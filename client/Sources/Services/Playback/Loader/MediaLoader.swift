@@ -351,8 +351,9 @@ final class MediaLoader: @unchecked Sendable {
                         return count
                     }
                 }
-                if let count = copyKept(position, buffer) {
-                    // The start or the index once more, after a jump.
+                // The start or the index once more, after a jump. Not while a request
+                // brings the same: reading ahead of it would need another one.
+                if covering.map({ !chain[$0].delivered }) ?? true, let count = copyKept(position, buffer) {
                     reader.position += Int64(count)
                     return count
                 }

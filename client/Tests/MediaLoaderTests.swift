@@ -281,7 +281,7 @@ final class MediaLoaderTests: XCTestCase {
             return host.requests.count
         }
         var counts = [Int]()
-        for rules in [FakeHost.Rules(), .init(), .init(size: 41 << 20), .init()] { counts.append(try await requests(rules)) }
+        for rules in [FakeHost.Rules(), .init(rate: 4 << 20), .init(size: 41 << 20), .init()] { counts.append(try await requests(rules)) }
         XCTAssertEqual(counts, [2, 1, 2, 1], "the third file is another one")
     }
 
