@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import UserNotifications
 
 /// Just-In-Time download pipeline (Architecture.md §4.2, plan WS-3.6).
@@ -35,14 +35,13 @@ final class DownloadService {
 
     /// Links older than this are re-resolved before a new attempt.
     static let linkFreshness: TimeInterval = 120
-    /// Refuse to start with less free space than this on the target volume.
-    static let minimumFreeBytes: Int64 = 512 * 1_048_576
     /// An attempt that added this much to a direct file shows a working
     /// mirror: its next interruption is not held against it…
     static let meaningfulGain: Int64 = 1_048_576
     /// …at most this many times in a row.
     static let maximumProgressResumes = 20
     private static let engineDownDetail = "The engine isn’t running"
+    private static let noInternetDetail = "Waiting for the internet"
 
     private enum ActiveJob {
         case ffmpeg(FFmpegJob)
@@ -131,6 +130,13 @@ final class DownloadService {
     @ObservationIgnored
     var missingPieces: @Sendable (URL) async -> Int = { DownloadPolicy.missingPieces(inMP4: $0) }
 
+    /// The drives, and whether the internet can be reached. Injectable, so that
+    /// tests can fill a disk, pull out a drive or end the internet.
+    @ObservationIgnored
+    var drives = DownloadPolicy.Drives()
+    @ObservationIgnored
+    var internetWorks: @Sendable () async -> Bool = { await DownloadPolicy.internetWorks() }
+
     /// No progress for this long while downloading → the watchdog stops the
     /// attempt as stalled (ffmpeg's own `-rw_timeout` usually fires first).
     @ObservationIgnored
@@ -149,6 +155,14 @@ final class DownloadService {
     /// transfers that were running are paused until the path returns.
     private(set) var isNetworkSuspended = false
     @ObservationIgnored private var networkPausedIDs: Set<UUID> = []
+    /// True while there is a network but no internet behind it: nothing new
+    /// starts until a look finds it back.
+    private(set) var isInternetHeld = false
+    /// Looks again every minute while something is held.
+    @ObservationIgnored private var holdTask: Task<Void, Never>?
+    /// Drives whose hold was announced (nil: the startup disk): once for all
+    /// downloads that wait for it.
+    @ObservationIgnored private(set) var announcedDrives: Set<String?> = []
 
     /// Monotonic trigger bumped on additions, state transitions, and
     /// completions — refreshes storage usage and the Dock badge, also while
@@ -169,6 +183,15 @@ final class DownloadService {
             removeOrphanedPartials()
         } catch {
             _ = LibraryStore.shared.readForDisplay(or: false, { throw error })
+        }
+        let signs: [(NotificationCenter, Notification.Name)] = [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didMountNotification),
+            (.default, NSApplication.didBecomeActiveNotification),
+        ]
+        for (center, name) in signs {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.lookAgain() }
+            }
         }
         // For the restored items, once the app is there.
         Task { @MainActor [weak self] in self?.activityTrigger += 1 }
@@ -641,8 +664,9 @@ final class DownloadService {
     func pause(_ item: QueueItem) {
         if item.state == .paused {
             // A user pause of a network-held or resume-pending item sticks.
-            guard item.resumeRequested || networkPausedIDs.contains(item.id) else { return }
+            guard item.resumeRequested || item.isHeld || networkPausedIDs.contains(item.id) else { return }
             item.resumeRequested = false
+            item.isHeld = false
             networkPausedIDs.remove(item.id)
             item.statusDetail = nil
             activityTrigger += 1
@@ -654,6 +678,7 @@ final class DownloadService {
         if item.state == .queued {
             item.state = .paused
             item.resumeRequested = false
+            item.isHeld = false
             networkPausedIDs.remove(item.id)
             item.statusDetail = nil
             activityTrigger += 1
@@ -704,6 +729,12 @@ final class DownloadService {
     /// the network is available; anything else re-queues.
     func resume(_ item: QueueItem) {
         guard item.state == .paused else { return }
+        endInternetHold()
+        resumePaused(item)
+    }
+
+    private func resumePaused(_ item: QueueItem) {
+        item.isHeld = false
         if item.awaitsFinalization {
             reconcileFinalizing(item)
             activityTrigger += 1
@@ -752,6 +783,7 @@ final class DownloadService {
     func resumeAfterNetworkReturn() {
         guard isNetworkSuspended else { return }
         isNetworkSuspended = false
+        endInternetHold()
         let ids = networkPausedIDs
         networkPausedIDs.removeAll()
         for item in queue where ids.contains(item.id) && item.state == .paused {
@@ -762,6 +794,87 @@ final class DownloadService {
         activityTrigger += 1
         drainQueue()
         DaemonLog.client("downloads.network_resumed", fields: ["resumed": String(ids.count)])
+    }
+
+    // MARK: - Holds
+
+    private var heldItems: [QueueItem] { queue.filter { $0.isHeld && $0.state.isActive } }
+
+    /// Back to the queue until there is room or the drive is there again.
+    /// Nothing is asked of a site meanwhile.
+    private func holdBack(_ item: QueueItem, _ reason: FailureReason) {
+        item.isHeld = true
+        // Without this a stream of unknown size would fill the disk anew each time.
+        if reason == .diskFull { item.neededBytes = max(item.neededBytes ?? 0, item.bytesWritten) }
+        item.speedBytesPerSecond = 0
+        discardWorthlessPart(of: item)
+        requeue(item, detail: Self.holdDetail(reason, item))
+        announceHold(of: item)
+    }
+
+    private static func holdDetail(_ reason: FailureReason, _ item: QueueItem) -> String {
+        if case .driveMissing(let name) = reason { return "Waiting for the drive “\(name)”" }
+        return "Waiting for free space" + (DownloadPolicy.externalDrive(of: item.directory).map { " on “\($0)”" } ?? "")
+    }
+
+    private func announceHold(of item: QueueItem) {
+        if announcedDrives.insert(DownloadPolicy.externalDrive(of: item.directory)).inserted {
+            DaemonLog.client("downloads.held", fields: ["item": item.id.uuidString])
+            notify(.held(item.statusDetail ?? ""), item)
+        }
+        watchHolds()
+    }
+
+    /// The internet is gone behind the network. No source is to blame, so all
+    /// of them are tried again afterwards.
+    private func holdForInternet(_ item: QueueItem) {
+        isInternetHeld = true
+        item.resetForRetry()
+        item.forceResolve = true
+        requeue(item, detail: Self.noInternetDetail)
+        DaemonLog.client("downloads.internet_held")
+        watchHolds()
+    }
+
+    private func endInternetHold() {
+        guard isInternetHeld else { return }
+        isInternetHeld = false
+        for item in queue where item.statusDetail == Self.noInternetDetail { item.statusDetail = nil }
+    }
+
+    private func watchHolds() {
+        guard holdTask == nil, !isTerminating else { return }
+        holdTask = Task { @MainActor [weak self] in
+            while true {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                guard let self else { return }
+                guard !self.heldItems.isEmpty || self.isInternetHeld else {
+                    self.announcedDrives = []
+                    self.holdTask = nil
+                    return
+                }
+                await self.lookAgain()
+            }
+        }
+    }
+
+    /// Lets go on what waited for room, its drive or the internet, where that
+    /// is back. What still has to wait isn't touched.
+    func lookAgain() async {
+        let held = heldItems.map { (id: $0.id, directory: $0.directory, part: $0.partURL, total: $0.neededBytes) }
+        guard !held.isEmpty || isInternetHeld else { return }
+        let drives = self.drives
+        let free = await Task.detached(priority: .utility) {
+            Set(held.filter { DownloadService.destinationProblem($0.directory, part: $0.part, total: $0.total, drives: drives)?.isHold != true }.map(\.id))
+        }.value
+        if isInternetHeld, await internetWorks() { endInternetHold() }
+        guard !isTerminating else { return }
+        for item in heldItems where free.contains(item.id) {
+            item.isHeld = false
+            item.statusDetail = nil
+            if item.state == .paused { resumePaused(item) }
+        }
+        drainQueue()
     }
 
     /// Cancels an *active* item. Finished items are never touched — a
@@ -808,10 +921,16 @@ final class DownloadService {
         queue.insert(item, at: insertAt)
         activityTrigger += 1
         upsertRecord(for: item)
+        guard item.isHeld || isInternetHeld else { return }
+        item.isHeld = false
+        item.statusDetail = nil
+        endInternetHold()
+        drainQueue()
     }
 
     func retry(_ item: QueueItem) {
         guard item.state == .failed || item.state == .cancelled else { return }
+        endInternetHold()
         // A finished transfer whose rename failed: retry the rename, never the
         // download (a re-download would delete the finished part first).
         if case .finalizeFailed = item.failureReason {
@@ -1014,6 +1133,7 @@ final class DownloadService {
             run.task.cancel()
         }
         watchdogTask?.cancel()
+        holdTask?.cancel()
         endPowerAssertion()
     }
 
@@ -1049,11 +1169,11 @@ final class DownloadService {
     // MARK: - Persistence
 
     /// What the next launch should do with the item: only a pause the user
-    /// chose stays a pause. One held by a lost connection, or waiting for a
-    /// slot to continue, goes on by itself.
+    /// chose stays a pause. One held by a lost connection or a full disk, or
+    /// waiting for a slot to continue, goes on by itself.
     static func persistedStatus(for item: QueueItem, heldByNetwork: Bool) -> ItemState {
         if item.state == .failed, case .finalizeFailed = item.failureReason { return .finalizing }
-        if item.state == .paused, heldByNetwork || item.resumeRequested { return .queued }
+        if item.state == .paused, heldByNetwork || item.isHeld || item.resumeRequested { return .queued }
         return item.state
     }
 
@@ -1146,7 +1266,7 @@ final class DownloadService {
     /// allow. An item never starts while a previous run of it is still
     /// alive or tearing down.
     func drainQueue() {
-        guard !isTerminating, !isNetworkSuspended else { return }
+        guard !isTerminating, !isNetworkSuspended, !isInternetHeld else { return }
         let preferences = UserPreferences.shared
         let maxConcurrent = max(1, preferences.maxConcurrentDownloads)
         let maxPerProvider = max(1, preferences.maxDownloadsPerProvider)
@@ -1185,11 +1305,11 @@ final class DownloadService {
         // With the engine down every item would fail in turn; they wait for
         // it instead (AppState drains the queue once it is usable again).
         let engineIsDown = engineFailure() != nil
-        for item in queue where item.state == .queued {
+        for item in queue where item.state == .queued && !item.isHeld {
             if engineIsDown { item.statusDetail = Self.engineDownDetail }
             else if item.statusDetail == Self.engineDownDetail { item.statusDetail = nil }
         }
-        for item in queue where item.state == .queued && !engineIsDown {
+        for item in queue where item.state == .queued && !item.isHeld && !engineIsDown {
             guard busyTotal < maxConcurrent else { break }
             guard runs[item.id] == nil, teardowns[item.id] == nil else { continue }
             guard busyByProvider[item.provider, default: 0] < maxPerProvider else { continue }
@@ -1228,7 +1348,15 @@ final class DownloadService {
         }
 
         while isCurrent(item, token), item.state == .resolving || item.state == .downloading {
-            // 1. Fresh links (JIT) — first attempt, retries, and failovers.
+            // 1. A place for the file, before a site is asked for anything.
+            let problem = await destinationProblem(for: item)
+            guard isCurrent(item, token) else { return }
+            if let problem {
+                if problem.isHold { holdBack(item, problem) } else { fail(item, problem) }
+                return
+            }
+
+            // 2. Fresh links (JIT) — first attempt, retries, and failovers.
             let stale = item.linksResolvedAt.map { Date().timeIntervalSince($0) > Self.linkFreshness } ?? true
             if item.orderedLinks.isEmpty || stale || item.forceResolve {
                 item.state = .resolving
@@ -1246,7 +1374,7 @@ final class DownloadService {
                     requeue(item, detail: "Waiting for network")
                     return
                 case .failed(let reason):
-                    fail(item, reason)
+                    await failUnlessOffline(item, reason, token: token)
                     return
                 }
             }
@@ -1257,7 +1385,7 @@ final class DownloadService {
                 return
             }
 
-            // 2. Choose the mirror: the current one when retrying it,
+            // 3. Choose the mirror: the current one when retrying it,
             //    otherwise the first not yet given up on.
             var selected = selectMirror(for: item)
             if selected == nil, let key = item.nearCompleteMirrorKey {
@@ -1271,7 +1399,7 @@ final class DownloadService {
                 selected = selectMirror(for: item)
             }
             guard let (link, mirrorKey) = selected else {
-                fail(item, item.lastFailure ?? .unknown("None of the sources could be downloaded."))
+                await failUnlessOffline(item, item.lastFailure ?? .unknown("None of the sources could be downloaded."), token: token)
                 return
             }
             if mirrorKey != item.currentMirrorKey {
@@ -1285,12 +1413,6 @@ final class DownloadService {
                 item.fallbackSourceName = nil
             }
 
-            // 3. Destination checks: local problems are terminal.
-            if let failure = preflightDestination(for: item) {
-                fail(item, failure)
-                return
-            }
-
             // 4. Attempt.
             item.resetTransferMetrics()
             item.state = .downloading
@@ -1300,7 +1422,7 @@ final class DownloadService {
             activityTrigger += 1
             guard upsertRecord(for: item) else { return }
 
-            let startingBytes = resumableBytes(of: item)
+            let startingBytes = Self.resumableBytes(at: item.partURL)
             let result = await attempt(item, link: link, mirrorKey: mirrorKey, token: token)
             guard isCurrent(item, token), item.state == .downloading else { return }
 
@@ -1333,7 +1455,14 @@ final class DownloadService {
                 "mirror": "\(item.activeLinkIndex + 1)",
                 "reason": reason.label,
             ])
-            let gained = resumableBytes(of: item) - startingBytes
+            // A drive that is full or was pulled out shows in many ways.
+            let local: FailureReason? = await reason.isHold ? reason : destinationProblem(for: item)
+            guard isCurrent(item, token), item.state == .downloading else { return }
+            if let local, local.isHold {
+                holdBack(item, local)
+                return
+            }
+            let gained = Self.resumableBytes(at: item.partURL) - startingBytes
             switch reason.disposition {
             case .terminal:
                 fail(item, reason)
@@ -1360,6 +1489,7 @@ final class DownloadService {
                 item.retriedCurrentMirror = false
                 item.progressResumes = 0
                 item.useMatroska = false
+                item.neededBytes = nil
                 item.forceResolve = true
                 item.statusDetail = "Trying another source…"
             }
@@ -1376,12 +1506,26 @@ final class DownloadService {
         upsertRecord(for: item)
     }
 
+    /// The item is over, unless the internet is: then it waits for that.
+    private func failUnlessOffline(_ item: QueueItem, _ reason: FailureReason, token: UUID) async {
+        var isOffline = false
+        switch reason {
+        case .linkResolution, .noLinks, .network, .stalled: isOffline = await !internetWorks()
+        default: break
+        }
+        guard isCurrent(item, token) else { return }
+        if isOffline { holdForInternet(item) } else { fail(item, reason) }
+    }
+
     /// Bytes a next attempt can continue from. Only a direct file has any, and
     /// only when its host can say that it is still the same file.
-    private func resumableBytes(of item: QueueItem) -> Int64 {
-        let part = item.partURL
+    nonisolated private static func resumableBytes(at part: URL) -> Int64 {
         guard DirectFileJob.loadMetadata(at: DirectFileJob.metadataURL(forPart: part))?.canResume == true else { return 0 }
-        return (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
+        return fileSize(part)
+    }
+
+    nonisolated private static func fileSize(_ url: URL) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
     }
 
     // MARK: - Link resolution
@@ -1542,36 +1686,18 @@ final class DownloadService {
         return first
     }
 
-    // MARK: - Destination preflight
+    // MARK: - Destination
 
-    private func preflightDestination(for item: QueueItem) -> FailureReason? {
-        let directory = item.destinationURL.deletingLastPathComponent()
-        let fm = FileManager.default
+    private func destinationProblem(for item: QueueItem) async -> FailureReason? {
+        let (directory, part, total, drives) = (item.directory, item.partURL, item.neededBytes, self.drives)
+        return await Task.detached(priority: .userInitiated) {
+            Self.destinationProblem(directory, part: part, total: total, drives: drives)
+        }.value
+    }
 
-        // An unplugged external drive: /Volumes/<name> is gone. Don't create
-        // anything — report it.
-        let components = directory.standardizedFileURL.pathComponents
-        if components.count >= 3, components[1] == "Volumes" {
-            let volumeRoot = "/Volumes/\(components[2])"
-            var isDirectory: ObjCBool = false
-            if !fm.fileExists(atPath: volumeRoot, isDirectory: &isDirectory) || !isDirectory.boolValue {
-                return .destinationUnavailable("drive “\(components[2])” is not connected")
-            }
-        }
-
-        do {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            return DirectFileJob.fileSystemFailure(error)
-        }
-        guard fm.isWritableFile(atPath: directory.path) else {
-            return .permissionDenied
-        }
-        if let capacity = DownloadPolicy.volumeCapacity(for: directory),
-           capacity.free < Self.minimumFreeBytes {
-            return .diskFull
-        }
-        return nil
+    nonisolated private static func destinationProblem(_ directory: URL, part: URL, total: Int64?, drives: DownloadPolicy.Drives) -> FailureReason? {
+        // Its part is either continued or replaced, so that room is there.
+        DownloadPolicy.destinationProblem(directory, needs: total.map { $0 - fileSize(part) } ?? 0, drives: drives)
     }
 
     // MARK: - Attempt
@@ -1626,6 +1752,7 @@ final class DownloadService {
                 DownloadService.shared.applyDirectProgress(written: written, total: total, itemID: itemID, token: token)
             }
         }
+        job.freeBytes = drives.freeBytes
         runs[item.id]?.job = .direct(job)
         let outcome = await job.run()
         if runs[item.id]?.token == token { runs[item.id]?.job = nil }
@@ -1637,6 +1764,7 @@ final class DownloadService {
             item.bytesWritten = bytes
             return .result(.completed(item.partURL))
         case .failed(let reason):
+            item.neededBytes = job.expectedBytes
             if item.stallDetected { return .result(.failed(.stalled)) }
             return .result(.failed(reason))
         case .notDirect(let manifest):
@@ -1781,7 +1909,7 @@ final class DownloadService {
         }
 
         // ffmpeg exits 0 on a playlist that died mid-way; verify.
-        let size = (try? FileManager.default.attributesOfItem(atPath: partURL.path)[.size] as? Int64) ?? 0
+        let size = Self.fileSize(partURL)
         guard size >= 64 * 1024 else { return .failed(.invalidMedia) }
         if DownloadPolicy.isTruncated(written: outcome.lastOutTimeSeconds, expected: outcome.inputDurationSeconds) {
             return .failed(.truncated)
@@ -2044,18 +2172,21 @@ final class DownloadService {
         item.failureReason = reason
         item.statusDetail = nil
         item.speedBytesPerSecond = 0
-        // A remux partial is worthless; a direct partial stays so Retry can
-        // resume it (its sidecar metadata proves which file it belongs to).
         // A finished part whose rename failed is never deleted.
-        let finishedPart: Bool = { if case .finalizeFailed = reason { true } else { false } }()
-        if !finishedPart { DownloadKeys.standard.remove(item.id) }
-        if !finishedPart, !FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: item.partURL).path) {
-            try? FileManager.default.removeItem(at: item.partURL)
-        }
+        if case .finalizeFailed = reason {} else { discardWorthlessPart(of: item) }
         activityTrigger += 1
         upsertRecord(for: item)
         DaemonLog.client("download.failed", fields: ["item": item.id.uuidString, "reason": reason.label])
         notify(.failed(reason), item)
+    }
+
+    /// A remux partial is worthless; a direct partial stays so a later attempt
+    /// can resume it (its sidecar metadata proves which file it belongs to).
+    private func discardWorthlessPart(of item: QueueItem) {
+        DownloadKeys.standard.remove(item.id)
+        if !FileManager.default.fileExists(atPath: DirectFileJob.metadataURL(forPart: item.partURL).path) {
+            try? FileManager.default.removeItem(at: item.partURL)
+        }
     }
 
     // MARK: - Progress delivery
@@ -2096,6 +2227,7 @@ final class DownloadService {
                 } else {
                     self.checkForStalls()
                 }
+                await self.pauseWhereTheDiskIsFull()
                 lastTick = now
                 if self.runs.isEmpty {
                     self.watchdogTask = nil
@@ -2119,6 +2251,29 @@ final class DownloadService {
             item.stallDetected = true
             DaemonLog.client("download.stalled", fields: ["item": item.id.uuidString])
             job.stop()
+        }
+    }
+
+    /// Room was checked when the transfers began, but they and other programs
+    /// use it up. What was fetched stays, and goes on when there is room.
+    private func pauseWhereTheDiskIsFull() async {
+        let directories = Set(queue.filter { $0.state == .downloading }.map(\.directory))
+        guard !directories.isEmpty else { return }
+        let freeBytes = drives.freeBytes
+        let full = await Task.detached(priority: .utility) {
+            directories.filter { (freeBytes($0) ?? .max) < DownloadPolicy.minimumFreeBytes }
+        }.value
+        guard !isTerminating else { return }
+        for item in queue where item.state == .downloading && full.contains(item.directory) {
+            // Before the pause saves the item: a hold is not the user's pause.
+            item.isHeld = true
+            pause(item)
+            guard item.state == .paused else {
+                item.isHeld = false
+                continue
+            }
+            item.statusDetail = Self.holdDetail(.diskFull, item)
+            announceHold(of: item)
         }
     }
 
@@ -2156,6 +2311,8 @@ final class DownloadService {
         case completed(note: String?)
         case unsaved(FailureReason)
         case failed(FailureReason)
+        /// What the downloads wait for.
+        case held(String)
     }
 
     /// What a notification says. A locked app names no title and no reason,
@@ -2163,10 +2320,11 @@ final class DownloadService {
     nonisolated static func notificationText(for notice: Notice, name: String, locked: Bool) -> (title: String, body: String) {
         switch notice {
         case .completed where locked: return ("Downloads", "A download finished.")
-        case .unsaved where locked, .failed where locked: return ("Downloads", "A download needs attention.")
+        case .unsaved where locked, .failed where locked, .held where locked: return ("Downloads", "A download needs attention.")
         case .completed(let note): return ("Download complete", name + (note.map { ". \($0)." } ?? ""))
         case .unsaved(let reason): return ("Download couldn’t be saved", "\(name): \(reason.label)")
         case .failed(let reason): return ("Download failed", "\(name): \(reason.label)")
+        case .held(let detail): return ("Downloads are waiting", "\(detail). They go on by themselves.")
         }
     }
 

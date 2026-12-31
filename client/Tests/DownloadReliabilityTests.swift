@@ -152,6 +152,9 @@ final class DownloadPolicyTests: XCTestCase {
         XCTAssertEqual(DownloadService.notificationText(for: notices[0], name: "A", locked: false).body, "A. 1 short part is missing.")
         XCTAssertEqual(DownloadService.notificationText(for: notices[0], name: "A", locked: true).body, "A download finished.")
         XCTAssertEqual(DownloadService.notificationText(for: notices[2], name: "A", locked: true).body, "A download needs attention.")
+        XCTAssertEqual(DownloadService.notificationText(for: .held("Waiting for the drive “X”"), name: "A", locked: false).body,
+                       "Waiting for the drive “X”. They go on by themselves.")
+        XCTAssertEqual(DownloadService.notificationText(for: .held("Waiting for the drive “X”"), name: "A", locked: true).body, "A download needs attention.")
     }
 
     func testChosenSourceLeadsAndTheRestStayAsFallbacks() {
@@ -2494,6 +2497,152 @@ final class DownloadQueueEndToEndTests: XCTestCase {
         XCTAssertEqual(item.activeLinkIndex, 0, "a local failure must not try other mirrors")
     }
 
+    // MARK: Waiting for room, a drive or the internet
+
+    /// The service sees these drives instead of the Mac's; the test changes them.
+    private func useDrives(free: Int64 = .max, isConnected: Bool = true) -> StandInDrives {
+        let service = DownloadService.shared
+        let saved = service.drives
+        addTeardownBlock { @MainActor in DownloadService.shared.drives = saved }
+        let drives = StandInDrives(free: free, isConnected: isConnected)
+        service.drives = .init(isConnected: { _ in drives.isConnected }, freeBytes: { _ in drives.free })
+        return drives
+    }
+
+    func testAFullDiskHoldsTheQueueAndNothingIsAskedOfASite() async throws {
+        let service = DownloadService.shared
+        let drives = useDrives(free: DownloadPolicy.minimumFreeBytes - 1)
+        server.set("/season.mp4", .init(body: randomVideoBytes(600_000)))
+        resolve(to: [StreamLinkDto(url: server.url("/season.mp4"), name: "a", source: "s", quality: 720, type: "VIDEO")])
+        let requests = (1...24).map { request("Full disk \($0)") }
+        XCTAssertEqual(service.enqueueBatch(requests).enqueued, 24)
+        let items = try requests.map { try XCTUnwrap(item(for: $0)) }
+        for item in items { await waitFor(item) { $0.isHeld } }
+        XCTAssertTrue(items.allSatisfy { $0.state == .queued && $0.statusDetail == "Waiting for free space" })
+        XCTAssertTrue(service.announcedDrives.contains(nil as String?), "told once, for the drive, not for each of them")
+        XCTAssertEqual(resolveCount, 0)
+        XCTAssertEqual(try LibraryStore.shared.downloadRecord(id: items[0].id)?.status, .queued)
+
+        await service.lookAgain()
+        XCTAssertTrue(items.allSatisfy(\.isHeld), "still full")
+        drives.free = .max
+        await service.lookAgain()
+        for item in items { await waitFor(item) { $0.state.isFinished } }
+        XCTAssertTrue(items.allSatisfy { $0.state == .completed })
+    }
+
+    func testDownloadsForAMissingDriveGoOnWhenItIsBack() async throws {
+        let service = DownloadService.shared
+        let drives = useDrives(isConnected: false)
+        resolve(to: [])
+        var req = request("On the drive")
+        req.directory = URL(fileURLWithPath: "/Volumes/cs-fixture-\(UUID().uuidString)/Shows")
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.isHeld }
+        XCTAssertEqual(item.state, .queued)
+        XCTAssertTrue(item.statusDetail?.hasPrefix("Waiting for the drive “cs-fixture-") == true, item.statusDetail ?? "")
+        XCTAssertEqual(resolveCount, 0)
+        service.pause(item)
+        XCTAssertFalse(item.isHeld, "now the user stopped it")
+        service.resume(item)
+        await waitFor(item) { $0.isHeld }
+
+        // The folder itself can't be made here, so the item gets as far as that.
+        drives.isConnected = true
+        await service.lookAgain()
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .failed)
+        XCTAssertEqual(item.failureReason?.disposition, .terminal)
+    }
+
+    func testAFileThatCantFitIsNotBegun() async throws {
+        let service = DownloadService.shared
+        let body = randomVideoBytes(3 * 1_048_576)
+        let drives = useDrives(free: DownloadPolicy.minimumFreeBytes + 1_048_576)
+        server.set("/large.mp4", .init(body: body))
+        resolve(to: [StreamLinkDto(url: server.url("/large.mp4"), name: "a", source: "s", quality: 720, type: "VIDEO")])
+        let req = request("Too large")
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.isHeld }
+        XCTAssertEqual(item.state, .queued, item.failureReason?.label ?? "")
+        XCTAssertEqual(item.neededBytes, Int64(body.count))
+        XCTAssertEqual(try? Data(contentsOf: item.partURL).count, 0)
+        await service.lookAgain()
+        XCTAssertTrue(item.isHeld)
+        XCTAssertEqual(requests(for: "/large.mp4"), 1, "its size is known now: the host isn't asked every minute")
+
+        drives.free = DownloadPolicy.minimumFreeBytes + Int64(body.count)
+        await service.lookAgain()
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
+        XCTAssertEqual(try Data(contentsOf: item.destinationURL), body)
+    }
+
+    func testATransferPausesWhenTheDiskFillsUpAndGoesOnFromThere() async throws {
+        let service = DownloadService.shared
+        let savedInterval = service.watchdogInterval
+        service.watchdogInterval = 0.2
+        defer { service.watchdogInterval = savedInterval }
+        let drives = useDrives()
+        let body = randomVideoBytes(4 * 1_048_576)
+        var route = RangeHTTPServer.Route(body: body)
+        route.chunkDelay = 0.5 // longer than a watchdog of an earlier test may still sleep
+        server.set("/filling.mp4", route)
+        resolve(to: [StreamLinkDto(url: server.url("/filling.mp4"), name: "a", source: "s", quality: 720, type: "VIDEO")])
+        let req = request("Filling")
+        XCTAssertEqual(service.enqueue(req), .enqueued)
+        let item = try XCTUnwrap(item(for: req))
+        await waitFor(item) { $0.state == .downloading && $0.bytesWritten > 200_000 }
+        drives.free = 0
+        await waitFor(item) { $0.state == .paused }
+        XCTAssertTrue(item.isHeld)
+        XCTAssertEqual(item.statusDetail, "Waiting for free space")
+        XCTAssertEqual(try LibraryStore.shared.downloadRecord(id: item.id)?.status, .queued, "the user did not pause it")
+        try await Task.sleep(for: .milliseconds(300))
+
+        server.set("/filling.mp4", .init(body: body))
+        drives.free = .max
+        await service.lookAgain()
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .completed, item.failureReason?.label ?? "")
+        XCTAssertEqual(try Data(contentsOf: item.destinationURL), body)
+        XCTAssertTrue(server.requests.last?.contains("Range: bytes=") == true)
+    }
+
+    func testWithoutInternetNothingFailsAndOneDeadSourceStillDoes() async throws {
+        struct Unexplained: Error {}
+        let service = DownloadService.shared
+        let internet = StandInDrives(free: 0, isConnected: false)
+        let saved = service.internetWorks
+        service.internetWorks = { internet.isConnected }
+        defer { service.internetWorks = saved }
+        service.linkResolver = { _, _, _ in throw Unexplained() }
+        let requests = (1...4).map { request("Offline \($0)") }
+        XCTAssertEqual(service.enqueueBatch(requests).enqueued, 4)
+        let items = try requests.map { try XCTUnwrap(item(for: $0)) }
+        await waitFor(items[0]) { _ in service.isInternetHeld && items.allSatisfy { $0.state == .queued } }
+        XCTAssertTrue(items.allSatisfy { $0.state == .queued }, "\(items.map(\.state))")
+        XCTAssertTrue(items.contains { $0.statusDetail == "Waiting for the internet" })
+        await service.lookAgain()
+        XCTAssertTrue(service.isInternetHeld)
+
+        internet.isConnected = true
+        server.set("/back.mp4", .init(body: randomVideoBytes(600_000)))
+        resolve(to: [StreamLinkDto(url: server.url("/back.mp4"), name: "a", source: "s", quality: 720, type: "VIDEO")])
+        await service.lookAgain()
+        for item in items { await waitFor(item) { $0.state.isFinished } }
+        XCTAssertTrue(items.allSatisfy { $0.state == .completed })
+
+        service.linkResolver = { _, _, _ in throw Unexplained() }
+        let dead = request("Dead source")
+        XCTAssertEqual(service.enqueue(dead), .enqueued)
+        let item = try XCTUnwrap(item(for: dead))
+        await waitFor(item) { $0.state.isFinished }
+        XCTAssertEqual(item.state, .failed)
+    }
+
     func testRetryResolvesFreshLinks() async throws {
         resolve(to: [StreamLinkDto(url: server.url("/gone.mp4"), name: "a", source: "s1", quality: 1080, type: "VIDEO")])
         let req = request("Retry Movie")
@@ -2680,6 +2829,21 @@ actor ResolutionGate {
         opened = true
         waiters.forEach { $0.resume() }
         waiters.removeAll()
+    }
+}
+
+/// What a test says of the drives (or of the internet), from any thread.
+private final class StandInDrives: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: (free: Int64, isConnected: Bool)
+    init(free: Int64, isConnected: Bool) { values = (free, isConnected) }
+    var free: Int64 {
+        get { lock.withLock { values.free } }
+        set { lock.withLock { values.free = newValue } }
+    }
+    var isConnected: Bool {
+        get { lock.withLock { values.isConnected } }
+        set { lock.withLock { values.isConnected = newValue } }
     }
 }
 

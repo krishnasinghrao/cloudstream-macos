@@ -71,6 +71,11 @@ extension DownloadService {
         /// The user (or the network returning) asked a frozen transfer to
         /// continue; it does so only when admission grants it a slot.
         var resumeRequested = false
+        /// Waits for room or for its drive, in the queue or paused in the middle
+        /// of the transfer. Not saved: after a relaunch it is looked at anew.
+        var isHeld = false
+        /// Size of the whole file, or how far it got before the disk was full.
+        var neededBytes: Int64?
         /// Set while a mirror other than the picked source is in use.
         var fallbackSourceName: String?
         /// Queue order across restarts (restore sorts by it).
@@ -153,6 +158,7 @@ extension DownloadService {
         /// download on disk.
         var baseURL: URL { destinationURL.deletingPathExtension() }
         var partURL: URL { DownloadPolicy.partURL(for: destinationURL) }
+        var directory: URL { destinationURL.deletingLastPathComponent() }
 
         var effectiveDuration: Double? {
             if let inputDurationSeconds, inputDurationSeconds > 0 { return inputDurationSeconds }
@@ -314,6 +320,8 @@ extension DownloadService {
             lastFailure = nil
             progressResumes = 0
             nearCompleteMirrorKey = nil
+            isHeld = false
+            neededBytes = nil
         }
     }
 }

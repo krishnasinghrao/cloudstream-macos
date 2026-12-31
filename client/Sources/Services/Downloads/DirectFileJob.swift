@@ -57,6 +57,9 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private let mirrorKey: String
     private let onProgress: @Sendable (_ written: Int64, _ total: Int64?) -> Void
 
+    /// Room on the drive; set before `run`, tests answer in its place.
+    var freeBytes = DownloadPolicy.Drives().freeBytes
+
     private let lock = NSLock()
     private var session: URLSession?
     private var task: URLSessionDataTask?
@@ -87,6 +90,9 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
         self.mirrorKey = mirrorKey
         self.onProgress = onProgress
     }
+
+    /// Size of the whole file, once the host has said it.
+    var expectedBytes: Int64? { lock.withLock { total } }
 
     static func metadataURL(forPart partURL: URL) -> URL {
         partURL.appendingPathExtension("json")
@@ -327,6 +333,13 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
                 }
                 // Ignored Range / changed validator: a 200 is a fresh entity.
                 try restartFromZero(response: http, mimeType: mimeType)
+            }
+            // A file that can't fit isn't begun; what is there of it stays.
+            if let total, let free = freeBytes(partURL.deletingLastPathComponent()),
+               free - DownloadPolicy.minimumFreeBytes < total - written {
+                fail(.diskFull)
+                completionHandler(.cancel)
+                return
             }
             completionHandler(.allow)
         } catch {

@@ -44,6 +44,57 @@ enum DownloadPolicy {
         )
     }
 
+    // MARK: - Destination
+
+    /// Every write stops before a drive has less room than this: on a drive
+    /// that is full to the last byte nothing else can be saved either.
+    nonisolated static let minimumFreeBytes: Int64 = 512 * 1_048_576
+
+    /// What the drives say. Tests answer in their place.
+    struct Drives: Sendable {
+        var isConnected: @Sendable (_ name: String) -> Bool = { name in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: "/Volumes/\(name)", isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        var freeBytes: @Sendable (_ directory: URL) -> Int64? = { DownloadPolicy.volumeCapacity(for: $0)?.free }
+    }
+
+    /// The drive a path under /Volumes names; nil for the startup disk.
+    nonisolated static func externalDrive(of url: URL) -> String? {
+        let components = url.standardizedFileURL.pathComponents
+        return components.count >= 3 && components[1] == "Volumes" ? components[2] : nil
+    }
+
+    /// Why nothing can be saved in `directory` now, or nil. Reads the drive,
+    /// so off the main thread. [needs]: bytes still to come, 0 when unknown.
+    nonisolated static func destinationProblem(_ directory: URL, needs: Int64, drives: Drives) -> FailureReason? {
+        // An unplugged external drive: /Volumes/<name> is gone. Don't create
+        // anything — report it.
+        if let drive = externalDrive(of: directory), !drives.isConnected(drive) { return .driveMissing(drive) }
+        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        catch { return DirectFileJob.fileSystemFailure(error) }
+        guard FileManager.default.isWritableFile(atPath: directory.path) else { return .permissionDenied }
+        // A drive that gives no number isn't in the way.
+        guard let free = drives.freeBytes(directory), free - minimumFreeBytes < needs else { return nil }
+        return .diskFull
+    }
+
+    /// Whether names can be looked up: a Mac can have a network without the
+    /// internet behind it. Both names are asked for anyway, by the update
+    /// check and by macOS itself, so nobody new learns anything.
+    nonisolated static func internetWorks() async -> Bool {
+        if AppEnvironment.isIsolated() { return true } // a test asks no real host
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: ["api.github.com", "captive.apple.com"].contains { host in
+                    var found: UnsafeMutablePointer<addrinfo>?
+                    defer { if let found { freeaddrinfo(found) } }
+                    return getaddrinfo(host, nil, nil, &found) == 0
+                })
+            }
+        }
+    }
+
     // MARK: - Failure taxonomy
 
     /// What the queue should do after a failed attempt (Android
@@ -68,6 +119,8 @@ enum DownloadPolicy {
         case diskFull
         case permissionDenied
         case destinationUnavailable(String)
+        /// The external drive with this name isn't connected.
+        case driveMissing(String)
         case incompatibleContainer
         case invalidMedia
         case truncated
@@ -104,6 +157,7 @@ enum DownloadPolicy {
             case .diskFull: return "Disk is full"
             case .permissionDenied: return "No permission to write to the download folder"
             case .destinationUnavailable(let detail): return "Download folder unavailable — \(detail)"
+            case .driveMissing(let name): return "Download folder unavailable — drive “\(name)” is not connected"
             case .incompatibleContainer: return "Stream format could not be saved"
             case .invalidMedia: return "Host did not return a playable video"
             case .truncated: return "The source left out part of the video"
@@ -123,9 +177,18 @@ enum DownloadPolicy {
             }
         }
 
+        /// Not the item's own failure, and gone once there is room or the drive
+        /// is back: the item waits for that.
+        var isHold: Bool {
+            switch self {
+            case .diskFull, .driveMissing: true
+            default: false
+            }
+        }
+
         var disposition: Disposition {
             switch self {
-            case .diskFull, .permissionDenied, .destinationUnavailable, .providerUnavailable, .noLinks,
+            case .diskFull, .permissionDenied, .destinationUnavailable, .driveMissing, .providerUnavailable, .noLinks,
                  .encryptedOnly, .keyNotStored, .finalizeFailed:
                 return .terminal
             case .truncated, .stalled, .network, .incompatibleContainer, .relayUnavailable:
