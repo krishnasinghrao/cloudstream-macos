@@ -225,7 +225,9 @@ internal object ExtractorRouter {
         return links.isNotEmpty() || result.subtitles.isNotEmpty()
     }
 
-    private suspend fun toSubtitleFile(dto: SubtitleDto): SubtitleFile = newSubtitleFile(dto.language, dto.url)
+    internal suspend fun toSubtitleFile(dto: SubtitleDto): SubtitleFile = newSubtitleFile(dto.language, dto.url) {
+        headers = dto.headers.ifEmpty { null }
+    }
 
     /**
      * Rebuilds a library link. Playlist links (segment lists with durations)

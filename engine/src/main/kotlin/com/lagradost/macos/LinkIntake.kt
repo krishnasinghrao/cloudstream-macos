@@ -62,7 +62,7 @@ internal class LinkIntake {
 
     /** The subtitle as an IPC value, or null when its address is not a remote http(s) URL or it is too long. */
     fun subtitle(sub: SubtitleFile): SubtitleDto? = try {
-        SubtitleDto(url = sub.url, language = sub.lang, mimeType = guessSubtitleMime(sub.url)).let(RemoteProvider::cleanSubtitle)
+        SubtitleDto(url = sub.url, language = sub.lang, mimeType = guessSubtitleMime(sub.url), headers = sub.headers.orEmpty()).let(RemoteProvider::cleanSubtitle)
             .takeIf { fits(it.textLength()) }
     } catch (_: RejectedMediaResourceException) {
         null
