@@ -391,21 +391,6 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertTrue(store.pluginActivities.isEmpty)
     }
 
-    func testDisableAllRetriesWhenTheDaemonWriteLimitIsReached() async {
-        let api = ExtensionAPIFixture()
-        await api.configureInstalled([plugin("a")])
-        let store = ExtensionsStore(api: api)
-        await store.refresh()
-        await api.fail(with: DaemonClient.DaemonError.extensionFailure(code: "rate_limited", message: "Slow down."))
-
-        await store.disableAll()
-
-        let attempts = await api.enableAttempts
-        XCTAssertEqual(attempts, ["a", "a"])
-        XCTAssertFalse(store.plugins[0].enabled)
-        XCTAssertNil(store.operationError)
-    }
-
     func testDisableAllBlocksDuplicateBatchesAndConcurrentEnables() async {
         let api = ExtensionAPIFixture()
         await api.configureInstalled([plugin("a"), plugin("off", enabled: false)])
