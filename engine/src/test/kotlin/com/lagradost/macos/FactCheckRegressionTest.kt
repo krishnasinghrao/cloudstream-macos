@@ -127,6 +127,8 @@ class FactCheckRegressionTest {
             assertEquals(listOf("Ext"), second.updated)
             assertEquals(listOf("Ext"), effectiveSettings().lastBackgroundRefresh?.updated, "the app can say so")
             assertNull(BackgroundRefresh.runOnce(sevenHoursLater + 60 * 60_000L) { error("nothing is due") })
+            assertNotNull(BackgroundRefresh.runOnce(sevenHoursLater + 8 * 60 * 60_000L) { throw java.io.IOException("unreachable") })
+            assertEquals(listOf("Ext"), effectiveSettings().lastBackgroundRefresh?.updated, "a run without updates hides none")
         } finally { BackgroundRefresh.resetForTest() }
     }
 

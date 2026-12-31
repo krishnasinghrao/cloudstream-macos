@@ -100,13 +100,6 @@ the current store's WAL/SHM beside the restored standalone snapshot; they belong
 to the preserved current database, not the restored copy. This is
 operator recovery, not an automatic downgrade or a JSON import of downloads.
 
-The frozen old-schema fixture is compiled separately as module `CloudStream`.
-Run `bash scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
-to execute its upgrade/recovery, WAL, transaction-failure, profile-rollback
-and separate-process kill/reopen checks. Ordinary unit selection explicitly skips the external fixture when its
-tool is absent; the compatibility command must execute it without a skip.
-
-
 Local download placeholders are intentionally outside portable backup identity.
 Their new durable key is `local-download-v2:<shared DownloadRecord UUID>`;
 legacy path keys are mapped only with unique shared-record evidence through the

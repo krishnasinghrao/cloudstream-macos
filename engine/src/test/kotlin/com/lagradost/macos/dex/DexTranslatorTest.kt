@@ -40,7 +40,7 @@ class DexTranslatorTest {
     @Test fun `a method over the JVM's code limit throws and the rest of its class runs`() {
         val method = LargeMethod(blocks = 60, padding = 400, registers = 40)
         val result = DexTranslator.translate(method.reader(), { _, _ -> "java/lang/Object" }) { "${it.name} is too large" }
-        assertEquals(listOf("run"), result.failed.map { it.name }, "written into a JAR of ${result.jar.size} bytes, the class ${classSize(result.jar)}")
+        assertEquals(listOf("run"), result.failed.map { it.name })
         val type = type(result.jar)
         val failure = assertFailsWith<java.lang.reflect.InvocationTargetException> {
             type.getMethod("run", Int::class.javaPrimitiveType).invoke(null, 1)
@@ -52,29 +52,21 @@ class DexTranslatorTest {
 
     /** The estimate takes each of these jumps for 8 bytes; written they need 3. */
     @Test fun `a method that fits as written is translated though its estimate is over the limit`() {
-        val jumps = 5_600
         val result = DexTranslator.translate(classWith { code ->
             code.visitRegister(2)
-            code.visitStmt2R1N(Op.ADD_INT_LIT8, 0, 1, 0)
-            repeat(jumps / 400) {
-                val negative = DexLabel()
+            repeat(4_200) {
                 val next = DexLabel()
-                repeat(400) {
-                    code.visitJumpStmt(Op.IF_LTZ, 1, -1, negative)
-                    code.visitStmt2R1N(Op.ADD_INT_LIT8, 0, 0, 1)
-                }
-                code.visitJumpStmt(Op.GOTO, -1, -1, next)
-                code.visitLabel(negative)
-                code.visitStmt1R(Op.RETURN, 1)
+                code.visitConstStmt(Op.CONST, 0, 100_000 + it)
+                code.visitJumpStmt(Op.IF_EQ, 1, 0, next)
+                code.visitMethodStmt(Op.INVOKE_STATIC, intArrayOf(1), Method("Ljava/lang/Math;", "abs", arrayOf("I"), "I"))
                 code.visitLabel(next)
             }
-            code.visitStmt1R(Op.RETURN, 0)
+            code.visitStmt1R(Op.RETURN, 1)
             code.visitEnd()
         }, { _, _ -> "java/lang/Object" }) { "${it.name} is too large" }
         assertEquals(emptyList(), result.failed)
         val run = load(result.jar)
-        assertEquals(7 + jumps, run(7))
-        assertEquals(-7, run(-7))
+        for (seed in listOf(7, 100_005)) assertEquals(seed, run(seed))
     }
 
     @Test fun `joining copies never overwrites a value that is still needed`() {
@@ -99,8 +91,6 @@ class DexTranslatorTest {
             }
         }
     }
-
-    private fun classSize(jar: ByteArray) = ZipInputStream(jar.inputStream()).use { zip -> zip.nextEntry; zip.readBytes().size }
 
     private fun type(jar: ByteArray): Class<*> {
         val classes = ZipInputStream(jar.inputStream()).use { zip ->

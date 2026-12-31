@@ -31,8 +31,8 @@ and stops loading when you turn developer mode off.
 ## Updates
 
 Open **Extensions** and choose **Update** on an extension, or **Update All**.
-With **Update extensions automatically** on, CloudStream checks your
-repositories shortly after it starts and every six hours, installs updates and
+With **Update extensions automatically** on, CloudStream checks a
+repository when its list is six hours old, installs updates and
 shows a notification. Each update keeps the previous version:
 **Restore Previous Version** rolls back in one step.
 
