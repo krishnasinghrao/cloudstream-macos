@@ -17,10 +17,8 @@ class DaemonLockTest {
     }
 
     @Test
-    fun `lock transition purges solve cookies and keeps download relay sessions`() {
-        // Seed solve cookie
-        SolveBridge.applySolvedCookies("https://example.com/stream", "cf_clearance=secret123")
-        assertNotNull(SolveBridge.cookieHeaderFor("https://example.com/stream"))
+    fun `the lock keeps what a download waits for, a site check and its relay session`() {
+        val check = SolveBridge.newTask("https://example.com/stream", shared = false)
 
         // Seed media relay session
         val reg = MediaRelay.register(listOf(MediaRelay.Resource("https://example.com/video.mp4", emptyMap())))
@@ -31,8 +29,9 @@ class DaemonLockTest {
         DaemonLock.setLocked(true)
         assertTrue(DaemonLock.isLocked)
 
-        // Solved cookies are purged; relay sessions stay, since downloads continue behind the lock
-        assertNull(SolveBridge.cookieHeaderFor("https://example.com/stream"))
+        assertTrue(SolveBridge.listPending().any { it.taskId == check.taskId })
+        assertFalse(check.deferred.isCancelled)
+        SolveBridge.cancel(check)
         assertEquals(1, MediaRelay.activeSessions)
         MediaRelay.revoke(reg.sessionId)
 

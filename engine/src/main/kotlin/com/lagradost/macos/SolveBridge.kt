@@ -195,8 +195,7 @@ object SolveBridge {
 
     suspend fun awaitSolution(task: PendingTask): SolvedChallenge? = try {
         withTimeoutOrNull(SOLVE_TIMEOUT_MS) {
-            // A task cancelled by clearCachedCookies (app locked) ends as unsolved,
-            // never as a CancellationException escaping into an OkHttp interceptor.
+            // A task cancelled by [cancel] ends as unsolved, never as a CancellationException escaping into an OkHttp interceptor.
             try { task.deferred.await() } catch (e: kotlinx.coroutines.CancellationException) {
                 if (task.deferred.isCancelled && isActive) null else throw e
             }
@@ -294,7 +293,7 @@ object SolveBridge {
         return false
     }
 
-    /** SEC-08: Purges cached clearance cookies and cancels pending solve tasks when app is locked. */
+    /** Tests only: forgets every clearance and ends every parked check. */
     fun clearCachedCookies() {
         synchronized(solvedCookies) {
             solvedCookies.clear()

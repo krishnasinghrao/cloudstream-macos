@@ -2,10 +2,9 @@ package com.lagradost.macos
 
 /**
  * SEC-08: Synchronizes daemon control plane with native application lock state.
- * When locked:
- * - In-memory clearance cookies in [SolveBridge] are purged.
- * - Incoming data and provider requests are rejected with 423 Locked, except
- *   the routes that [staysOpen] names and relay reads: downloads continue behind the lock.
+ * When locked, incoming data and provider requests are rejected with 423 Locked,
+ * except the routes that [staysOpen] names and relay reads: downloads continue
+ * behind the lock, and so do the site checks they wait for.
  */
 object DaemonLock {
     private val downloadPaths = setOf("/links", "/links/verify/start", "/links/verify/stop", "/media/relay", "/media/relay/revoke")
@@ -34,8 +33,7 @@ object DaemonLock {
         if (locked) {
             // The app closes the player behind the lock: nothing stays pinned.
             com.lagradost.macos.worker.WorkerPool.unpinAll()
-            SolveBridge.clearCachedCookies()
-            DaemonLog.info("app.locked", mapOf("action" to "purge_caches"))
+            DaemonLog.info("app.locked")
         } else {
             DaemonLog.info("app.unlocked", emptyMap())
         }
