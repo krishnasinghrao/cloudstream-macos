@@ -62,6 +62,26 @@ final class EngineHandshakeTests: XCTestCase {
         XCTAssertFalse(squatter.requests.joined().contains("secret-token-0123456789"))
     }
 
+    /// The question the engine holds until its extensions are restored: only
+    /// the token's owner may ask it, and the answer is proven like any other.
+    func testTheHeldHealthQuestionCarriesTheTokenAndStillNeedsTheProof() async throws {
+        let token = "secret-token-0123456789"
+        let engine = try RangeHTTPServer()
+        engine.set("/health?untilRestored=1", .init(body: try health(proof: nil), contentType: "application/json"))
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: engine.port, token: token))
+        do {
+            _ = try await client.connectAndVerify(untilRestored: true)
+            XCTFail("expected untrustedEngine")
+        } catch {
+            guard case DaemonClient.DaemonError.untrustedEngine = error else { return XCTFail("unexpected \(error)") }
+        }
+        let sent = engine.requests.joined()
+        XCTAssertTrue(sent.contains("/health?untilRestored=1"))
+        XCTAssertTrue(sent.contains("Bearer \(token)"))
+        XCTAssertTrue(sent.contains("X-CloudStream-Nonce: "))
+    }
+
     func testPortAnnouncementReadsTheFirstAnnouncedPortAndTeesOutput() async throws {
         let logURL = FileManager.default.temporaryDirectory.appendingPathComponent("announce-\(UUID().uuidString).log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)

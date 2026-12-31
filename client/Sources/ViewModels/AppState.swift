@@ -117,6 +117,7 @@ enum DetailCoordinate: Hashable {
 final class AppState {
     static let shared = AppState()
 
+    @ObservationIgnored private let launchedAt = ContinuousClock.now
     var windowSession: WindowSession { WindowSessionRegistry.shared.routedSession }
     @ObservationIgnored private var detailsCache = DetailsCache()
     /// Title pages being loaded for a resting pointer (`prefetchDetails`).
@@ -384,7 +385,7 @@ final class AppState {
     }
 
     /// Extensions restore in the background after the engine is reachable.
-    /// Poll /health until that finishes, then refresh the installed list once.
+    /// /health answers when that has finished; then refresh the installed list once.
     private func watchExtensionRestore(generation: UInt64) {
         guard healthWatchTask == nil else { return }
         healthWatchTask = Task { [weak self] in
@@ -393,18 +394,17 @@ final class AppState {
             var watch = EngineConnection.RestoreWatch(now: ContinuousClock.now)
             while !watch.expired(at: ContinuousClock.now) {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
-                let isLocked = AppLock.shared.isLocked
-                var step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: false)
+                var restored = false
                 do {
-                    let health = try await DaemonClient.shared.connectAndVerify()
+                    let health = try await DaemonClient.shared.connectAndVerify(untilRestored: true)
                     guard generation == engineGeneration, !Task.isCancelled else { return }
                     guard connection.acceptHealth(health, generation: generation) else {
                         engineRecoveryError = health.recoveryError
                         return
                     }
                     watch.note(health.extensions, at: ContinuousClock.now)
-                    step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: connection.providersRestored)
-                    if step == .bootstrap {
+                    restored = connection.providersRestored
+                    if EngineConnection.RestoreWatch.step(isLocked: AppLock.shared.isLocked, providersRestored: restored) == .bootstrap {
                         await bootstrap()
                         guard generation == engineGeneration, !Task.isCancelled else { return }
                         if isEngineBootstrapped { return }
@@ -414,6 +414,7 @@ final class AppState {
                     // A transient /health failure does not abandon restoration.
                     DaemonLog.client("engine.restore_health_retry", fields: ["error": error.localizedDescription])
                 }
+                let step = EngineConnection.RestoreWatch.step(isLocked: AppLock.shared.isLocked, providersRestored: restored)
                 do { try await Task.sleep(for: .seconds(step == .hold ? 2 : 1)) } catch { return }
                 if step == .hold { watch.hold(at: ContinuousClock.now) }
             }
@@ -532,7 +533,11 @@ final class AppState {
         }
         // Still the same healthy engine (no restart raced the sync)?
         if isEngineReady && refreshed {
+            let wasUsable = connection.isUsable
             guard connection.markUsable(generation: generation) else { return }
+            if !wasUsable {
+                DaemonLog.client("engine.usable", fields: ["msSinceLaunch": String(Int((ContinuousClock.now - launchedAt) / .milliseconds(1)))])
+            }
             // Downloads that waited for this engine.
             DownloadService.shared.drainQueue()
             extensionsPollTask?.cancel()

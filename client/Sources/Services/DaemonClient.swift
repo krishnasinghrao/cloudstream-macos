@@ -81,13 +81,18 @@ actor DaemonClient {
     /// Connects and validates the IPC version handshake. The engine proves it
     /// holds the token; the token itself is not sent to /health.
     /// Throws on version mismatch, an unproven listener or daemon unavailability.
-    func connectAndVerify() async throws -> HealthDto {
+    /// - Parameter untilRestored: the engine answers when its extensions are
+    ///   restored, or as things stand after 25 seconds. It holds a request only
+    ///   for the token's owner, so ask this way only once the engine has proven itself.
+    func connectAndVerify(untilRestored: Bool = false) async throws -> HealthDto {
         guard let endpoint else { throw DaemonError.notReady }
-        guard let url = URL(string: "http://127.0.0.1:\(endpoint.port)/health") else { throw DaemonError.badURL("health") }
+        let query = untilRestored ? [URLQueryItem(name: "untilRestored", value: "1")] : []
+        guard let url = Self.requestURL(port: endpoint.port, path: "health", queryItems: query) else { throw DaemonError.badURL("health") }
         let nonce = EngineHealthProbe.makeNonce()
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         request.setValue(nonce, forHTTPHeaderField: EngineHealthProbe.nonceHeader)
+        if untilRestored { request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization") }
         let (data, response) = try await Self.session.data(for: request)
         try Self.validate(response, data: data)
         let health = try JSONDecoder().decode(HealthDto.self, from: data)
