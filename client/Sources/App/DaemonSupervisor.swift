@@ -552,13 +552,8 @@ final class DaemonSupervisor {
     // MARK: - Bundle layout
 
     private var bundledJavaPath: String? {
-        // Universal layout: Contents/Resources/runtime-<arch>/bin/java, with
-        // plain "runtime" as the single-arch fallback (ADR-0005).
-        let arch = Self.hostArchitecture
-        for candidate in ["runtime-\(arch)", "runtime"] {
-            if let path = Bundle.main.path(forResource: "java", ofType: nil, inDirectory: "\(candidate)/bin") {
-                return path
-            }
+        if let path = Bundle.main.path(forResource: "java", ofType: nil, inDirectory: "runtime/bin") {
+            return path
         }
         // Development fallback: system JDK 17+.
         return ProcessInfo.processInfo.environment["CS_DAEMON_JAVA"]
@@ -579,14 +574,6 @@ final class DaemonSupervisor {
 
     private var bundledCDSArchivePath: String? {
         Bundle.main.path(forResource: "daemon", ofType: "jsa", inDirectory: "tools")
-    }
-
-    nonisolated static var hostArchitecture: String {
-        var systemInfo = utsname()
-        uname(&systemInfo)
-        let mirror = Mirror(reflecting: systemInfo.machine)
-        let bytes = mirror.children.compactMap { $0.value as? UInt8 }.filter { $0 != 0 }
-        return String(bytes: bytes, encoding: .utf8) ?? "arm64"
     }
 
     nonisolated static func logDirectory() -> URL {
