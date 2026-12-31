@@ -536,9 +536,6 @@ final class AppState {
         #if DEBUG
         await importUITestExtensionIfRequested()
         #endif
-        if preferences.activeProvider.isEmpty, let first = providers.first {
-            preferences.activeProvider = first.providers.first ?? ""
-        }
         // Still the same healthy engine (no restart raced the sync)?
         if isEngineReady && refreshed {
             let wasUsable = connection.isUsable

@@ -94,8 +94,6 @@ final class MCPProtocolTests: XCTestCase {
 
         let unknown = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#.utf8)))
         XCTAssertEqual(unknown["result"]?.objectValue?["protocolVersion"]?.stringValue, MCPLimits.protocolVersion)
-        let negotiated = await server.negotiatedProtocolVersion
-        XCTAssertEqual(negotiated, MCPLimits.protocolVersion)
     }
 
     func testPingAndToolsList() async throws {

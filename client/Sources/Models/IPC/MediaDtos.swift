@@ -1,6 +1,6 @@
 import Foundation
 
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v7).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 struct SearchResultDto: Codable, Sendable, Identifiable, Hashable {
     let name: String

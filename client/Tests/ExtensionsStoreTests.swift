@@ -479,7 +479,6 @@ final class ExtensionsStoreTests: XCTestCase {
     func testUpdateAllReportsFailuresPerExtension() async {
         let store = ExtensionsStore(api: ExtensionAPIFixture())
         await store.updateAll()
-        XCTAssertEqual(store.lastUpdateResults.count, 2)
         XCTAssertEqual(store.operationError, "B: boom")
     }
 

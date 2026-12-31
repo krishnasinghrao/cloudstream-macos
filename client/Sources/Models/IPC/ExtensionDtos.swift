@@ -1,6 +1,6 @@
 import Foundation
 
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v6).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 /// A repository a discovery page lists that a sync could not take over.
 struct SkippedRepositoryDto: Codable, Sendable, Hashable {

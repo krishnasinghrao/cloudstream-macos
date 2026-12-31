@@ -4,7 +4,7 @@ import Foundation
 /// (Architecture.md §2.1). Every call carries the ephemeral bearer token
 /// (SEC-02); responses are decoded into the values in Models/IPC/.
 ///
-/// Contract v6 (ipc-api.md): POST /links with a JSON body, NDJSON
+/// The contract is ipc-api.md: POST /links with a JSON body, NDJSON
 /// `/search/stream` for progressive results, solve-task polling for the
 /// anti-bot bridge, and an ipcVersion handshake on connect.
 actor DaemonClient {

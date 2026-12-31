@@ -285,7 +285,6 @@ actor MCPJSONRPCServer {
     /// True for one-request-one-answer transports (Streamable HTTP): `tools/call` answers from `handleLine`.
     private let inlineToolCalls: Bool
     private var inFlight: [String: Task<Void, Never>] = [:]
-    private(set) var negotiatedProtocolVersion: String?
 
     static let instructions = """
     CloudStream is a media library and player on this Mac. Every tool result is a JSON envelope: \
@@ -388,7 +387,6 @@ actor MCPJSONRPCServer {
             let requested = paramsObject["protocolVersion"]?.stringValue
             let version = requested.flatMap { MCPLimits.supportedProtocolVersions.contains($0) ? $0 : nil }
                 ?? MCPLimits.protocolVersion
-            negotiatedProtocolVersion = version
             var result: [String: MCPJSONValue] = [
                 "protocolVersion": .string(version),
                 "capabilities": .object([

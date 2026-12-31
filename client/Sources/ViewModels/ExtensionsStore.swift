@@ -52,7 +52,6 @@ final class ExtensionsStore {
     private(set) var repositoryActivities: [String: String] = [:]
     private(set) var pendingEnabled: [String: Bool] = [:]
     private(set) var catalogRevision: UInt64 = 0
-    private(set) var lastUpdateResults: [UpdateResultDto] = []
     var operationError: String?
     var refreshError: String?
 
@@ -276,7 +275,6 @@ final class ExtensionsStore {
     func updateAll() async {
         await perform(key: "update-all", activity: "Updating…", activityKey: "update-all") {
             let results = try await self.api.updateAllPlugins(repoUrl: nil)
-            self.lastUpdateResults = results
             let failed = results.filter { $0.error != nil }
             if !failed.isEmpty {
                 self.operationError = failed.map { "\($0.name): \($0.error ?? "failed")" }.joined(separator: "\n")
@@ -447,14 +445,7 @@ final class RepositoryCatalogStore {
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var repositoryURL: String?
 
-    /// Posts the automatic-update summary; replaceable in tests.
-    @ObservationIgnored var notifyAutoUpdates: @MainActor ([String]) -> Void = ExtensionsStore.postAutoUpdateNotification
-    @ObservationIgnored private let defaults: UserDefaults
-
-    init(api: any ExtensionsAPI = DaemonClient.shared, defaults: UserDefaults = AppEnvironment.defaults) {
-        self.api = api
-        self.defaults = defaults
-    }
+    init(api: any ExtensionsAPI = DaemonClient.shared) { self.api = api }
 
     func load(repoURL: String) async {
         generation &+= 1

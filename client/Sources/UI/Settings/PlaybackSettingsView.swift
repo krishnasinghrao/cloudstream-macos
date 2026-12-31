@@ -523,10 +523,6 @@ struct SubtitleSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: appState.preferences.preferredSubtitleLanguages) { _, languages in
-            // Downloads keep reading the single legacy key.
-            if let first = languages.first { appState.preferences.subtitleLanguage = first }
-        }
     }
 
     private func styleBinding(_ keyPath: ReferenceWritableKeyPath<UserPreferences, Double?>, default fallback: Double) -> Binding<Double> {
