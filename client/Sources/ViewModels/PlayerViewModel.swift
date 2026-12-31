@@ -1146,6 +1146,7 @@ final class PlayerViewModel {
         learningLoad = nil
         failedLinkURLs = []
         rateLimitedLinkURLs = []
+        pickedSource = nil
         guard generation == playGeneration else { return }
         let validatedSubtitles: [PlaybackSubtitle]
         do {
@@ -2134,8 +2135,9 @@ final class PlayerViewModel {
         return pick
     }
 
-    /// The user's own pick in the mirror menu: switches now and is remembered
-    /// for the title. Automatic failover never changes that memory.
+    /// The user's own pick in the mirror menu: switches now, and is remembered
+    /// for the title once it shows a picture. Automatic failover never
+    /// changes that memory.
     func selectMirror(_ index: Int) {
         guard let session, session.links.indices.contains(index), index != session.selectedLinkIndex else { return }
         let link = session.links[index]
@@ -2143,14 +2145,25 @@ final class PlayerViewModel {
             ? (link: session.links[session.selectedLinkIndex], position: elapsed) : nil
         // The user's pick is not replaced by a link that arrives later.
         resolution?.switchWindowStart = nil
-        // A source whose load failed is not remembered for the title.
         manualPickPending = true
         defer { manualPickPending = false }
         noteLoadEnded(shown: false)
+        pickedSource = LinkRanker.sourceKey(link)
         guard failover(to: index, resumes: true) else { return }
         if let playing { pickFallback = (load: loadRequestCounter, link: playing.link, position: playing.position) }
+    }
+
+    /// The source the user picked, until a picture shows.
+    @ObservationIgnored private var pickedSource: String?
+
+    /// The first picture: a pick that plays is remembered, one that gave way
+    /// to another source is not.
+    private func rememberPickedSource() {
+        guard let picked = pickedSource else { return }
+        pickedSource = nil
+        guard let link = activeLink, LinkRanker.sourceKey(link) == picked else { return }
         rememberForTitle {
-            $0.source = LinkRanker.sourceKey(link)
+            $0.source = picked
             $0.sourceQuality = link.quality
         }
     }
@@ -2715,6 +2728,7 @@ final class PlayerViewModel {
             // file without chapters gets the show's saved intro here.
             rebuildSkipSegments()
             pickFallback = nil
+            rememberPickedSource()
             learnFirstFrame()
             // The first frame: a better link no longer replaces this one.
             resolution?.switchWindowStart = nil

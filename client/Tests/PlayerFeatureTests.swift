@@ -2413,6 +2413,25 @@ final class PlayerIntentTests: XCTestCase {
         (try? LibraryStore.shared.episodeProgress(details: details))?[episode(number).data]
     }
 
+    // MARK: A source picked by hand
+
+    func testAPickIsRememberedOnceItShowsAPicture() throws {
+        let details = series()
+        let (vm, _) = start(details, links: ["a", "b", "c"])
+        defer { vm.close() }
+        vm.handlePlaybackRestart()
+        vm.selectMirror(1)
+        XCTAssertNil(vm.titlePrefs?.source)
+        vm.handlePlaybackError(reason: "loading_failed")
+        XCTAssertEqual(vm.activeLink?.name, "a", "back to what played")
+        vm.handlePlaybackRestart()
+        XCTAssertNil(vm.titlePrefs?.source, "a pick that never opened is no choice for the next start")
+        XCTAssertNil(try LibraryStore.shared.playbackPrefs(details: details)?.source)
+        vm.selectMirror(2)
+        vm.handlePlaybackRestart()
+        XCTAssertEqual(try LibraryStore.shared.playbackPrefs(details: details)?.source, LinkRanker.sourceKey(link("c")))
+    }
+
     // MARK: A file shorter than the video
 
     func testAFileThatEndsBeforeTheSavedPlaceIsLeftForTheNextSource() throws {
