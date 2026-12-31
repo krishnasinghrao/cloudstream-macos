@@ -23,6 +23,20 @@ struct EpisodeRow: View {
     /// Download from a source the user picks (right-click ▸ "Download … from…").
     var onDownloadFrom: ((DownloadPolicy.SourceChoice) -> Void)? = nil
 
+    /// What a title's download button shows and its menu offers. A download
+    /// under way comes before a file from an earlier one.
+    enum DownloadControl: Equatable {
+        case saved, busy, finishing, download
+
+        static func of(state: DownloadService.ItemState?, hasFile: Bool) -> Self {
+            switch state {
+            case .queued, .resolving, .downloading, .paused: return .busy
+            case .finalizing: return .finishing
+            case nil, .completed, .failed, .cancelled: return hasFile ? .saved : .download
+            }
+        }
+    }
+
     private var isWatched: Bool { progress?.watched == true }
 
     /// The thumbnail's play affordance and the row's hover fill track the
@@ -201,7 +215,7 @@ struct EpisodeRow: View {
             AddToPageMenu(details: title, episode: episode)
         }
         Divider()
-        if completedRecord == nil, queueItem == nil {
+        if DownloadControl.of(state: queueItem?.state, hasFile: completedRecord != nil) == .download {
             Button("Download \(indexLabel)", action: onDownload)
             if onDownloadFrom != nil {
                 Button("Download \(indexLabel) from…") { showSourcePicker = true }
@@ -215,11 +229,13 @@ struct EpisodeRow: View {
 
     @ViewBuilder
     private var downloadControl: some View {
+        let item = queueItem, record = completedRecord
         Group {
-            if let completed = completedRecord {
+            switch DownloadControl.of(state: item?.state, hasFile: record != nil) {
+            case .saved:
                 Button {
-                    if let onPlayLocal {
-                        onPlayLocal(completed.destinationURL)
+                    if let onPlayLocal, let record {
+                        onPlayLocal(record.destinationURL)
                     } else {
                         onPlay()
                     }
@@ -232,35 +248,45 @@ struct EpisodeRow: View {
                 .buttonStyle(.borderless)
                 .help("Downloaded — click to play local file")
                 .accessibilityLabel("Play downloaded \(indexLabel)")
-            } else if let item = queueItem, item.state == .downloading || item.state == .resolving || item.state == .queued || item.state == .paused {
-                Button {
-                    DownloadService.shared.cancel(item)
-                } label: {
-                    ZStack {
-                        // A paused transfer is not working: show where it
-                        // stopped rather than an indeterminate spinner.
-                        if item.state == .downloading || item.state == .paused {
-                            ProgressView(value: item.progress)
-                                .progressViewStyle(.circular)
-                                .controlSize(.small)
-                        } else {
-                            ProgressView()
-                                .progressViewStyle(.circular)
-                                .controlSize(.small)
+            case .busy:
+                if let item {
+                    Button {
+                        DownloadService.shared.cancel(item)
+                    } label: {
+                        ZStack {
+                            // A paused transfer is not working: show where it
+                            // stopped rather than an indeterminate spinner.
+                            if item.state == .downloading || item.state == .paused {
+                                ProgressView(value: item.progress)
+                                    .progressViewStyle(.circular)
+                                    .controlSize(.small)
+                            } else {
+                                ProgressView()
+                                    .progressViewStyle(.circular)
+                                    .controlSize(.small)
+                            }
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(Color.secondary)
                         }
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(Color.secondary)
+                        .frame(width: 28, height: 28)
                     }
-                    .frame(width: 28, height: 28)
+                    .buttonStyle(.borderless)
+                    .help(item.state == .resolving ? "Resolving link… click to cancel"
+                        : item.state == .queued ? "Queued… click to cancel"
+                        : item.state == .paused ? "Paused at \(item.progressLabel) — click to cancel"
+                        : "Downloading \(item.progressLabel)… click to cancel")
+                    .accessibilityLabel("Cancel download of \(indexLabel)")
                 }
-                .buttonStyle(.borderless)
-                .help(item.state == .resolving ? "Resolving link… click to cancel"
-                    : item.state == .queued ? "Queued… click to cancel"
-                    : item.state == .paused ? "Paused at \(item.progressLabel) — click to cancel"
-                    : "Downloading \(item.progressLabel)… click to cancel")
-                .accessibilityLabel("Cancel download of \(indexLabel)")
-            } else {
+            case .finishing:
+                // The file is moved into place: nothing to cancel any more.
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                    .frame(width: 28, height: 28)
+                    .help("Finishing…")
+                    .accessibilityLabel("Finishing the download of \(indexLabel)")
+            case .download:
                 Button {
                     withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75)) {
                         onDownload()
@@ -287,6 +313,6 @@ struct EpisodeRow: View {
                 )
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75), value: queueItem?.state)
+        .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75), value: item?.state)
     }
 }

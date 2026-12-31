@@ -67,13 +67,18 @@ struct CloudStreamMenuBarContent: View {
     }
 }
 
-/// Dock badge = downloads in flight.
+/// Dock badge = downloads that are not finished.
 @MainActor
 enum DockBadge {
-    static func update() {
-        let count = DownloadService.shared.totalActiveOrQueuedCount
-        NSApp.dockTile.badgeLabel = UserPreferences.shared.showDockBadge && count > 0 ? "\(count)" : nil
+    static func update() { update(count: DownloadService.shared.totalActiveOrQueuedCount) }
+
+    /// For the download service, which can't ask for itself while it is made.
+    static func update(count: Int) {
+        // No app yet when the service is made before it (nil in a test host).
+        NSApp?.dockTile.badgeLabel = label(count: count, isShown: UserPreferences.shared.showDockBadge)
     }
+
+    static func label(count: Int, isShown: Bool) -> String? { isShown && count > 0 ? "\(count)" : nil }
 }
 
 /// Help ▸ Keyboard Shortcuts.

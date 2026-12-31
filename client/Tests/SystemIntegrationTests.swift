@@ -346,6 +346,59 @@ final class SystemIntegrationTests: XCTestCase {
         XCTAssertTrue(client.titles.isEmpty)
     }
 
+    func testAnEmptyIndexIsNotEmptiedAgainWithEveryChange() async throws {
+        let store = LibraryStore(inMemory: true)
+        try addSpotlightTitle("A", store: store)
+        let preferences = spotlightPreferences()
+        let client = ControlledSpotlightIndex()
+        let indexer = SpotlightIndexer(library: store, preferences: preferences, client: client, debounce: .zero)
+        store.versionChanged = { indexer.scheduleReindex() }
+        defer { store.versionChanged = nil }
+        preferences.indexInSpotlight = false
+        await waitForSpotlight { !client.events.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        let events = client.events.count
+        for name in 1...10 {
+            try addSpotlightTitle("New \(name)", store: store)
+            for _ in 0..<5 { await Task.yield() }
+        }
+        XCTAssertEqual(client.events.count, events, "nothing is there to remove")
+
+        preferences.indexInSpotlight = true
+        await waitForSpotlight { client.titles.count == 11 }
+        preferences.indexInSpotlight = false
+        await waitForSpotlight { client.titles.isEmpty }
+    }
+
+    func testAChangeOfTheLibraryReachesSpotlightWithoutAWindow() async throws {
+        let store = LibraryStore(inMemory: true)
+        let client = ControlledSpotlightIndex()
+        let indexer = SpotlightIndexer(library: store, preferences: spotlightPreferences(), client: client, debounce: .zero)
+        store.versionChanged = { indexer.scheduleReindex() }
+        defer { store.versionChanged = nil }
+        try addSpotlightTitle("A", store: store)
+        await waitForSpotlight { client.titles == ["A"] }
+    }
+
+    func testTheDockShowsDownloadsThatAreNotFinished() {
+        XCTAssertEqual(DockBadge.label(count: 3, isShown: true), "3")
+        XCTAssertNil(DockBadge.label(count: 0, isShown: true))
+        XCTAssertNil(DockBadge.label(count: 3, isShown: false))
+    }
+
+    func testWhatTheDownloadButtonOffers() {
+        typealias Control = EpisodeRow.DownloadControl
+        for state in [DownloadService.ItemState.queued, .resolving, .downloading, .paused] {
+            XCTAssertEqual(Control.of(state: state, hasFile: false), .busy, "\(state)")
+        }
+        XCTAssertEqual(Control.of(state: .downloading, hasFile: true), .busy, "it is downloaded again")
+        XCTAssertEqual(Control.of(state: .finalizing, hasFile: false), .finishing)
+        for state in [nil, DownloadService.ItemState.completed, .failed, .cancelled] {
+            XCTAssertEqual(Control.of(state: state, hasFile: false), .download, "\(String(describing: state))")
+            XCTAssertEqual(Control.of(state: state, hasFile: true), .saved, "\(String(describing: state))")
+        }
+    }
+
     private func spotlightPreferences() -> UserPreferences {
         let suite = "spotlight-tests-" + UUID().uuidString
         addTeardownBlock { AppEnvironment.scratchDefaults(suite)?.removePersistentDomain(forName: suite) }

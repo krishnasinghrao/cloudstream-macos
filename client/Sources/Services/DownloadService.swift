@@ -151,8 +151,11 @@ final class DownloadService {
     @ObservationIgnored private var networkPausedIDs: Set<UUID> = []
 
     /// Monotonic trigger bumped on additions, state transitions, and
-    /// completions — refreshes download badges and storage usage.
-    private(set) var activityTrigger: Int = 0
+    /// completions — refreshes storage usage and the Dock badge, also while
+    /// no window is open.
+    private(set) var activityTrigger: Int = 0 {
+        didSet { DockBadge.update(count: totalActiveOrQueuedCount) }
+    }
 
     @ObservationIgnored private var completedIndex: [String: DownloadRecord] = [:]
     @ObservationIgnored private var completedIndexVersion: UInt64?
@@ -167,6 +170,8 @@ final class DownloadService {
         } catch {
             _ = LibraryStore.shared.readForDisplay(or: false, { throw error })
         }
+        // For the restored items, once the app is there.
+        Task { @MainActor [weak self] in self?.activityTrigger += 1 }
     }
 
     /// Tests: forget an item's in-memory state, as quitting would, so the
@@ -271,10 +276,10 @@ final class DownloadService {
     }
 
     /// Completed download whose file is still on disk. Backed by an index
-    /// rebuilt once per store version — episode rows used to fetch every
-    /// record on every render.
+    /// rebuilt once per change of the download records — episode rows used to
+    /// fetch every record on every render.
     func completedRecord(provider: String, episodeData: String) -> DownloadRecord? {
-        let version = LibraryStore.shared.version
+        let version = LibraryStore.shared.downloadsVersion
         if completedIndexVersion != version {
             var index: [String: DownloadRecord] = [:]
             // Newest first: the most recent completed copy wins.
@@ -806,6 +811,7 @@ final class DownloadService {
         // download (a re-download would delete the finished part first).
         if case .finalizeFailed = item.failureReason {
             reconcileFinalizing(item)
+            activityTrigger += 1
             drainQueue()
             return
         }
@@ -1075,6 +1081,7 @@ final class DownloadService {
         } catch {
             item.state = .failed
             item.failureReason = .unknown("Couldn’t save download state: \(error.localizedDescription)")
+            activityTrigger += 1
             AppState.shared.presentError(item.failureReason?.label ?? "Couldn’t save download state.")
             stopRun(for: item, discardPartial: false)
             return false
@@ -1860,6 +1867,7 @@ final class DownloadService {
             catch {
                 item.state = .failed
                 item.failureReason = .unknown("Couldn’t read download records: \(error.localizedDescription)")
+                activityTrigger += 1
                 upsertRecord(for: item)
                 AppState.shared.presentError(item.failureReason?.label ?? "Couldn’t prepare the completed download.")
                 return

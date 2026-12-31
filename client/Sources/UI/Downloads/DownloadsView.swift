@@ -18,8 +18,8 @@ struct DownloadsView: View {
     @State private var confirmCancelAll = false
 
     /// Observation hooks: queue items are @Observable and the library store
-    /// bumps `version` on every record mutation — no polling timer.
-    private var storeVersion: UInt64 { LibraryStore.shared.version }
+    /// bumps `downloadsVersion` on every record mutation — no polling timer.
+    private var storeVersion: UInt64 { LibraryStore.shared.downloadsVersion }
 
     var body: some View {
         VStack(spacing: 20) {

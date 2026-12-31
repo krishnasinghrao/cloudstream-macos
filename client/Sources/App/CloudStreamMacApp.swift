@@ -42,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             EpisodeUpdateChecker.shared.start(appState: AppState.shared)
             LibraryMetadataHydrator.shared.start(appState: AppState.shared)
             BackupService.shared.startScheduling(appState: AppState.shared)
+            // Not from a window: every one of them can be closed.
+            LibraryStore.shared.versionChanged = { SpotlightIndexer.shared.scheduleReindex() }
             SpotlightIndexer.shared.scheduleReindex()
             SoftwareUpdater.shared.start()
             MCPBridgeService.shared.startIfEnabled()
@@ -200,12 +202,6 @@ struct CloudStreamMacApp: App {
                 // In full screen the toolbar stays put on a solid background,
                 // like Finder; title pages start their artwork below it.
                 .windowToolbarFullScreenVisibility(.visible)
-                .onChange(of: LibraryStore.shared.version) { _, _ in
-                    SpotlightIndexer.shared.scheduleReindex()
-                }
-                .onChange(of: DownloadService.shared.totalActiveOrQueuedCount) { _, _ in
-                    DockBadge.update()
-                }
         }
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified(showsTitle: true))
