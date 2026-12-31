@@ -235,22 +235,16 @@ final class PlayerSetTests: XCTestCase {
             let start = Date()
             view.setup(resource: try .remote(try setup.url(connection.path)), headers: connection.headers ?? [:], subtitles: [], startAt: connection.from)
             var line = Line(kind: "connection", name: connection.name)
-            var waited = 0.0, waits = 0, waiting = false, last = Date(), trace: [String] = []
+            var waited = 0.0, waits = 0, waiting = false, last = Date()
             while Date().timeIntervalSince(start) < 45, !events.failed {
                 try await Task.sleep(for: .milliseconds(100))
                 let now = Date()
-                if now.timeIntervalSince(last) > 0.3 { trace.append(String(format: "late %.2f", now.timeIntervalSince(last))) }
                 if line.firstMs == nil, events.restarts > 0 { line.firstMs = Self.milliseconds(since: start) }
                 let stopped = events.restarts > 0 && view.diagnosticProperty("paused-for-cache") == "yes"
                 if stopped { waited += now.timeIntervalSince(last) }
                 if stopped, !waiting { waits += 1 }
-                if stopped != waiting {
-                    trace.append(String(format: "%@ %.2f at %.2f held %.2f", stopped ? "stop" : "go", now.timeIntervalSince(start),
-                                        number(view, "time-pos") ?? -1, number(view, "demuxer-cache-duration") ?? -1))
-                }
                 (waiting, last) = (stopped, now)
             }
-            print("error: trace \(connection.name): ended \(Date().timeIntervalSince(start)); " + trace.joined(separator: "; "))
             line.played = events.restarts > 0 && !events.failed
             line.reason = events.failed ? view.lastFailureReason : nil
             line.playedSeconds = Self.rounded((number(view, "time-pos") ?? 0) - (connection.from ?? 0))

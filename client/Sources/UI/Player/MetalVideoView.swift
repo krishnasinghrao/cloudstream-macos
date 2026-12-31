@@ -427,8 +427,8 @@ final class MetalVideoView: NSView {
         // (default about 1000 hours) wins over `demuxer-readahead-secs`, and
         // a fast line should fill the whole buffer to ride out a source that
         // pauses.
-        setOption(mpv, "cache-pause-wait", String(StreamFit.resumeSeconds))
-        setOption(mpv, "cache-pause-initial", "no")
+        setOption(mpv, "cache-pause-wait", String(StreamFit.startSeconds))
+        setOption(mpv, "cache-pause-initial", "yes")
         setOption(mpv, "network-timeout", "20")
         for (name, value) in Self.keptBehaviour { setOption(mpv, name, value) }
         // One open request per file, as other players make; `loadStream`
@@ -875,7 +875,7 @@ final class MetalVideoView: NSView {
     private var playedFrom: Double?
     private var waitsShortly = false
 
-    /// A stop right after a start or a jump waits for less than a later one.
+    /// A start and a jump wait for less than a later stop does.
     private func waitShortly() {
         guard let mpv = mpvHandle else { return }
         (waitsShortly, playedFrom) = (true, nil)
