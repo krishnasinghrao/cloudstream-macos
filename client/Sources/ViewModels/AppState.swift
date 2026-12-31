@@ -977,7 +977,7 @@ enum SmokeStatus {
         }
     }
 
-    /// Live checks only (`scripts/live_extension_run.py --app`): an isolated
+    /// Live checks only (`scripts/catalog_compat_run.py --app`): an isolated
     /// launch may hand its usable engine's endpoint to the script driving it,
     /// in a 0600 file inside the private test root. Never in a normal launch.
     private static func publishEndpoint(_ connection: EngineConnection, environment: [String: String]) {

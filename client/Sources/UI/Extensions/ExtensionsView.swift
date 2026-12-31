@@ -434,7 +434,7 @@ private struct InstalledExtensionRow: View {
                             .help("This provider may require a VPN in some regions")
                     }
                 }
-                if let error = plugin.lastError, !error.isEmpty, !plugin.isOperational {
+                if let error = plugin.lastError, !error.isEmpty, !plugin.isOperational || plugin.providers.isEmpty {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.orange).lineLimit(3).help(error)
                 }

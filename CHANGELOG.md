@@ -9,6 +9,44 @@ on real sources, and only its fixes came out, with the version after it.
 
 ## Unreleased
 
+### Changed
+
+- **Extensions run only while you use them**: each starts when you need it and stops
+  five minutes later, whichever it is. None is started or kept running ahead of time.
+- **Ready sooner after an update**: extensions are prepared for a new version of the app
+  in the background, before you first open them.
+- **Repositories are asked for news when their list is six hours old**, no longer at
+  every start, and the app is ready up to a second sooner after it opens.
+- **Trailers come from the extension's own process**, so a title whose extension is off
+  has no trailer.
+- **"Retry once after a network error" is gone**: a site that doesn't answer is no longer
+  asked twice, so a search with a dead site in it ends sooner.
+- **An error from an extension is always worded by CloudStream**, its answers have a size
+  limit, and it no longer learns which DNS server you chose.
+- **The log says more in less room**: changes to extensions and repositories, what an
+  extension lacks on the Mac, and further back in time.
+
+### Fixed
+
+- **More extensions find their videos**: they decrypt and read text the way they do on
+  Android, web pages they open in the background tell them their requests, cookies and
+  failures, and video hosts go to the extractor made for them.
+- **After a change of network, or when the Mac wakes**, searches and pages load at once
+  instead of waiting for old connections.
+- **A full disk no longer switches every extension off**, and quitting while one loads
+  doesn't either.
+- **A version you went back from** isn't installed again by itself.
+- **Leaving a page ends its work**: searches, web pages and site checks for a title,
+  Home or a test stop when you go.
+- **Links found before the time ran out** are shown at once when you press Play again.
+- **Reasons instead of codes**: Home and the extension test say why an extension can't
+  be used, and "Test Connection" counts a site that asks for a check as reachable.
+- **Quality labels** such as "1080p60" are read as 1080p, and protected streams keep their
+  key when another extension finds them.
+- **A download no longer fails** because the app was locked during a site check.
+- **Sync All and Disable All** no longer pause between one entry and the next.
+- **Temporary files of extensions** are removed when they next start.
+
 ## 1.7.2
 
 Everything since 1.7.0: that version's player and choice of sources, with fixes for
