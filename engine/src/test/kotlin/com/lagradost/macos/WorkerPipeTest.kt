@@ -553,6 +553,15 @@ class WorkerPipeTest {
         }
     }
 
+    @Test fun `a frame nested deeper than the decoder can follow ends its worker`() = runBlocking<Unit> {
+        val reason = protocolViolation("""
+            data=b'{"id":-1,"type":"nested","payload":'+b'['*200000+b']'*200000+b',"protocolVersion":2}'
+            sys.stdout.buffer.write(b'\xfe\xc53F'+struct.pack('>i',len(data))+data)
+            sys.stdout.buffer.flush()
+        """)
+        assertTrue(reason.startsWith("Protocol error") || reason.startsWith("Unexpected frame"), reason)
+    }
+
     @Test fun `a request that can't be read or names an endless address is refused at once`() = runBlocking<Unit> {
         val home = Files.createTempDirectory("worker-address-").toFile()
         val exited = CompletableDeferred<Unit>()

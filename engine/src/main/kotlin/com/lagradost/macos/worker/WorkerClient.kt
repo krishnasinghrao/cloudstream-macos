@@ -330,7 +330,8 @@ internal class WorkerClient(
                     else -> kill("Unexpected frame '${frame.type.take(32)}'")
                 }
             }
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
+            // Errors too: a deeply nested frame overflows the decoder's stack, and nobody else would end the worker.
             if (!stopping.get()) kill("Protocol error: ${failure.javaClass.simpleName}")
         } finally {
             runCatching { input.close() }

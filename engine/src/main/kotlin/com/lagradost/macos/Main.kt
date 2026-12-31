@@ -40,6 +40,13 @@ import java.security.MessageDigest
 @Volatile
 private var bearerToken: String = ""
 
+/**
+ * Never read: it keeps the lock's channel from being collected, which would
+ * give the lock up. The system frees it when the process ends and not before,
+ * so another engine can't begin while this one still writes.
+ */
+private var dataRootLock: DataRootLock? = null
+
 /** Lines written by the supervisor onto our stdin: token, then launch options JSON. */
 private val tokenLatch = java.util.concurrent.CountDownLatch(1)
 private val optionsLatch = java.util.concurrent.CountDownLatch(1)
@@ -93,13 +100,12 @@ fun main(args: Array<String>) {
     }
     bearerToken = token
 
-    val dataRootLock = runCatching { DataRootLock.acquire(CloudDirs.home.toPath()) }.getOrElse { failure ->
+    dataRootLock = runCatching { DataRootLock.acquire(CloudDirs.home.toPath()) }.getOrElse { failure ->
         // Another engine (usually a second copy of the app) owns this data:
         // a distinct exit status lets the app say so instead of retrying.
         System.err.println("cloudstream: data root is in use: ${failure.message}")
         kotlin.system.exitProcess(DataRootLock.IN_USE_EXIT_STATUS)
     }
-    Runtime.getRuntime().addShutdownHook(Thread { dataRootLock.close() })
     // A shutdown hook that never returns must not leave an orphaned engine.
     ShutdownWatchdog.install()
 
