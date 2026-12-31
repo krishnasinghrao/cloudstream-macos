@@ -571,7 +571,6 @@ internal fun Route.mediaRoutes() {
             dns = request.dns,
             customDohUrl = request.customDohUrl,
             httpCacheMb = request.httpCacheMb,
-            retryOnNetworkError = request.retryOnNetworkError,
             // Older clients do not send it: keep what the user chose.
             githubMirror = request.githubMirror ?: NetworkSetup.current.githubMirror,
         )
@@ -659,7 +658,6 @@ private fun networkSettingsDto(): NetworkSettingsDto {
         dns = current.dns,
         customDohUrl = current.customDohUrl,
         httpCacheMb = current.httpCacheMb,
-        retryOnNetworkError = current.retryOnNetworkError,
         githubMirror = current.githubMirror,
         resolvers = com.lagradost.macos.network.DohProvider.entries.map { ResolverOptionDto(it.id, it.label, it.filtering) },
         cacheSizeBytes = NetworkSetup.cacheSizeBytes() + com.lagradost.macos.worker.WorkerPool.httpCacheBytes(),

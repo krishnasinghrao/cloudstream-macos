@@ -193,8 +193,6 @@ object DaemonState {
         val customDohUrl: String? = null,
         /** On-disk HTTP response cache; 0 disables it. */
         val httpCacheMb: Int = 50,
-        /** One jittered retry for idempotent requests on transport errors. */
-        val retryOnNetworkError: Boolean = true,
         /** Fetch GitHub-hosted repositories and extensions through jsDelivr; off unless the user turns it on. */
         val githubMirror: Boolean = false,
     )
