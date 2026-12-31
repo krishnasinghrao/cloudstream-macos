@@ -25,6 +25,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Settings ▸ Subtitles: signing in to OpenSubtitles.com shows the downloads left today; signing out clears it.
 - [ ] Subtitle color Yellow/Cyan/Green render visibly and correctly.
 - [ ] No PiP button in the HUD.
+- [ ] Subtitle Appearance stays open while a video plays and the pointer rests in it for some seconds.
 - [ ] Continuous Playback OFF (Settings ▸ Playback): episode end closes the player. ON: next episode auto-starts.
 - [ ] Up Next: let the stream buffer during the countdown (throttle the network): the countdown waits, and the next episode starts only after this one's video has run out.
 - [ ] 4K source on a 4K or 5K display: Show Stream Info reports the source size and fine detail and subtitle edges are sharp, not a stretched 1080p picture.
@@ -33,7 +34,8 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Live reconnect: cut the network for a few seconds, then for a minute. The first reconnects by itself; the second ends in an error with **Try Again**. Pausing during a reconnect stops it; play resumes it.
 - [ ] Live history: the channel is in History with no percentage and not in Continue Watching.
 - [ ] Error card: one plain line, which names the reason when a search for sources found none (a site that answers with an error or can't be reached), **Try Again** and **Close**. Try Again plays a source that has not failed yet, else the same one again; Close closes the player.
-- [ ] Quiet player: while a video loads or re-buffers only the spinner shows; a failed source, fresh links or a reconnect put no note on screen; a source that keeps buffering is left without a question.
+- [ ] Quiet player: while a video loads or re-buffers only the spinner shows; a failed source, fresh links or a reconnect put no note on screen; a source that sends nothing any more is left without a question, a slow one stays.
+- [ ] Quality of This Source: picking one opens the stream again at the same place, with the same sound and subtitles; Automatic goes back.
 
 ## Library & Home
 

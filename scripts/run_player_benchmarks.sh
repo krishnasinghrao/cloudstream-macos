@@ -2,8 +2,8 @@
 # Player startup / resume / A-V sync benchmarks (PlayerStartupBenchmarkTests)
 # against a local CDN simulator: generates the media once into $CS_BENCH_DIR
 # (default /tmp/cs-bench), serves it with and without byte ranges, and runs
-# the benchmark class with CS_MPV_BENCH=1. The split inputs are
-# picture and sound apart: one video-only file and five audio formats.
+# the benchmark class with CS_MPV_BENCH=1. The split-stream inputs are a local
+# split stream with the same shape: one video-only file and five audio formats.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 ffmpeg="${CS_FIXTURE_FFMPEG:-$(command -v ffmpeg || true)}"
@@ -16,7 +16,7 @@ trap 'bench_cleanup' EXIT
 mkdir -p "$repo/client/build/test-results"
 result_dir="$(mktemp -d "$repo/client/build/test-results/bench.XXXXXX")"
 TEST_RUNNER_CS_MPV_BENCH=1 TEST_RUNNER_CS_BENCH_BASE="$base" TEST_RUNNER_CS_BENCH_BASE_NORANGE="$norange" TEST_RUNNER_CS_BENCH_BASE_SLOW="$slow" \
-TEST_RUNNER_CS_YT_DIR="$dir" TEST_RUNNER_CS_IN_MEMORY_DB=1 \
+TEST_RUNNER_CS_SPLIT_DIR="$dir" TEST_RUNNER_CS_IN_MEMORY_DB=1 \
 "$repo/scripts/run_logged.sh" "$result_dir/xcodebuild.log" \
 xcodebuild -project "$repo/client/CloudStreamMac.xcodeproj" -scheme CloudStreamMac -destination 'platform=macOS' \
     test -only-testing:CloudStreamMacTests/PlayerStartupBenchmarkTests \

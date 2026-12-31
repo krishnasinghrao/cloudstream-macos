@@ -61,7 +61,8 @@ struct PlayerHUDView: View {
         .frame(maxWidth: 720)
         .modifier(PlayerHUDSurface(cornerRadius: 18))
         .onHover { hovering in
-            player.isInteractingWithHUD = hovering
+            // The pointer leaves the bar for the panel that opened from it.
+            player.isInteractingWithHUD = hovering || subtitleStylePopover
         }
     }
 
@@ -111,7 +112,7 @@ struct PlayerHUDView: View {
             Menu("Aspect Ratio") {
                 PlayerAspectPicker(player: player)
             }
-            if session.links.count > 1 {
+            if player.offersSourcesOrQualities {
                 Menu("Quality & Sources") {
                     PlayerMirrorPicker(session: session, player: player)
                 }
@@ -249,7 +250,7 @@ struct PlayerHUDView: View {
             .help("Aspect Ratio")
             .accessibilityLabel("Aspect Ratio")
 
-            if session.links.count > 1 {
+            if player.offersSourcesOrQualities {
                 Menu {
                     PlayerMirrorPicker(session: session, player: player)
                 } label: {
@@ -529,9 +530,7 @@ struct PlayerMirrorPicker: View {
             set: { player.selectMirror($0) },
         )) {
             ForEach(Array(session.links.enumerated()), id: \.offset) { index, link in
-                // What this title learned about the source.
-                let learned = player.learnedLabel(for: link).map { " · \($0)" } ?? ""
-                Text("\(link.qualityLabel) — \(link.name)\(learned)").tag(index)
+                Text("\(link.qualityLabel) — \(link.name)").tag(index)
             }
         }
         .pickerStyle(.inline)
@@ -547,10 +546,6 @@ struct PlayerMirrorPicker: View {
                     Text(player.label(of: quality)).tag(Int?.some(quality.bandwidth))
                 }
             }
-        }
-        if player.hasLearnedSources {
-            Divider()
-            Button("Reset Learned Sources for This Title") { player.resetLearnedSources() }
         }
     }
 }

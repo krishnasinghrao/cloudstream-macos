@@ -14,6 +14,8 @@ struct ScrubPreviewSource: Equatable, Sendable {
     let resource: PlaybackResource
     let headers: [String: String]
     var decryption: ClearKeyDto? = nil
+    /// What the host set with a stream's list of qualities.
+    var cookies: String? = nil
 }
 
 /// One decoded preview frame.
@@ -188,7 +190,9 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
         Self.setStringList(mpv, "http-header-fields", split.fields)
         _ = mpv_set_property_string(mpv, "user-agent", split.userAgent ?? defaultUserAgent ?? "")
         let demuxer = MetalVideoView.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent,
-                                                    decryption: source.decryption)
+                                                    decryption: source.decryption, cookies: source.cookies)
+        // An address that holds the playlist has no name to tell it by.
+        _ = mpv_set_property_string(mpv, "demuxer-lavf-format", source.resource.url.hasPrefix("lavf://") ? "hls" : "")
         // Through the video's own loader where there is one: it has the file's
         // index already, and the video comes first there.
         var args = ["loadfile", MediaLoaderStream.playing(source.resource.url) ?? source.resource.url, "replace"]
@@ -196,7 +200,9 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
             args += ["-1", MetalVideoView.lengthPrefixed("demuxer-lavf-o", demuxer)]
         }
         guard Self.command(mpv, args) >= 0 else { return false }
-        return wait(for: MPV_EVENT_FILE_LOADED, on: mpv, sourceID: source.id, timeout: Self.loadTimeout)
+        // Until its first picture is there: that has the same event as a seek,
+        // and would pass for the one asked for next.
+        return wait(for: MPV_EVENT_PLAYBACK_RESTART, on: mpv, sourceID: source.id, timeout: Self.loadTimeout)
     }
 
     /// Blocks this queue until `event` arrives. False on timeout, a file
@@ -270,6 +276,8 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
         ("load-unsafe-playlists", "no"), ("demuxer-lavf-o", MetalVideoView.demuxerOptions),
         // In pieces: a preview reads little, so little more is sent for it.
         ("stream-lavf-o", MetalVideoView.splitHTTPStreamOptions),
+        // A picture of this size needs no more.
+        ("hls-bitrate", "min"),
         ("vo", "null"), ("ao", "null"), ("audio", "no"), ("sid", "no"),
         ("pause", "yes"), ("idle", "yes"), ("keep-open", "always"),
         // Keyframe seeks: no decoding forward to the exact frame.
@@ -395,7 +403,7 @@ final class ScrubPreviewStore {
     @ObservationIgnored private var restingSince = ContinuousClock.now
     @ObservationIgnored private var restTask: Task<Void, Never>?
 
-    @ObservationIgnored private var source: ScrubPreviewSource?
+    @ObservationIgnored private(set) var source: ScrubPreviewSource?
     @ObservationIgnored private var cache: [Int: CGImage] = [:]
     @ObservationIgnored private var cacheOrder: [Int] = []
     @ObservationIgnored private var interval: Double = 0

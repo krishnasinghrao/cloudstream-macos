@@ -425,6 +425,17 @@ enum DownloadPolicy {
     /// first error, and the saved video has a hole there.
     nonisolated static let ffmpegHLSInputOptions = (hlsDemuxerOptions + [("seg_max_retry", "5")]).flatMap { ["-\($0.0)", $0.1] }
 
+    /// `link` cut down to the quality that is wanted (0: the best), with that
+    /// quality's sound when it is apart. ffmpeg would take the largest one, or
+    /// the first one listed when the link has sound of its own.
+    nonisolated static func oneQuality(of link: StreamLinkDto, in ladder: HLSLadder, preferred: Int) -> StreamLinkDto {
+        let quality = ladder.best(upTo: preferred)
+        let sound = link.audioTracks.isEmpty ? ladder.sound(of: quality) : nil
+        return StreamLinkDto(url: quality.address.absoluteString, name: link.name, source: link.source, quality: link.quality,
+                             type: "M3U8", headers: link.headers,
+                             audioTracks: sound.map { [AudioTrackDto(url: $0.address, label: $0.label, language: $0.language)] } ?? link.audioTracks)
+    }
+
     /// Whether ffmpeg will open this input with its HLS demuxer.
     nonisolated static func isHLS(url: String, type: String?) -> Bool {
         if type?.uppercased() == "M3U8" { return true }

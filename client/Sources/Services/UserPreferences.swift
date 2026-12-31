@@ -99,11 +99,6 @@ final class UserPreferences {
         didSet { defaults.set(rememberPlaybackPerTitle, forKey: "rememberPlaybackPerTitle") }
     }
 
-    /// Learn which sources work for each show and try those first (3.5).
-    var learnSourceRanking: Bool {
-        didSet { defaults.set(learnSourceRanking, forKey: "learnSourceRanking") }
-    }
-
     /// Thumbnails above the timeline while hovering or dragging. Each new
     /// position fetches a little of the stream over a second connection.
     var showScrubPreviews: Bool {
@@ -122,11 +117,6 @@ final class UserPreferences {
     /// Open more connections to a source when one is slower than the video.
     var usesMoreConnections: Bool {
         didSet { defaults.set(usesMoreConnections, forKey: "usesMoreConnections") }
-    }
-
-    /// What playback does when a source keeps buffering.
-    var stallAction: StallAction {
-        didSet { defaults.set(stallAction.rawValue, forKey: "stallAction") }
     }
 
     /// Preferred sources (normalised keys), most preferred first.
@@ -408,12 +398,9 @@ final class UserPreferences {
         self.manualSkipSeconds = (defaults.object(forKey: "manualSkipSeconds") as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 85
         self.rememberPlaybackPerTitle = defaults.object(forKey: "rememberPlaybackPerTitle") as? Bool ?? true
         self.usesMoreConnections = defaults.object(forKey: "usesMoreConnections") as? Bool ?? true
-        self.learnSourceRanking = defaults.object(forKey: "learnSourceRanking") as? Bool ?? true
         self.showScrubPreviews = defaults.object(forKey: "showScrubPreviews") as? Bool ?? true
         self.lastVolume = min(100, max(0, defaults.object(forKey: "lastVolume") as? Double ?? 100))
         self.playbackMaxQuality = defaults.integer(forKey: "playbackMaxQuality")
-        // "ask" (before 1.2.0) is no longer a choice: it reads as the default.
-        self.stallAction = StallAction(rawValue: defaults.string(forKey: "stallAction") ?? "") ?? .switchAutomatically
         self.sourcePriority = defaults.stringArray(forKey: "sourcePriority") ?? []
         self.avoidedSources = defaults.stringArray(forKey: "avoidedSources") ?? []
         self.knownSources = Self.loadKnownSources(defaults)
@@ -492,9 +479,6 @@ final class UserPreferences {
                 result[key] = value
             }
         }
-        // Read as the app uses them: the stored value may be from a build
-        // that wrote it another way (see `init`).
-        if result["stallAction"] != nil { result["stallAction"] = .string(stallAction.rawValue) }
         let (values, dropped) = BackupPreferencePolicy.usable(result)
         if !dropped.isEmpty { DaemonLog.client("backup.preferences_skipped", fields: ["keys": dropped.joined(separator: ",")]) }
         return values
@@ -531,10 +515,8 @@ final class UserPreferences {
         if let v = double("manualSkipSeconds"), v > 0, v <= 600 { manualSkipSeconds = v }
         if let v = bool("rememberPlaybackPerTitle") { rememberPlaybackPerTitle = v }
         if let v = bool("usesMoreConnections") { usesMoreConnections = v }
-        if let v = bool("learnSourceRanking") { learnSourceRanking = v }
         if let v = bool("showScrubPreviews") { showScrubPreviews = v }
         if let v = int("playbackMaxQuality"), v >= 0 { playbackMaxQuality = v }
-        if let v = string("stallAction").flatMap(StallAction.init(rawValue:)) { stallAction = v }
         if let v = strings("sourcePriority") { sourcePriority = v.map(LinkRanker.sourceKey) }
         if let v = strings("avoidedSources") { avoidedSources = v.map(LinkRanker.sourceKey) }
         if let records = string("knownSourceRecords").flatMap({ Self.sourcesFromBackup($0) }) {
@@ -716,23 +698,6 @@ enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
         case .ask: return "Ask Every Time"
         case .alwaysResume: return "Always Resume"
         case .alwaysStartOver: return "Always Start Over"
-        }
-    }
-}
-
-/// Settings ▸ Playback ▸ "When a source keeps buffering".
-/// The player never asks: it moves to the next source on its own, or, with
-/// Do Nothing, stays where it is.
-enum StallAction: String, CaseIterable, Identifiable, Sendable {
-    case switchAutomatically
-    case never
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .switchAutomatically: return "Switch Automatically"
-        case .never: return "Do Nothing"
         }
     }
 }

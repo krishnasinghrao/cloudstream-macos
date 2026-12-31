@@ -15,6 +15,8 @@ private final class FakeHost: MediaTransport, @unchecked Sendable {
         var status: Int?
         var type = "application/octet-stream"
         var answersRanges = true
+        /// Sends all that follows, whatever end was asked for.
+        var ignoresTheEnd = false
         /// Hangs up after this many bytes of each connection.
         var cut: Int64?
         var redirectsTo: URL?
@@ -63,6 +65,8 @@ private final class FakeHost: MediaTransport, @unchecked Sendable {
     func change(_ body: (inout Rules) -> Void) { locked { body(&rules) } }
     var requests: [MediaRequest] { locked { connections.map(\.request) } }
     var openedAtOnce: Int { locked { mostOpen } }
+    /// What each preview's connection sent.
+    var sentToPreviews: [Int64] { locked { connections.filter { $0.request.lane == 100 }.map(\.sent) } }
     var openNow: Int { locked { connections.count { $0.open } } }
 
     func open(_ request: MediaRequest, events: MediaTransferEvents) -> MediaTransfer {
@@ -95,7 +99,7 @@ private final class FakeHost: MediaTransport, @unchecked Sendable {
                 continue
             }
             guard locked({ connection.open && !connection.held }) else { continue }
-            let last = min(rules.size, (connection.request.through ?? .max - 1) + 1)
+            let last = rules.ignoresTheEnd ? rules.size : min(rules.size, (connection.request.through ?? .max - 1) + 1)
             let count = min(share, last - connection.next)
             if count > 0 {
                 let data = Self.bytes(from: connection.next, count: Int(count), begins: rules.begins)
@@ -180,10 +184,10 @@ final class MediaLoaderTests: XCTestCase {
         return limits
     }
 
-    private func make(_ rules: FakeHost.Rules, headers: [String: String] = [:], hosts: MediaHosts = MediaHosts(), more: Bool = true,
-                      limits: MediaLoader.Limits? = nil) -> (loader: MediaLoader, host: FakeHost) {
+    private func make(_ rules: FakeHost.Rules, headers: [String: String] = [:], hosts: MediaHosts = MediaHosts(), opened: OpenedFiles = OpenedFiles(),
+                      more: Bool = true, limits: MediaLoader.Limits? = nil) -> (loader: MediaLoader, host: FakeHost) {
         let host = FakeHost(rules)
-        let loader = MediaLoader(source: .init(url: address, headers: headers), hosts: hosts, allowsMoreConnections: more,
+        let loader = MediaLoader(source: .init(url: address, headers: headers), hosts: hosts, opened: opened, allowsMoreConnections: more,
                                  limits: limits ?? quick, transport: host)
         addTeardownBlock { loader.close() }
         return (loader, host)
@@ -262,6 +266,23 @@ final class MediaLoaderTests: XCTestCase {
         await read(reader, from: (40 << 20) - 50_000, count: 50_000)
         await read(reader, from: 100_000, count: 3 << 20)
         XCTAssertEqual(host.requests.count, 2, "back to the request it left")
+    }
+
+    /// Opening a film again, also by a fresh link, doesn't wait for its index.
+    func testAFileOpenedBeforeHasItsIndexAtOnce() async throws {
+        let opened = OpenedFiles()
+        func requests(_ rules: FakeHost.Rules) async throws -> Int {
+            let (loader, host) = make(rules, opened: opened)
+            let reader = try XCTUnwrap(loader.openReader(.video))
+            await read(reader, from: 0, count: 100_000)
+            await read(reader, from: (40 << 20) - 300_000, count: 300_000)
+            loader.noteLoaded()
+            await read(reader, from: 100_000, count: 1 << 20)
+            return host.requests.count
+        }
+        var counts = [Int]()
+        for rules in [FakeHost.Rules(), .init(), .init(size: 41 << 20), .init()] { counts.append(try await requests(rules)) }
+        XCTAssertEqual(counts, [2, 1, 2, 1], "the third file is another one")
     }
 
     func testABrokenConnectionGoesOnWhereItStopped() async throws {
@@ -448,6 +469,21 @@ final class MediaLoaderTests: XCTestCase {
         XCTAssertEqual(request.through, (21 << 20) - 1, "no more than a preview needs")
         XCTAssertFalse(host.requests.dropLast().map(\.lane).contains(request.lane), "never on the video's connection")
         await read(reader, from: 300_000, count: 2 << 20)
+    }
+
+    func testAPreviewEndsAServerThatSendsMoreThanItAskedFor() async throws {
+        let (loader, host) = make(.init())
+        let reader = try XCTUnwrap(loader.openReader(.video))
+        await read(reader, from: 0, count: 200_000)
+        loader.noteLoaded()
+        host.change { $0.ignoresTheEnd = true; $0.rate = 40 << 20 }
+        let preview = try XCTUnwrap(loader.openReader(.preview))
+        await read(preview, from: 10 << 20, count: 500_000)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(host.sentToPreviews.count, 1)
+        XCTAssertLessThan(host.sentToPreviews.first ?? 0, 4 << 20, "it doesn't take the rest of the file")
+        let got = await read(preview, from: (10 << 20) + 500_000, count: 200_000)
+        XCTAssertEqual(got, 200_000, "what came is kept")
     }
 
     func testPreviewsWaitWhileTheVideoRunsDry() async throws {

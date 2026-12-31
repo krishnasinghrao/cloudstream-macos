@@ -18,9 +18,12 @@ final class HLSScout: @unchecked Sendable {
         /// A playlist longer than this is none, or one the player should judge.
         var playlist = 1 << 20
         var playlistTime: TimeInterval = 5
-        /// How long the speed is measured, at most and at least.
-        var sample: TimeInterval = 0.8
+        /// How long the speed is measured: at least, usually, and while it
+        /// still grows. A distant host sends little at first, however fast
+        /// the line, and nothing corrects the choice later.
         var shortSample: TimeInterval = 0.2
+        var sample: TimeInterval = 0.8
+        var longSample: TimeInterval = 2
         /// Without a first byte the lowest quality starts.
         var sampleAnswer: TimeInterval = 2.5
     }
@@ -52,22 +55,27 @@ final class HLSScout: @unchecked Sendable {
 
     /// - Parameters:
     ///   - known: what this host delivered lately (bytes/s): no need to measure.
-    ///   - ceiling: the most a quality may need (bits/s), after one that was too much.
+    ///   - limit: the largest height wanted; 0 is any.
     ///   - onLadder: the address turned out to hold several qualities.
-    func look(known: Double?, ceiling: Int? = nil, onLadder: @Sendable () async -> Void = {}) async -> Finding? {
+    func look(known: Double?, upTo limit: Int = 0, onLadder: @Sendable () async -> Void = {}) async -> Finding? {
+        guard let ladder = await self.ladder() else { return nil }
+        await onLadder()
+        let speed = if let known { Speed.measured(known) } else { await measure(ladder.best(upTo: limit)) }
+        let quality = switch speed {
+        case .measured(let rate): ladder.best(for: rate * 8, upTo: limit)
+        // Something shows, at least.
+        case .silent: ladder.best(for: 0, upTo: limit)
+        // The player may still be let in where this wasn't.
+        case .refused: ladder.best(upTo: limit)
+        }
+        return Finding(ladder: ladder, quality: quality, rate: speed.rate)
+    }
+
+    /// What the address offers, when that is several qualities.
+    func ladder() async -> HLSLadder? {
         guard let master = await playlist(source.url), var ladder = HLSLadder(playlist: master.text, from: master.from) else { return nil }
         ladder.cookies = master.cookies
-        await onLadder()
-        let speed = if let known { Speed.measured(known) } else { await measure(ladder) }
-        var quality = switch speed {
-        case .measured(let rate): ladder.best(for: rate * 8)
-        // Something shows soon, and a better quality follows if the line has more.
-        case .silent: ladder.qualities[0]
-        // The player may still be let in where this wasn't.
-        case .refused: ladder.top
-        }
-        if let ceiling, quality.bandwidth > ceiling { quality = ladder.qualities.last { $0.bandwidth <= ceiling } ?? ladder.qualities[0] }
-        return Finding(ladder: ladder, quality: quality, rate: speed.rate)
+        return ladder
     }
 
     /// How long a busy host asked to be left alone, in seconds.
@@ -78,19 +86,21 @@ final class HLSScout: @unchecked Sendable {
 
     // MARK: Measuring
 
-    /// The start of the best quality's first piece, for under a second. A line
-    /// that carries that quality shows it at once.
-    private func measure(_ ladder: HLSLadder) async -> Speed {
-        guard let list = await playlist(ladder.top.address), let piece = Self.firstPiece(in: list.text, from: list.from) else { return .refused }
-        let enough = Double(ladder.top.bandwidth) / 8 / HLSLadder.share * 1.3
+    /// The start of the first piece of the best quality wanted. A line that
+    /// carries that quality shows it at once.
+    private func measure(_ best: HLSLadder.Quality) async -> Speed {
+        guard let list = await playlist(best.address), let piece = Self.firstPiece(in: list.text, from: list.from) else { return .refused }
+        let enough = Double(best.bandwidth) / 8 / HLSLadder.share * 1.3
         let sample = Reading(limit: .max, keeps: false)
-        guard begin(sample, at: piece.url, from: piece.offset, onData: { [limits] in
-            guard let rate = sample.rate(after: limits.shortSample) else { return }
-            if rate >= enough { sample.finish() }
-        }) else { return .refused }
-        await sample.wait(answer: limits.sampleAnswer, whole: limits.sample)
+        guard begin(sample, at: piece.url, from: piece.offset) else { return .refused }
+        await sample.wait(answer: limits.sampleAnswer, whole: limits.longSample) { [limits] in
+            if let rate = sample.rate(after: limits.shortSample), rate >= enough { return true }
+            guard let (now, before) = sample.latest(limits.sample / 2) else { return false }
+            return now >= enough || now < before * 1.3
+        }
         end(sample)
-        return sample.rate(after: 0).map(Speed.measured) ?? (sample.failed ? .refused : .silent)
+        guard let rate = sample.rate(after: 0) else { return sample.failed ? .refused : .silent }
+        return .measured(max(rate, sample.latest(limits.sample / 2)?.now ?? 0))
     }
 
     /// How a host's speed turned out, in bytes a second.
@@ -125,7 +135,7 @@ final class HLSScout: @unchecked Sendable {
         return reading.text.map { ($0, reading.address ?? url, reading.cookies(for: reading.address ?? url)) }
     }
 
-    private func begin(_ new: Reading, at url: URL, from offset: Int64, onData: @escaping @Sendable () -> Void = {}) -> Bool {
+    private func begin(_ new: Reading, at url: URL, from offset: Int64) -> Bool {
         let allowed = lock.withLock { () -> Bool in
             guard !closed else { return false }
             reading = new
@@ -142,10 +152,7 @@ final class HLSScout: @unchecked Sendable {
                     }
                     return new.answered(response)
                 },
-                data: { _, data in
-                    new.add(data)
-                    onData()
-                },
+                data: { _, data in new.add(data) },
                 end: { _, failure in new.ended(failure) }))
         return true
     }
@@ -173,6 +180,8 @@ final class HLSScout: @unchecked Sendable {
         private var firstAt: Date?
         private var firstBytes = 0
         private var lastAt: Date?
+        /// When how much came, for a speed.
+        private var arrivals: [(at: Date, bytes: Int)] = []
         private var complete = false
         private var over = false
         private var _transfer: MediaTransfer?
@@ -197,7 +206,7 @@ final class HLSScout: @unchecked Sendable {
                 if firstAt == nil { firstAt = now; firstBytes = data.count }
                 lastAt = now
                 bytes += data.count
-                if keeps, bytes <= limit { body.append(data) }
+                if !keeps { arrivals.append((now, data.count)) } else if bytes <= limit { body.append(data) }
                 return bytes > limit
             }
             if tooLong { finish() }
@@ -210,12 +219,12 @@ final class HLSScout: @unchecked Sendable {
 
         func finish() { lock.withLock { over = true } }
 
-        /// Until it ends: after `answer` without a byte, or `whole` after the first one.
-        func wait(answer: TimeInterval, whole: TimeInterval) async {
+        /// Until it ends or is `enough`: after `answer` without a byte, or `whole` after the first one.
+        func wait(answer: TimeInterval, whole: TimeInterval, enough: () -> Bool = { false }) async {
             let began = Date()
             while !Task.isCancelled {
                 let (over, first) = lock.withLock { (self.over, firstAt) }
-                if over || Date().timeIntervalSince(first ?? began) >= (first == nil ? answer : whole) { return }
+                if over || Date().timeIntervalSince(first ?? began) >= (first == nil ? answer : whole) || enough() { return }
                 try? await Task.sleep(for: .milliseconds(10))
             }
         }
@@ -229,6 +238,19 @@ final class HLSScout: @unchecked Sendable {
                 let took = end.timeIntervalSince(firstAt)
                 guard took >= least else { return complete && least == 0 ? Double(bytes) / 0.05 : nil }
                 return took > 0.05 ? Double(bytes - firstBytes) / took : Double(bytes) / 0.05
+            }
+        }
+
+        /// Bytes a second in the last `stretch` and in the one before it; nil
+        /// until both are over.
+        func latest(_ stretch: TimeInterval) -> (now: Double, before: Double)? {
+            lock.withLock {
+                guard let firstAt, let lastAt else { return nil }
+                let end = complete ? lastAt : Date(), middle = end.addingTimeInterval(-stretch), start = middle.addingTimeInterval(-stretch)
+                guard start >= firstAt else { return nil }
+                var now = 0, before = 0
+                for arrival in arrivals where arrival.at > start { if arrival.at > middle { now += arrival.bytes } else { before += arrival.bytes } }
+                return (Double(now) / stretch, Double(before) / stretch)
             }
         }
 

@@ -39,6 +39,36 @@ on real sources, and only its fixes came out, with the version after it.
 - **Export Logs is the one export** for a problem report; it names no titles, files or
   sources of downloads. Export Diagnostics is gone.
 - **Libraries from before 1.0** are no longer upgraded.
+- **Resuming shows a picture sooner**: a stream now begins at the nearest point it
+  can show at once, up to a few seconds before where you stopped, instead of
+  trying the exact place first and jumping back.
+- **Shorter waits when a video stops to load**: it goes on with 2 seconds in
+  hand instead of 4 to 24. The messages that told you to pause for some minutes, or how
+  many Mbps a stream needs, are gone: their numbers were often far off.
+- **The next episode is ready more often**: it is opened ahead, and earlier,
+  also when its link needs other connection settings than this episode's.
+- **One source plays at a time.** CloudStream no longer loads a second source beside a slow one,
+  nor changes source or quality by itself while a video plays: that took from the same line and
+  often guessed wrong. The next source plays when one fails, doesn't open, or sends nothing
+  any more. A slow one stays until you pick another, or a lower quality, under Quality & Sources.
+- **Picking another quality of a stream** opens it anew at the same place, with a short pause.
+- The setting "When a source keeps buffering" is gone, since nothing is left for it to decide.
+- **The player says why** when an extension is switched off, can't work on a Mac, or is busy, and
+  VoiceOver reads the message.
+- **A stream with several qualities is one source** in Quality & Sources, with all of its qualities
+  and languages under Quality of This Source. It came as one source for each quality, some without
+  sound, and the largest always played first.
+- **Quality of This Source** is there too when a title has only one source, for the next
+  episode, and for live channels.
+- **The quality a stream starts with** is measured better on lines to distant servers, which
+  begin slowly.
+- **One choice at the start**: the links that come within the first second are compared, and the
+  best one starts. The first one started at once, and a better one replaced it, often as it was
+  opening.
+- **Sources come in your order**: the one you picked for the title, then the order and the quality in
+  Settings. The app no longer learns which ones to try first, and that setting is gone.
+- **Opening the same film again** is quicker: the index of a film in one file, several megabytes for a
+  long one, is kept until you quit CloudStream.
 
 ### Fixed
 
@@ -80,6 +110,34 @@ on real sources, and only its fixes came out, with the version after it.
   an update when no profile has a lock.
 - **The Dock badge and Spotlight** stay right while no window is open.
 - **An AI client** left open during this update has to be restarted once.
+- **DASH links that stayed black**: resuming or jumping in such a link could stop the
+  player for good. No other source started in that window either, and a processor
+  core stayed busy, warming the Mac, until you quit CloudStream.
+- **DASH links whose server refuses the video** say so within seconds, and the next
+  source starts, instead of a black picture that waits for its time to run out.
+- **DASH links that hold each quality in one file** can be resumed and jumped in.
+- **The exported log says why a source failed**, in the player's own words and without
+  addresses, also for a source you left before it showed a picture.
+- **A file that is shorter than the video**, such as a notice that it was removed, no longer counts
+  as watched to the end: the next source starts at your place, and no episode is ticked off.
+- **A source you pick by hand** is remembered for the title once it plays, not when it fails to
+  open. Every later start waited for such a source first.
+- **A jump you make while a source still loads** is made as soon as it is open.
+- **The sound and subtitles you chose** stay when a source loads again, also with the memory for
+  each title switched off.
+- **With App Lock on**, a minimized video goes on playing: the screen stays on, since a dark
+  screen locks the app.
+- **Sources that a failure jumped over** are tried after the others. They were left out until you
+  pressed Try Again.
+- **Subtitle Appearance** stays open while you use it. It went away with the control bar.
+- **Small player repairs**: subtitles found late stay when a source loads again, the first timeline
+  preview shows the place you point at, and a preview takes no more data than it needs.
+- **Maximum quality and Download quality** hold inside a stream with several qualities. They
+  chose only among sources, and the largest quality was played or saved.
+- **Timeline previews of a stream** load its smallest quality instead of its largest.
+- **A source of unknown quality** comes after the others. It was taken for a 400p one.
+- **A single source that stays silent** gives way to fresh links after 10 to 20 seconds. It could
+  hold the player for 45.
 
 ## 1.7.2
 

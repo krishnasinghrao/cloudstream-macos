@@ -132,6 +132,23 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(LinkRanker.rank(links, .none).map(\.source), ["B", "A", "C", "D"])
     }
 
+    /// The library says 400 when an extension gives no quality.
+    func testAnUnknownQualityComesLastWhateverTheLimit() {
+        let links = [link("Library", 400), link("None", 0), link("Low", 360), link("High", 1080)]
+        for limit in [0, 360, 480] {
+            let ranked = LinkRanker.rank(links, SourcePreferences(maxQuality: limit)).map(\.source)
+            XCTAssertEqual(ranked.suffix(2), ["Library", "None"], "limit \(limit)")
+            XCTAssertEqual(ranked.first, limit == 0 ? "High" : "Low")
+        }
+    }
+
+    func testAStreamNamedAfterItsBestQualityMayHoldTheOneWanted() {
+        let stream = StreamLinkDto(url: "https://cdn/master.m3u8", name: "Stream", source: "Stream", quality: 2160, type: "M3U8")
+        let limited = SourcePreferences(maxQuality: 720)
+        XCTAssertEqual(LinkRanker.rank([link("File", 1080), stream], limited).map(\.source), ["Stream", "File"])
+        XCTAssertEqual(LinkRanker.rank([stream, link("Fits", 480)], limited).map(\.source), ["Fits", "Stream"])
+    }
+
     func testPreferredSourcesWinOverQuality() {
         let links = [link("Fast", 1080), link("Reliable", 720), link("Other", 2160)]
         let prefs = SourcePreferences(priority: ["reliable"], avoided: [], maxQuality: 0)

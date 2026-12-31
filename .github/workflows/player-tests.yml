@@ -116,6 +116,23 @@ jobs:
           CS_PLAYER_SET_DIR: ${{ runner.temp }}/player-clips
           CS_PLAYER_SET_BUILD: CODE_SIGNING_ALLOWED=NO CS_ENGINE_PREPARED=1
         run: scripts/run_player_set.sh "player-set/${{ matrix.player }}.json"
+      # With headers of its own, and one of its qualities.
+      - name: The next episode opens ahead
+        if: matrix.player == 'now'
+        env:
+          CLIPS: ${{ runner.temp }}/player-clips
+          TEST_RUNNER_CS_MPV_ENGINE_TESTS: "1"
+          TEST_RUNNER_CS_IN_MEMORY_DB: "1"
+          TEST_RUNNER_CS_FIXTURE_FFMPEG: ${{ github.workspace }}/client/Resources/Binaries/ffmpeg
+        run: |
+          set -euo pipefail
+          "$TEST_RUNNER_CS_FIXTURE_FFMPEG" -hide_banner -loglevel error -nostdin -y -i "$CLIPS/aac-51.mkv" -c copy /tmp/test_stereo.mp4
+          xcodebuild -project client/CloudStreamMac.xcodeproj -scheme CloudStreamMac -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath client/build/DerivedData test-without-building \
+            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testTheNextEpisodeOpensAheadWithItsOwnHeaders \
+            -only-testing:CloudStreamMacTests/PlayerEngineLiveTests/testTheNextEpisodeOpensOneQualityAheadAndOffersAll >next.log 2>&1 \
+            || { grep -E "error:|Test Case" next.log | cut -c1-300; exit 1; }
+          grep "Test Case.*passed" next.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -187,6 +187,18 @@ ff -f lavfi -i "$(picture 1280x720 24 6)" -f lavfi -i "$tone" -t 60 -filter_comp
     -c:a aac -b:a 128k -metadata:s:a:0 language=en -metadata:s:a:1 language=de far.mkv
 mkdir -p dash-far hls-far
 ff -i far.mkv -map 0 -c copy -f dash -seg_duration 4 -adaptation_sets 'id=0,streams=v id=1,streams=4 id=2,streams=5' dash-far/index.mpd
+# The same with every quality in one file, which the manifest names and nothing more.
+mkdir -p dash-whole
+whole=(-c copy -movflags +frag_keyframe+global_sidx+dash+default_base_moof+skip_trailer)
+ff -i far.mkv -map 0:3 "${whole[@]}" dash-whole/video.mp4
+ff -i far.mkv -map 0:4 "${whole[@]}" -frag_duration 4000000 dash-whole/sound.mp4
+cat > dash-whole/index.mpd <<'MPD'
+<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S" minBufferTime="PT4S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period>
+<AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="2200000" width="1280" height="720"><BaseURL>video.mp4</BaseURL></Representation></AdaptationSet>
+<AdaptationSet mimeType="audio/mp4"><Representation id="a" bandwidth="128000"><BaseURL>sound.mp4</BaseURL></Representation></AdaptationSet>
+</Period></MPD>
+MPD
 hls hls-far/index.m3u8 -i far.mkv -map 0:3 -map 0:4 -c copy -hls_segment_filename 'hls-far/%d.ts'
 
 # --- The start: a frame number in the picture, a beep every half second -----------------

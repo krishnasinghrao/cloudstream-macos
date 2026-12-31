@@ -6,7 +6,7 @@
 # shellcheck disable=SC2154,SC2034 # $repo, $dir and $ffmpeg come from the caller, which uses $base, $norange and $slow.
 servers=""
 bench_cleanup() { for pid in $servers; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done; }
-mkdir -p "$dir/hls" "$dir/yt"
+mkdir -p "$dir/hls" "$dir/split"
 run() { "$ffmpeg" -hide_banner -loglevel error -y "$@"; }
 make_once() { # output, then ffmpeg arguments
     local out="$1"; shift
@@ -31,13 +31,13 @@ if [ ! -s "$dir/hls/index.m3u8" ]; then
     run -i "$dir/muxed.mp4" -c copy -f hls -hls_time 6 -hls_playlist_type vod \
         -hls_segment_filename "$dir/hls/seg%04d.ts" "$dir/hls/index.m3u8"
 fi
-# The split stream (picture and sound apart), in the order the tests label it.
-make_once "$dir/yt/video.mp4" -i "$dir/v.mp4" -c copy -movflags +faststart
-make_once "$dir/yt/audio0.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 48k -movflags +faststart
-make_once "$dir/yt/audio1.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 128k -movflags +faststart
-make_once "$dir/yt/audio2.webm" -i "$dir/muxed.mp4" -vn -c:a libopus -b:a 50k
-make_once "$dir/yt/audio3.webm" -i "$dir/muxed.mp4" -vn -c:a libopus -b:a 70k
-make_once "$dir/yt/audio4.webm" -i "$dir/muxed.mp4" -vn -c:a libopus -b:a 160k
+# The split stream, in the order the tests label it.
+make_once "$dir/split/video.mp4" -i "$dir/v.mp4" -c copy -movflags +faststart
+make_once "$dir/split/audio0.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 48k -movflags +faststart
+make_once "$dir/split/audio1.m4a" -i "$dir/muxed.mp4" -vn -c:a aac -b:a 128k -movflags +faststart
+make_once "$dir/split/audio2.webm" -i "$dir/muxed.mp4" -vn -c:a libopus -b:a 50k
+make_once "$dir/split/audio3.webm" -i "$dir/muxed.mp4" -vn -c:a libopus -b:a 70k
+make_once "$dir/split/audio4.webm" -i "$dir/muxed.mp4" -vn -c:a libopus -b:a 160k
 
 start_server() { # port file, extra args; runs in this shell so cleanup can stop it
     local out="$1"; shift
@@ -55,11 +55,11 @@ norange="http://127.0.0.1:$(head -1 "$ports/norange")"
 slow="http://127.0.0.1:$(head -1 "$ports/slow")"
 rm -rf "$ports"
 base="http://127.0.0.1:$port"
-echo "$base/yt/video.mp4" > "$dir/yt_video.txt"
+echo "$base/split/video.mp4" > "$dir/split_video.txt"
 index=0
 for audio in audio0.m4a audio1.m4a audio2.webm audio3.webm audio4.webm; do
-    echo "$base/yt/$audio" > "$dir/yt_audio$index.txt"
+    echo "$base/split/$audio" > "$dir/split_audio$index.txt"
     index=$((index + 1))
 done
-rm -f "$dir"/yt_audio5.txt "$dir"/yt_audio6.txt "$dir"/yt_audio7.txt
+rm -f "$dir"/split_audio5.txt "$dir"/split_audio6.txt "$dir"/split_audio7.txt
 

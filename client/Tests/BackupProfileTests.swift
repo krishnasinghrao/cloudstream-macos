@@ -1056,6 +1056,16 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNotNil(try LibraryStore(storeDirectory: root).playbackPrefs(itemID: gone))
     }
 
+    /// Nothing reads what earlier versions learned about sources: it is emptied.
+    func testLearnedSourcesOfEarlierVersionsAreEmptied() throws {
+        let store = LibraryStore(inMemory: true)
+        let context = try XCTUnwrap(store.container).mainContext
+        context.insert(LearnedSource(itemID: "title", sourceKey: "src@1080"))
+        try context.save()
+        try store.clearLegacyLearnedSources(again: true)
+        XCTAssertEqual(try ModelContext(try XCTUnwrap(store.container)).fetchCount(FetchDescriptor<LearnedSource>()), 0)
+    }
+
     func testAProfileNeverOpenedIsNoBackupFailure() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("never-opened-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1138,14 +1148,14 @@ final class BackupProfileTests: XCTestCase {
         let store = LibraryStore(inMemory: true)
         let source = try seededStore().exportSnapshot()
         let document = BackupDocument(createdAt: Date(), appVersion: "t", items: source.items, episodes: source.episodes,
-            playback: source.playback, preferences: ["stallAction": .string("ask"), "nextEpisodeCountdown": .int(9999)],
+            playback: source.playback, preferences: ["resumeBehavior": .string("sometimes"), "nextEpisodeCountdown": .int(9999)],
             repositories: [], disabledProviders: [])
         let pending = BackupService.Pending(source: .mac(document), snapshot: source, document: document,
                                             owner: try store.captureProfileOperation())
         let result = try await service.restoreDetailed(pending, mode: .replace, includePreferences: true, appState: nil, store: store)
         XCTAssertTrue(result.preferencesApplied)
         XCTAssertEqual(try store.watchType(details: series()), .watching, "the library is restored all the same")
-        XCTAssertEqual(result.warnings.filter { $0.contains("next episode countdown, stall action") }.count, 1)
+        XCTAssertEqual(result.warnings.filter { $0.contains("next episode countdown, resume behavior") }.count, 1)
     }
 
     func testRepeatedAutomaticBackupFailuresAreReportedOnce() async throws {

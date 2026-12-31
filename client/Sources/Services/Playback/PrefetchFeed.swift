@@ -10,6 +10,8 @@ import Foundation
 final class PrefetchFeed {
     private(set) var events: [LinksStreamEventDto] = []
     private(set) var isFinished = false
+    /// When the first link came.
+    private(set) var firstLinkAt: ContinuousClock.Instant?
     private(set) var failure: (any Error)?
     private var readers: [UUID: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation] = [:]
     private var fetch: Task<Void, Never>?
@@ -60,6 +62,7 @@ final class PrefetchFeed {
     private func append(_ event: LinksStreamEventDto) {
         guard !isFinished else { return }
         events.append(event)
+        if event.type == "link", firstLinkAt == nil { firstLinkAt = .now }
         for reader in readers.values { reader.yield(event) }
     }
 

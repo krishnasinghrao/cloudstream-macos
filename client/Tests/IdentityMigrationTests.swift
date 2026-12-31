@@ -77,7 +77,6 @@ final class IdentityMigrationTests: XCTestCase {
         ]
         XCTAssertEqual(try store.migrateProviderIdentities(providers: providers).unresolved.count, 1)
         let oldID = legacy(nil).id
-        try store.recordSourceSignal(.fastStart, itemID: oldID, providerKey: "P", sourceKey: "src-a", host: nil, quality: nil)
         let report = try store.reassignProvider(itemIDs: [oldID], providerID: "second", providers: providers)
         XCTAssertEqual(report.changes.count, 1)
         let newID = LibraryIdentity.remote(providerID: "second", url: legacy(nil).providerURL)
@@ -86,8 +85,6 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertEqual(try store.item(id: newID)?.userNote, "Private note")
         XCTAssertEqual(try store.episodeProgress(itemID: newID)["episode"]?.positionSeconds, 100)
         XCTAssertEqual(try store.playbackPrefs(itemID: newID)?.speed, 1.5)
-        XCTAssertEqual(try store.learnedSources(itemID: newID).map(\.sourceKey), ["src-a"], "learned sources follow the title")
-        XCTAssertTrue(try store.learnedSources(itemID: oldID).isEmpty)
         XCTAssertThrowsError(try store.reassignProvider(itemIDs: [newID], providerID: "first", providers: providers))
     }
 
