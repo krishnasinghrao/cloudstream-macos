@@ -4513,7 +4513,9 @@ final class PlayerViewModel {
     /// Whether playback keeps the Mac awake now.
     var holdsMacAwake: Bool { displaySleepActivity != nil }
     /// Whether it keeps the display on as well: only while there is a picture to see.
-    var holdsDisplayAwake: Bool { holdsMacAwake && !isOutOfSight }
+    /// The lock closes the player when the display goes dark, so with it on
+    /// the display stays on for the sound as well.
+    var holdsDisplayAwake: Bool { holdsMacAwake && (!isOutOfSight || AppLock.shared.isLockEnabled) }
 
     /// vo=libmpv cannot inhibit display sleep itself; hold an activity while
     /// a session is actually playing. Its sound goes on when the player is
@@ -4527,7 +4529,7 @@ final class PlayerViewModel {
         }
         if shouldHold, displaySleepActivity == nil {
             displaySleepActivity = ProcessInfo.processInfo.beginActivity(
-                options: isOutOfSight ? .userInitiated : [.idleDisplaySleepDisabled, .userInitiated],
+                options: isOutOfSight && !AppLock.shared.isLockEnabled ? .userInitiated : [.idleDisplaySleepDisabled, .userInitiated],
                 reason: "Video playback",
             )
         }

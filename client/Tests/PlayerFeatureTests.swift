@@ -2541,6 +2541,12 @@ final class PlayerIntentTests: XCTestCase {
         XCTAssertTrue(vm.holdsMacAwake, "its sound goes on")
         vm.isOutOfSight = false
         XCTAssertTrue(vm.holdsDisplayAwake)
+        let locks = UserPreferences.shared.requireUnlock
+        defer { UserPreferences.shared.requireUnlock = locks }
+        UserPreferences.shared.requireUnlock = true
+        vm.isOutOfSight = true
+        XCTAssertTrue(vm.holdsDisplayAwake, "a dark display would lock the app and close the player")
+        UserPreferences.shared.requireUnlock = locks
         vm.togglePlayPause()
         XCTAssertFalse(vm.holdsMacAwake)
         vm.isOutOfSight = true

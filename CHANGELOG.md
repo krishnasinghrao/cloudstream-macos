@@ -7,16 +7,6 @@ version's notes (see "Releasing" in docs/Maintenance.md). 1.6.1 was never
 published: what it lists came out with 1.6.2. Neither was 1.7.1: it didn't hold up
 on real sources, and only its fixes came out, with the version after it.
 
-### Fixed
-
-- **A file that is shorter than the video**, such as a notice that it was removed, no longer counts
-  as watched to the end: the next source starts at your place, and no episode is ticked off.
-- **A source you pick by hand** is remembered for the title once it plays, not when it fails to
-  open. Every later start waited for such a source first.
-- **A jump you make while a source still loads** is made as soon as it is open.
-- **The sound and subtitles you chose** stay when a source loads again, also with the memory for
-  each title switched off.
-
 ## Unreleased
 
 ### Changed
@@ -40,6 +30,15 @@ on real sources, and only its fixes came out, with the version after it.
 - **DASH links that hold each quality in one file** can be resumed and jumped in.
 - **The exported log says why a source failed**, in the player's own words and without
   addresses, also for a source you left before it showed a picture.
+- **A file that is shorter than the video**, such as a notice that it was removed, no longer counts
+  as watched to the end: the next source starts at your place, and no episode is ticked off.
+- **A source you pick by hand** is remembered for the title once it plays, not when it fails to
+  open. Every later start waited for such a source first.
+- **A jump you make while a source still loads** is made as soon as it is open.
+- **The sound and subtitles you chose** stay when a source loads again, also with the memory for
+  each title switched off.
+- **With App Lock on**, a minimized video goes on playing: the screen stays on, since a dark
+  screen locks the app.
 
 ## 1.7.2
 
