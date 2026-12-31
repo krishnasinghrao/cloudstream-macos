@@ -345,6 +345,23 @@ final class ReviewFixesTests: XCTestCase {
         XCTAssertGreaterThan(store.galleryVersion, afterFiling)
     }
 
+    func testEachKindOfChangeMovesItsOwnCounter() async throws {
+        let store = LibraryStore(inMemory: true, storeDirectory: try temporaryFolder())
+        var announced = 0
+        store.versionChanged = { announced += 1 }
+        func counters() -> [UInt64] { [store.version, store.downloadsVersion, store.galleryVersion] }
+        let start = counters()
+        try store.upsertDownloadRecord(id: UUID(), title: "Episode", episodeLabel: "S1 E1", provider: "P", episodeData: "d",
+                                       destinationPath: "/tmp/episode.mp4", statusRaw: 1)
+        XCTAssertEqual(counters(), [start[0], start[1] + 1, start[2]], "a download's step reads no library again")
+        XCTAssertEqual(announced, 0)
+        try store.createGalleryBoard(named: "Wides", parentID: nil)
+        XCTAssertEqual(counters(), [start[0], start[1] + 1, start[2] + 1])
+        try store.upsertLibraryEntry(details: film("Unrelated"), watchType: .watching)
+        XCTAssertEqual(counters(), [start[0] + 1, start[1] + 1, start[2] + 1])
+        XCTAssertEqual(announced, 1, "work without a window hears of it")
+    }
+
     // MARK: L-3: a picked poster's real size
 
     func testAPickedImageReportsItsRealSize() throws {

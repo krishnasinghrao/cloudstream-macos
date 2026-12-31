@@ -154,6 +154,7 @@ final class HomeSuggestionsTests: XCTestCase {
             clock += 1
             try store.recordOpen(details: details("T\(index)"))
         }
+        try store.pruneVisits()
         let kept = try rows(TitleSignal.self, in: store)
         XCTAssertLessThanOrEqual(kept.count, LibraryStore.visitLimit)
         XCTAssertFalse(kept.contains { $0.name == "T0" }, "the oldest go first")

@@ -40,7 +40,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Add a title to any of the five watch states; each appears under its sidebar collection (incl. On Hold and Dropped — nothing vanishes).
 - [ ] Home updates within ~a beat of any library mutation without scroll jumps.
 - [ ] "0m left" never appears; unknown-duration items show position only; <1 min shows "<1m".
-- [ ] "Mark as Watched" moves the title to Completed and clears its resume position.
+- [ ] "Mark as Watched" on a card moves a film to Completed; of a series it ticks the episode in progress and leaves the list alone. Either way the card goes, and Play on a series goes on with the next episode.
 - [ ] Library "Date Added" differs from "Recent Activity" for old entries; "Release Date" orders titles of one year by day, then name, and keeps titles with no date or year last in both directions; Pages offer the same sort.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
@@ -187,7 +187,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Keyboard only: Tab reaches the section picker, filter field, Sync All, Update All, Refresh and Add Repository; every row menu opens with Space; sheets close with Esc and confirm with Return.
 - [ ] Consent, re-trust (fingerprints shown and read aloud) and uninstall confirmations are reachable and dismissible from the keyboard.
 - [ ] Safe-mode, sandbox-fallback, managed-policy and legacy-extension banners are read before the list.
-- [ ] Settings → Advanced: Restart in Safe Mode and Export Diagnostics… are reachable and announce their purpose.
+- [ ] Settings → Advanced: Restart in Safe Mode is reachable and announces its purpose.
 
 
 ## Audit remediation — interactive gates (2026-10-02)
@@ -216,6 +216,9 @@ logic behind each; none of the items below has been performed yet.
 - [ ] Restore: import a large backup and keep using the app meanwhile — the app stays responsive, Settings shows "Restoring…", library edits are refused with "A restore is still being applied", and a video playing during the restore keeps its position afterwards.
 - [ ] Library: uninstall the extension a saved title came from and reinstall it from another repository — the title offers "Choose Provider…"; choosing the new provider keeps its note, history and playback settings. While the engine is still starting, no title offers it.
 - [ ] Library: with an old title whose provider was never recorded, install the only extension that provides it — the title opens without a relaunch.
-- [ ] Profiles: make the selected profile's store unreadable, play something, restore access and press Retry Library — the position played meanwhile appears in that profile only.
+- [ ] Profiles: make the selected profile's store unreadable, play something, restore access and retry in the banner — the position played meanwhile appears in that profile only.
+- [ ] Library: quit, overwrite the library file (a copy of it!) with other bytes, start — the banner offers to set it aside; doing so opens an empty library and the Import Backup panel on the daily backups, and the old files lie in Application Support/CloudStream/Damaged Library ….
+- [ ] Library: remove the extension a merged title was last played from — the title stays in Continue Watching with its position and plays from its other source.
+- [ ] Continue Watching, a saved episode and Home's Play in the first seconds after launch: the player opens with its spinner and plays once the engine is ready.
 - [ ] Home with many large backdrops (a provider with 4K artwork): scrolling stays smooth and memory in Activity Monitor settles instead of climbing.
 - [ ] Minimum OS: every item above on macOS 15.0.

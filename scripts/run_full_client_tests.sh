@@ -6,8 +6,7 @@
 #   - live extension playback (CS_LIVE_PLAYBACK_TESTS): links resolved by an
 #     Android-compiled extension in a sandboxed engine worker
 #     (LocalMediaLinksTest) pointing at the local CDN;
-#   - old-schema identity compatibility and process-kill fixtures (the frozen
-#     legacy tool and a separate debug app process);
+#   - the process-kill fixture for downloads (a separate debug app process);
 #   - the UI tests.
 # Fails when any test fails or is skipped.
 #
@@ -62,21 +61,18 @@ rm -f "$links"
     "-Dcs.exportLinks=$links" "-Dcs.exportOrigin=$base" --console=plain -q)
 [ -s "$links" ] || { echo "error: the extension exported no links" >&2; exit 1; }
 
-echo "==> Frozen legacy identity tool"
-bash "$repo/scripts/tests/build_legacy_identity_fixture.sh" "$work/legacy-identity-tool"
-
 echo "==> Building for testing"
 xcodebuild -project "$repo/client/CloudStreamMac.xcodeproj" -scheme CloudStreamMac \
     -configuration Debug -derivedDataPath "$derived" -destination 'platform=macOS,arch=arm64' \
     build-for-testing CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES COMPILER_INDEX_STORE_ENABLE=NO -quiet
 
 # __TESTROOT__ paths require the modified run file to remain beside Products.
-xctestrun="$(python3 -I - "$derived/Build/Products" "$work/legacy-identity-tool" "$base" "$norange" "$slow" "$dir" "$work/daemon.jar" "$daemon_java" <<'PY'
+xctestrun="$(python3 -I - "$derived/Build/Products" "$base" "$norange" "$slow" "$dir" "$work/daemon.jar" "$daemon_java" <<'PY'
 from pathlib import Path
 import plistlib
 import sys
 import uuid
-products, tool, base, norange, slow, media, engine, java = Path(sys.argv[1]), *sys.argv[2:]
+products, base, norange, slow, media, engine, java = Path(sys.argv[1]), *sys.argv[2:]
 originals = list(products.glob('CloudStreamMac_macosx*-arm64.xctestrun'))
 if len(originals) != 1:
     raise SystemExit('Expected exactly one arm64 client xctestrun')
@@ -91,7 +87,6 @@ data['CloudStreamMacTests']['EnvironmentVariables'].update({
     'CS_BENCH_BASE_SLOW': slow,
     'CS_YT_DIR': media,
     'CS_LIVE_PLAYBACK_TESTS': '1',
-    'CS_IDENTITY_LEGACY_TOOL': tool,
     'CS_IDENTITY_PROCESS_APP': str(products / 'Debug' / 'CloudStream.app' / 'Contents' / 'MacOS' / 'CloudStream'),
 })
 if java:
