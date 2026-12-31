@@ -140,9 +140,17 @@ final class WindowSession {
     }
     @ObservationIgnored private let searchStream: (String) -> AsyncThrowingStream<SearchStreamEventDto, Error>
 
+    /// Returns once the engine can search; throws when it failed.
+    @ObservationIgnored private let waitForEngine: @MainActor () async throws -> Void
+    /// The search hasn't reached the engine yet, so one that comes or goes doesn't cut it off.
+    @ObservationIgnored private var isWaitingForEngine = false
+
     init(searchStream: @escaping (String) -> AsyncThrowingStream<SearchStreamEventDto, Error> = {
         DaemonClient.shared.searchStream($0, plugins: nil)
-    }) { self.searchStream = searchStream }
+    }, waitForEngine: @escaping @MainActor () async throws -> Void = {}) {
+        self.searchStream = searchStream
+        self.waitForEngine = waitForEngine
+    }
 
     // MARK: - Search
 
@@ -160,6 +168,7 @@ final class WindowSession {
         searchFlush = nil
         searchGeneration &+= 1
         runningSearchQuery = nil
+        isWaitingForEngine = false
         guard !query.isEmpty else {
             searchResults = []
             isSearching = false
@@ -203,6 +212,10 @@ final class WindowSession {
             }
 
             do {
+                isWaitingForEngine = true
+                try await waitForEngine()
+                guard !Task.isCancelled, generation == searchGeneration else { return }
+                isWaitingForEngine = false
                 for try await event in searchStream(query) {
                     guard !Task.isCancelled, generation == searchGeneration else { return }
                     switch event.type {
@@ -238,6 +251,7 @@ final class WindowSession {
                 RecentSearchResults.shared.remember(searchBuffer, for: query)
             } catch {
                 guard !Task.isCancelled, generation == searchGeneration else { return }
+                isWaitingForEngine = false
                 // Results that arrived before the failure stay visible next to it.
                 searchResults = searchBuffer
                 searchError = error.localizedDescription
@@ -290,6 +304,7 @@ final class WindowSession {
         searchFlush?.cancel()
         searchFlush = nil
         runningSearchQuery = nil
+        isWaitingForEngine = false
         searchGeneration &+= 1
         if !searchQuery.isEmpty {
             searchQuery = ""
@@ -325,6 +340,7 @@ final class WindowSession {
     ///   keeps what it found and says so, or the page would claim that
     ///   nothing matched.
     func cancelSearch(interrupted: Bool = false) {
+        if interrupted, isWaitingForEngine { return }
         if interrupted, isSearching {
             // Still waiting for the typing to end: the results shown belong to the previous words.
             if runningSearchQuery == nil { searchResults = [] }
@@ -336,6 +352,7 @@ final class WindowSession {
         searchFlush?.cancel()
         searchFlush = nil
         runningSearchQuery = nil
+        isWaitingForEngine = false
         searchGeneration &+= 1
         isSearching = false
     }

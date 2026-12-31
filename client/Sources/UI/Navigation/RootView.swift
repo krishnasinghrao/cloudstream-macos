@@ -15,7 +15,7 @@ struct RootView: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { true }
 
     @Environment(AppState.self) private var appState
-    @State private var windowSession = WindowSession()
+    @State private var windowSession = WindowSession(waitForEngine: { try await AppState.shared.waitForUsableEngine() })
     @State private var showOnboarding = !UserPreferences.shared.onboardingComplete && !AppLock.shared.isLocked
 
     /// A still open over this window; not while it fills the screen in
@@ -350,7 +350,7 @@ struct DetailsDestinationView: View {
                     Button("Retry") { reloadToken += 1 }
                 }
             } else {
-                ProgressView()
+                ProgressView { if !appState.isEngineBootstrapped { Text("Starting…") } }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -361,9 +361,10 @@ struct DetailsDestinationView: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(runsUnderToolbar ? .hidden : .visible, for: .windowToolbar)
         // Details shown from an earlier engine or provider configuration are
-        // revalidated as soon as a usable engine can answer.
+        // revalidated as soon as a usable engine can answer, and a page that
+        // failed for want of one is loaded.
         .onChange(of: appState.isEngineBootstrapped) { _, usable in
-            if usable, appState.detailsAreStale(for: coordinate) { reloadToken += 1 }
+            if usable, (details == nil && loadError != nil) || appState.detailsAreStale(for: coordinate) { reloadToken += 1 }
         }
         .onChange(of: appState.extensions.providerGeneration) { _, _ in
             if appState.isEngineBootstrapped, appState.detailsAreStale(for: coordinate) { reloadToken += 1 }

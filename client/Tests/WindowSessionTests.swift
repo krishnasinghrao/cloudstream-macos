@@ -448,6 +448,46 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertNotNil(session.searchError)
     }
 
+    func testASearchBegunBeforeTheEngineRunsOnceItIsThere() async throws {
+        var engine: AsyncStream<EngineConnection>.Continuation?
+        var searched: [String] = []
+        let registry = WindowSessionRegistry()
+        let session = WindowSession(searchStream: { query in
+            searched.append(query)
+            return AsyncThrowingStream { $0.yield(.init(type: "done", provider: nil, results: [], error: nil)); $0.finish() }
+        }, waitForEngine: { try await EngineConnection.awaitUsable(in: AsyncStream { engine = $0 }) })
+        registry.register(session)
+        defer { registry.unregister(session.id); engine?.finish() }
+        session.searchQuery = "arrival"
+        session.commitSearch()
+        try await until { engine != nil }
+        // What each step of an arriving engine does.
+        registry.cancelAllSearches()
+        XCTAssertTrue(session.isSearching)
+        XCTAssertNil(session.searchError)
+        XCTAssertTrue(searched.isEmpty)
+        var usable = EngineConnection()
+        usable.beginVerification(.init(port: 8787, token: "fixture"))
+        var health = HealthDto(status: "ok", version: "fixture", ipcVersion: HealthDto.expectedIpcVersion, uptimeMs: 1, providersLoaded: 0)
+        health.extensions = .init(phase: "ready", restored: 0, failed: 0, quarantined: 0)
+        usable.acceptHealth(health, generation: usable.generation)
+        XCTAssertTrue(usable.markUsable(generation: usable.generation))
+        engine?.yield(usable)
+        try await until { !session.isSearching }
+        XCTAssertEqual(searched, ["arrival"])
+        XCTAssertNil(session.searchError)
+
+        engine = nil
+        session.retrySearch()
+        try await until { engine != nil }
+        var failed = EngineConnection()
+        failed.invalidate(.error("The engine didn't start."))
+        engine?.yield(failed)
+        try await until { !session.isSearching }
+        XCTAssertEqual(session.searchError, "The engine didn't start.")
+        XCTAssertEqual(searched.count, 1)
+    }
+
     private func until(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition() {

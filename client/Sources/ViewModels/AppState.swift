@@ -667,11 +667,13 @@ final class AppState {
     func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false) async -> Result<DetailsDto, Error> {
         if !refresh, let cached = detailsCache.current(coordinate, generation: detailsGeneration) { return .success(cached) }
 
-        guard isEngineReady else {
+        if !isEngineBootstrapped {
             // No engine: an earlier copy can still be shown, marked stale. It
             // is never served once an engine is available to revalidate it.
             if !refresh, let snapshot = detailsCache.snapshot(coordinate) { return .success(snapshot) }
-            return .failure(DaemonClient.DaemonError.notReady)
+            // Asked for while the app starts, by a click or a link. Leaving
+            // the page ends the wait, and so does an engine that failed.
+            do { try await waitForUsableEngine() } catch { return .failure(error) }
         }
         let generation = detailsGeneration
         do {
@@ -701,7 +703,7 @@ final class AppState {
     /// Nothing happens without an engine, for a page already held, or when
     /// two pages are already loading this way.
     func prefetchDetails(for coordinate: DetailCoordinate) async {
-        guard isEngineReady,
+        guard isEngineBootstrapped,
               detailsCache.current(coordinate, generation: detailsGeneration) == nil,
               !hoverPrefetches.contains(coordinate),
               hoverPrefetches.count < Self.maxHoverPrefetches else { return }
