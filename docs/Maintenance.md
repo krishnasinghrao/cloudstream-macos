@@ -192,7 +192,8 @@ repository syncs (targets from `CS_LIVE_REPO_URL`, `CS_LIVE_EXTENSION`,
 variables; the project names no third-party repository), the identity script below, and the player benchmarks
 (`CS_MPV_BENCH`, `CS_YT_DIR`; `make test-player-bench` provisions them).
 Live extension playback (`CS_LIVE_PLAYBACK_TESTS`) plays links exported to
-`/tmp/cs_live_links.json`. `make test-client-full`
+`/tmp/cs_live_links.json`, which `scripts/catalog_compat_run.py --installed`
+writes from a copy of your own extensions. `make test-client-full`
 (`scripts/run_full_client_tests.sh`) provisions every tier: fixtures, the
 local CDN, links from the `local-media` fixture extension in a sandboxed
 worker (`LocalMediaLinksTest`), and the identity tool. It then runs every
@@ -252,7 +253,7 @@ losses can't add up unseen.
 | Previews | Timeline previews while a video loads, from a fast and from a slow server |
 | 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |
 | Closing | Ten videos opened and closed: memory each leaves taken, players never let go |
-| Encryption | TLS 1.2, TLS 1.3 alone, and a certificate that no Mac trusts; reported, never a failure by itself |
+| Encryption | TLS 1.2 must play; TLS 1.3 alone and a certificate that no Mac trusts are only reported |
 
 `scripts/player-set/` holds it: `clips.json` says what is played and what must
 come of it, `make_clips.sh` generates every clip, `server.py` is the bad

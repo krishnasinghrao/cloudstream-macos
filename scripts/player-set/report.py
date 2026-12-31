@@ -164,6 +164,10 @@ def expected_problems(plan, results):
                 problems.append(f"{entry['name']}: no picture ({got.get('reason', 'unknown')})")
             elif got.get("source") != entry.get("source", got.get("source")):
                 problems.append(f"{entry['name']}: source {got.get('source')} plays, not {entry['source']}")
+    # Streams from a server that speaks only TLS 1.3 don't open, and a certificate
+    # that no Mac trusts is accepted (ADR-0028, ADR-0030): both are only reported.
+    problems += [f"{name}: no secure connection ({got.get('reason', 'unknown')})" for name, got in by_name(results, "encryption").items()
+                 if name.startswith("TLS 1.2,") and not got.get("played")]
     return problems
 
 

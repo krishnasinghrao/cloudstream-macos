@@ -12,6 +12,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 VERIFY = ROOT / "scripts/verify_macho_closure.py"
 PUBLISH = ROOT / "scripts/publish_artifact.sh"
+sys.path.insert(0, str(ROOT / "scripts"))
+import verify_macho_closure  # noqa: E402
 
 
 def sh(*args, **kwargs):
@@ -119,6 +121,35 @@ class ClosureTests(Workspace):
         empty.mkdir()
         (empty / "notes.txt").write_text("no binaries")
         self.assertEqual(self.verify(empty).returncode, 1)
+
+
+class LoadCommandTests(unittest.TestCase):
+    """What `otool -l` prints, read the same way for staging and for the check."""
+
+    def test_a_path_with_a_space_is_read_whole(self):
+        text = textwrap.dedent("""\
+            Load command 4
+                      cmd LC_ID_DYLIB
+                  cmdsize 48
+                     name @rpath/libone.1.dylib (offset 24)
+            Load command 9
+                  cmd LC_BUILD_VERSION
+                minos 15.0
+                  sdk 26.0
+            Load command 11
+                      cmd LC_LOAD_DYLIB
+                     name /Users/me/My Code/lib/libtwo.2.dylib (offset 24)
+               time stamp 2 Thu Jan  1 01:00:02 1970
+            Load command 12
+                      cmd LC_LOAD_DYLIB
+                     name /usr/lib/libSystem.B.dylib (offset 24)
+            Load command 14
+                      cmd LC_RPATH
+                     path /Users/me/My Code/lib (offset 12)
+            """)
+        self.assertEqual(verify_macho_closure.parse_load_commands(text),
+                         (["/Users/me/My Code/lib/libtwo.2.dylib", "/usr/lib/libSystem.B.dylib"], ["/Users/me/My Code/lib"],
+                          "@rpath/libone.1.dylib", "15.0"))
 
 
 class MediaStagingTests(Workspace):

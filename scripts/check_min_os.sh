@@ -22,8 +22,9 @@ while IFS= read -r -d '' file; do
     minos=$(otool -l "$file" | awk '
         /LC_BUILD_VERSION/      { mode = "build" }
         /LC_VERSION_MIN_MACOSX/ { mode = "legacy" }
-        mode == "build"  && $1 == "minos"   { print $2; exit }
-        mode == "legacy" && $1 == "version" { print $2; exit }')
+        found == "" && mode == "build"  && $1 == "minos"   { found = $2 }
+        found == "" && mode == "legacy" && $1 == "version" { found = $2 }
+        END { print found }')
     [ -z "$minos" ] && continue
     if newer "$minos" "$TARGET"; then
         echo "  requires macOS $minos: $file" >&2

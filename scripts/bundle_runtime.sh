@@ -22,7 +22,7 @@ if [[ -f "$VENDOR_JDK_POINTER" ]]; then
     VENDOR_JDK="$(head -1 "$VENDOR_JDK_POINTER")"
     [[ -x "$VENDOR_JDK/bin/jlink" ]] && codesign --verify --strict "$VENDOR_JDK/bin/java" 2>/dev/null || VENDOR_JDK=""
 fi
-JDK_DIR="${CS_RUNTIME_JDK:-${VENDOR_JDK:-${JAVA_HOME:-$(/usr/libexec/java_home -v 17 2>/dev/null)}}}"
+JDK_DIR="${CS_RUNTIME_JDK:-${VENDOR_JDK:-${JAVA_HOME:-$(/usr/libexec/java_home -v 17 2>/dev/null || true)}}}"
 echo "==> JDK: $JDK_DIR"
 JLINK="$JDK_DIR/bin/jlink"
 if [[ ! -x "$JLINK" ]]; then

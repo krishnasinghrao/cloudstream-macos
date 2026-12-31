@@ -49,6 +49,9 @@ step "Generating Xcode project (xcodegen)"
 step "Building Xcode Release archive"
 BUILD_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
 ARCHIVE_PATH="$BUILD_DIR/${APP_NAME}-$BUILD_ID.xcarchive"
+CANDIDATE_DIR="$BUILD_DIR/candidate-$BUILD_ID"
+cleanup() { rm -rf "$CANDIDATE_DIR" "$ARCHIVE_PATH"; }
+trap cleanup EXIT
 mkdir -p "$BUILD_DIR/logs"
 "$REPO_ROOT/scripts/run_logged.sh" "$BUILD_DIR/logs/archive-$BUILD_ID.log" \
     xcodebuild -project "$CLIENT_DIR/CloudStreamMac.xcodeproj" \
@@ -61,11 +64,8 @@ mkdir -p "$BUILD_DIR/logs"
 # --- 3. Private candidate ---------------------------------------------------------
 # Everything below works on this copy. The archive is not modified and
 # dist is not touched until the end.
-CANDIDATE_DIR="$BUILD_DIR/candidate-$BUILD_ID"
 rm -rf "$CANDIDATE_DIR"
 mkdir -p "$CANDIDATE_DIR/dmg-root"
-cleanup() { rm -rf "$CANDIDATE_DIR" "$ARCHIVE_PATH"; }
-trap cleanup EXIT
 APP="$CANDIDATE_DIR/dmg-root/${APP_NAME}.app"
 ditto "$ARCHIVE_PATH/Products/Applications/${APP_NAME}.app" "$APP"
 

@@ -219,7 +219,8 @@ def main() -> None:
     args = parser.parse_args()
     try:
         success = record(args.java, args.jar, args.archive, base=args.base)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"warning: {error}", file=sys.stderr)
         success = False
     print("AppCDS recorded with isolated safe-mode engine" if success else
           "warning: AppCDS unavailable; the runtime remains usable without it")

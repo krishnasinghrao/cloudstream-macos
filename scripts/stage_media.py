@@ -31,20 +31,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
+from verify_macho_closure import SYSTEM_PREFIXES, expand, load_commands, run
+
 BUNDLE_RPATHS = ["@loader_path/../Frameworks", "@loader_path/../../Frameworks"]
 MANIFEST = "media-manifest.json"
 
 
-class StagingError(Exception):
+class StagingError(RuntimeError):
     pass
-
-
-def run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    result = subprocess.run(list(map(str, args)), capture_output=True, text=True)
-    if check and result.returncode != 0:
-        raise StagingError(f"{' '.join(map(str, args))} failed: {(result.stderr or result.stdout).strip()}")
-    return result
 
 
 def sha256(path: Path) -> str:
@@ -53,32 +47,6 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def load_commands(path: Path) -> tuple[list[str], list[str], str | None]:
-    """(dependencies, run paths, install name) of a Mach-O file."""
-    dependencies, rpaths, install_name, command = [], [], None, ""
-    for line in run("/usr/bin/otool", "-l", path).stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[0] == "cmd":
-            command = parts[1]
-        elif command == "LC_RPATH" and parts[:1] == ["path"]:
-            rpaths.append(parts[1])
-        elif command in ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB") and parts[:1] == ["name"]:
-            dependencies.append(parts[1])
-        elif command == "LC_ID_DYLIB" and parts[:1] == ["name"]:
-            install_name = parts[1]
-    return list(dict.fromkeys(dependencies)), list(dict.fromkeys(rpaths)), install_name
-
-
-def expand(token: str, loader: Path, executable: Path) -> Path | None:
-    if token.startswith("@loader_path"):
-        return Path(os.path.normpath(str(loader.parent) + token[len("@loader_path"):]))
-    if token.startswith("@executable_path"):
-        return Path(os.path.normpath(str(executable.parent) + token[len("@executable_path"):]))
-    if token.startswith("/"):
-        return Path(token)
-    return None
 
 
 def resolve(token: str, loader: Path, loader_rpaths: list[str], executable: Path, executable_rpaths: list[str]) -> Path | None:
@@ -102,12 +70,13 @@ def stage(ffmpeg: Path, libmpv: Path, staging: Path, min_os: str | None) -> None
             raise StagingError(f"media source missing: {source}")
     staging.mkdir(parents=True, exist_ok=True)
     private = staging / f".media-staging-{os.getpid()}"
+    retired = staging / f".media-retired-{os.getpid()}"
     shutil.rmtree(private, ignore_errors=True)
     binaries, frameworks = private / "Binaries", private / "Frameworks"
     binaries.mkdir(parents=True)
     frameworks.mkdir()
     try:
-        _, executable_rpaths, _ = load_commands(ffmpeg)
+        _, executable_rpaths, _, _ = load_commands(ffmpeg)
         # staged file -> (source it was copied from, {token: staged name})
         plan: dict[Path, tuple[Path, dict[str, str]]] = {}
         copied: dict[Path, str] = {}     # source real path -> staged library name
@@ -124,7 +93,7 @@ def stage(ffmpeg: Path, libmpv: Path, staging: Path, min_os: str | None) -> None
 
         while pending:
             source, destination = pending.pop()
-            dependencies, rpaths, install_name = load_commands(source)
+            dependencies, rpaths, install_name, _ = load_commands(source)
             for token in dependencies:
                 if token.startswith(SYSTEM_PREFIXES) or token == install_name:
                     continue
@@ -153,7 +122,7 @@ def stage(ffmpeg: Path, libmpv: Path, staging: Path, min_os: str | None) -> None
             for token, name in changes.items():
                 if token != f"@rpath/{name}":
                     run("/usr/bin/install_name_tool", "-change", token, f"@rpath/{name}", destination)
-            _, rpaths, _ = load_commands(destination)
+            _, rpaths, _, _ = load_commands(destination)
             for rpath in rpaths:
                 if rpath.startswith("/") and not rpath.startswith(SYSTEM_PREFIXES):
                     run("/usr/bin/install_name_tool", "-delete_rpath", rpath, destination)
@@ -189,7 +158,6 @@ def stage(ffmpeg: Path, libmpv: Path, staging: Path, min_os: str | None) -> None
         }
         # Swap in: old directories move aside first, so a failure never leaves
         # new binaries beside another build's libraries.
-        retired = staging / f".media-retired-{os.getpid()}"
         shutil.rmtree(retired, ignore_errors=True)
         retired.mkdir()
         for name in ("Binaries", "Frameworks"):
@@ -197,10 +165,10 @@ def stage(ffmpeg: Path, libmpv: Path, staging: Path, min_os: str | None) -> None
                 os.rename(staging / name, retired / name)
             os.rename(private / name, staging / name)
         (staging / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
-        shutil.rmtree(retired, ignore_errors=True)
         print(f"==> Staged media: {len(copied)} libraries + ffmpeg + libmpv into {staging}")
     finally:
         shutil.rmtree(private, ignore_errors=True)
+        shutil.rmtree(retired, ignore_errors=True)
 
 
 def check(ffmpeg: Path, libmpv: Path, staging: Path) -> list[str]:
@@ -248,7 +216,7 @@ def main() -> int:
         return 1 if problems else 0
     try:
         stage(arguments.ffmpeg, arguments.libmpv, arguments.staging, arguments.min_os)
-    except StagingError as failure:
+    except RuntimeError as failure:
         print(f"error: {failure}", file=sys.stderr)
         return 1
     return 0
