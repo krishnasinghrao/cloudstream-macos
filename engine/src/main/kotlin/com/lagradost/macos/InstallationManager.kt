@@ -614,7 +614,6 @@ internal class InstallationManager(
                 if (next == current) return@withOperation
                 write { it.copy(installations = it.installations + (id to next)) }
                 if (next.revokedReason != null && current.revokedReason == null) {
-                    ExtensionLifecycle.locked { runtime.remove(id) }?.let { runCatching { it.close() } }
                     errors[id] = next.revokedReason
                     AuditLog.record("extension.revoke", mapOf("installation" to id, "reason" to next.revokedReason), actor)
                 } else if (next.revokedReason == null && current.revokedReason != null) {

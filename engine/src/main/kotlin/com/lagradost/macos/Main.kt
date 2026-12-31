@@ -113,6 +113,7 @@ fun main(args: Array<String>) {
     // Local structured logging (SEC-03) — first, so everything after is recorded.
     DaemonLog.init()
     DaemonLog.info("daemon.starting", mapOf("ipcVersion" to HealthDto.IPC_VERSION))
+    DaemonRuntime.policy.unreadableBlocks().forEach { DaemonLog.warn("policy.block_unreadable", mapOf("entry" to it)) }
     // Older versions noted here what was used, titles' sources included, and what was being loaded; nothing reads it now.
     for (name in listOf("worker-usage.json", "loading")) SafeFiles.deleteTree(java.io.File(CloudDirs.stateDir, name))
     // Nothing in the engine's temporary folder outlives it, but for what tells of a recent crash.

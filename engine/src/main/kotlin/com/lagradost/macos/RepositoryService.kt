@@ -148,7 +148,9 @@ object RepositoryService {
             if (it.url != repoUrl) it else it.copy(consent = if (allow) it.consent ?: DaemonState.RepositoryConsent(System.currentTimeMillis()) else null)
         }) }
         AuditLog.record(if (allow) "repository.consent" else "repository.consent_revoked", mapOf("repository" to repoUrl), actor)
-        return repositoryDto(DaemonState.snapshot(), DaemonState.snapshot().repos.single { it.url == repoUrl })
+        val saved = DaemonState.snapshot()
+        return repositoryDto(saved, saved.repos.singleOrNull { it.url == repoUrl }
+            ?: throw ExtensionException(ExtensionException.Code.UNKNOWN_REPOSITORY, "This repository is not added."))
     }
 
     /**
@@ -348,15 +350,8 @@ object RepositoryService {
         val manifestBody = document.text()
         val manifestBase = document.effectiveUrl
 
-        // Check if fetched content is an HTML web page that lists repositories
-        val isHtml = manifestBody.trimStart().let {
-            it.startsWith("<!DOCTYPE", ignoreCase = true) ||
-            it.startsWith("<html", ignoreCase = true) ||
-            it.contains("<head", ignoreCase = true) ||
-            it.contains("<body", ignoreCase = true)
-        }
-
-        if (isHtml) {
+        // A web page that lists repositories; JSON never begins like this, whatever its texts hold.
+        if (manifestBody.trimStart().startsWith("<")) {
             if (persisted?.pinnedPublicKey != null || anchor != null || rotateKey || policyKey != null) {
                 throw SecurityException("A trusted repository cannot downgrade to an HTML catalog")
             }

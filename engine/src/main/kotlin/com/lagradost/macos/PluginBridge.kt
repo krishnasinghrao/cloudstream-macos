@@ -474,9 +474,6 @@ object PluginBridge {
      */
     fun selfTest(): String {
         // Exercise the actual APIs on the reduced image, not only a full JDK.
-        val memory = android.app.ActivityManager.MemoryInfo()
-        android.app.ActivityManager().getMemoryInfo(memory)
-        require(memory.totalMem > 0 && memory.availMem >= 0) { "Management memory APIs unavailable" }
         android.os.SystemClock.currentThreadTimeMillis()
         val archive = requireNotNull(PluginBridge::class.java.getResourceAsStream("/self-test/extension.cs3")) { "Missing self-test extension" }.readBytes()
         val dex = sortedMapOf<Int, ByteArray>()

@@ -38,6 +38,8 @@ class DiagnosticsExportTest {
             "X-Auth-Token: header-secret" to "header-secret",
             "'refreshToken': 'quoted-secret'" to "quoted-secret",
             "token: plain-token" to "plain-token",
+            """{"password":"first\"plain-rest"}""" to "plain-rest",
+            """{"password":"cut-off\"plain-rest""" to "plain-rest",
         )
         for ((line, secret) in samples) {
             val redacted = DiagnosticsExport.redactText(line)
