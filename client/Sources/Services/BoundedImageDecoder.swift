@@ -21,20 +21,28 @@ enum BoundedImageDecoder {
         dimensions(of: data).map { $0.width * $0.height }
     }
 
-    private static func dimensions(of data: Data) -> (source: CGImageSource, width: Int, height: Int)? {
+    /// An image's size in pixels as it is shown, read from its header; nil
+    /// when it isn't an image within the source limit.
+    static func pixelSize(of data: Data) -> CGSize? {
+        // EXIF orientations 5 to 8 turn the picture a quarter: width and
+        // height swap once it is shown upright.
+        dimensions(of: data).map { (5...8).contains($0.orientation) ? CGSize(width: $0.height, height: $0.width) : CGSize(width: $0.width, height: $0.height) }
+    }
+
+    private static func dimensions(of data: Data) -> (source: CGImageSource, width: Int, height: Int, orientation: Int)? {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
               let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
               width > 0, height > 0, width <= maxSourcePixels / height else { return nil }
-        return (source, width, height)
+        return (source, width, height, (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1)
     }
 
     /// - Parameter maxDimension: longest side wanted; never above
     ///   `maxRenditionDimension`, never upscaled.
     static func decode(_ data: Data, maxDimension: Int = maxRenditionDimension) -> Rendition? {
-        guard let (source, width, height) = dimensions(of: data) else { return nil }
+        guard let (source, width, height, _) = dimensions(of: data) else { return nil }
         let rendition = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

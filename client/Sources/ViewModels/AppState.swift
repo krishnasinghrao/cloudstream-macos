@@ -845,10 +845,7 @@ final class DetailsPageStore: Sendable {
     }
 
     static func defaultDirectory() -> URL? {
-        guard !AppEnvironment.isIsolated() else { return nil }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("CloudStream", isDirectory: true)
-            .appendingPathComponent("Details", isDirectory: true)
+        AppEnvironment.isIsolated() ? nil : AppEnvironment.supportDirectory("Details")
     }
 
     private func file(for key: String) -> URL? {

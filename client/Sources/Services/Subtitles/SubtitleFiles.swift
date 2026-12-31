@@ -13,12 +13,7 @@ struct SubtitleFiles: Sendable {
     var limit = 500
 
     /// Application Support/CloudStream/Subtitles, or under the isolated test root.
-    static var defaultRoot: URL {
-        if let isolated = AppEnvironment.directory("Subtitles") { return isolated }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return support.appendingPathComponent("CloudStream", isDirectory: true).appendingPathComponent("Subtitles", isDirectory: true)
-    }
+    static var defaultRoot: URL { AppEnvironment.supportDirectory("Subtitles") }
 
     /// A profile's files, in a folder with its library's name.
     static func forProfile(storeName: String) -> SubtitleFiles {

@@ -107,7 +107,7 @@ final class CustomPosterTests: XCTestCase {
         let data = GalleryFixture.png(width: 300, height: 100)
         let crop = PosterCrop().rect(imageWidth: 300, imageHeight: 100)
         let rendered = try XCTUnwrap(CustomPosterFiles.render(data, crop: crop, maxDimension: 2000, quality: 0.9))
-        let size = try XCTUnwrap(CustomPosterFiles.pixelSize(of: rendered))
+        let size = try XCTUnwrap(BoundedImageDecoder.pixelSize(of: rendered))
         XCTAssertEqual(size.width / size.height, 2.0 / 3.0, accuracy: 0.05)
         XCTAssertEqual(Array(rendered.prefix(2)), [0xFF, 0xD8], "a JPEG")
         XCTAssertNil(CustomPosterFiles.render(Data("not an image".utf8), crop: nil, maxDimension: 100, quality: 0.9))
@@ -230,7 +230,7 @@ final class CustomPosterTests: XCTestCase {
         XCTAssertEqual(fromTMDb?.imageURL, "https://image.tmdb.org/t/p/w500/a.jpg")
         // Offline, the kept copy is used.
         let offline = try await store.chosenPosterForGallery(details, fetch: noFetch)
-        XCTAssertEqual(CustomPosterFiles.pixelSize(of: try XCTUnwrap(offline?.data))?.height, 300)
+        XCTAssertEqual(BoundedImageDecoder.pixelSize(of: try XCTUnwrap(offline?.data))?.height, 300)
     }
 
     func testACroppedPosterKeepsNoAddressToFetchAgain() async throws {
