@@ -102,6 +102,12 @@ class CachingDns(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?) = size > maxEntries
     }
 
+    /** After a change of network: every name is asked again, and so is a resolver that couldn't be reached. */
+    fun forget() {
+        synchronized(entries) { entries.clear() }
+        (upstream as? FallbackDns)?.forget()
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
         val key = hostname.lowercase()
         val now = clock()
@@ -153,14 +159,33 @@ fun unresolvedKind(failure: Throwable?): String {
  * addresses), with no cause, so [CachingDns] and [unresolvedKind] read it the
  * same way. Only an [UnknownHostException] ever leaves [lookup]: OkHttp's own
  * caller of [Dns.lookup] catches nothing else.
+ *
+ * A resolver that gave no answer twice in a row isn't asked for
+ * [SKIP_MS]: every name would wait for it first.
  */
-class FallbackDns(private val primary: Dns, private val fallback: Dns) : Dns {
+class FallbackDns(
+    private val primary: Dns,
+    private val fallback: Dns,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+) : Dns {
+    /** Lookups in a row that didn't reach the resolver. */
+    private val unreached = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile private var skippedUntil: Long? = null
+
+    fun forget() {
+        unreached.set(0)
+        skippedUntil = null
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
+        if (skippedUntil?.let { clock() < it } == true) return fallback.lookup(hostname)
         val addresses = try {
-            primary.lookup(hostname)
+            primary.lookup(hostname).also { forget() }
         } catch (e: IOException) {
-            resolverAnswer(hostname, e)?.let { throw it }
-            com.lagradost.macos.DaemonLog.warn("network.doh_fallback", mapOf("error" to fallbackReason(e)))
+            resolverAnswer(hostname, e)?.let { forget(); throw it }
+            val reason = fallbackReason(e)
+            if (reason != DECLINED && unreached.incrementAndGet() >= 2) skippedUntil = clock() + SKIP_MS
+            com.lagradost.macos.DaemonLog.warn("network.doh_fallback", mapOf("error" to reason))
             return fallback.lookup(hostname)
         }
         if (addresses.isNotEmpty() && addresses.all { it.isAnyLocalAddress }) {
@@ -171,6 +196,11 @@ class FallbackDns(private val primary: Dns, private val fallback: Dns) : Dns {
     }
 
     private companion object {
+        const val SKIP_MS = 30_000L
+
+        /** A private name, which the resolver is never asked for. */
+        const val DECLINED = "declined"
+
         /**
          * How OkHttp's DnsOverHttps reports the resolver's own verdicts, as an
          * UnknownHostException without a cause.
@@ -220,7 +250,7 @@ class FallbackDns(private val primary: Dns, private val fallback: Dns) : Dns {
 
         /** A short reason for the log, never a name. */
         fun fallbackReason(e: IOException): String = when {
-            e is UnknownHostException && e.message.orEmpty().endsWith("hosts not resolved") -> "declined"
+            e is UnknownHostException && e.message.orEmpty().endsWith("hosts not resolved") -> DECLINED
             else -> (e.cause ?: e).javaClass.simpleName
         }
     }

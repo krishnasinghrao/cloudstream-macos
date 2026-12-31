@@ -1,24 +1,11 @@
 package com.lagradost.macos
 
-import com.lagradost.macos.models.HealthDto
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import java.io.File
-
 /**
- * Support bundle: extension and repository state, recent audit
- * entries and recent engine log lines, with credentials, cookies, tokens and
- * URL secrets removed. Everything is local; the user decides where it goes.
+ * Takes credentials, cookies, tokens, URL secrets and website names out of
+ * log text. The app exports the engine's log for support, and people attach
+ * it to public issues.
  */
 internal object DiagnosticsExport {
-    private const val MAX_LOG_LINES = 500
-
     internal val sensitiveKey = Regex("(?i)token|password|passwd|secret|cookie|authorization|credential|api[_-]?key|session")
     private val url = Regex("""(?i)\b([a-z][a-z0-9+.-]*://)([^\s"'<>]+)""")
     private val bearer = Regex("""(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}""")
@@ -28,7 +15,7 @@ internal object DiagnosticsExport {
      * no leading word boundary; JSON keys may be quoted. The name is read from
      * its start only: from every letter of a long hex line it takes half a second.
      */
-    private val keyValue = Regex("""(?i)(["']?)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)""")
+    private val keyValue = Regex("""(?i)(["']?)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:token|password|passwd|secret|cookie|authorization|credentials?|api[_-]?key|session(?:id)?|cf_clearance|signature|sig))\1(\s*[=:]\s*)("(?:[^"\\]++|\\.)*+(?:"|\\?$)|'(?:[^'\\]++|\\.)*+(?:'|\\?$)|[^\s,;&"'}\]]+)""")
     /** A path segment that looks like a credential: long, and mixing letters with digits. */
     private val opaqueSegment = Regex("""^[A-Za-z0-9_~.=-]{24,}$""")
 
@@ -56,8 +43,7 @@ internal object DiagnosticsExport {
     /**
      * Log text: [redactText], then the website out of every URL and any host
      * field. The sites a person streams from are their browsing history, and
-     * logs get attached to public issues; the support bundle's repository
-     * list keeps its addresses.
+     * logs get attached to public issues.
      */
     fun redactLogText(text: String): String {
         val out = url.replace(redactText(text)) { match ->
@@ -76,78 +62,5 @@ internal object DiagnosticsExport {
             if (opaqueSegment.matches(segment) && segment.any(Char::isDigit) && segment.any(Char::isLetter)) "[REDACTED]" else segment
         }
         return hostAndPath.substring(0, slash + 1) + segments.joinToString("/")
-    }
-
-    /** Redacts values under sensitive keys and free text everywhere else. */
-    fun redact(element: JsonElement, key: String? = null): JsonElement = when {
-        key != null && sensitiveKey.containsMatchIn(key) && element !is JsonNull -> JsonPrimitive("[REDACTED]")
-        element is JsonObject -> JsonObject(element.mapValues { (k, v) -> redact(v, k) })
-        element is JsonArray -> JsonArray(element.map { redact(it) })
-        element is JsonPrimitive && element.isString -> JsonPrimitive(redactText(element.content))
-        else -> element
-    }
-
-    fun build(health: HealthDto): JsonObject {
-        val state = DaemonState.snapshot()
-        val manager = RepositoryService.installations
-        val raw = buildJsonObject {
-            put("format", "cloudstream-diagnostics-v1")
-            put("generatedAt", java.time.Instant.now().toString())
-            put("engine", buildJsonObject {
-                put("ipcVersion", HealthDto.IPC_VERSION)
-                put("uptimeMs", health.uptimeMs)
-                put("providersLoaded", health.providersLoaded)
-                put("safeMode", DaemonRuntime.safeMode)
-                put("policyManaged", DaemonRuntime.policy.managed)
-                put("recoveryError", DaemonState.recoveryError)
-                put("restorePhase", manager.restoreState.phase)
-                put("java", System.getProperty("java.version"))
-                put("os", "${System.getProperty("os.name")} ${System.getProperty("os.version")} ${System.getProperty("os.arch")}")
-            })
-            put("repositories", buildJsonArray {
-                state.repos.forEach { repo ->
-                    add(buildJsonObject {
-                        put("url", repo.url)
-                        put("tier", repo.tier.name.lowercase())
-                        put("consented", repo.consent != null)
-                        put("keyFingerprint", repo.pinnedKeyFingerprint)
-                        put("lastSyncedAt", repo.lastSyncedAt)
-                        put("lastAttemptAt", repo.lastAttemptAt)
-                        put("lastError", repo.lastError)
-                        put("discoveredVia", repo.discoveredVia)
-                    })
-                }
-            })
-            put("extensions", buildJsonArray {
-                state.installations.values.sortedBy { it.metadata.name.lowercase() }.forEach { record ->
-                    add(buildJsonObject {
-                        put("installationId", record.id)
-                        put("name", record.metadata.name)
-                        put("repository", record.repositoryUrl)
-                        put("version", record.metadata.version)
-                        put("tier", record.tier.name.lowercase())
-                        put("sha256", record.artifactHash)
-                        put("enabled", record.enabled)
-                        put("running", manager.isRunning(record))
-                        put("revokedReason", record.revokedReason)
-                        put("quarantinedReason", record.quarantinedReason)
-                        put("lastError", manager.lastError(record.id))
-                        put("providers", JsonArray(record.providerNames.map(::JsonPrimitive)))
-                    })
-                }
-            })
-            put("disabledProviders", JsonArray(state.disabledProviders.sorted().map(::JsonPrimitive)))
-            put("audit", buildJsonObject {
-                put("chainVerified", AuditLog.verify())
-                put("entries", JsonArray(AuditLog.recent(200).map(::JsonPrimitive)))
-            })
-            put("log", JsonArray(recentLogLines().map { JsonPrimitive(redactLogText(it)) }))
-        }
-        return redact(raw) as JsonObject
-    }
-
-    private fun recentLogLines(): List<String> {
-        val files = listOf("daemon.log.1", "daemon.log").map { File(CloudDirs.logDir, it) }.filter { it.isFile }
-        return files.flatMap { file -> runCatching { file.readLines() }.getOrDefault(emptyList()) }.takeLast(MAX_LOG_LINES)
     }
 }

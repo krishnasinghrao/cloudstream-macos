@@ -421,7 +421,8 @@ final class MediaResourcePolicyTests: XCTestCase {
     // MARK: - ClearKey streams
 
     func testClearKeyLinksDecodeValidateAndBecomePerFileDemuxerOptions() throws {
-        let json = #"{"url":"https://live.example/a.mpd","name":"Live","source":"live","quality":1080,"type":"DASH","#
+        let json = #"{"url":"https://live.example/a.mpd","name":"Live","source":"live","quality":1080,"type":"DASH","headers":{},"#
+            + #""extractorData":null,"isPlaylist":false,"playlist":[],"audioTracks":[],"#
             + #""drm":{"kid":"9eb4050de44b4802932e27d75083e266","key":"166634c675823c235a4a9446fad52e4d"}}"#
         let decoded = try JSONDecoder().decode(StreamLinkDto.self, from: Data(json.utf8))
         let drm = try XCTUnwrap(decoded.drm)
@@ -432,8 +433,7 @@ final class MediaResourcePolicyTests: XCTestCase {
         XCTAssertTrue(options.contains("decryption_keys=%65%9eb4050de44b4802932e27d75083e266=166634c675823c235a4a9446fad52e4d"))
         let defaultKey = MetalVideoView.demuxerOptions(decryption: ClearKeyDto(kid: nil, key: drm.key))
         XCTAssertTrue(defaultKey.hasSuffix(",cenc_decryption_key=166634c675823c235a4a9446fad52e4d,decryption_key=166634c675823c235a4a9446fad52e4d"))
-        // Links without the field (older engines) still decode.
-        let plain = try JSONDecoder().decode(StreamLinkDto.self, from: Data(#"{"url":"https://a.example/v","name":"n","source":"s","quality":0,"type":"VIDEO"}"#.utf8))
+        let plain = try JSONDecoder().decode(StreamLinkDto.self, from: Data(#"{"url":"https://a.example/v","name":"n","source":"s","quality":0,"type":"VIDEO","headers":{},"extractorData":null,"isPlaylist":false,"playlist":[],"audioTracks":[],"drm":null}"#.utf8))
         XCTAssertNil(plain.drm)
     }
 

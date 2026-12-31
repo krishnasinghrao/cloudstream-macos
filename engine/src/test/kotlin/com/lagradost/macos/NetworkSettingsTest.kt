@@ -7,7 +7,6 @@ import com.lagradost.macos.network.DohProvider
 import com.lagradost.macos.network.CachingDns
 import com.lagradost.macos.network.FallbackDns
 import com.lagradost.macos.network.unresolvedKind
-import com.lagradost.macos.network.RetryInterceptor
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.Dns
@@ -15,7 +14,6 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
@@ -31,7 +29,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Resolver picker, HTTP cache, retries. */
+/** Resolver picker, HTTP cache, failed requests. */
 class NetworkSettingsTest {
 
     @AfterTest
@@ -140,10 +138,8 @@ class NetworkSettingsTest {
         repeat(3) { NetworkSetup.apply(NetworkSettings(dns = "cloudflare")) }
         val interceptors = app.baseClient.interceptors
         assertEquals(1, interceptors.count { it is SolveInterceptor })
-        assertEquals(1, interceptors.count { it is RetryInterceptor })
 
-        NetworkSetup.apply(NetworkSettings(retryOnNetworkError = false, httpCacheMb = 0))
-        assertEquals(0, app.baseClient.interceptors.count { it is RetryInterceptor })
+        NetworkSetup.apply(NetworkSettings(httpCacheMb = 0))
         assertNull(app.baseClient.cache)
         assertEquals(Dns.SYSTEM, app.baseClient.dns)
     }
@@ -162,7 +158,7 @@ class NetworkSettingsTest {
         assertEquals(NetworkSettings(), state.network)
     }
 
-    // ---- RetryInterceptor
+    // ---- Failed requests
 
     private fun ok(request: Request) = Response.Builder()
         .request(request)
@@ -172,47 +168,37 @@ class NetworkSettingsTest {
         .body("ok".toResponseBody())
         .build()
 
-    private fun client(retry: RetryInterceptor, attempts: AtomicInteger, failures: Int) = OkHttpClient.Builder()
-        .addInterceptor(retry)
-        .addInterceptor(Interceptor { chain ->
-            if (attempts.incrementAndGet() <= failures) throw IOException("connection reset")
-            ok(chain.request())
-        })
-        .build()
-
+    /** A dead or slow host fails after one wait, not two. */
     @Test
-    fun `idempotent request is retried once after a transport error`() {
-        val attempts = AtomicInteger()
-        val sleeps = mutableListOf<Long>()
-        val http = client(RetryInterceptor(sleeper = { sleeps += it }), attempts, failures = 1)
-        http.newCall(Request.Builder().url("https://example.com").build()).execute().use {
-            assertEquals(200, it.code)
+    fun `a host that accepts and never answers is asked once`() {
+        val asked = AtomicInteger()
+        java.net.ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            Thread {
+                runCatching { while (true) { server.accept(); asked.incrementAndGet() } }
+            }.apply { isDaemon = true }.start()
+            // The provider client as it is built, but for the guard that refuses this Mac.
+            val http = app.baseClient.newBuilder().readTimeout(200, java.util.concurrent.TimeUnit.MILLISECONDS).apply {
+                networkInterceptors().clear()
+            }.build()
+            assertFailsWith<IOException> { http.newCall(Request.Builder().url("http://127.0.0.1:${server.localPort}/").build()).execute() }
         }
-        assertEquals(2, attempts.get())
-        assertEquals(1, sleeps.size)
-        assertTrue(sleeps.single() in 300L..800L)
-    }
-
-    @Test
-    fun `retry budget is bounded`() {
-        val attempts = AtomicInteger()
-        val http = client(RetryInterceptor(sleeper = {}), attempts, failures = 5)
-        assertFailsWith<IOException> {
-            http.newCall(Request.Builder().url("https://example.com").build()).execute()
-        }
-        assertEquals(2, attempts.get())
-    }
-
-    @Test
-    fun `non idempotent requests are never retried`() {
-        val attempts = AtomicInteger()
-        val http = client(RetryInterceptor(sleeper = {}), attempts, failures = 1)
-        val post = Request.Builder().url("https://example.com").post("x".toByteArray().toRequestBody()).build()
-        assertFailsWith<IOException> { http.newCall(post).execute() }
-        assertEquals(1, attempts.get())
+        assertEquals(1, asked.get())
     }
 
     // ---- Connectivity
+
+    @Test
+    fun `a site that asks for a check is reachable, and no check is started`() = runBlocking<Unit> {
+        val client = OkHttpClient.Builder().addInterceptor(SolveInterceptor()).addInterceptor(Interceptor { chain ->
+            ok(chain.request()).newBuilder().code(403).header("Server", "cloudflare")
+                .body("<title>Just a moment...</title><script>cf_chl_opt</script>".toResponseBody()).build()
+        }).build()
+        val result = ConnectivityTester.test(listOf("Checked" to "https://checked.example/"), client).single()
+        assertTrue(result.reachable)
+        assertEquals(403, result.status)
+        assertTrue(SolveBridge.listPending().none { it.targetUrl.startsWith("https://checked.example") })
+        assertFalse(SolveBridge.recentlyFailed("https://checked.example/"))
+    }
 
     @Test
     fun `connectivity test reports unreachable hosts without throwing`() = runBlocking {

@@ -34,11 +34,6 @@ object SolveBridge {
         val createdAt: Long,
         val deferred: CompletableDeferred<SolvedChallenge>,
         /**
-         * The browser the app's solver presents: always [SOLVER_USER_AGENT],
-         * which every request that then carries the clearance sends too.
-         */
-        val userAgent: String? = SOLVER_USER_AGENT,
-        /**
          * False for a worker's challenge: its cookies go back to that worker only
          * and never into the engine's shared cache, which engine-side and
          * repository requests read.
@@ -145,13 +140,13 @@ object SolveBridge {
         listPending()
         check(pending.size < MAX_PENDING) { "Too many pending challenges" }
         val taskId = UUID.randomUUID().toString()
-        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), SOLVER_USER_AGENT, shared, installation)
+        val task = PendingTask(taskId, targetUrl, System.currentTimeMillis(), CompletableDeferred(), shared, installation)
         pending[taskId] = task
         Metrics.recordSolveCreated()
         // How many others wait for the same site: the app answers them together.
         val sameSite = pending.values.count { origin(it.targetUrl) == origin(targetUrl) } - 1
         DaemonLog.info("solve.parked", fields(taskId, installation) + ("sameSite" to sameSite))
-        PendingSignal.parkedSolve()
+        PendingSignal.parked()
         task
     }
 
@@ -174,7 +169,7 @@ object SolveBridge {
         if (!task.deferred.complete(SolvedChallenge(taskId, cookies))) return false
         pending.remove(taskId, task)
         // An earlier attempt at this site failed; this one says it can be passed.
-        failedUntil.remove(origin)
+        forgetFailures(origin)
         Metrics.recordSolveSolved()
         DaemonLog.info("solve.completed", fields(taskId, task.installation))
         true
@@ -190,8 +185,9 @@ object SolveBridge {
         val task = pending[taskId] ?: return false
         cancel(task)
         origin(task.targetUrl)?.let {
-            failedUntil[it] = System.currentTimeMillis() + failedForMs
-            skipped.remove(it)
+            val site = Site(it, task.installation)
+            failedUntil[site] = System.currentTimeMillis() + failedForMs
+            skipped.remove(site)
         }
         DaemonLog.info("solve.failed", fields(taskId, task.installation))
         true
@@ -199,8 +195,7 @@ object SolveBridge {
 
     suspend fun awaitSolution(task: PendingTask): SolvedChallenge? = try {
         withTimeoutOrNull(SOLVE_TIMEOUT_MS) {
-            // A task cancelled by clearCachedCookies (app locked) ends as unsolved,
-            // never as a CancellationException escaping into an OkHttp interceptor.
+            // A task cancelled by [cancel] ends as unsolved, never as a CancellationException escaping into an OkHttp interceptor.
             try { task.deferred.await() } catch (e: kotlinx.coroutines.CancellationException) {
                 if (task.deferred.isCancelled && isActive) null else throw e
             }
@@ -225,17 +220,22 @@ object SolveBridge {
         }
     }
 
+    /** A site as one extension uses it; [installation] is null for the engine's own requests. */
+    private data class Site(val origin: String, val installation: String?)
+
     /**
-     * Origins whose last challenge the app gave up on, until when. Another
-     * challenge from one of them ends at once as unsolved instead of waiting
-     * for an attempt that would most likely time out again.
+     * Sites whose last challenge the app gave up on, until when. Another
+     * challenge from the same extension ends at once as unsolved instead of
+     * waiting for an attempt that would most likely time out again. Other
+     * extensions may still try: one that asks for a page which can't be passed
+     * must not take the site away from all.
      */
-    private val failedUntil = ConcurrentHashMap<String, Long>()
+    private val failedUntil = ConcurrentHashMap<Site, Long>()
     internal var failedForMs = 5 * 60_000L
 
-    /** True while [url]'s origin is in its back-off after a failed challenge. */
+    /** True while [url]'s origin is in its back-off after a challenge of [installation]'s failed. */
     fun recentlyFailed(url: String, installation: String? = null): Boolean {
-        val key = origin(url) ?: return false
+        val key = Site(origin(url) ?: return false, installation)
         val until = failedUntil[key] ?: return false
         if (until > System.currentTimeMillis()) {
             // An extension may ask such a site hundreds of times in a row (543
@@ -253,7 +253,13 @@ object SolveBridge {
     }
 
     /** Requests to a site in its back-off since the last attempt, for the log. */
-    private val skipped = ConcurrentHashMap<String, Int>()
+    private val skipped = ConcurrentHashMap<Site, Int>()
+
+    /** The site's check was passed: it is open to every extension again. */
+    private fun forgetFailures(origin: String) {
+        failedUntil.keys.removeAll { it.origin == origin }
+        skipped.keys.removeAll { it.origin == origin }
+    }
 
     /**
      * The person answered the site's check in the app: its next challenge goes
@@ -262,9 +268,8 @@ object SolveBridge {
      */
     fun passedByPerson(targetUrl: String): Boolean {
         val key = origin(targetUrl) ?: return false
-        failedUntil.remove(key)
+        forgetFailures(key)
         rejected.remove(key)
-        skipped.remove(key)
         DaemonLog.info("solve.passed_by_person")
         return true
     }
@@ -288,7 +293,7 @@ object SolveBridge {
         return false
     }
 
-    /** SEC-08: Purges cached clearance cookies and cancels pending solve tasks when app is locked. */
+    /** Tests only: forgets every clearance and ends every parked check. */
     fun clearCachedCookies() {
         synchronized(solvedCookies) {
             solvedCookies.clear()
@@ -325,8 +330,6 @@ object SolveBridge {
 
     private fun origin(url: String): String? = try {
         val uri = URI(url)
-        val host = uri.host?.lowercase()
-        if (!uri.scheme.equals("https", true) || host == null || uri.userInfo != null) null
-        else "https://$host:${if (uri.port == -1) 443 else uri.port}"
+        if (!uri.scheme.equals("https", true) || uri.userInfo != null) null else MediaResourcePolicy.origin(uri)
     } catch (_: Exception) { null }
 }

@@ -51,6 +51,16 @@ class ExtensionPolicyTest {
         assertTrue(ExtensionPolicy(blockedRepositories = listOf("x.example")).addressBlocked("::not-a-url::"))
     }
 
+    @Test fun `an address whose encoded part climbs out of its folder is unreadable, and unreadable entries are named`() {
+        val policy = ExtensionPolicy(blockedRepositories = listOf("https://host.example/team/", "::not-a-url::", DaemonState.DEVELOPER_SOURCE))
+        for (spelling in listOf("https://host.example/other/..%2Fteam/repo.json", "https://host.example/.%2Fteam/repo.json", "https://host.example/a%2F%2E%2E%2Fteam/repo.json")) {
+            assertFalse(policy.repositoryAllowed(spelling), spelling)
+            assertTrue(policy.addressBlocked(spelling), spelling)
+        }
+        assertTrue(policy.repositoryAllowed("https://host.example/v1..2/a..b/repo.json"), "dots inside a name are no step")
+        assertEquals(listOf(2), policy.unreadableBlocks())
+    }
+
     @Test fun `the developer source keeps its literal policy`() {
         assertTrue(ExtensionPolicy().repositoryAllowed(DaemonState.DEVELOPER_SOURCE))
         assertTrue(ExtensionPolicy(blockedRepositories = listOf("evil.example")).repositoryAllowed(DaemonState.DEVELOPER_SOURCE))

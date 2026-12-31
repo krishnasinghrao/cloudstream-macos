@@ -4,10 +4,153 @@ All notable changes to CloudStream for macOS. Versions follow
 [Semantic Versioning](https://semver.org). Add each change under
 `## Unreleased`; the prepare-release workflow turns that section into the next
 version's notes (see "Releasing" in docs/Maintenance.md). 1.6.1 was never
-published: what it lists came out with 1.6.2. Neither was 1.7.1: it didn't hold up
-on real sources, and only its fixes came out, with the version after it.
+published: what it lists came out with 1.6.2. Neither was 1.7.1, which didn't hold up
+on real sources, nor 1.7.2: what lasted of both came out with 1.8.0.
 
 ## Unreleased
+
+Everything since 1.7.0. The player loads one source at a time and starts sooner,
+extensions run only while you use them, and downloads wait instead of failing.
+
+### Changed
+
+- **Extensions run only while you use them**: each starts when you need it and stops
+  five minutes later, whichever it is. None is started or kept running ahead of time.
+- **Ready sooner after an update**: extensions are prepared for a new version of the app
+  in the background, before you first open them.
+- **Repositories are asked for news when their list is six hours old**, no longer at
+  every start, and the app is ready up to a second sooner after it opens.
+- **Trailers come from the extension's own process**, so a title whose extension is off
+  has no trailer.
+- **"Retry once after a network error" is gone**: a site that doesn't answer is no longer
+  asked twice, so a search with a dead site in it ends sooner.
+- **An error from an extension is always worded by CloudStream**, its answers have a size
+  limit, and it no longer learns which DNS server you chose.
+- **The log says more in less room**: changes to extensions and repositories, what an
+  extension lacks on the Mac, and further back in time.
+- **Play starts sooner**: Continue Watching and suggestions look for videos while the
+  page loads, also right after launch. Just opening a page no longer asks any site
+  for videos.
+- **Downloads wait instead of failing** when the disk is full, its drive isn't connected
+  or the internet is gone, and go on by themselves. One notice says what they wait for.
+- **"Mark as Watched" on a series** ticks its episode instead of moving the whole show
+  to Completed.
+- **A damaged library or list of extensions** can be set aside with a button, so that
+  CloudStream starts again and a daily backup can be imported.
+- **Fetched subtitles belong to a profile** and are deleted with it, or when all of its
+  history is cleared. Downloads save subtitles in the first language of your list.
+- **Export Logs is the one export** for a problem report; it names no titles, files or
+  sources of downloads. Export Diagnostics is gone.
+- **Libraries from before 1.0** are no longer upgraded.
+- **Resuming shows a picture sooner**: a stream now begins at the nearest point it
+  can show at once, up to a few seconds before where you stopped, instead of
+  trying the exact place first and jumping back.
+- **Shorter waits when a video stops to load**: it goes on with 2 seconds in
+  hand instead of 4 to 24. The messages that told you to pause for some minutes, or how
+  many Mbps a stream needs, are gone: their numbers were often far off.
+- **The next episode is ready more often**: it is opened ahead, and earlier,
+  also when its link needs other connection settings than this episode's.
+- **One source plays at a time.** CloudStream no longer loads a second source beside a slow one,
+  nor changes source or quality by itself while a video plays: that took from the same line and
+  often guessed wrong. The next source plays when one fails, doesn't open, or sends nothing
+  any more. A slow one stays until you pick another, or a lower quality, under Quality & Sources.
+- **Picking another quality of a stream** opens it anew at the same place, with a short pause.
+- The setting "When a source keeps buffering" is gone, since nothing is left for it to decide.
+- **The player says why** when an extension is switched off, can't work on a Mac, or is busy, and
+  VoiceOver reads the message.
+- **A stream with several qualities is one source** in Quality & Sources, with all of its qualities
+  and languages under Quality of This Source. It came as one source for each quality, some without
+  sound, and the largest always played first.
+- **Quality of This Source** is there too when a title has only one source, for the next
+  episode, and for live channels.
+- **The quality a stream starts with** is measured better on lines to distant servers, which
+  begin slowly.
+- **One choice at the start**: the links that come within the first second are compared, and the
+  best one starts. The first one started at once, and a better one replaced it, often as it was
+  opening.
+- **Sources come in your order**: the one you picked for the title, then the order and the quality in
+  Settings. The app no longer learns which ones to try first, and that setting is gone.
+- **Comparing titles**: the code extensions use to find the closest title is now
+  CloudStream's own, because the library's licence didn't fit the app's.
+  Matches stay the same.
+- **Opening the same film again** is quicker: the index of a film in one file, several megabytes for a
+  long one, is kept until you quit CloudStream.
+
+### Fixed
+
+- **DASH links start**: the player opened every quality of such a link, one after the
+  other, before it showed a picture, and often ran out of time. Now only the best
+  quality and its sound are opened.
+- **Streams load faster from far-away servers**: one connection serves all pieces of a
+  stream. Each used to come over a new one.
+- **A paused video lets the Mac rest**, and the screen may turn off while a playing video
+  is minimized or covered. Its sound goes on.
+- **More extensions find their videos**: they decrypt and read text the way they do on
+  Android, web pages they open in the background tell them their requests, cookies and
+  failures, and video hosts go to the extractor made for them.
+- **After a change of network, or when the Mac wakes**, searches and pages load at once
+  instead of waiting for old connections.
+- **A full disk no longer switches every extension off**, and quitting while one loads
+  doesn't either.
+- **A version you went back from** isn't installed again by itself.
+- **Leaving a page ends its work**: searches, web pages and site checks for a title,
+  Home or a test stop when you go.
+- **Links found before the time ran out** are shown at once when you press Play again.
+- **Reasons instead of codes**: Home and the extension test say why an extension can't
+  be used, and "Test Connection" counts a site that asks for a check as reachable.
+- **Quality labels** such as "1080p60" are read as 1080p, and protected streams keep their
+  key when another extension finds them.
+- **A download no longer fails** because the app was locked during a site check.
+- **Sync All and Disable All** no longer pause between one entry and the next.
+- **Temporary files of extensions** are removed when they next start.
+- **The window stays quick** while downloads run, backups are written or a disk with
+  videos sleeps.
+- **Titles keep their place** when you remove one of their extensions or a site changes its
+  address: they stay in Continue Watching with their poster and play from the other source.
+- **Play starts the same episode everywhere**: the next one of the version, dub or sub, that
+  you watched last, and the first again after "Clear History".
+- **Posters in view load first**, and pictures that failed offline come back when the
+  network does. Home and search keep what is loaded.
+- **Messages show in the main window while a video plays**, and VoiceOver speaks them.
+- **Searches and pages opened while CloudStream starts** wait for it instead of failing.
+- **Downloads give up on a hopeless source at once**, check that the file fits before they
+  begin, and offer Download again after a failure. Quitting asks before it throws away a
+  paused one.
+- **Backups hold the extensions you have now**, and no longer hold up the window.
+- **Films filed as documentary, cartoon or anime** get a film's poster and data.
+- **The check for new episodes** waits until the Mac is awake and no video plays.
+- **A withdrawn update** isn't installed, and macOS no longer asks for the Keychain after
+  an update when no profile has a lock.
+- **The Dock badge and Spotlight** stay right while no window is open.
+- **An AI client** left open during this update has to be restarted once.
+- **DASH links that stayed black**: resuming or jumping in such a link could stop the
+  player for good. No other source started in that window either, and a processor
+  core stayed busy, warming the Mac, until you quit CloudStream.
+- **DASH links whose server refuses the video** say so within seconds, and the next
+  source starts, instead of a black picture that waits for its time to run out.
+- **DASH links that hold each quality in one file** can be resumed and jumped in.
+- **The exported log says why a source failed**, in the player's own words and without
+  addresses, also for a source you left before it showed a picture.
+- **A file that is shorter than the video**, such as a notice that it was removed, no longer counts
+  as watched to the end: the next source starts at your place, and no episode is ticked off.
+- **A source you pick by hand** is remembered for the title once it plays, not when it fails to
+  open. Every later start waited for such a source first.
+- **A jump you make while a source still loads** is made as soon as it is open.
+- **The sound and subtitles you chose** stay when a source loads again, also with the memory for
+  each title switched off.
+- **With App Lock on**, a minimized video goes on playing: the screen stays on, since a dark
+  screen locks the app.
+- **Sources that a failure jumped over** are tried after the others. They were left out until you
+  pressed Try Again.
+- **Subtitle Appearance** stays open while you use it. It went away with the control bar.
+- **Small player repairs**: subtitles found late stay when a source loads again, the first timeline
+  preview shows the place you point at, and a preview takes no more data than it needs.
+- **Maximum quality and Download quality** hold inside a stream with several qualities. They
+  chose only among sources, and the largest quality was played or saved.
+- **Timeline previews of a stream** load its smallest quality instead of its largest.
+- **A source of unknown quality** comes after the others. It was taken for a 400p one.
+- **A single source that stays silent** gives way to fresh links after 10 to 20 seconds. It could
+  hold the player for 45.
 
 ## 1.7.2
 

@@ -98,6 +98,57 @@ final class PersistenceBoundaryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("owned-profile.store").path))
     }
 
+    func testADamagedLibraryIsSetAsideWhereItStaysAndABackupFillsTheNewOne() throws {
+        for profile in [nil, "owned-profile"] as [String?] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("damaged-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let name = profile ?? LibraryStore.defaultStoreName
+            let pictures = directory.appendingPathComponent("Gallery/\(name)", isDirectory: true)
+            try FileManager.default.createDirectory(at: pictures, withIntermediateDirectories: true)
+            try Data("picture".utf8).write(to: pictures.appendingPathComponent("\(UUID().uuidString).png"))
+            let damaged = Data(repeating: 0x5A, count: 8192)
+            try damaged.write(to: directory.appendingPathComponent(name + ".store"))
+
+            let store = LibraryStore(storeDirectory: directory)
+            if let profile {
+                XCTAssertFalse(store.canSetLibraryAside, "the main profile's library is fine")
+                XCTAssertThrowsError(try store.activateProfileStore(named: profile))
+                store.suspendProfileAfterStartupFailure(Fault.injected, storeName: profile)
+            }
+            XCTAssertTrue(store.canSetLibraryAside)
+            XCTAssertThrowsError(try store.retryLibrary(profileStoreName: profile), "trying again can't repair it")
+
+            let folder = try store.setDamagedLibraryAside(profileStoreName: profile)
+            XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(name + ".store")), damaged)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("Gallery").path).count, 1)
+            XCTAssertFalse(store.canSetLibraryAside)
+            XCTAssertNil(store.readFailure)
+            XCTAssertTrue(try store.allEntries().isEmpty)
+            try store.importSnapshot(snapshot(), mode: .replace)
+            XCTAssertEqual(try store.allEntries().map(\.title), ["Incoming"])
+            XCTAssertThrowsError(try store.setDamagedLibraryAside(profileStoreName: profile), "a library that opens stays where it is")
+        }
+    }
+
+    func testRetryOpensTheLibraryBeforeItSavesAPositionThatWaitsForIt() throws {
+        var shouldFail = true
+        let store = LibraryStore(inMemory: true, containerFactory: { schema, configuration in
+            if shouldFail { throw Fault.injected }
+            return try ModelContainer(for: schema, configurations: configuration)
+        })
+        store.suspendProfileAfterStartupFailure(Fault.injected)
+        XCTAssertThrowsError(try store.recordProgress(details: details(), episode: nil, progressSeconds: 40, totalDurationSeconds: 100))
+        XCTAssertThrowsError(try store.retryLibrary(profileStoreName: nil))
+        XCTAssertEqual(store.unownedProgressCount, 1, "still waiting")
+        XCTAssertFalse(store.canSetLibraryAside, "nothing on disk to set aside")
+        shouldFail = false
+        try store.retryLibrary(profileStoreName: nil)
+        XCTAssertNil(store.readFailure)
+        XCTAssertEqual(store.profileStoreHealth, .available)
+        XCTAssertEqual(store.unownedProgressCount, 0)
+        XCTAssertEqual(try store.resumeItem(for: details())?.progressSeconds, 40)
+    }
+
     func testFailedDiskMutationsAndReplaceLeaveTheLastCommittedSnapshotAfterReopen() throws {
         for profile in [nil, "owned-profile"] as [String?] {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rollback-\(UUID().uuidString)")
@@ -523,9 +574,9 @@ final class PersistenceBoundaryTests: XCTestCase {
         store.persistenceFault = nil
         XCTAssertTrue(try store.downloadRecords().isEmpty, "all or none")
 
-        let version = store.version
+        let version = store.downloadsVersion
         try store.insertDownloadRecords(records)
-        XCTAssertEqual(store.version, version + 1)
+        XCTAssertEqual(store.downloadsVersion, version + 1)
         let stored = try store.downloadRecords()
         XCTAssertEqual(stored.map(\.id), records.reversed().map(\.id))
         XCTAssertTrue(stored.allSatisfy { $0.statusRaw == 0 && $0.providerID == "p-id" && $0.originProfileID == profile })
@@ -647,6 +698,66 @@ final class PersistenceBoundaryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
         store.persistenceFault = nil
         XCTAssertEqual(try store.exportSnapshot().items.map(\.title), ["Incoming"])
+    }
+
+    // MARK: A library of the released app
+
+    /// Every updated Mac opens its library with new models once. A property
+    /// without a default, a rename or another type compiles and fails here.
+    func testALibraryOfTheReleasedVersionOpensWithEverythingInIt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("released-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let film = LibraryIdentity.remote(providerID: "p", url: "https://fixture.test/film")
+        let (download, still) = (UUID(), UUID().uuidString)
+        try { () throws -> Void in
+            let schema = Schema(Library172.models)
+            let container = try ModelContainer(for: schema, configurations: [ModelConfiguration("CloudStreamMac", schema: schema,
+                url: root.appendingPathComponent("CloudStreamMac.store"), cloudKitDatabase: .none)])
+            let context = ModelContext(container)
+            func add<M: PersistentModel>(_ model: M, _ fill: (M) -> Void) { fill(model); context.insert(model) }
+            add(Library172.StoredMediaItem()) {
+                $0.id = film; $0.title = "Film"; $0.providerName = "P"; $0.providerID = "p"; $0.providerURL = "https://fixture.test/film"
+                $0.mediaType = "Movie"; $0.watchTypeRaw = 0; $0.userNote = "Mine"; $0.userRating = 4; $0.releaseYear = 2020
+                $0.identityVersion = 2; $0.progressSeconds = 600; $0.totalDurationSeconds = 6000
+            }
+            add(Library172.EpisodeProgress()) {
+                $0.itemID = film; $0.episodeData = EpisodeProgress.moviePlaybackData; $0.kind = "movie"; $0.positionSeconds = 600
+                $0.id = EpisodeProgress.key(itemID: film, episodeData: EpisodeProgress.moviePlaybackData); $0.durationSeconds = 6000
+            }
+            add(Library172.TitlePlaybackPrefs()) { $0.itemID = film; $0.speed = 1.5; $0.source = "alpha" }
+            add(Library172.DownloadRecord()) { $0.id = download; $0.title = "Film"; $0.statusRaw = 4; $0.destinationPath = "/fixture/film.mp4" }
+            add(Library172.LibraryPage()) { $0.id = "page"; $0.name = "Someday"; $0.pageDescription = "Later" }
+            add(Library172.LibraryPageEntry()) {
+                $0.id = LibraryPageEntry.key(pageID: "page", itemID: film, episodeData: nil); $0.pageID = "page"; $0.itemID = film
+                $0.title = "Film"; $0.providerName = "P"; $0.providerID = "p"; $0.providerURL = "https://fixture.test/film"; $0.mediaType = "Movie"
+            }
+            add(Library172.GalleryBoard()) { $0.id = "board"; $0.name = "Wides" }
+            add(Library172.GalleryStill()) { $0.id = still; $0.title = "Film"; $0.mediaType = "Movie"; $0.tagList = "noir" }
+            add(Library172.GalleryBoardEntry()) { $0.id = GalleryBoardEntry.key(boardID: "board", stillID: still); $0.boardID = "board"; $0.stillID = still }
+            add(Library172.TitleFacts()) { $0.itemID = film; $0.plot = "A plot." }
+            add(Library172.TitleSignal()) { $0.itemID = film; $0.opens = 2; $0.lastOpened = Date() }
+            add(Library172.LibraryMigrationRecord()) { $0.name = "provider-identity-v2" }
+            add(Library172.LearnedSource()) { $0.id = "\(film)|alpha"; $0.itemID = film; $0.sourceKey = "alpha" }
+            try context.save()
+        }()
+
+        let store = LibraryStore(storeDirectory: root)
+        XCTAssertEqual(store.sharedStoreHealth, .available)
+        try store.activateProfileStore(named: nil)
+        let title = try XCTUnwrap(store.item(id: film))
+        XCTAssertEqual(title.userNote, "Mine")
+        XCTAssertEqual(title.userRating, 4)
+        XCTAssertEqual(try store.continueWatching.map(\.id), [film])
+        XCTAssertEqual(try store.watchHistory().map(\.positionSeconds), [600])
+        XCTAssertEqual(try store.playbackPrefs(itemID: film)?.speed, 1.5)
+        XCTAssertEqual(try store.downloadRecords().map(\.id), [download])
+        XCTAssertEqual(try store.pages().map(\.name), ["Someday"])
+        XCTAssertEqual(try store.pageEntries(pageID: "page").map(\.itemID), [film])
+        XCTAssertEqual(try store.galleryStills(in: .board("board")).map(\.id), [still])
+        XCTAssertEqual(try store.plotsWithoutVector(limit: 1).map(\.plot), ["A plot."])
+        try store.setUserNote(details: store.detailsPreview(for: title), note: "Still mine")
+        XCTAssertEqual(try store.exportSnapshot().items.map(\.userNote), ["Still mine"])
     }
 }
 

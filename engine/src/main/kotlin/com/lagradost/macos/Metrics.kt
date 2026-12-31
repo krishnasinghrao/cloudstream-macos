@@ -1,7 +1,6 @@
 package com.lagradost.macos
 
 import com.lagradost.macos.models.DiagnosticsDto
-import com.lagradost.macos.models.EndpointStatDto
 import com.lagradost.macos.models.ProviderStatDto
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -19,16 +18,9 @@ object Metrics {
         val lastLatencyMs: AtomicLong = AtomicLong(0),
     )
 
-    private val endpointRequests = ConcurrentHashMap<String, AtomicLong>()
     private val providerStats = ConcurrentHashMap<String, ProviderStat>()
     private val solveTasksCreated = AtomicLong(0)
     private val solveTasksSolved = AtomicLong(0)
-    private val requestsServedTotal = AtomicLong(0)
-
-    fun recordRequest(endpoint: String) {
-        requestsServedTotal.incrementAndGet()
-        endpointRequests.getOrPut(endpoint) { AtomicLong(0) }.incrementAndGet()
-    }
 
     fun recordProviderSuccess(provider: String, latencyMs: Long) {
         stat(provider).success.incrementAndGet()
@@ -47,11 +39,6 @@ object Metrics {
 
     fun snapshot(): DiagnosticsDto = DiagnosticsDto(
         uptimeMs = System.currentTimeMillis() - startedAtMs,
-        requestsServed = requestsServedTotal.get(),
-        // Endpoint errors are a reserved wire field; only provider failures are counted.
-        endpoints = endpointRequests.entries
-            .map { EndpointStatDto(endpoint = it.key, requests = it.value.get(), errors = 0) }
-            .sortedByDescending { it.requests },
         providers = providerStats.entries
             .map { (name, s) ->
                 ProviderStatDto(

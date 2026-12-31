@@ -106,7 +106,7 @@ struct PosterCard: View {
             }
         }
         .frame(width: layout.width(for: geometry, scale: scale), alignment: .topLeading)
-        .task(id: request) { await artworkLoader.load(request, cache: imageCache) }
+        .loadsArtwork(request, with: artworkLoader, cache: imageCache)
         .onChange(of: CardGeometryUpdate(request: request, geometry: asset?.geometry), initial: true) { _, update in
             if let geometry = update.geometry { onGeometry?(geometry) }
         }
@@ -265,7 +265,7 @@ struct EpisodeCard: View {
                 }
             }
         }
-        .task(id: request) { await artworkLoader.load(request) }
+        .loadsArtwork(request, with: artworkLoader)
         .contentShape(.rect(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(showTitle)")

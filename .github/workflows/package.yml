@@ -118,7 +118,7 @@ jobs:
         id: package
         run: |
           set -euo pipefail
-          ./scripts/package_app.sh --development | tee "$RUNNER_TEMP/package.log"
+          ./scripts/package_app.sh | tee "$RUNNER_TEMP/package.log"
           dmg="$(sed -n 's/^dmg=//p' "$RUNNER_TEMP/package.log" | tail -1)"
           generation="$(sed -n 's/^generation=//p' "$RUNNER_TEMP/package.log" | tail -1)"
           [[ -f "$dmg" ]] || { echo "::error::Packaging did not report a DMG"; exit 1; }

@@ -61,9 +61,6 @@ internal class WorkerLauncher(
             // HotSpot's own messages (ExitOnOutOfMemoryError's notice, VM
             // warnings outside unified logging) go to its tty, stdout by default.
             add("-XX:+DisplayVMOutputToStderr")
-            // The same module options as the engine: workers map its AppCDS
-            // archive, which was recorded with them.
-            parentArguments().filter { it.startsWith("--add-modules=") || it.startsWith("--enable-native-access=") }.forEach(::add)
             // The packaging gate runs the engine with -Xshare:on so that an
             // archive a worker cannot map fails the build instead of being skipped.
             sharedArchive()?.let { add("-XX:SharedArchiveFile=$it"); add(if (parentArguments().contains("-Xshare:on")) "-Xshare:on" else "-Xshare:auto") }
@@ -87,6 +84,9 @@ internal class WorkerLauncher(
             add("-Djava.net.preferIPv4Stack=true")
             add("-Djava.io.tmpdir=$home/tmp")
             add("-Dcs.cloudstream.home=$home")
+            // The JVM would tell an extension the account's name and home folder.
+            add("-Duser.name=cloudstream")
+            add("-Duser.home=$home")
             add("-cp")
             // Relative entries stay relative: JDK 17 matches an AppCDS archive
             // against the class path as written, so the packaged app records

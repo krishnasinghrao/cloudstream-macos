@@ -16,7 +16,7 @@ final class WindowSessionRegistry {
     private var entries: [UUID: Entry] = [:]
     private(set) var activeID: UUID?
     private var activationOrder: [UUID] = []
-    private let pending = WindowSession()
+    private let pending = WindowSession(waitForEngine: { try await AppState.shared.waitForUsableEngine() })
 
     var routedSession: WindowSession {
         if let activeID, let session = entries[activeID]?.session { return session }

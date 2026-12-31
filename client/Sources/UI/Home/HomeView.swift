@@ -360,9 +360,12 @@ struct DiscoverSection: View {
         .onChange(of: appState.preferences.discoverProvider) { _, _ in
             store.load(provider: provider, configuration: appState.providerDataGeneration)
         }
-        .onChange(of: appState.extensions.providerGeneration) { _, _ in
+        .onChange(of: appState.providerDataGeneration) { _, _ in
             guard appState.isEngineBootstrapped else { return }
-            store.load(provider: provider, configuration: appState.providerDataGeneration)
+            Task {
+                await store.refreshProviders(preferences: appState.preferences)
+                store.load(provider: provider, configuration: appState.providerDataGeneration)
+            }
         }
     }
 

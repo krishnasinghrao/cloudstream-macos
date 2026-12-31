@@ -11,7 +11,6 @@ data class NetworkSettingsDto(
     val dns: String = "system",
     val customDohUrl: String? = null,
     val httpCacheMb: Int = 50,
-    val retryOnNetworkError: Boolean = true,
     /** Download GitHub-hosted repositories through jsDelivr. Null in a request keeps the current value. */
     val githubMirror: Boolean? = null,
     /** Response only: selectable resolvers. */

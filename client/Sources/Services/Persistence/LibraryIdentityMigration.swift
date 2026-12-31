@@ -9,7 +9,6 @@ enum LibraryIdentityMigration {
         let providerID: String?
         let providerName: String
         let url: String
-        let isDownload: Bool
         var lastUpdated = Date.distantPast
     }
     struct Change: Sendable, Equatable {
@@ -24,22 +23,17 @@ enum LibraryIdentityMigration {
         let intoID: String
         let providerID: String
     }
-    struct Download: Sendable { let id: UUID; let path: String }
-    struct LocalChange: Sendable, Equatable {
-        let oldID: String
-        let newID: String
-        let downloadID: UUID
-    }
     struct Report: Sendable {
-        var localChanges: [LocalChange] = []
         var changes: [Change] = []
         var merges: [Merge] = []
-        /// Titles left as they are, by ID, with the reason.
-        var unresolved: [String: String] = [:]
+        /// IDs of the titles left as they are: their provider is missing,
+        /// ambiguous, or serves another title at that address already.
+        var unresolved = Set<String>()
         /// Stored rows that contradict each other: nothing is applied.
         var conflicts: [String] = []
         var recoverySnapshot: URL?
         var canApply: Bool { conflicts.isEmpty }
+        var hasWork: Bool { !changes.isEmpty || !merges.isEmpty }
     }
 
     static func catalog(plugins: [PluginDto]) -> [Provider] {
@@ -49,17 +43,17 @@ enum LibraryIdentityMigration {
         }
     }
 
-    static func plan(items: [Item], providers: [Provider], assignments: [String: Provider] = [:], downloads: [Download] = []) -> Report {
+    static func plan(items: [Item], providers: [Provider], assignments: [String: Provider] = [:]) -> Report {
         var report = Report()
         var resolved: [(item: Item, providerID: String, newID: String)] = []
-        for item in items.sorted(by: { $0.id < $1.id }) where !item.isDownload {
+        for item in items.sorted(by: { $0.id < $1.id }) {
             let providerID: String
             if let selected = assignments[item.id] { providerID = selected.id }
             else if let known = item.providerID, !known.isEmpty { providerID = known }
             else {
                 let candidates = Set(providers.filter { $0.name == item.providerName && !$0.id.isEmpty }.map(\.id))
                 guard candidates.count == 1, let candidate = candidates.first else {
-                    report.unresolved[item.id] = candidates.isEmpty ? "Provider unavailable" : "Multiple providers have this name"
+                    report.unresolved.insert(item.id)
                     continue
                 }
                 providerID = candidate
@@ -87,37 +81,13 @@ enum LibraryIdentityMigration {
                 if assignments[item.id] != nil {
                     report.merges.append(.init(oldID: item.id, intoID: newID, providerID: providerID))
                 } else {
-                    report.unresolved[item.id] = "Another title already has this identity"
+                    report.unresolved.insert(item.id)
                 }
                 continue
             }
             owners[newID] = item.id
             if newID != item.id || item.providerID != providerID {
                 report.changes.append(.init(oldID: item.id, newID: newID, providerID: providerID))
-            }
-        }
-        // A path is only legacy evidence, not durable identity. Never guess
-        // when two shared records claim it. Explicit remote reassignment does
-        // not also migrate unrelated local rows.
-        if assignments.isEmpty {
-            var localOwners = Set<UUID>()
-            let local = items.filter(\.isDownload).sorted {
-                let known = (LibraryIdentity.downloadID(from: $0.id) != nil, LibraryIdentity.downloadID(from: $1.id) != nil)
-                return known.0 != known.1 ? known.0 : isUsedLater($0, than: $1)
-            }
-            for item in local {
-                let candidates = Set(downloads.filter { $0.path == item.url }.map(\.id))
-                let known = LibraryIdentity.downloadID(from: item.id)
-                guard let downloadID = known ?? (candidates.count == 1 ? candidates.first : nil) else {
-                    report.unresolved[item.id] = candidates.isEmpty ? "Download record unavailable" : "Multiple downloads have this path"
-                    continue
-                }
-                guard localOwners.insert(downloadID).inserted else {
-                    report.unresolved[item.id] = "Another title already has this download"
-                    continue
-                }
-                let newID = LibraryIdentity.localDownload(downloadID)
-                if newID != item.id { report.localChanges.append(.init(oldID: item.id, newID: newID, downloadID: downloadID)) }
             }
         }
         return report

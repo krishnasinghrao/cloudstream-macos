@@ -1,7 +1,10 @@
 package com.lagradost.macos
 
 import com.lagradost.macos.models.DetailsDto
+import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
+import com.lagradost.macos.models.StreamLinkDto
+import com.lagradost.macos.models.SubtitleDto
 
 /**
  * Provider answers kept in memory, the least recently used out first: at most
@@ -45,15 +48,28 @@ internal class AnswerCache<T : Any>(
 
     fun removeAll(matches: (String) -> Boolean) = entries.keys.filter(matches).forEach(::remove)
 
-    fun clear() {
-        entries.clear()
-        text = 0
-    }
-
     companion object {
         const val MAX_TEXT = 16L * 1024 * 1024
     }
 }
+
+/** How much text the links and subtitles of one answer may hold: an extension decides how long each is. */
+internal object AnswerText {
+    const val MAX_LINK_CHARS = 512 * 1024
+    const val MAX_ANSWER_CHARS = 4 * 1024 * 1024
+}
+
+/** Characters of all text in the link. */
+internal fun StreamLinkDto.textLength(): Int =
+    (length(url, name, source, type, extractorData, drm?.kid, drm?.key) + headers.textLength() + playlist.sumOf { length(it) } +
+        audioTracks.sumOf { length(it.url, it.label, it.language) + it.headers.textLength() }).toInt()
+
+/** Characters of all text in the subtitle. */
+internal fun SubtitleDto.textLength(): Int = (length(url, language, label, mimeType) + headers.textLength()).toInt()
+
+/** Characters of all text in the answer. */
+internal fun LinksResponseDto.textLength(): Long =
+    links.sumOf { it.textLength().toLong() } + subtitles.sumOf { it.textLength().toLong() } + skipped.sumOf { length(it.source, it.name) }
 
 private fun length(vararg texts: String?): Long = texts.sumOf { (it?.length ?: 0).toLong() }
 
@@ -65,9 +81,9 @@ internal fun SearchResultDto.textLength(): Long =
 
 /** Characters of all text on the page. */
 internal fun DetailsDto.textLength(): Long =
-    length(provider, providerId, url, name, type, posterUrl, backgroundPosterUrl, logoUrl, plot, contentRating, movieData, showStatus, uniqueUrl) +
+    length(provider, providerId, url, name, type, posterUrl, backgroundPosterUrl, logoUrl, plot, contentRating, movieData, showStatus) +
         tags.sumOf { length(it) } +
-        actors.sumOf { length(it.name, it.role, it.image, it.voiceActor, it.voiceActorImage) } +
+        actors.sumOf { length(it.name, it.role, it.image, it.voiceActor) } +
         episodes.sumOf { length(it.data, it.name, it.posterUrl, it.description, it.audio) } +
         recommendations.orEmpty().sumOf { it.textLength() } +
         trailers.orEmpty().sumOf { length(it.url, it.referer) + it.headers.textLength() } +

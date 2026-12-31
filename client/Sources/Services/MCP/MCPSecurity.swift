@@ -11,15 +11,6 @@ enum MCPTokenStore {
     static let keychainService = "com.lagradost.cloudstreammac.mcp"
     static let keychainAccount = "default-client"
 
-    static func generateToken() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
-            var generator = SystemRandomNumberGenerator()
-            bytes = bytes.map { _ in UInt8.random(in: .min ... .max, using: &generator) }
-        }
-        return bytes.map { String(format: "%02x", $0) }.joined()
-    }
-
     enum ReadResult: Equatable {
         case found(String)
         /// Nothing usable is saved.

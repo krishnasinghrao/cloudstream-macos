@@ -45,3 +45,12 @@ policy, which records errors after the current render pass. That unavailable
 fallback is accompanied by a persistent recovery action and must not be treated
 by services as successful empty data. Services and API actions handle the actual
 throwing result directly.
+
+## One counter for each kind of data (2026-12-31)
+
+`version` counts changes of titles, history and pages. Download records have
+`downloadsVersion` and the gallery `galleryVersion`; a save moves only the
+counters of what it changed, so a download's steps no longer read the library
+again. Suggestions take a finished download into account at the next library
+change. `versionChanged` is called with each new `version` for work that goes
+on while no window is open.

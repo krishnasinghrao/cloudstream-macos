@@ -217,3 +217,34 @@ the log had no figures. Now:
 
 In that user's log the median start took 0.8 to 1.4 seconds, which is what a return after
 a rest costs once.
+
+## Amendment (30 December 2026): an extension starts on use and stops after five idle minutes
+
+Seven rules decided which extensions run: a ranking by use and library titles, a
+longer idle time for the best-ranked ones, starting them ahead, a rest rule on top
+of that, a limit on idle processor time, a pin while a title's page is open and a
+hold on updates for a quarter of an hour after any call. A start with a kept
+translation takes about a second, which is all that the first five saved, and the
+hold kept updates back for hours on a day with much use. What is left:
+
+- An extension starts with the first call to it. Every idle worker stops after five
+  minutes (`WorkerPool.idleStopMs`), whoever used it, or earlier when it holds more
+  than 512 MB. Nothing is ranked and nothing is started ahead.
+- The player's pin stays: the extension of the playing title isn't stopped.
+- "In use" means a running call or the player's pin. An automatic update waits for
+  that and for nothing else.
+- An app update can change how extensions are translated. The translations it made
+  stale are renewed soon after the launch, one extension at a time, those used last
+  first, and only while nothing plays and no extension works (`StaleTranslations`).
+  Each is stopped again at once.
+- What a worker asks the engine for (site checks, pages, extractions) ends with its
+  last call. It has two site checks at a time; the next one waits.
+- Whether another extension names a video host is asked before a look-alike of its
+  own is tried, and answered at once, so it never waits behind running extractions.
+  A trailer is resolved in the process of the extension that gave it.
+- Each start empties the extension's temporary folder and a cache folder of its own
+  that has grown past 100 MB.
+- The engine has no way left to load an extension itself; `isolation` in the launch
+  options is ignored. The in-process runtime is part of the tests.
+- A worker hands a few known lines to the engine's log (`WorkerLogLine`). It has none
+  of its own.

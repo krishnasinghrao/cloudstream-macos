@@ -123,8 +123,10 @@ final class AppLock {
     func unlock() async {
         guard isLocked, !isAuthenticating else { return }
         isAuthenticating = true
-        defer { isAuthenticating = false }
-        switch await authenticator("unlock CloudStream") {
+        let answer = await authenticator("unlock CloudStream")
+        // Not held while the engine is told: a lock in that second must be answered too.
+        isAuthenticating = false
+        switch answer {
         case .success:
             isLocked = false
             lastError = nil
@@ -165,7 +167,9 @@ final class AppLock {
         let active = ProfileStore.shared.active
         if (profile.requiresUnlock || active.requiresUnlock), profile.id != active.id {
             let reason = profile.requiresUnlock ? "switch to \(profile.name)" : "leave \(active.name)"
-            guard case .success = await authenticator(reason) else { return false }
+            let authority = generation
+            // The app may have locked while the prompt was open.
+            guard case .success = await authenticator(reason), !isLocked, generation == authority else { return false }
         }
         do {
             WindowSessionRegistry.shared.commitEdits()

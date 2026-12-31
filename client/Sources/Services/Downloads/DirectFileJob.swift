@@ -41,6 +41,10 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
             }
             return lastModified
         }
+
+        /// Whether a next attempt can go on from the part. Without it, it
+        /// starts from zero.
+        var canResume: Bool { validator != nil && totalBytes != nil }
     }
 
     /// Anything smaller is an error page or a placeholder, not a video.
@@ -52,6 +56,9 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private let metadataURL: URL
     private let mirrorKey: String
     private let onProgress: @Sendable (_ written: Int64, _ total: Int64?) -> Void
+
+    /// Room on the drive; set before `run`, tests answer in its place.
+    var freeBytes = DownloadPolicy.Drives().freeBytes
 
     private let lock = NSLock()
     private var session: URLSession?
@@ -83,6 +90,9 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
         self.mirrorKey = mirrorKey
         self.onProgress = onProgress
     }
+
+    /// Size of the whole file, once the host has said it.
+    var expectedBytes: Int64? { lock.withLock { total } }
 
     static func metadataURL(forPart partURL: URL) -> URL {
         partURL.appendingPathExtension("json")
@@ -141,14 +151,14 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
             request.setValue(DownloadService.defaultUserAgent, forHTTPHeaderField: "User-Agent")
         }
 
-        if let existing, let validator = existing.validator, existing.mirrorKey == mirrorKey, existing.totalBytes != nil,
+        if let existing, existing.canResume, existing.mirrorKey == mirrorKey,
            partSize > 0, partSize < (existing.totalBytes ?? 0) {
             resumeOffset = partSize
             metadata = existing
             metadata?.completed = false
             persistMetadata()
             request.setValue("bytes=\(partSize)-", forHTTPHeaderField: "Range")
-            request.setValue(validator, forHTTPHeaderField: "If-Range")
+            request.setValue(existing.validator, forHTTPHeaderField: "If-Range")
         } else if let existing, existing.mirrorKey == mirrorKey, let totalBytes = existing.totalBytes,
                   existing.completed == true, existing.validator != nil,
                   partSize == totalBytes, partSize >= Self.minimumVideoBytes {
@@ -323,6 +333,13 @@ final class DirectFileJob: NSObject, URLSessionDataDelegate, @unchecked Sendable
                 }
                 // Ignored Range / changed validator: a 200 is a fresh entity.
                 try restartFromZero(response: http, mimeType: mimeType)
+            }
+            // A file that can't fit isn't begun; what is there of it stays.
+            if let total, let free = freeBytes(partURL.deletingLastPathComponent()),
+               free - DownloadPolicy.minimumFreeBytes < total - written {
+                fail(.diskFull)
+                completionHandler(.cancel)
+                return
             }
             completionHandler(.allow)
         } catch {

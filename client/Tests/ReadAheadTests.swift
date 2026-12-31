@@ -16,54 +16,51 @@ final class ReadAheadTests: XCTestCase {
     }
 
     func testMinutesAheadOnDisk() {
-        let budget = 6 * gigabyte
-        func ahead(_ bitrate: Double, _ rate: Double?, _ budget: Int64?) -> Int {
-            StreamFit(bitrate: bitrate, sourceRate: rate).bufferPlan(physicalMemory: 8 << 30, diskBudget: budget).aheadSeconds
+        func ahead(_ bitrate: Double, _ budget: Int64?) -> Int {
+            StreamFit.bufferPlan(bitrate: bitrate, physicalMemory: 8 << 30, diskBudget: budget).aheadSeconds
         }
-        XCTAssertEqual(ahead(25e6, 12.5e6, budget), 300, "4K on a fast source: five minutes")
-        XCTAssertEqual(ahead(25e6, 4e6, budget), 600, "closer to its limit: ten")
-        XCTAssertEqual(ahead(25e6, 2.5e6, budget), 1500, "too slow: what fits, so a pause can fill it")
-        XCTAssertEqual(ahead(80e6, 12e6, budget), 480, "never more than fits")
-        XCTAssertEqual(ahead(80e6, 40e6, gigabyte), 60, "one minute at least")
-        XCTAssertEqual(ahead(25e6, nil, budget), 300, "the average alone, before the source is measured")
-        XCTAssertEqual(ahead(25e6, 2.5e6, nil), StreamFit.BufferPlan.standard.aheadSeconds, "in memory only bytes count")
+        XCTAssertEqual(ahead(25e6, 6 * gigabyte), 600, "4K: ten minutes")
+        XCTAssertEqual(ahead(80e6, 6 * gigabyte), 480, "never more than fits")
+        XCTAssertEqual(ahead(80e6, gigabyte), 60, "one minute at least")
+        XCTAssertEqual(ahead(25e6, nil), StreamFit.BufferPlan.standard.aheadSeconds, "in memory only bytes count")
     }
 
     func testWhatWasPlayedKeepsWithinItsShare() {
         func behind(_ bitrate: Double, _ budget: Int64) -> Int {
-            StreamFit(bitrate: bitrate, sourceRate: 20e6).bufferPlan(physicalMemory: 8 << 30, diskBudget: budget).behindSeconds
+            StreamFit.bufferPlan(bitrate: bitrate, physicalMemory: 8 << 30, diskBudget: budget).behindSeconds
         }
         XCTAssertEqual(behind(25e6, 6 * gigabyte), 120)
         XCTAssertEqual(behind(60e6, gigabyte), 30)
         XCTAssertEqual(behind(400e6, gigabyte), 15)
     }
 
-    func testHowLongToLoadFirst() throws {
-        // 90 % of what a video with 50 minutes left needs.
-        let fit = StreamFit(bitrate: 20e6, sourceRate: 2.25e6)
-        let wait = try XCTUnwrap(fit.headStart(remaining: 3000, ahead: 0, limit: 1800))
-        XCTAssertEqual(wait, 3000 * 0.1 * 1.1 / 0.9, accuracy: 0.01)
-        XCTAssertLessThan(try XCTUnwrap(fit.headStart(remaining: 3000, ahead: 100, limit: 1800)), wait)
-        XCTAssertNil(fit.headStart(remaining: 3000, ahead: 320, limit: 1800), "nearly there: not worth a word")
-        XCTAssertNil(fit.headStart(remaining: 3000, ahead: 0, limit: 300), "more than may be held")
-        XCTAssertNil(StreamFit(bitrate: 20e6, sourceRate: 0.8e6).headStart(remaining: 3000, ahead: 0, limit: 1800), "far too slow")
-        XCTAssertNil(StreamFit(bitrate: 20e6, sourceRate: 5e6).headStart(remaining: 3000, ahead: 0, limit: 1800), "fast enough")
-        XCTAssertNil(StreamFit(bitrate: nil, sourceRate: 5e6).headStart(remaining: 3000, ahead: 0, limit: 1800))
-    }
-
     func testTheFilesAverageStandsInUntilTheVideoIsMeasured() {
-        var pace = DownloadPace(sampling: .init(busyFor: .zero, span: .zero))
+        var pace = DownloadPace()
         pace.noteBitrate(audio: 128_000)
         XCTAssertNil(pace.bitrate, "sound alone says nothing")
         pace.noteFileBitrate(15e6)
         XCTAssertEqual(pace.bitrate, 15e6)
         pace.noteBitrate(video: 12e6)
         XCTAssertEqual(pace.bitrate, 12_128_000)
-        pace.noteSpeed(1e6)
-        XCTAssertEqual(pace.averageRate() ?? 0, 1e6, accuracy: 1)
         pace.reset()
         XCTAssertNil(pace.bitrate)
-        XCTAssertNil(pace.averageRate())
+    }
+
+    func testAHostIsSilentOnlyWhileItIsAsked() {
+        var pace = DownloadPace()
+        let start = ContinuousClock.now
+        XCTAssertEqual(pace.silence(now: start), .zero, "nothing came yet")
+        pace.noteCacheEnd(100, now: start)
+        pace.noteCacheEnd(100, now: start + .seconds(5))
+        XCTAssertEqual(pace.silence(now: start + .seconds(8)), .seconds(8))
+        pace.noteCacheEnd(101, now: start + .seconds(9))
+        XCTAssertEqual(pace.silence(now: start + .seconds(10)), .seconds(1))
+        pace.noteIdle(true, now: start + .seconds(11))
+        XCTAssertEqual(pace.silence(now: start + .seconds(60)), .zero, "a full buffer asks for nothing")
+        pace.noteIdle(false, now: start + .seconds(60))
+        XCTAssertEqual(pace.silence(now: start + .seconds(62)), .seconds(2))
+        pace.noteJump(now: start + .seconds(63))
+        XCTAssertEqual(pace.silence(now: start + .seconds(64)), .seconds(1), "a jump starts over")
     }
 
     // MARK: Which files
@@ -136,7 +133,7 @@ final class ReadAheadTests: XCTestCase {
         let source = MediaLoader.Source(url: url, headers: [:])
         var limits = MediaLoader.Limits()
         limits.window = 1 << 20
-        let loader = MediaLoader(source: source, hosts: MediaHosts(), limits: limits,
+        let loader = MediaLoader(source: source, hosts: MediaHosts(), opened: OpenedFiles(), limits: limits,
                                  transport: URLSessionMediaTransport(redirect: { _ in nil }))
         defer { loader.close() }
         let reader = try XCTUnwrap(loader.openReader(.video))

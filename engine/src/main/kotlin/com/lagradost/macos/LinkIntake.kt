@@ -32,6 +32,15 @@ import java.util.Base64
  */
 internal class LinkIntake {
     val skipped = mutableListOf<SkippedLinkDto>()
+    /** Characters of text in what was taken so far. */
+    private var text = 0
+
+    /** Counts [length] more characters, or refuses them: see [AnswerText]. */
+    private fun fits(length: Int): Boolean {
+        if (length > AnswerText.MAX_LINK_CHARS || text + length > AnswerText.MAX_ANSWER_CHARS) return false
+        text += length
+        return true
+    }
 
     /** The link as an IPC value, or null when it is skipped (recorded in [skipped]). */
     fun link(link: ExtractorLink): StreamLinkDto? {
@@ -43,7 +52,7 @@ internal class LinkIntake {
         if (reason != null) return skip(link, reason)
         val drm = if (link is DrmExtractorLink) clearKey(link) ?: return skip(link, "drm") else null
         return try {
-            convert(link, drm)
+            convert(link, drm).takeIf { fits(it.textLength()) } ?: skip(link, "invalid")
         } catch (_: RejectedMediaResourceException) {
             skip(link, "invalid")
         } catch (_: IllegalArgumentException) {
@@ -51,9 +60,10 @@ internal class LinkIntake {
         }
     }
 
-    /** The subtitle as an IPC value, or null when its address is not a remote http(s) URL. */
+    /** The subtitle as an IPC value, or null when its address is not a remote http(s) URL or it is too long. */
     fun subtitle(sub: SubtitleFile): SubtitleDto? = try {
-        SubtitleDto(url = sub.url, language = sub.lang, mimeType = guessSubtitleMime(sub.url)).let(RemoteProvider::cleanSubtitle)
+        SubtitleDto(url = sub.url, language = sub.lang, mimeType = guessSubtitleMime(sub.url), headers = sub.headers.orEmpty()).let(RemoteProvider::cleanSubtitle)
+            .takeIf { fits(it.textLength()) }
     } catch (_: RejectedMediaResourceException) {
         null
     } catch (_: IllegalArgumentException) {
@@ -68,16 +78,16 @@ internal class LinkIntake {
     }
 
     companion object {
+        private const val MAX_NAME = 500
+
         /**
-         * Stream URLs go through [URLSanitizer.sanitizeStream], not the general
-         * sanitizer: CDN signatures frequently cover the whole query string, and
-         * stripping ambiguous keys (`ref`, `crc`, `track`…) turns a valid link
-         * into a 403.
+         * CDN signatures frequently cover the whole query string, and stripping
+         * ambiguous keys (`ref`, `crc`, `track`…) turns a valid link into a 403.
          */
         private fun convert(link: ExtractorLink, drm: ClearKeyDto?): StreamLinkDto = StreamLinkDto(
             url = link.url,
-            name = link.name,
-            source = link.source,
+            name = link.name.take(MAX_NAME),
+            source = link.source.take(MAX_NAME),
             quality = link.quality,
             type = link.type.name,
             headers = withSessionHeaders(link.url, link.getAllHeaders()),

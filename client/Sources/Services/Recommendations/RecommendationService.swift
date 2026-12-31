@@ -60,7 +60,7 @@ final class RecommendationService {
     @ObservationIgnored private var embedTask: Task<Void, Never>?
     @ObservationIgnored private var embeddingUnavailable = false
 
-    init(library: LibraryStore = .shared, defaults: UserDefaults = .standard,
+    init(library: LibraryStore = .shared, defaults: UserDefaults = AppEnvironment.defaults,
          embed: @escaping Embed = { PlotEmbedder.vectors(for: $0) },
          homepage: @escaping @MainActor () async -> [SearchResultDto] = { await DiscoverStore.shared.savedTitles() },
          now: @escaping () -> Date = Date.init, calendar: Calendar = .current) {

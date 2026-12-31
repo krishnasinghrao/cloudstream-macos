@@ -155,6 +155,36 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(try store.watchType(details: dto), .completed)
         let item = try store.resumeItem(for: dto)
         XCTAssertEqual(item?.progressSeconds ?? -1, 0, "Mark as Watched must clear the resume position")
+        XCTAssertEqual(try store.watchHistory().map(\.watched), [true], "its history says so too")
+    }
+
+    func testMarkingAnUnplayedTitleWatchedGivesOnlyAFilmAFilmsHistory() throws {
+        for (type, watched) in [("Movie", [true]), ("Anime", [])] as [(String, [Bool])] {
+            let store = makeStore()
+            let title = DetailsDto(provider: "prov", url: "u/\(type)", name: type, type: type)
+            try store.upsertLibraryEntry(details: title, watchType: .planToWatch)
+            try store.markWatched(itemID: title.id)
+            XCTAssertEqual(try store.watchType(details: title), .completed)
+            XCTAssertEqual(try store.watchHistory().map(\.watched), watched, type)
+        }
+    }
+
+    func testMarkingASeriesWatchedTicksItsEpisodeAndLeavesItInWatching() throws {
+        let store = makeStore()
+        var show = DetailsDto(provider: "prov", url: "u/Series", name: "Series", type: "TvSeries")
+        show.episodes = (1...3).map { (number: Int) in
+            EpisodeDto(data: "e\(number)", name: nil, season: 1, episode: number, posterUrl: nil, description: nil, score: nil, date: nil,
+                       runTimeMinutes: nil, audio: nil)
+        }
+        try store.upsertLibraryEntry(details: show, watchType: .watching)
+        try store.recordProgress(details: show, episode: show.episodes[0], progressSeconds: 300, totalDurationSeconds: 1000)
+        let before = store.version
+        try store.markWatched(itemID: show.id)
+        XCTAssertEqual(store.version, before + 1)
+        XCTAssertEqual(try store.watchType(details: show), .watching)
+        XCTAssertTrue(try store.continueWatching.isEmpty)
+        XCTAssertEqual(try store.episodeProgress(details: show)["e1"]?.watched, true)
+        XCTAssertEqual(try store.startingPoint(in: show, itemID: show.id).episode?.data, "e2")
     }
 
     func testAllFiveWatchTypesAreRetrievable() throws {

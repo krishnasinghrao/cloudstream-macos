@@ -99,6 +99,8 @@ Add a repository by its address, choose extensions, and set how videos play. Eve
 
 From the release after 1.0.0, CloudStream updates itself. When a new version is published, a small **Update Available** row appears at the bottom of the sidebar, above your profile: choose **Download**, then **Restart** once it is ready (it also installs the next time you quit). Every download is checked against the release's checksum and code signature before it is installed. You can also use **CloudStream ▸ Check for Updates…**, or **Settings ▸ General ▸ Software Update**, where automatic checks can be turned off. Copies of 1.0.0 need to be updated by hand once.
 
+To go back to an earlier version, quit CloudStream, download its disk image under [Releases](../../releases) and replace the app in Applications. Your library, history and extensions stay. Export a backup first (**File ▸ Export Backup…**).
+
 ### Uninstalling
 
 Use **Settings ▸ General ▸ Delete CloudStream…**. It shows everything CloudStream keeps on your Mac, offers to save a backup first, asks you to type `DELETE` and confirm with your Mac's password or Touch ID, then removes your library, history, profiles, extensions, settings, caches, logs, saved passwords and Spotlight entries, and moves the app to the Trash. Downloaded videos and screenshots are kept unless you choose to delete your downloads too.

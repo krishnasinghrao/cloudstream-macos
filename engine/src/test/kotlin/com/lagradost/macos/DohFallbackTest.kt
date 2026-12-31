@@ -223,6 +223,39 @@ class DohFallbackTest {
     }
 
     @Test
+    fun `a resolver out of reach twice is not waited for in the next 30 seconds`() {
+        var now = 0L
+        var asked = 0
+        var reachable = false
+        val answer = listOf(InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34)))
+        val dns = FallbackDns(Dns {
+            asked++
+            if (reachable) answer else throw UnknownHostException(it).apply { initCause(java.net.SocketTimeoutException("timeout")) }
+        }, fallback, clock = { now })
+        repeat(5) { assertEquals(fallbackAnswer, dns.lookup("example.com")) }
+        assertEquals(2, asked)
+
+        now += 30_000
+        assertEquals(fallbackAnswer, dns.lookup("example.com"))
+        assertEquals(3, asked, "asked again once the time is over, and left alone again after that failure")
+        dns.lookup("example.com")
+        assertEquals(3, asked)
+
+        reachable = true
+        dns.forget() // The network changed.
+        assertEquals(answer, dns.lookup("example.com"))
+        assertEquals(4, asked)
+    }
+
+    @Test
+    fun `private names, which the resolver is not asked for, never switch it off`() {
+        var asked = 0
+        val dns = FallbackDns(Dns { asked++; throw UnknownHostException("private hosts not resolved") }, fallback)
+        repeat(4) { assertEquals(fallbackAnswer, dns.lookup("nas.local")) }
+        assertEquals(4, asked)
+    }
+
+    @Test
     fun `filtering resolvers are marked`() {
         assertEquals(setOf("adguard", "quad9"), DohProvider.entries.filter { it.filtering }.map { it.id }.toSet())
     }

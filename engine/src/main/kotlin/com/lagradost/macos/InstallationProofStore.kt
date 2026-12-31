@@ -42,7 +42,7 @@ internal class InstallationProofStore(private val directory: File = File(CloudDi
             RepositoryTransport.requireHttpsUrl(observation.resolvedUrl)
             DaemonRuntime.policy.requireVerification(DaemonState.ArtifactVerification.LOCAL_OBSERVATION)
         }
-        val proof = Proof(repo.copy(pluginsJson = null, pluginListsJson = emptyList(), lastError = null, lastAttemptAt = 0),
+        val proof = Proof(repo.copy(pluginsJson = null, lastError = null, lastAttemptAt = 0),
             anchor.takeIf { catalog.tier == DaemonState.TrustTier.VERIFIED }, System.currentTimeMillis(), catalog.tier,
             formatVersion = 2, observation = observation)
         val bytes = json.encodeToString(proof).toByteArray()

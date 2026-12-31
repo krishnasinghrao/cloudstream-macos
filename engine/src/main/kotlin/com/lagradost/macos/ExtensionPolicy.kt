@@ -56,6 +56,11 @@ data class ExtensionPolicy(
         return Canonical.of(url)?.let(::blocked) ?: true
     }
 
+    /** Which blocklist entries, counted from 1, can't be read as an address and so block nothing. */
+    fun unreadableBlocks(): List<Int> = blockedRepositories.mapIndexedNotNull { index, raw ->
+        (index + 1).takeIf { raw.trim() != DaemonState.DEVELOPER_SOURCE && Canonical.of(raw) == null }
+    }
+
     private fun blocked(target: Canonical): Boolean = blockedRepositories.any { raw ->
         val entry = Canonical.of(raw) ?: return@any false
         val hostMatches = target.host == entry.host || target.host.endsWith(".${entry.host}")
@@ -149,6 +154,8 @@ data class ExtensionPolicy(
                 val path = url.encodedPath.split('/').joinToString("/") {
                     runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), Charsets.UTF_8) }.getOrDefault(it).lowercase(java.util.Locale.ROOT)
                 }.ifEmpty { "/" }
+                // Dot segments that show up only now (`..%2F`) name another place than they spell.
+                if (path.split('/').any { it == "." || it == ".." }) return null
                 return Canonical(url.host.lowercase(java.util.Locale.ROOT).trimEnd('.'), port, path)
             }
         }
@@ -163,21 +170,16 @@ data class LaunchOptions(
     val policy: ExtensionPolicy = ExtensionPolicy(),
     /** Start without loading any extension (user request or crash-loop protection). */
     val safeMode: Boolean = false,
-    /** `worker` (one sandboxed process per extension, production) or `in-process` (development, tests). */
-    val isolation: String = ISOLATION_IN_PROCESS,
     /** PEM file of the roots the Mac trusts beyond the JDK's (SystemTrust); null trusts `cacerts` only. */
     val systemTrustAnchors: String? = null,
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
-        const val ISOLATION_WORKER = "worker"
-        const val ISOLATION_IN_PROCESS = "in-process"
 
         /** Nothing may load and nothing may be added: used when the managed policy is unknown. */
         val FAIL_CLOSED = LaunchOptions(ExtensionPolicy(allowCommunityTier = false, allowUserRepositories = false,
             allowedRepositories = emptyList(), safeModeOnly = true, requireSandbox = true, allowDeveloperExtensions = false,
-            managed = true), safeMode = true,
-            isolation = ISOLATION_WORKER)
+            managed = true), safeMode = true)
 
         /** [required]: the supervisor always sends this line, so its absence must
          * not silently drop an organization's policy. */

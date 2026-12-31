@@ -98,6 +98,32 @@ class JwPlayerHelperTest {
         )
     }
 
+    /** The form in the function's own description: the sources are names of variables. */
+    @Test
+    fun linksOutsideTheSourcesCountAsFound() {
+        val page = extract(
+            """
+            var links = {
+                "hls3": "//cdn.example.com/hls3/01/master.txt",
+                "hls4": "/stream/123456/master.m3u8",
+            };
+            jwplayer("vplayer").setup({
+                sources: [{ file: links.hls4 || links.hls3, type: "hls" }],
+            });
+            """
+        )
+        assertTrue(page.found)
+        assertEquals(
+            listOf("https://cdn.example.com/hls3/01/master.txt", "https://example.com/stream/123456/master.m3u8"),
+            page.links.map { it.url },
+        )
+    }
+
+    @Test
+    fun aPageWithoutLinksHasNone() {
+        assertTrue(!extract("""jwplayer("vplayer").setup({sources: [{ file: links.hls4 }]});""").found)
+    }
+
     /** A signed address or `data:` URI runs to thousands of characters, on a thread with little stack. */
     @Test
     fun aLongValueIsReadOnASmallStack() {

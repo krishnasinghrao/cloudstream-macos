@@ -1,6 +1,7 @@
 package com.lagradost.macos
 
 import com.lagradost.macos.models.StreamLinkDto
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 import java.util.Locale
 
@@ -14,9 +15,22 @@ internal object MediaResourcePolicy {
     fun remoteURL(raw: String, field: String = "url"): String {
         if (raw.isEmpty() || raw.any { it.isWhitespace() || it.isISOControl() }) reject(field)
         val uri = try { URI(raw) } catch (_: Exception) { reject(field) }
-        if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || uri.host.isNullOrEmpty() || uri.rawUserInfo != null) reject(field)
+        if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || host(uri).isNullOrEmpty() || uri.rawUserInfo != null) reject(field)
         return raw
     }
+
+    /** The host [uri] names, also one with an underscore, which [URI] keeps as an unnamed authority; null when it names none. */
+    fun host(uri: URI): String? = uri.host ?: unnamed(uri)?.host
+
+    /** Scheme, host and port of [uri] as one text, or null without a host. */
+    fun origin(uri: URI): String? {
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        val host = uri.host ?: return unnamed(uri)?.let { "$scheme://${it.host}:${it.port}" }
+        return "$scheme://${host.lowercase(Locale.ROOT)}:${if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80}"
+    }
+
+    /** The authority [URI] couldn't take apart, as OkHttp reads it; never one with a user name. */
+    private fun unnamed(uri: URI) = uri.rawAuthority?.takeIf { '@' !in it }?.let { "${uri.scheme}://$it/".toHttpUrlOrNull() }
 
     /**
      * Percent-encodes what a URL's path, query and fragment may not

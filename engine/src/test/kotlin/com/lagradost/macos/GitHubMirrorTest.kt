@@ -29,10 +29,10 @@ class GitHubMirrorTest {
     @Test fun `the mirror is off by default and an older client cannot switch it off`() {
         assertFalse(GitHubMirror.enabled)
         RouteHarness().use { routes ->
-            assertEquals(200, routes.post("/settings/network", """{"dns":"system","httpCacheMb":50,"retryOnNetworkError":true,"githubMirror":true}""").status)
+            assertEquals(200, routes.post("/settings/network", """{"dns":"system","httpCacheMb":50,"githubMirror":true}""").status)
             assertTrue(GitHubMirror.enabled)
             // A client from before N2 sends no githubMirror: the user's choice stays.
-            assertEquals(200, routes.post("/settings/network", """{"dns":"system","httpCacheMb":50,"retryOnNetworkError":false}""").status)
+            assertEquals(200, routes.post("/settings/network", """{"dns":"system","httpCacheMb":50}""").status)
             assertTrue(GitHubMirror.enabled)
             assertTrue(routes.get("/settings/network").json.jsonObject.getValue("githubMirror").jsonPrimitive.boolean)
             assertTrue(DaemonState.networkSettings().githubMirror, "persisted")

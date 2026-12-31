@@ -22,8 +22,8 @@ final class EngineHandshakeTests: XCTestCase {
         XCTAssertTrue(EngineHealthProbe.matches(proof, expected: proof))
         XCTAssertFalse(EngineHealthProbe.matches(nil, expected: proof))
         XCTAssertFalse(EngineHealthProbe.matches(String(proof.dropLast()), expected: proof))
-        XCTAssertEqual(EngineHealthProbe.makeNonce().count, 64)
-        XCTAssertNotEqual(EngineHealthProbe.makeNonce(), EngineHealthProbe.makeNonce())
+        XCTAssertEqual(SecurityVault.makeToken().count, 64)
+        XCTAssertNotEqual(SecurityVault.makeToken(), SecurityVault.makeToken())
     }
 
     func testOnlyAListenerThatProvesTheTokenIsHealthyAndTheTokenIsNeverSent() async throws {
@@ -60,6 +60,26 @@ final class EngineHandshakeTests: XCTestCase {
             guard case DaemonClient.DaemonError.untrustedEngine = error else { return XCTFail("unexpected \(error)") }
         }
         XCTAssertFalse(squatter.requests.joined().contains("secret-token-0123456789"))
+    }
+
+    /// The question the engine holds until its extensions are restored: only
+    /// the token's owner may ask it, and the answer is proven like any other.
+    func testTheHeldHealthQuestionCarriesTheTokenAndStillNeedsTheProof() async throws {
+        let token = "secret-token-0123456789"
+        let engine = try RangeHTTPServer()
+        engine.set("/health?untilRestored=1", .init(body: try health(proof: nil), contentType: "application/json"))
+        let client = DaemonClient()
+        await client.updateEndpoint(.init(port: engine.port, token: token))
+        do {
+            _ = try await client.connectAndVerify(untilRestored: true)
+            XCTFail("expected untrustedEngine")
+        } catch {
+            guard case DaemonClient.DaemonError.untrustedEngine = error else { return XCTFail("unexpected \(error)") }
+        }
+        let sent = engine.requests.joined()
+        XCTAssertTrue(sent.contains("/health?untilRestored=1"))
+        XCTAssertTrue(sent.contains("Bearer \(token)"))
+        XCTAssertTrue(sent.contains("X-CloudStream-Nonce: "))
     }
 
     func testPortAnnouncementReadsTheFirstAnnouncedPortAndTeesOutput() async throws {

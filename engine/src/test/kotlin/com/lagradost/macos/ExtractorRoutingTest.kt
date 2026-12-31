@@ -1,5 +1,12 @@
 package com.lagradost.macos
 
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.utils.ExtractorApi
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.extractorApis
+import com.lagradost.macos.models.AudioTrackDto
+import com.lagradost.macos.models.ClearKeyDto
+import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.macos.worker.ExtractRequest
 import com.lagradost.macos.worker.ExtractorDescriptor
 import com.lagradost.macos.worker.RemoteProvider
@@ -26,7 +33,6 @@ class ExtractorRoutingTest {
     @BeforeTest fun before() {
         ExtensionTestSupport.resetHome()
         WorkerPool.resetForTest()
-        ExtractorRouter.install()
         ExtensionTestSupport.allowUnsandboxedWorkers()
     }
 
@@ -81,15 +87,44 @@ class ExtractorRoutingTest {
 
     @Test fun `extract routes to extractor-only extensions`() = runBlocking<Unit> {
         install()
-        val response = ProviderExecutor.extract("https://host.invalid/v/7", null)
+        val response = ExtractorRouter.extractFor(consumerProvider(), "https://host.invalid/v/7", null)
         assertEquals(listOf("https://cdn.invalid/7.m3u8"), response.links.map { it.url })
+    }
+
+    @Test fun `a trailer never runs an extractor in the engine's own process`() = runBlocking<Unit> {
+        install()
+        var ranHere = false
+        val here = object : ExtractorApi() {
+            override val name = "Here"
+            override val mainUrl = "https://host.invalid"
+            override val requiresReferer = false
+            override suspend fun getUrl(url: String, referer: String?, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit) {
+                ranHere = true
+            }
+        }
+        extractorApis.add(here)
+        try {
+            val id = PluginBridge.providerId(consumerProvider())
+            val answer = RouteHarness().use { it.post("/extract", """{"plugin":"$id","url":"https://host.invalid/v/7"}""") }
+            assertEquals(200, answer.status)
+            assertTrue("https://cdn.invalid/7.m3u8" in answer.body, answer.body)
+            assertFalse(ranHere)
+        } finally { extractorApis.remove(here) }
+    }
+
+    @Test fun `a trailer without a provider that can be used is refused`() = RouteHarness().use { routes ->
+        for (body in listOf("""{"url":"https://host.invalid/v/7"}""", """{"plugin":"gone","url":"https://host.invalid/v/7"}""")) {
+            val answer = routes.post("/extract", body)
+            assertEquals(422, answer.status)
+            assertTrue("provider unavailable" in answer.body)
+        }
     }
 
     @Test fun `route cycles end instead of bouncing between extensions`() = runBlocking<Unit> {
         install()
         // cyclefixture.test -> consumer's extractor -> host.invalid/loop -> host's extractor -> cyclefixture.test (already visited).
         val started = System.currentTimeMillis()
-        val response = ProviderExecutor.extract("http://cyclefixture.test/start", null)
+        val response = ExtractorRouter.extractFor(consumerProvider(), "http://cyclefixture.test/start", null)
         assertEquals(emptyList(), response.links)
         assertTrue(System.currentTimeMillis() - started < 30_000, "the cycle is cut, not timed out")
         assertTrue(handle(host).running && handle(consumer).running)
@@ -101,6 +136,16 @@ class ExtractorRoutingTest {
         val response = ProviderExecutor.loadLinks(consumerProvider(), "https://host.invalid/v/1")
         assertEquals(emptyList(), response.links)
         assertEquals("provider_no_data", response.failures.single().code)
+    }
+
+    @Test fun `a link keeps every field on its way through another extension`() = runBlocking<Unit> {
+        val link = StreamLinkDto(url = "https://cdn.invalid/a.mpd", name = "Name", source = "Source", quality = 1080, type = "DASH",
+            headers = mapOf("User-Agent" to "UA", "Cookie" to "a=1", "referer" to "https://site.invalid/"), extractorData = "data",
+            audioTracks = listOf(AudioTrackDto("https://cdn.invalid/a.m4a", "English", "en", mapOf("User-Agent" to "UA", "Cookie" to "b=2"))))
+        for (drm in listOf(null, ClearKeyDto(kid = "0".repeat(32), key = "a1".repeat(16)), ClearKeyDto(key = "a1".repeat(16)))) {
+            val expected = link.copy(drm = drm)
+            assertEquals(expected, LinkIntake().link(assertNotNull(ExtractorRouter.toExtractorLink(expected))))
+        }
     }
 
     @Test fun `an extractor claims addresses only by a host it names`() {
@@ -121,6 +166,17 @@ class ExtractorRoutingTest {
             assertTrue(claims("https://www.videohost.test/", "https://videohost.test/e/x"))
             assertTrue(claims("http://videohost.test", "http://videohost.test/e/x"))
             assertTrue(claims("https://videohost.test", "https://videohost.example/e/x"), "a mirror under another ending")
+            assertTrue(claims("https://VideoHost.test", "http://videohost.test/e/x"), "neither capitals nor http make it another host")
+            assertFalse(claims("https://videohost.test", "https://elsewhere.example/?from=https://videohost.test/"), "a path names no host")
+            assertFalse(claims("https://user@videohost.test", "https://videohost.example/"))
+            val long = "https://" + "a".repeat(100_000) + ".test"
+            assertFalse(claims(long, "https://" + "a".repeat(50) + ".example/"), "no host's name is that long")
+            assertFalse(claims("https://" + "a".repeat(50) + ".test", long + "/"))
+
+            ExtractorRouter.registrations = { listOf(claimant to listOf(ExtractorDescriptor("Claims", "https://videohost.test"))) }
+            assertTrue(ExtractorRouter.claimsExactly("http://www.videohost.test/e/x", "d".repeat(64)))
+            assertFalse(ExtractorRouter.claimsExactly("https://videohost.example/e/x", "d".repeat(64)), "a like name is no claim")
+            assertFalse(ExtractorRouter.claimsExactly("https://videohost.test/e/x", record.id), "nor is the asker's own extractor")
         } finally { ExtractorRouter.registrations = original }
     }
 
@@ -133,6 +189,9 @@ class ExtractorRoutingTest {
         // A worker cannot route back to itself, whatever visited set it claims.
         val self = ExtractorRouter.answer(host.id, ExtractRequest("https://host.invalid/v/1", visited = listOf("forged"), hops = -5))
         assertEquals(emptyList(), self.links)
+        // Asked for the exact host only, a like name isn't enough.
+        val alike = ExtractorRouter.answer(consumer.id, ExtractRequest("https://hosts.invalid/v/9", exactOnly = true))
+        assertEquals(emptyList(), alike.links)
         // Another worker's request is answered.
         val routed = ExtractorRouter.answer(consumer.id, ExtractRequest("https://host.invalid/v/9", budgetMs = Long.MAX_VALUE))
         assertEquals(listOf("https://cdn.invalid/9.m3u8"), routed.links.map { it.url })

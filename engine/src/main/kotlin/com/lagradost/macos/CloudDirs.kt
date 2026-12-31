@@ -19,8 +19,6 @@ object CloudDirs {
     val logDir: File get() = File(home, "logs")
     /** Private per-installation storage exposed to extensions via Context. */
     val extensionDataDir: File get() = File(home, "extension-data")
-    /** Markers for generations being loaded; a leftover marker means a crash during load. */
-    val loadingMarkerDir: File get() = File(stateDir, "loading")
 
     init {
         home.mkdirs()

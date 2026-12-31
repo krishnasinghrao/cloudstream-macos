@@ -79,7 +79,7 @@ final class LibraryMetadataHydrator {
              AppLock.shared.isLocked ? nil : AppLock.shared.generation
          },
          loadDetails: @escaping @MainActor (String, String) async throws -> DetailsDto = {
-             try await DaemonClient.shared.details(provider: $0, url: $1, background: true)
+             try await DaemonClient.shared.details(provider: $0, url: $1)
          }) {
         self.library = library
         self.backoff = backoff
@@ -98,9 +98,6 @@ final class LibraryMetadataHydrator {
             while !Task.isCancelled {
                 guard let self else { return }
                 let worked = await self.runOnce(appState: appState)
-                // Between busy batches the library hardly changes; between idle
-                // ones its counts by provider may have.
-                if worked == 0, appState.isEngineBootstrapped { await WorkerWarmthReport.sendIfChanged() }
                 await self.pause(worked > 0 ? Self.batchPause : Self.idleInterval)
             }
         }
@@ -155,7 +152,7 @@ final class LibraryMetadataHydrator {
         return await runOnce(
             online: { ConnectivityMonitor.shared.isOnline },
             canUseProviders: {
-                appState.isEngineBootstrapped && appState.player.session == nil && !EpisodeUpdateChecker.shared.isRunning
+                appState.mayUseExtensionsInBackground && !EpisodeUpdateChecker.shared.isRunning
             },
             engineGeneration: { appState.connection.generation }
         )
@@ -218,19 +215,22 @@ final class LibraryMetadataHydrator {
                 worked += 1
 
                 var providerFailed = false
+                var hasEpisodes: Bool?
                 if doProvider {
                     guard await spaced(self.spacingDuration), providersUsable() else { break }
                     do {
                         let details = try await self.loadDetails(item.provider, item.url)
                         guard current() else { break }
                         self.backoff.recordSuccess(item.provider)
+                        hasEpisodes = details.isSeries
                         // Only the captured row is written; a provider payload
                         // cannot redirect the update to another title.
                         let changed = (try? self.library.absorbMetadata(details: details, itemID: item.id, notify: false)) == true
                         if changed { providerFacts += 1 }
                         learned(changed)
                     } catch {
-                        guard current() else { break }
+                        // Also when a video began or the Mac just woke: then it isn't the title's failure.
+                        guard current(), providersUsable() else { break }
                         if Self.isProviderUnavailable(error) {
                             self.unavailableProviders.insert(item.provider)
                         } else {
@@ -245,9 +245,9 @@ final class LibraryMetadataHydrator {
                 // After a failed provider step the title already waits for
                 // its retry; TMDB goes ahead only once that keeps happening.
                 guard doTMDb, tmdbOn, !providerFailed || item.failures >= 2 else { continue }
-                guard let query = try? self.library.tmdbQuery(itemID: item.id) else {
+                guard let query = try? self.library.tmdbQuery(itemID: item.id, hasEpisodes: hasEpisodes) else {
                     // A kind of media TMDB does not list: nothing to ask.
-                    try? self.library.absorbTMDb(nil, itemID: item.id, notify: false)
+                    _ = try? self.library.absorbTMDb(nil, itemID: item.id, notify: false)
                     continue
                 }
                 guard await spaced(self.tmdbSpacingDuration) else { break }
@@ -294,30 +294,5 @@ final class LibraryMetadataHydrator {
     nonisolated static func isProviderUnavailable(_ error: Error) -> Bool {
         if case .http(statusCode: 422, _)? = error as? DaemonClient.DaemonError { return true }
         return false
-    }
-}
-
-/// Tells the engine how many library titles come from each provider, so the
-/// extensions the library relies on are among those it keeps running. Sent
-/// when the engine starts and again only when the counts change.
-@MainActor
-enum WorkerWarmthReport {
-    private static var lastSent: [String: Int]?
-
-    /// The engine forgets the counts when it restarts.
-    static func engineStarted() {
-        lastSent = nil
-    }
-
-    /// Sends the counts when they differ from what the engine last took. An
-    /// emptied library is sent too, once, so the engine stops ranking by the
-    /// titles that are gone; a send that fails is tried again next time.
-    /// - Parameter send: tests' stand-in for the engine; nil posts to it.
-    static func sendIfChanged(library: LibraryStore = .shared,
-                              send: (([String: Int]) async -> Bool)? = nil) async {
-        guard let counts = try? library.libraryTitlesByProvider(), counts != (lastSent ?? [:]) else { return }
-        let taken: Bool
-        if let send { taken = await send(counts) } else { taken = await DaemonClient.shared.reportLibraryTitles(counts) }
-        if taken { lastSent = counts }
     }
 }

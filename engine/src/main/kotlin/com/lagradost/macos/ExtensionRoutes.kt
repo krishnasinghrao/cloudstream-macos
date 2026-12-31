@@ -37,51 +37,32 @@ internal fun Route.extensionRoutes() {
     val manager = RepositoryService.installations
 
     get("/repos") {
-        Metrics.recordRequest("repos")
         call.respond(RepositoryService.listRepositories())
     }
 
-    post("/repos/import") {
-        if (!limited("write")) return@post
-        val request = call.receive<ReposImportRequestDto>()
-        guarded { RepositoryService.importLegacyRepositories(request.urls); call.respond(mapOf("status" to "ok")) }
-    }
-
     post("/repos/register") {
-        Metrics.recordRequest("repos/register")
-        if (!limited("write")) return@post
         val request = call.receive<ReposImportRequestDto>()
         guarded { call.respond(RepositoryService.registerRepositories(request.urls)) }
     }
 
     post("/repos/sync") {
-        Metrics.recordRequest("repos/sync")
-        if (!limited("sync")) return@post
         val request = call.receive<ReposSyncRequestDto>()
         guarded {
             val outcome = RepositoryService.sync(request.repoUrl)
-            var failures = 0
-            val settings = effectiveSettings()
-            if (request.installAll || settings.autoUpdate) {
-                val results = if (request.installAll) outcome.plugins.map { plugin ->
-                    runCatching { manager.install(plugin.repositoryUrl ?: outcome.repository.url, plugin.internalName) }.exceptionOrNull()
-                } else manager.updateAll(outcome.repository.url, actor = InstallationManager.AUTO_UPDATE_ACTOR).map { it.error }
-                failures = results.count { it != null }
-            }
+            val failures = if (!effectiveSettings().autoUpdate) 0 else
+                manager.updateAll(outcome.repository.url, actor = InstallationManager.AUTO_UPDATE_ACTOR).count { it.error != null }
             val refreshed = RepositoryService.listRepositories().firstOrNull { it.url == outcome.repository.url } ?: outcome.repository
             call.respond(refreshed.copy(skippedRepositories = outcome.repository.skippedRepositories,
-                error = refreshed.error ?: if (failures > 0) "$failures extension(s) could not be installed or updated" else null))
+                error = refreshed.error ?: if (failures > 0) "$failures extension(s) could not be updated" else null))
         }
     }
 
     post("/repos/consent") {
-        if (!limited("write")) return@post
         val request = call.receive<RepoConsentRequestDto>()
         guarded { call.respond(RepositoryService.setConsent(request.repoUrl, request.allow)) }
     }
 
     get("/repos/plugins") {
-        Metrics.recordRequest("repos/plugins")
         val repoUrl = call.request.queryParameters["repoUrl"]
         if (repoUrl.isNullOrBlank()) {
             call.respond(HttpStatusCode.BadRequest, ErrorResponseDto(error = "missing repoUrl parameter"))
@@ -91,8 +72,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/repos/remove") {
-        Metrics.recordRequest("repos/remove")
-        if (!limited("write")) return@post
         val request = call.receive<RepoRemoveRequestDto>()
         guarded {
             if (manager.removeRepository(request.repoUrl, request.deleteDownloadedPlugins)) call.respond(mapOf("status" to "ok"))
@@ -101,29 +80,23 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/repos/trust") {
-        Metrics.recordRequest("repos/trust")
-        if (!limited("sync")) return@post
         val request = call.receive<RepoTrustRequestDto>()
         guarded { call.respond(RepositoryService.reTrust(request.repoUrl)) }
     }
 
     get("/plugins") {
-        Metrics.recordRequest("plugins")
         call.respond(RepositoryService.installedPlugins())
     }
 
     post("/plugins/install") {
-        Metrics.recordRequest("plugins/install")
-        if (!limited("write")) return@post
         val request = call.receive<PluginInstallRequestDto>()
         guarded {
-            val record = manager.install(request.repoUrl, request.internalName, request.pluginUrl, request.fileHash, request.allowDowngrade)
+            val record = manager.install(request.repoUrl, request.internalName, request.pluginUrl, request.fileHash)
             call.respond(requireNotNull(RepositoryService.installedPlugin(record.id)))
         }
     }
 
     post("/plugins/update") {
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             val record = manager.update(request.installationId)
@@ -132,13 +105,11 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/plugins/updateAll") {
-        if (!limited("write")) return@post
         val request = runCatching { call.receive<UpdateAllRequestDto>() }.getOrDefault(UpdateAllRequestDto())
         guarded { call.respond(manager.updateAll(request.repoUrl).map { UpdateResultDto(it.installationId, it.name, it.error) }) }
     }
 
     post("/plugins/rollback") {
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             val record = manager.rollback(request.installationId)
@@ -149,20 +120,16 @@ internal fun Route.extensionRoutes() {
     // ---- Extension settings: the extension's own preference keys, typed, edited natively.
 
     get("/plugins/preferences") {
-        Metrics.recordRequest("plugins/preferences")
         val id = call.request.queryParameters["installationId"].orEmpty()
         guarded { call.respond(ExtensionPreferences.describe(id)) }
     }
 
     post("/plugins/preferences") {
-        Metrics.recordRequest("plugins/preferences")
-        if (!limited("write")) return@post
         val request = call.receive<com.lagradost.macos.models.ExtensionPreferencesUpdateRequestDto>()
         guarded { call.respond(ExtensionPreferences.update(request.installationId, request.updates)) }
     }
 
     post("/plugins/retry") {
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             manager.retry(request.installationId)
@@ -171,8 +138,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/plugins/setEnabled") {
-        Metrics.recordRequest("plugins/setEnabled")
-        if (!limited("write")) return@post
         val request = call.receive<PluginEnabledRequestDto>()
         guarded {
             manager.setEnabled(request.installationId, request.enabled)
@@ -181,8 +146,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/plugins/uninstall") {
-        Metrics.recordRequest("plugins/uninstall")
-        if (!limited("write")) return@post
         val request = call.receive<InstallationRequestDto>()
         guarded {
             if (manager.uninstall(request.installationId)) call.respond(mapOf("status" to "ok"))
@@ -191,8 +154,6 @@ internal fun Route.extensionRoutes() {
     }
 
     post("/plugins/config") {
-        Metrics.recordRequest("plugins/config")
-        if (!limited("write")) return@post
         val request = call.receive<PluginConfigRequestDto>()
         guarded {
             val provider = PluginBridge.findProvider(request.providerId)
@@ -218,14 +179,12 @@ internal fun Route.extensionRoutes() {
                 name = provider.name, providerId = id, enabled = DaemonState.isProviderEnabled(id),
                 plugin = provider.sourcePlugin, mainUrl = provider.mainUrl, language = provider.lang,
                 tvTypes = provider.supportedTypes.map { it.name }.sorted(),
-                hasMainPage = provider.hasMainPage, hasQuickSearch = provider.hasQuickSearch,
-                vpnStatus = provider.vpnStatus.name,
+                hasMainPage = provider.hasMainPage, vpnStatus = provider.vpnStatus.name,
             )
         }.sortedBy { it.name.lowercase() })
     }
 
     post("/providers/setEnabled") {
-        if (!limited("write")) return@post
         val request = call.receive<ProviderEnabledRequestDto>()
         guarded {
             val provider = PluginBridge.allProviders().firstOrNull { PluginBridge.providerId(it) == request.providerId }
@@ -240,7 +199,6 @@ internal fun Route.extensionRoutes() {
     get("/extensions/settings") { call.respond(effectiveSettings()) }
 
     post("/extensions/settings") {
-        if (!limited("write")) return@post
         val request = call.receive<ExtensionSettingsUpdateDto>()
         guarded {
             request.autoUpdate?.let { autoUpdate ->
@@ -260,7 +218,6 @@ internal fun Route.extensionRoutes() {
 
     /** Developer mode: import a local `.cs3` the user picked; never enabled automatically. */
     post("/extensions/developer/install") {
-        if (!limited("write")) return@post
         val request = call.receive<com.lagradost.macos.models.DeveloperInstallRequestDto>()
         guarded {
             // SEC-07: Verify developer mode policy authorization before touching or probing host filesystem paths
@@ -269,39 +226,23 @@ internal fun Route.extensionRoutes() {
             }
             DaemonRuntime.policy.requireRepository(DaemonState.DEVELOPER_SOURCE, userInitiated = false)
             DaemonRuntime.policy.requireTier(DaemonState.TrustTier.DEVELOPER)
-            val path = java.nio.file.Path.of(request.path)
-            require(path.isAbsolute && path.fileName?.toString()?.endsWith(".cs3") == true) { "Choose a .cs3 extension file." }
-            require(java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "The file does not exist or is not a regular file." }
-            require(java.nio.file.Files.size(path) <= RepositoryTransport.MAX_ARTIFACT_BYTES) { "The file is larger than 32 MiB." }
-            val record = manager.installDeveloper(java.nio.file.Files.readAllBytes(path), path.fileName.toString())
+            val bytes = ExtensionPreflight.readFile(request.path)
+            val record = manager.installDeveloper(bytes, java.nio.file.Path.of(request.path).fileName.toString())
             call.respond(requireNotNull(RepositoryService.installedPlugin(record.id)))
         }
     }
 
-    post("/extensions/legacy/dismiss") {
-        if (!limited("write")) return@post
-        guarded { manager.dismissLegacyArtifacts(); call.respond(effectiveSettings()) }
-    }
-
     get("/workers/limits") {
-        Metrics.recordRequest("workers/limits")
         call.respond(com.lagradost.macos.worker.WorkerPool.limitsSnapshot())
     }
 
     /** Static `.cs3` inspection against RuntimeProfile (never executes extension code). */
     post("/extensions/preflight") {
-        Metrics.recordRequest("extensions/preflight")
-        if (!limited("preflight")) return@post
         val request = call.receive<com.lagradost.macos.models.ExtensionPreflightRequestDto>()
         guarded {
             // In a process of its own: translating DEX could exhaust the engine's heap.
             call.respond(PreflightProcess.inspect(request.path))
         }
-    }
-
-    get("/extensions/audit") {
-        val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 200
-        call.respond(mapOf("verified" to AuditLog.verify().toString(), "entries" to AuditLog.recent(limit).joinToString("\n")))
     }
 }
 
@@ -312,23 +253,15 @@ internal fun effectiveSettings(): ExtensionSettingsDto {
         autoUpdate = policy.autoUpdate ?: state.extensionSettings.autoUpdate,
         autoUpdateManaged = policy.autoUpdate != null,
         allowCommunityTier = policy.allowCommunityTier,
-        allowLocalObservation = policy.allowLocalObservation,
         allowUserRepositories = policy.allowUserRepositories,
         policyManaged = policy.managed,
         safeMode = DaemonRuntime.safeMode,
-        legacyArtifactsPending = state.unmatchedLegacyArtifacts.size,
         developerMode = state.extensionSettings.developerMode && policy.allowDeveloperExtensions,
         developerModeAllowed = policy.allowDeveloperExtensions,
         lastBackgroundRefresh = BackgroundRefresh.last?.let {
-            com.lagradost.macos.models.BackgroundRefreshDto(it.at, it.repositories, it.syncFailures, it.updated, it.updateFailures)
+            com.lagradost.macos.models.BackgroundRefreshDto(it.at, it.repositories, it.updated)
         },
     )
-}
-
-private suspend fun RoutingContext.limited(group: String): Boolean {
-    if (RateLimiter.check(group)) return true
-    call.respond(HttpStatusCode.TooManyRequests, ExtensionErrorDto(error = "Too many requests; slow down.", code = "rate_limited"))
-    return false
 }
 
 /** Maps every failure to a typed error; cancellation propagates. */

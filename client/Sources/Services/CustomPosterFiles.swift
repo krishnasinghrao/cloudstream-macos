@@ -8,23 +8,9 @@ import UniformTypeIdentifiers
 /// for a poster with no public address, `<id>.backup.jpg` (the smaller copy
 /// a backup carries). The folder is the app's own: the artwork cache never
 /// prunes it.
-struct CustomPosterFiles: Sendable {
+struct CustomPosterFiles: ProfileImageFolder {
+    static let folderName = "Posters"
     let root: URL
-
-    /// Application Support/CloudStream/Posters, or under the isolated test
-    /// root; `storeDirectory` keeps fixtures beside their stores.
-    static func defaultRoot(storeDirectory: URL?) -> URL {
-        if let storeDirectory { return storeDirectory.appendingPathComponent("Posters", isDirectory: true) }
-        if let isolated = AppEnvironment.directory("Posters") { return isolated }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return support.appendingPathComponent("CloudStream", isDirectory: true)
-            .appendingPathComponent("Posters", isDirectory: true)
-    }
-
-    func folder(storeName: String) -> URL {
-        root.appendingPathComponent(storeName, isDirectory: true)
-    }
 
     func imageURL(id: String, storeName: String) -> URL {
         folder(storeName: storeName).appendingPathComponent(id).appendingPathExtension("jpg")
@@ -32,11 +18,6 @@ struct CustomPosterFiles: Sendable {
 
     func backupURL(id: String, storeName: String) -> URL {
         folder(storeName: storeName).appendingPathComponent(id + ".backup").appendingPathExtension("jpg")
-    }
-
-    func prepareFolder(storeName: String) throws {
-        try FileManager.default.createDirectory(at: folder(storeName: storeName), withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
     }
 
     /// Crops `data` to `crop` (fractions of the image, nil = whole), and
@@ -89,54 +70,10 @@ struct CustomPosterFiles: Sendable {
         try? FileManager.default.removeItem(at: backupURL(id: id, storeName: storeName))
     }
 
-    /// Removes a deleted profile's whole poster folder.
-    func removeFolder(storeName: String) {
-        guard !storeName.isEmpty, storeName != ".", storeName != "..", !storeName.contains("/") else { return }
-        try? FileManager.default.removeItem(at: folder(storeName: storeName))
-    }
-
-    /// Removes files no title points to any more. Files written in the last
-    /// `grace` seconds are kept: a poster is written before its title is
-    /// saved.
-    func prune(storeName: String, keeping ids: Set<String>, grace: TimeInterval = 600, now: Date = Date()) {
-        let folder = folder(storeName: storeName)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
-                                                                         options: [.skipsHiddenFiles]) else { return }
-        for file in files {
-            let name = file.deletingPathExtension().lastPathComponent
-            let id = name.hasSuffix(".backup") ? String(name.dropLast(".backup".count)) : name
-            guard !ids.contains(id) else { continue }
-            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            guard now.timeIntervalSince(modified) > grace else { continue }
-            try? FileManager.default.removeItem(at: file)
-        }
-    }
-
-    /// Decodes a kept poster for display, at most `maxDimension` on its
-    /// longest side. Runs off the main thread.
-    static func load(_ url: URL, maxDimension: Int) async -> NSImage? {
-        await Task.detached(priority: .userInitiated) { () -> NSImage? in
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-            return BoundedImageDecoder.decode(data, maxDimension: maxDimension)?.image
-        }.value
-    }
-
-    /// An image file's size in pixels, orientation applied, read from its
-    /// header (a small decode reported 1024 px for any
-    /// large picture). nil when it isn't an image the Mac can read within
-    /// the decoder's pixel budget.
-    static func pixelSize(of data: Data) -> CGSize? {
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard BoundedImageDecoder.sourcePixels(of: data) != nil,
-              let source = CGImageSourceCreateWithData(data as CFData, options),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              width > 0, height > 0 else { return nil }
-        // EXIF orientations 5 to 8 turn the picture a quarter: width and
-        // height swap once it is shown upright.
-        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
-        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    /// `<id>.jpg` or `<id>.backup.jpg`; nothing else belongs in the folder.
+    static func id(ofFile name: String) -> String? {
+        let base = (name as NSString).deletingPathExtension
+        return base.hasSuffix(".backup") ? String(base.dropLast(".backup".count)) : base
     }
 
     /// The image cropped and scaled to fit `maxDimension`, as an opaque JPEG.

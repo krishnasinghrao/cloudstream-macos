@@ -10,6 +10,8 @@ private actor ExtensionAPIFixture: ExtensionsAPI {
     var installed: [PluginDto] = []
     var failReads = false
     var syncCount = 0
+    private var onSync: (@Sendable () async -> Void)?
+    func duringSync(_ action: (@Sendable () async -> Void)?) { onSync = action }
     var synced: [String] = []
     var skipped: [SkippedRepositoryDto]?
     func skip(_ repositories: [SkippedRepositoryDto]?) { skipped = repositories }
@@ -60,9 +62,9 @@ private actor ExtensionAPIFixture: ExtensionsAPI {
     func finishCatalog(_ url: String, values: [RepoPluginDto]) {
         heldCatalogs.removeValue(forKey: url)?.resume(returning: values)
     }
-    func syncRepo(_ repoUrl: String, installAll: Bool) async throws -> RepositoryDto {
-        XCTAssertFalse(installAll)
+    func syncRepo(_ repoUrl: String) async throws -> RepositoryDto {
         syncCount += 1
+        await onSync?()
         synced.append(repoUrl)
         var repo = repository(repoUrl)
         repositories.removeAll { $0.url == repoUrl }
@@ -117,7 +119,6 @@ private actor ExtensionAPIFixture: ExtensionsAPI {
     func reTrustRepository(_ repoUrl: String) async throws -> RepositoryDto { repository(repoUrl) }
     func extensionSettings() async throws -> ExtensionSettingsDto { settings }
     func setAutoUpdate(_ enabled: Bool) async throws -> ExtensionSettingsDto { ExtensionSettingsDto(autoUpdate: enabled) }
-    func dismissLegacyExtensions() async throws -> ExtensionSettingsDto { ExtensionSettingsDto() }
     var importedPaths: [String] = []
     func setDeveloperMode(_ enabled: Bool) async throws -> ExtensionSettingsDto {
         settings.developerMode = enabled
@@ -136,7 +137,7 @@ private func plugin(_ id: String, enabled: Bool = true) -> PluginDto {
 }
 
 private func repository(_ url: String) -> RepositoryDto {
-    RepositoryDto(name: url, url: url, description: nil, iconUrl: nil, manifestVersion: 1,
+    RepositoryDto(name: url, url: url, description: nil, iconUrl: nil,
                   pluginCount: 1, status: "ok", error: nil, verified: false, keyFingerprint: nil)
 }
 
@@ -172,12 +173,12 @@ final class ExtensionsStoreTests: XCTestCase {
         var announced: [[String]] = []
         store.notifyAutoUpdates = { announced.append($0) }
         var settings = ExtensionSettingsDto()
-        settings.lastBackgroundRefresh = BackgroundRefreshDto(at: 1_000, repositories: 1, syncFailures: 0, updated: ["Alpha", "Beta"])
+        settings.lastBackgroundRefresh = BackgroundRefreshDto(at: 1_000, repositories: 1, updated: ["Alpha", "Beta"])
         await api.configure(settings: settings)
         await store.refresh()
         await store.refresh()
         XCTAssertEqual(announced, [["Alpha", "Beta"]])
-        settings.lastBackgroundRefresh = BackgroundRefreshDto(at: 2_000, repositories: 1, syncFailures: 0, updated: [])
+        settings.lastBackgroundRefresh = BackgroundRefreshDto(at: 2_000, repositories: 1, updated: [])
         await api.configure(settings: settings)
         await store.refresh()
         XCTAssertEqual(announced.count, 1, "a refresh without updates posts nothing")
@@ -240,11 +241,9 @@ final class ExtensionsStoreTests: XCTestCase {
             XCTAssertNil(store.operationError)
         }
 
-        let json = #"{"name":"r","url":"https://r.invalid","status":"ok","skippedRepositories":[{"url":"https://a.invalid","reason":"Timed out"}]}"#
+        let json = #"{"name":"r","url":"https://r.invalid/repo.json","description":null,"iconUrl":null,"pluginCount":1,"status":"ok","error":null,"verified":false,"keyFingerprint":null,"tier":"community","consented":false,"consentRequired":true,"lastSyncedAt":null,"installedCount":0,"discoveredVia":null,"allowedByPolicy":true,"skippedRepositories":[{"url":"https://a.invalid","reason":"Timed out"}]}"#
         let repo = try JSONDecoder().decode(RepositoryDto.self, from: Data(json.utf8))
         XCTAssertEqual(repo.skippedRepositories, [SkippedRepositoryDto(url: "https://a.invalid", reason: "Timed out")])
-        let older = try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid","status":"ok"}"#.utf8))
-        XCTAssertNil(older.skippedRepositories, "an engine without the field")
     }
 
     func testSyncAllIncludesRepositoriesWhosePageIsGone() async {
@@ -258,6 +257,32 @@ final class ExtensionsStoreTests: XCTestCase {
         await store.syncAll()
         let synced = await api.synced
         XCTAssertEqual(synced, ["https://page.invalid", "https://orphan.invalid"], "a child refreshes through its page")
+    }
+
+    func testEveryChangeAnnouncesTheNewSetup() async {
+        let api = ExtensionAPIFixture()
+        let store = ExtensionsStore(api: api)
+        var announced: [[String]] = []
+        store.onRefreshed = { announced.append(store.repositories.map(\.url)) }
+        await store.addRepository("https://added.invalid")
+        await store.removeRepository(repository("https://added.invalid"))
+        XCTAssertEqual(announced, [["https://added.invalid"], []])
+        await api.configure(repositories: [], failReads: true)
+        await store.refresh()
+        XCTAssertEqual(announced.count, 2, "an unread list is no setup")
+    }
+
+    func testARepositoryRemovedDuringSyncAllStaysAway() async {
+        let api = ExtensionAPIFixture()
+        let store = ExtensionsStore(api: api)
+        let first = repository("https://first.invalid"), second = repository("https://second.invalid")
+        await api.configure(repositories: [first, second])
+        await store.refresh()
+        await api.duringSync { await store.removeRepository(second) }
+        await store.syncAll()
+        let synced = await api.synced
+        XCTAssertEqual(synced, ["https://first.invalid"])
+        XCTAssertEqual(store.repositories.map(\.url), ["https://first.invalid"])
     }
 
     func testOldEngineResponseCannotPublishAfterReconnect() async {
@@ -391,21 +416,6 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertTrue(store.pluginActivities.isEmpty)
     }
 
-    func testDisableAllRetriesWhenTheDaemonWriteLimitIsReached() async {
-        let api = ExtensionAPIFixture()
-        await api.configureInstalled([plugin("a")])
-        let store = ExtensionsStore(api: api)
-        await store.refresh()
-        await api.fail(with: DaemonClient.DaemonError.extensionFailure(code: "rate_limited", message: "Slow down."))
-
-        await store.disableAll()
-
-        let attempts = await api.enableAttempts
-        XCTAssertEqual(attempts, ["a", "a"])
-        XCTAssertFalse(store.plugins[0].enabled)
-        XCTAssertNil(store.operationError)
-    }
-
     func testDisableAllBlocksDuplicateBatchesAndConcurrentEnables() async {
         let api = ExtensionAPIFixture()
         await api.configureInstalled([plugin("a"), plugin("off", enabled: false)])
@@ -469,7 +479,6 @@ final class ExtensionsStoreTests: XCTestCase {
     func testUpdateAllReportsFailuresPerExtension() async {
         let store = ExtensionsStore(api: ExtensionAPIFixture())
         await store.updateAll()
-        XCTAssertEqual(store.lastUpdateResults.count, 2)
         XCTAssertEqual(store.operationError, "B: boom")
     }
 
@@ -507,7 +516,7 @@ final class ExtensionsStoreTests: XCTestCase {
 
     /// A typed engine failure reaches the user as its public message and code, not a generic HTTP error.
     func testTypedOperationFailureIsSurfacedFromAnErrorResponse() throws {
-        let body = #"{"error":"provider failure","detail":"The provider returned no data for this operation.","failure":{"code":"provider_no_data","stage":"extraction","requestId":"r-1","publicMessage":"The provider returned no data for this operation.","retryable":false,"installationId":null,"providerId":"x:P","redactedCause":"ProviderNoDataException","remoteStatus":null,"elapsedMs":0}}"#
+        let body = #"{"error":"provider failure","detail":"The provider returned no data for this operation.","failure":{"code":"provider_no_data","stage":"extraction","publicMessage":"The provider returned no data for this operation.","retryable":false,"installationId":null,"providerId":"x:P","redactedCause":"ProviderNoDataException","remoteStatus":null}}"#
         let response = HTTPURLResponse(url: URL(string: "http://127.0.0.1/links")!, statusCode: 404, httpVersion: nil, headerFields: nil)!
         XCTAssertThrowsError(try DaemonClient.validate(response, data: Data(body.utf8))) { error in
             let failure = error as? DaemonClient.DaemonError
@@ -549,7 +558,7 @@ final class ExtensionsStoreTests: XCTestCase {
     /// The per-extension diagnostic tests that extension's providers and names the failing stage.
     func testDiagnoseTestsTheExtensionsProvidersAndReportsFailedStages() async throws {
         let api = ExtensionAPIFixture()
-        await api.setTestResults([ProviderTestResultDto(provider: "P", status: "partial", steps: [
+        await api.setTestResults([ProviderTestResultDto(provider: "P", providerId: "diag:P", status: "partial", steps: [
             ProviderTestStepDto(name: "search", ok: true, latencyMs: 5, detail: nil),
             ProviderTestStepDto(name: "links", ok: false, latencyMs: 9, detail: "No links"),
         ])])
@@ -612,21 +621,14 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertFalse(valid.safeModeOnly)
     }
 
-    func testSignedRepositoriesNeedConsentAndVerifiedOnesDoNot() throws {
-        let signed = try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid/repo.json","status":"ok","verified":false,"tier":"signed","keyFingerprint":"ab:cd","consentRequired":true}"#.utf8))
+    /// The engine sends every field, so an answer without one is refused, not guessed.
+    func testARepositorySaysWhetherItNeedsConsent() throws {
+        let signed = try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid/repo.json","description":null,"iconUrl":null,"pluginCount":1,"status":"ok","error":null,"verified":false,"keyFingerprint":"ab:cd","tier":"signed","consented":false,"consentRequired":true,"lastSyncedAt":null,"installedCount":0,"discoveredVia":null,"allowedByPolicy":true}"#.utf8))
         XCTAssertEqual(signed.tier, "signed")
         XCTAssertTrue(signed.consentRequired)
-        let pinned = try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid/repo.json","status":"ok","verified":true,"tier":"verified","consentRequired":false}"#.utf8))
+        let pinned = try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid/repo.json","description":null,"iconUrl":null,"pluginCount":1,"status":"ok","error":null,"verified":true,"keyFingerprint":null,"tier":"verified","consented":false,"consentRequired":false,"lastSyncedAt":null,"installedCount":0,"discoveredVia":null,"allowedByPolicy":true}"#.utf8))
         XCTAssertFalse(pinned.consentRequired)
-        let older = try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid/repo.json","status":"ok","verified":false,"tier":"community"}"#.utf8))
-        XCTAssertTrue(older.consentRequired, "an engine that omits the field still asks for consent")
-    }
-
-    func testRepositoryDecodingDefaultsTierFromLegacyVerifiedFlag() throws {
-        let json = #"{"name":"r","url":"https://r.invalid/repo.json","status":"ok","verified":true,"pluginCount":1,"manifestVersion":1}"#
-        let repo = try JSONDecoder().decode(RepositoryDto.self, from: Data(json.utf8))
-        XCTAssertEqual(repo.tier, "verified")
-        XCTAssertFalse(repo.consented)
+        XCTAssertThrowsError(try JSONDecoder().decode(RepositoryDto.self, from: Data(#"{"name":"r","url":"https://r.invalid/repo.json","status":"ok","verified":true}"#.utf8)))
     }
 
     func testProviderKeyPrefersStableIdentity() {

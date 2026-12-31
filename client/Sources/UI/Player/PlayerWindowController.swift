@@ -311,6 +311,7 @@ final class PlayerWindowController: NSObject, NSWindowDelegate {
 
     /// If a custom transition fails, restore a consistent windowed state.
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        player?.isFullScreen = false
         if let windowedFrame {
             window.setFrame(windowedFrame, display: true)
         }

@@ -100,13 +100,6 @@ the current store's WAL/SHM beside the restored standalone snapshot; they belong
 to the preserved current database, not the restored copy. This is
 operator recovery, not an automatic downgrade or a JSON import of downloads.
 
-The frozen old-schema fixture is compiled separately as module `CloudStream`.
-Run `bash scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
-to execute its upgrade/recovery, WAL, transaction-failure, profile-rollback
-and separate-process kill/reopen checks. Ordinary unit selection explicitly skips the external fixture when its
-tool is absent; the compatibility command must execute it without a skip.
-
-
 Local download placeholders are intentionally outside portable backup identity.
 Their new durable key is `local-download-v2:<shared DownloadRecord UUID>`;
 legacy path keys are mapped only with unique shared-record evidence through the
@@ -197,3 +190,26 @@ are a union, and the titles are listed in the restore result.
 Older application versions cannot read `kind: movie` rows as anything but an
 episode with unfamiliar data and do not know the new fields; v2 was already
 refused by v1 readers. No automatic downgrade is offered.
+
+## No upgrade from before 1.0 (2026-12-31)
+
+1.0.0, the first published version, already wrote the present schema's migration
+record, history rows and download identities. The copy of an older schema, the
+search for it at each opening, the history backfill, the mapping of downloads by
+their path and the separately compiled old model with its script are gone. What
+stays is the verified copy before titles get a new identity; the newest five of
+each kind are kept, as for mirrored titles. A title that couldn't be given its
+identity never keeps the library shut: it opens as it was, and the banner offers
+to try again.
+
+## Backups off the main thread, and a library that won't open (2026-12-31)
+
+The daily backups and the copy before a restore are read and written off the
+main thread, one run at a time; none starts while a restore writes the library,
+and a restore begins only after its copy is finished. An extension setup that
+waits to be finished is kept as its lists alone, not with the whole backup.
+
+A library file that can't be opened can be set aside: its files, stills and
+chosen posters move to `Damaged Library <date>` beside the backups' folder,
+nothing is deleted, and an empty library opens in its place, to be filled from a
+daily backup.

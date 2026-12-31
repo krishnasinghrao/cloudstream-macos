@@ -17,10 +17,8 @@ class DaemonLockTest {
     }
 
     @Test
-    fun `lock transition purges solve cookies and keeps download relay sessions`() {
-        // Seed solve cookie
-        SolveBridge.applySolvedCookies("https://example.com/stream", "cf_clearance=secret123")
-        assertNotNull(SolveBridge.cookieHeaderFor("https://example.com/stream"))
+    fun `the lock keeps what a download waits for, a site check and its relay session`() {
+        val check = SolveBridge.newTask("https://example.com/stream", shared = false)
 
         // Seed media relay session
         val reg = MediaRelay.register(listOf(MediaRelay.Resource("https://example.com/video.mp4", emptyMap())))
@@ -31,8 +29,9 @@ class DaemonLockTest {
         DaemonLock.setLocked(true)
         assertTrue(DaemonLock.isLocked)
 
-        // Solved cookies are purged; relay sessions stay, since downloads continue behind the lock
-        assertNull(SolveBridge.cookieHeaderFor("https://example.com/stream"))
+        assertTrue(SolveBridge.listPending().any { it.taskId == check.taskId })
+        assertFalse(check.deferred.isCancelled)
+        SolveBridge.cancel(check)
         assertEquals(1, MediaRelay.activeSessions)
         MediaRelay.revoke(reg.sessionId)
 
@@ -49,14 +48,13 @@ class DaemonLockTest {
         "/media/complete" to """{"taskId":"absent"}""",
         "/webview/complete" to """{"commandId":"absent"}""",
         "/webview/event" to """{"session":"absent","event":{"kind":"finished"}}""",
+        "/network/changed" to "",
     )
 
     @Test
     fun `daemon rejects operations when locked and permits health and lock routes`() = RouteHarness().use { http ->
         // Initially unlocked
-        val initialLock = http.get("/lock")
-        assertEquals(200, initialLock.status)
-        assertFalse(initialLock.json.jsonObject["locked"]!!.jsonPrimitive.boolean)
+        assertFalse(DaemonLock.isLocked)
 
         // Lock daemon via POST /lock
         val lockResp = http.post("/lock", """{"locked": true}""")
@@ -83,12 +81,7 @@ class DaemonLockTest {
         for (path in listOf("/search/stream?q=x", "/providers")) assertEquals(423, http.get(path).status, path)
         assertEquals(423, http.post("/links/stream", """{"plugin":"x","data":"y"}""").status)
 
-        // /lock remains accessible when locked
-        val statusWhileLocked = http.get("/lock")
-        assertEquals(200, statusWhileLocked.status)
-        assertTrue(statusWhileLocked.json.jsonObject["locked"]!!.jsonPrimitive.boolean)
-
-        // Unlock daemon via POST /lock
+        // Unlock daemon via POST /lock, which stays open when locked
         val unlockResp = http.post("/lock", """{"locked": false}""")
         assertEquals(200, unlockResp.status)
         assertFalse(unlockResp.json.jsonObject["locked"]!!.jsonPrimitive.boolean)

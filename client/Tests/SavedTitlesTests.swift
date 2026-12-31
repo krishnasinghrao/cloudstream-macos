@@ -78,7 +78,6 @@ final class SavedTitlesTests: XCTestCase {
 
         try store.removeFromLibrary(itemIDs: [item.id])
         XCTAssertTrue(try store.favorites.isEmpty)
-        XCTAssertEqual(try store.libraryTitlesByProvider(), ["P": 2])
         try assertCurrent(store, count: 3, "removed from the lists")
     }
 
@@ -147,7 +146,7 @@ final class SavedTitlesTests: XCTestCase {
                                        destinationPath: file, statusRaw: 4)
         try store.markDownloaded(downloadID: id, provider: "P", url: file, title: "File")
         try assertCurrent(store, count: 2, "downloaded")
-        try store.removeDownloadedEntry(downloadID: id, provider: "P", url: file)
+        try store.removeDownloadedEntry(downloadID: id)
         try assertCurrent(store, count: 1, "download deleted")
     }
 }

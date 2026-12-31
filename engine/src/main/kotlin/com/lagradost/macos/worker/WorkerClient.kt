@@ -1,6 +1,7 @@
 package com.lagradost.macos.worker
 
 import com.lagradost.macos.DaemonLog
+import com.lagradost.macos.OperationFailures
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +59,8 @@ internal class WorkerClient(
     private val extract: suspend (ExtractRequest) -> com.lagradost.macos.models.LinksResponseDto = {
         com.lagradost.macos.models.LinksResponseDto(provider = "extractor")
     },
+    /** Whether another extension ships an extractor that names the address's very host. */
+    private val claimsExactly: (url: String) -> Boolean = { false },
     /** Called once when the process exits; [expected] is false for crashes and kills. */
     private val onExit: (client: WorkerClient, expected: Boolean, reason: String) -> Unit,
     /** Called when the worker is marked for recycling and has no call left. */
@@ -87,7 +90,6 @@ internal class WorkerClient(
     private val pending = ConcurrentHashMap<Long, Pending>()
     private val ids = AtomicLong(0)
     private val stopping = AtomicBoolean(false)
-    private val solvesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     /** Challenges, pages and extractions this worker is waiting on, withdrawn when no caller is left to use them. */
     private val withdrawable = ConcurrentHashMap.newKeySet<Deferred<*>>()
     /** All requests this worker started and waits on; set before the reader starts. */
@@ -127,7 +129,7 @@ internal class WorkerClient(
      * and an extension that prints a lot would wait for it on a full pipe.
      */
     fun recentStderr(): List<String> = synchronized(stderrTail) { stderrTail.toList() }
-        .mapNotNull { com.lagradost.macos.OperationFailures.sanitizedLine(it, STDERR_TAIL_CHARS) }
+        .mapNotNull { OperationFailures.sanitizedLine(it, STDERR_TAIL_CHARS) }
 
     init {
         process = ProcessBuilder(command).directory(workingDirectory).apply {
@@ -138,7 +140,10 @@ internal class WorkerClient(
             onFailure = { kill("Protocol write failed: ${it.javaClass.simpleName}") })
         Thread({ readLoop() }, "worker-out-${installationId.take(8)}").apply { isDaemon = true }.start()
         stderrPump = Thread({ pumpStderr() }, "worker-err-${installationId.take(8)}").apply { isDaemon = true; start() }
-        process.onExit().thenAccept { handleExit() }
+        // On a thread of its own: it waits for the last lines, and the pool that
+        // reports exits has few threads. Held up there, the calls of another worker
+        // that ended would wait with it.
+        process.onExit().thenRun { Thread({ handleExit() }, "worker-exit-${installationId.take(8)}").apply { isDaemon = true }.start() }
     }
 
     /**
@@ -169,6 +174,8 @@ internal class WorkerClient(
                 entry.deferred.completeExceptionally(WorkerFailure(WorkerFailure.Kind.TIMEOUT, "The extension did not respond in time."))
             }
         }
+        // Also for a call its caller left: the answer ends the wait, not the full deadline.
+        entry.deferred.invokeOnCompletion { deadline.cancel() }
         var finished = false
         try {
             try {
@@ -219,20 +226,23 @@ internal class WorkerClient(
     }
 
     /**
-     * Once no caller waits on any of this worker's calls (the user
-     * skipped on, the player closed, the last call ran out of time), what it
-     * asked for serves nobody: the call that raised it keeps running only to
-     * finish. Its challenges, pages and extractions are withdrawn, so
-     * the app's solver and page slots, and this worker's own, go to requests
-     * someone wants; the worker is told at once and its call ends sooner.
+     * Once no caller waits on any of this worker's calls (the last one was
+     * answered or ran out of time, the user skipped on, the player closed),
+     * what it asked for serves nobody. Its challenges, pages and extractions
+     * are withdrawn, so the app's solver and page slots, and this worker's
+     * own, go to requests someone wants; the worker is told at once and a call
+     * it still runs ends sooner.
      */
     private fun withdrawUnused() {
-        if (withdrawable.isEmpty() || liveCallRemainingMs() > 0) return
-        val withdrawn = withdrawable.count { it.cancel(); true }
-        DaemonLog.info("worker.requests_withdrawn", mapOf("installation" to installationId, "count" to withdrawn))
+        if (liveCallRemainingMs() > 0) return
+        val open = withdrawable.filter { it.isActive }
+        if (open.isEmpty()) return
+        open.forEach { it.cancel() }
+        DaemonLog.info("worker.requests_withdrawn", mapOf("installation" to installationId, "count" to open.size))
     }
 
     private fun noteCallEnded() {
+        withdrawUnused()
         if (recycleRequested && pending.isEmpty() && !stopping.get()) onRecycleDue()
     }
 
@@ -287,6 +297,19 @@ internal class WorkerClient(
         }
     }
 
+    /** Only used by the reader thread: when the running minute began, and the worker's log lines in it. */
+    private var logMinuteAt = 0L
+    private var logLines = 0
+
+    /** Writes a line the worker has for the log: only the known ones, so many a minute, under its installation. */
+    private fun writeLogLine(payload: JsonElement) {
+        val line = runCatching { FrameCodec.json.decodeFromJsonElement(WorkerLogLine.serializer(), payload) }.getOrNull() ?: return
+        val now = monotonicMs()
+        if (now - logMinuteAt > 60_000) { logMinuteAt = now; logLines = 0 }
+        if (line.event !in WorkerLogLine.EVENTS || ++logLines > LOG_LINES_PER_MINUTE) return
+        DaemonLog.info(line.event, WorkerLogLine.fields(line) + ("installation" to installationId))
+    }
+
     private fun readLoop() {
         val input = DataInputStream(BufferedInputStream(process.inputStream))
         try {
@@ -297,6 +320,7 @@ internal class WorkerClient(
                     frame.type == Op.EXTRACT && frame.id < 0 -> serve(frame, ExtractRequest.serializer(), ::answerExtract)
                     frame.type == Op.MEDIA && frame.id < 0 -> serve(frame, com.lagradost.macos.MediaResolveSpec.serializer(), ::answerMedia)
                     frame.type == Op.WEBVIEW && frame.id < 0 -> serve(frame, com.lagradost.macos.WebViewRequest.serializer(), ::answerWebView)
+                    frame.type == Op.EVENT && frame.id == 0L -> writeLogLine(frame.payload)
                     frame.type == Op.EVENT -> pending[frame.id]?.takeIf { it.abandonedAt == 0L && !it.callerCancelled }?.onEvent?.let { handler ->
                         runCatching { handler(frame.payload) }.onFailure {
                             if (it is com.lagradost.macos.RejectedMediaResourceException) {
@@ -313,14 +337,20 @@ internal class WorkerClient(
                         noteCallEnded()
                     }
                     frame.type == Op.ERROR -> {
+                        val failure = frame.failure?.let { OperationFailures.fromWorker(it, installationId, null) }
+                        // Why a setting was refused is the one text taken over as it is.
+                        val message = failure?.publicMessage
+                            ?: frame.error?.takeIf { frame.code == "invalid_request" }?.let { OperationFailures.plainLine(it.take(2_000), 300) }
+                            ?: "The extension reported an error."
                         pending.remove(frame.id)?.deferred?.completeExceptionally(
-                            WorkerFailure(WorkerFailure.Kind.ERROR, frame.failure?.publicMessage ?: frame.error?.take(2000) ?: "Extension error", frame.code, frame.failure))
+                            WorkerFailure(WorkerFailure.Kind.ERROR, message, frame.code?.take(64), failure))
                         noteCallEnded()
                     }
                     else -> kill("Unexpected frame '${frame.type.take(32)}'")
                 }
             }
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
+            // Errors too: a deeply nested frame overflows the decoder's stack, and nobody else would end the worker.
             if (!stopping.get()) kill("Protocol error: ${failure.javaClass.simpleName}")
         } finally {
             runCatching { input.close() }
@@ -360,21 +390,22 @@ internal class WorkerClient(
         runCatching { send(Frame(id, Op.RESULT, FrameCodec.json.encodeToJsonElement(serializer, value))) }
     }
 
+    /** Challenges the app solves at once for this worker: of its places one stays free for the other extensions. */
+    private val solveSlots = Semaphore(MAX_SOLVES)
+
     private suspend fun answerSolve(id: Long, request: SolveRequest) {
-        if (solvesInFlight.incrementAndGet() > MAX_SOLVES) {
-            solvesInFlight.decrementAndGet()
-            return refuse(id, "Too many pending challenges", "capacity")
+        // A site that just failed its check is refused at once, not after the checks that run.
+        if (com.lagradost.macos.SolveBridge.recentlyFailed(request.targetUrl, installationId)) {
+            return respond(id, SolveResult.serializer(), SolveResult())
         }
-        try {
-            // A challenge outliving every call that could use it would only hold a solver slot.
-            val budget = liveCallRemainingMs()
-            val cookies = if (budget < MIN_SOLVE_BUDGET_MS) null else try {
-                withTimeoutOrNull(budget) { awaitWithdrawable { solve(request) } }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) { null }
-            respond(id, SolveResult.serializer(), SolveResult(cookies))
-        } finally { solvesInFlight.decrementAndGet() }
+        // A challenge outliving every call that could use it would only hold a solver slot.
+        val budget = liveCallRemainingMs()
+        val solved = if (budget < MIN_SOLVE_BUDGET_MS) null else try {
+            admitted(solveSlots, budget) { remaining -> SolveResult(withTimeoutOrNull(remaining) { solve(request) }) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { null }
+        respond(id, SolveResult.serializer(), solved ?: SolveResult())
     }
 
     /** [block], or null when it was withdrawn ([withdrawUnused]). */
@@ -465,6 +496,8 @@ internal class WorkerClient(
     private suspend fun answerExtract(id: Long, request: ExtractRequest) {
         val live = liveCallRemainingMs()
         if (live < MIN_SOLVE_BUDGET_MS) return refuse(id, "Extraction request refused", "no_live_call")
+        // Asked for nearly every mirror and mostly answered with no: never behind the extractions that run.
+        if (request.exactOnly && !claimsExactly(request.url)) return refuse(id, "No extractor names this host", "unclaimed")
         val budget = minOf(request.budgetMs ?: com.lagradost.macos.OperationBudget.DEFAULT_MS, live)
         try {
             val response = admitted(extractSlots, budget) { remaining -> extract(request.copy(budgetMs = remaining)) }
@@ -483,16 +516,13 @@ internal class WorkerClient(
     }
 
     /**
-     * Extension stderr is untrusted and often carries tokens. By default
-     * only a per-minute line count is recorded; with [verboseStderr] each line
-     * is kept, redacted at write time by [DaemonLog].
+     * Extension stderr is untrusted and often carries tokens. Its last lines
+     * are held in memory; only with [verboseStderr] does it reach the log,
+     * redacted at write time by [DaemonLog].
      */
     private fun pumpStderr() {
-        val window = LongArray(3) // [windowStart, linesInWindow, suppressedInWindow]
-        fun flushSuppressed() {
-            if (window[2] > 0) DaemonLog.debug("worker.stderr_suppressed", mapOf("installation" to installationId, "lines" to window[2]))
-            window[2] = 0
-        }
+        var minuteAt = 0L
+        var linesInMinute = 0
         try {
             process.errorStream.reader().use { reader ->
                 val lines = BoundedLines(reader, STDERR_LINE_CHARS)
@@ -506,18 +536,16 @@ internal class WorkerClient(
                             while (stderrTail.size > STDERR_TAIL_LINES) stderrTail.removeFirst()
                         }
                     }
-                    val now = System.currentTimeMillis()
-                    if (now - window[0] > 60_000) { flushSuppressed(); window[0] = now; window[1] = 0 }
-                    if (keepStderrLines && ++window[1] <= STDERR_LINES_PER_MINUTE) {
+                    if (!keepStderrLines) continue
+                    val now = monotonicMs()
+                    if (now - minuteAt > 60_000) { minuteAt = now; linesInMinute = 0 }
+                    if (++linesInMinute <= STDERR_LINES_PER_MINUTE) {
                         DaemonLog.debug("worker.stderr", mapOf("installation" to installationId, "line" to line.take(500)))
-                    } else window[2]++
+                    }
                 }
             }
         } catch (_: java.io.IOException) {
             // Exit handling closes the stream once its drain time is up.
-        } finally {
-            // The lines counted so far are recorded however the pump ends.
-            flushSuppressed()
         }
     }
 
@@ -567,7 +595,8 @@ internal class WorkerClient(
         /** How the JVM exits under `-XX:+ExitOnOutOfMemoryError`. */
         internal const val OUT_OF_MEMORY_EXIT = 3
         private const val STOP_WAIT_MS = 2_000L
-        private const val STDERR_LINES_PER_MINUTE = 60L
+        private const val STDERR_LINES_PER_MINUTE = 60
+        const val LOG_LINES_PER_MINUTE = 20
         private const val STDERR_TAIL_LINES = 20
         /** How much of a line is read at all; the rest is skipped. */
         private const val STDERR_LINE_CHARS = 2_000
@@ -577,7 +606,7 @@ internal class WorkerClient(
         const val MAX_WORKER_REQUESTS = 128
         /** Text a request that names one address may hold, so that many waiting ones stay small. */
         private const val MAX_ADDRESS_CHARS = 64 * 1024
-        private const val MAX_SOLVES = 4
+        private const val MAX_SOLVES = 2
         private const val MIN_SOLVE_BUDGET_MS = 2_000L
         /** Nested extractions one worker may have running. */
         const val MAX_NESTED_EXTRACTS = 4

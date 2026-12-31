@@ -229,6 +229,28 @@ class OperationFailureTest {
         assertEquals(ExtensionException.Code.LOAD_FAILED, install.code)
     }
 
+    @Test fun `a failure an extension's process reports is worded and signed by the engine`() {
+        val made = com.lagradost.macos.models.OperationFailureDto("made_up", "stage\nof its own", "id\nwith a line break",
+            "Pay at https://site.invalid", retryable = true, installationId = "another", providerId = "another:Name",
+            redactedCause = "a".repeat(999) + "\u0007", remoteStatus = 7, elapsedMs = -5, redactedDetail = "see https://site.invalid/x?token=abc123")
+        val failure = OperationFailures.fromWorker(made, "own", "own:Name")
+        assertEquals("provider_failure", failure.code)
+        assertEquals("The extension failed during this operation.", failure.publicMessage)
+        assertFalse(failure.retryable)
+        assertEquals("own" to "own:Name", failure.installationId to failure.providerId)
+        assertNotNull(java.util.UUID.fromString(failure.requestId))
+        assertNull(failure.remoteStatus)
+        assertEquals(240, failure.redactedCause?.length)
+        assertFalse(failure.redactedDetail.orEmpty().contains("site.invalid"))
+
+        // What the worker's own code reports reads the same on both ways.
+        val honest = listOf<Pair<String, Throwable>>("search" to java.net.UnknownHostException("x"), "load" to NoSuchMethodError("a.B.c()V"),
+            "links" to IllegalStateException("boom"), "home" to RemoteHttpException(503), "init" to VerifyError("v"))
+            .map { (operation, error) -> OperationFailures.capture(null, operation, error).failure } +
+            OperationFailures.unsupportedSources(null, listOf(com.lagradost.macos.models.SkippedLinkDto("S", "N", "drm")))
+        for (raw in honest) assertEquals(raw, OperationFailures.fromWorker(raw, null, null))
+    }
+
     @Test fun `cancellation is not serialized as a provider failure`() {
         assertFailsWith<CancellationException> { OperationFailures.capture(null, "search", CancellationException()) }
         assertEquals(120_000, OperationBudget.forHint(null))

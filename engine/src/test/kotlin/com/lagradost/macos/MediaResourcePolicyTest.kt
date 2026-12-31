@@ -134,4 +134,17 @@ class MediaResourcePolicyTest {
         assertEquals("rejected_media_resource", response.failures.single().code)
         assertFalse(response.failures.single().retryable)
     }
+
+    @Test fun `a host with an underscore is a host`() {
+        val url = "https://cdn_3.Example.com:8443/x.m3u8"
+        assertEquals(url, MediaResourcePolicy.remoteURL(url))
+        assertEquals("https://cdn_3.example.com:8443", MediaResourcePolicy.origin(java.net.URI(url)))
+        assertEquals("http://a_b.example:80", MediaResourcePolicy.origin(java.net.URI("http://a_b.example/x")))
+        for (bad in listOf("https://user@cdn_3.example.com/x", "https://cdn_3.example.com:port/x", "https:cdn_3.example.com/x")) {
+            assertFailsWith<RejectedMediaResourceException>(bad) { MediaResourcePolicy.remoteURL(bad) }
+        }
+        assertNotNull(SolveBridge.newTask("https://a_b.example/check").also(SolveBridge::cancel))
+        assertEquals("relay(https://cdn_3.example.com/v/a.ts", ManifestRewriter.rewrite(ManifestRewriter.Kind.HLS,
+            "#EXTM3U\na.ts", "https://cdn_3.example.com/v/a.m3u8") { "relay($it" }.lines().last())
+    }
 }

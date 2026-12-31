@@ -111,8 +111,9 @@ struct DeleteCloudStreamView: View {
                     Text(downloadsDetail).font(.callout).foregroundStyle(.secondary)
                 }
             }
-            if DownloadService.shared.hasTransfersInFlight {
-                note("arrow.down.circle", "\(DownloadService.shared.activeCount) downloads in progress will be stopped.")
+            let transfers = DownloadService.shared.transfersInFlight
+            if transfers > 0 {
+                note("arrow.down.circle", "\(transfers) \(transfers == 1 ? "download" : "downloads") in progress will be stopped.")
             }
             if case .manual(let reason) = location.disposal {
                 note("info.circle", reason)

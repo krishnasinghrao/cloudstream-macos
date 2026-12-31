@@ -4,16 +4,13 @@ import XCTest
 /// Log handling and test reports.
 final class DiagnosticsTests: XCTestCase {
     @MainActor
-    func testSupportBundleSerializesMissingEngineValuesAsNull() async throws {
-        await DaemonClient.shared.clearEndpoint()
-        let state = AppState.shared
-        let data = await DiagnosticsExporter.bundle(appState: state)
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let application = try XCTUnwrap(root["app"] as? [String: Any])
-        XCTAssertEqual(root["format"] as? String, "cloudstream-support-bundle-v1")
-        XCTAssertTrue(application["isolationMode"] is NSNull)
-        XCTAssertTrue(application["extensionsSandboxed"] is NSNull)
-        XCTAssertNotNil(root["engine"], "an unavailable engine must still produce an inspectable support bundle")
+    func testAnExportSaysWhatRanBeforeItsLogs() throws {
+        let text = DiagnosticsView.exportText(appState: .shared, tests: [
+            ProviderTestResultDto(provider: "P", providerId: "inst:P", status: "pass", steps: []),
+        ])
+        let parts = ["CloudStream for Mac diagnostics", "safe mode off", "== Extensions ==", "P: PASS", "== Engine log ==", "== App log =="]
+        let places = try parts.map { part in try XCTUnwrap(text.range(of: part), part).lowerBound }
+        XCTAssertEqual(places, places.sorted())
     }
 
     func testRedactorRemovesSecrets() {
@@ -67,6 +64,16 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(UsageLog.processorSeconds(of: -1))
     }
 
+    @MainActor
+    func testAnExportHoldsEachEngineLineOnce() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("output-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let logged = #"{"event":"daemon.starting"}"#
+        try "=== engine launch A started ===\n\(logged)\nOut of memory\n".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(DiagnosticsView.exportedLines(of: .engineOutput, at: url), ["=== engine launch A started ===", "Out of memory"])
+        XCTAssertTrue(DiagnosticsView.exportedLines(of: .engine, at: url).contains(logged))
+    }
+
     func testLogTailReadsOnlyTheEnd() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("tail-\(UUID().uuidString).log")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -88,7 +95,7 @@ final class DiagnosticsTests: XCTestCase {
 
     @MainActor
     func testReportFormatting() {
-        let result = ProviderTestResultDto(provider: "P", status: "partial", steps: [
+        let result = ProviderTestResultDto(provider: "P", providerId: "inst:P", status: "partial", steps: [
             ProviderTestStepDto(name: "search", ok: true, latencyMs: 120, detail: "3 results"),
             ProviderTestStepDto(name: "links", ok: false, latencyMs: nil, detail: "0 streams"),
         ])
@@ -97,6 +104,13 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(report.contains("✓ search (120 ms): 3 results"))
         XCTAssertTrue(report.contains("✗ links: 0 streams"))
         XCTAssertNil(ProviderStatDto(provider: "x", success: 0, failure: 0, lastError: nil, lastLatencyMs: 0).successRate)
+    }
+
+    @MainActor
+    func testAFailedSignInNamesTheProviderAndTheReason() {
+        let id = String(repeating: "3fa9", count: 16)
+        XCTAssertEqual(AppState.credentialMessage(["\(id):Films": "Keychain is locked or inaccessible."]),
+                       "Couldn't sign in again to Films: Keychain is locked or inaccessible. Check them in Extensions.")
     }
 
     @MainActor
@@ -179,8 +193,15 @@ final class OrphanedPartialTests: XCTestCase {
         try Data("not json".utf8).write(to: DirectFileJob.metadataURL(forPart: badSidecar))
 
         let result = DownloadService.orphanedPartials(in: [directory, directory.appendingPathComponent("missing")],
-                                                      live: [live.standardizedFileURL.path])
+                                                      live: [DownloadService.realPath(live)])
         XCTAssertEqual(result.map(\.lastPathComponent), ["Old.part"])
+
+        // The same folder through a link: its files are still the queue's.
+        let link = directory.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: directory)
+        XCTAssertEqual(DownloadService.orphanedPartials(in: [link], live: [DownloadService.realPath(live)]).map(\.lastPathComponent), ["Old.part"])
+        XCTAssertEqual(DownloadService.orphanedPartials(in: [directory], live: [DownloadService.realPath(link.appendingPathComponent("Live.part"))])
+            .map(\.lastPathComponent), ["Old.part"])
     }
 
     func testADownloadStartedDuringTheSweepKeepsItsPartialFile() async throws {
@@ -199,7 +220,7 @@ final class OrphanedPartialTests: XCTestCase {
             // Its file appears after the folder was read.
             try? Data("x".utf8).write(to: started)
             try? sidecar.write(to: DirectFileJob.metadataURL(forPart: started))
-            return [queued.standardizedFileURL.path]
+            return [DownloadService.realPath(queued)]
         }
         XCTAssertEqual(removed, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))

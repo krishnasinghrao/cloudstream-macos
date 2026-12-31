@@ -48,7 +48,7 @@ struct PosterImage: View {
         let request = ArtworkRequest(url: url, headers: headers, rendition: rendition)
         ArtworkSurface(asset: loader.phase(for: request).asset, contentMode: contentMode,
                        alignment: alignment, placeholderIcon: placeholderIcon, surface: surface)
-            .task(id: request) { await loader.load(request, urgent: urgent) }
+            .loadsArtwork(request, with: loader, urgent: urgent)
     }
 }
 
@@ -144,7 +144,22 @@ final class ImageCache {
     private var persistedGeometry: [String: ArtworkMetadataStore.Record] = [:]
     private var restoreGeometry: Task<[String: ArtworkMetadataStore.Record], Never>?
     private var geometrySave: Task<Void, Never>?
-    private var inFlight: [String: Task<NSImage?, Never>] = [:]
+    /// A picture on its way and the callers waiting for it.
+    @MainActor
+    private final class Load {
+        /// Its turn has come: it is finished even if nobody waits any more,
+        /// since its bytes are nearly there.
+        nonisolated let hasBegun = Mutex(false)
+        var task: Task<NSImage?, Never>?
+        var waiters = 0
+    }
+    private var inFlight: [String: Load] = [:]
+    /// Addresses that just failed, by `cacheKey`. A host that never answers
+    /// would otherwise hold a turn for its whole time limit each time one of
+    /// its cards comes into view.
+    private var failures: [String: ContinuousClock.Instant] = [:]
+    nonisolated static let failureMemory: Duration = .seconds(180)
+    nonisolated static let maxRememberedFailures = 500
     private var memoryPressure: (any DispatchSourceMemoryPressure)?
 
     /// Decoded pixels kept while the app is in use; in the background half of
@@ -174,7 +189,8 @@ final class ImageCache {
     /// this many response bodies are ever held. A poster is mostly waiting
     /// for its host, so a row of cards loads together.
     nonisolated static let maxConcurrentLoads = 12
-    nonisolated private static let loads = AsyncLimiter(limit: maxConcurrentLoads)
+    /// The newest goes first: it is what the user has scrolled to.
+    nonisolated private static let loads = AsyncLimiter(limit: maxConcurrentLoads, newestFirst: true)
     /// The page's own hero artwork and title logo load in a lane of their
     /// own: on a show's page they used to queue behind every cast photo and
     /// episode thumbnail, so the logo often missed its moment and the title
@@ -365,24 +381,26 @@ final class ImageCache {
     /// over the byte budget, or not a decodable image within the pixel budget.
     /// - Parameter urgent: the artwork the page is about (hero, title logo):
     ///   its network load never waits behind cards.
+    /// - Parameter retry: asks again although the address just failed. Urgent
+    ///   artwork always does.
     func image(for urlString: String, headers: [String: String]? = nil, rendition: ArtworkRendition = .full,
-               urgent: Bool = false) async -> NSImage? {
+               urgent: Bool = false, retry: Bool = false) async -> NSImage? {
         let key = Self.memoryKey(for: urlString, headers: headers, rendition: rendition)
         if let cached = memory.object(forKey: key) {
             return cached
         }
-        if let existingTask = inFlight[key] {
-            return await existingTask.value
-        }
+        if let load = inFlight[key] { return await wait(for: load, key: key) }
+        let load = Load()
         // A poster the user chose is read from the profile's poster folder,
         // never fetched or put in the pruned disk cache (ADR-0025).
         if CustomPosterReference.isReference(urlString) {
             guard let file = LibraryStore.shared.customPosterFileURL(for: urlString) else { return nil }
             let maxDimension = rendition.maxDimension
-            let task = Task<NSImage?, Never> { await CustomPosterFiles.load(file, maxDimension: maxDimension) }
-            inFlight[key] = task
-            let image = await task.value
-            if inFlight[key] == task { inFlight.removeValue(forKey: key) }
+            load.hasBegun.withLock { $0 = true }
+            load.task = Task { await CustomPosterFiles.load(file, maxDimension: maxDimension) }
+            inFlight[key] = load
+            let image = await wait(for: load, key: key)
+            if inFlight[key] === load { inFlight.removeValue(forKey: key) }
             if let image {
                 memory.set(image, forKey: key)
                 rememberGeometry(image, url: urlString, headers: headers)
@@ -390,7 +408,9 @@ final class ImageCache {
             return image
         }
 
-        let diskURL = diskURL(for: Self.cacheKey(for: urlString, headers: headers))
+        let address = Self.cacheKey(for: urlString, headers: headers)
+        if !urgent, !retry, let failed = failures[address], ContinuousClock.now - failed < Self.failureMemory { return nil }
+        let diskURL = diskURL(for: address)
         // Standard cards read their own small file; the rest use the original.
         let thumbnailURL = rendition == .thumbnail
             ? diskURL.deletingPathExtension().appendingPathExtension(Self.thumbnailExtension) : nil
@@ -402,7 +422,7 @@ final class ImageCache {
         let lane = urgent ? Self.urgentLoads : Self.loads
 
         // The user is looking at the placeholder: not background work.
-        let task = Task.detached(priority: .userInitiated) { () -> NSImage? in
+        load.task = Task.detached(priority: .userInitiated) { () -> NSImage? in
             if let thumbnailURL, let cached = await Self.readDisk(thumbnailURL, maxBytes: maxBytes, maxDimension: maxDimension) {
                 guard !Task.isCancelled else { return nil }
                 memoryCache.set(cached.image, forKey: key)
@@ -431,6 +451,7 @@ final class ImageCache {
                 let resolved: URLSession
                 if let session { resolved = session } else { resolved = try await ArtworkEgress.shared.session() }
                 return try await lane.run { [request] () -> NSImage? in
+                    load.hasBegun.withLock { $0 = true }
                     let loaded = try await BoundedHTTPResource.load(request, maxBytes: maxBytes, acceptsContentType: Self.acceptsImageType, session: resolved)
                     guard !Task.isCancelled else { return nil }
                     guard let decoded = await Self.decode(loaded, maxDimension: maxDimension) else {
@@ -456,15 +477,44 @@ final class ImageCache {
             }
         }
 
-        inFlight[key] = task
-        let result = await task.value
+        inFlight[key] = load
+        let result = await wait(for: load, key: key)
         // A clear or a newer load may already own this key.
-        if inFlight[key] == task {
+        if inFlight[key] === load {
             rememberGeometry(result, url: urlString, headers: headers)
             inFlight.removeValue(forKey: key)
+            // Without a working network the address isn't at fault.
+            if result == nil, ConnectivityMonitor.shared.isOnline, ConnectivityMonitor.shared.isSettled {
+                if failures.count >= Self.maxRememberedFailures { failures.removeAll() }
+                failures[address] = .now
+            } else {
+                failures[address] = nil
+            }
         }
         return result
     }
+
+    /// Waits for a load, and ends one that still waits for its turn when the
+    /// last of its callers is cancelled.
+    private func wait(for load: Load, key: String) async -> NSImage? {
+        guard let task = load.task else { return nil }
+        load.waiters += 1
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor in self.leave(load, key: key) }
+        }
+    }
+
+    private func leave(_ load: Load, key: String) {
+        load.waiters -= 1
+        guard load.waiters == 0, inFlight[key] === load, !load.hasBegun.withLock({ $0 }) else { return }
+        inFlight.removeValue(forKey: key)
+        load.task?.cancel()
+    }
+
+    /// The network or the engine is back: what failed without it may be asked again.
+    func forgetFailures() { failures.removeAll() }
 
     /// Loads artwork the user is likely to see next (the cards of a shelf
     /// just past the window's edge) into the memory and disk caches, so it
@@ -506,8 +556,9 @@ final class ImageCache {
         persistedGeometry.removeAll()
         memory.removeAll()
         geometries.removeAllObjects()
-        inFlight.values.forEach { $0.cancel() }
+        inFlight.values.forEach { $0.task?.cancel() }
         inFlight.removeAll()
+        failures.removeAll()
         try? FileManager.default.removeItem(at: disk)
         try? FileManager.default.createDirectory(at: disk, withIntermediateDirectories: true)
         Self.bytesSincePrune.withLock { $0 = 0 }

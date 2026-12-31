@@ -122,6 +122,8 @@ struct ExtensionPreferencesSheet: View {
             let result = try await client.updateExtensionPreferences(installationId: plugin.id, updates: changes)
             fields = result.fields
             text = [:]; flags = [:]; removed = []
+            // What the extension said before the change no longer counts.
+            AppState.shared.providerSettingsChanged()
             dismiss()
         } catch {
             status = ExtensionsStore.message(for: error)

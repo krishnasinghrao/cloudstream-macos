@@ -54,9 +54,16 @@ internal object WorkerMain {
         out = FrameWriter(FileOutputStream(FileDescriptor.out), "worker-protocol-out",
             onFailure = { Runtime.getRuntime().halt(1) })
         System.setOut(PrintStream(FileOutputStream(FileDescriptor.err), true))
+        com.lagradost.macos.DaemonLog.handOver = { event, fields ->
+            if (event in WorkerLogLine.EVENTS) runCatching {
+                send(Frame(0, Op.EVENT, FrameCodec.json.encodeToJsonElement(WorkerLogLine.serializer(), WorkerLogLine(event, fields))))
+            }
+        }
         val input = DataInputStream(BufferedInputStream(System.`in`))
+        ProviderExecutor.remembersAnswers = false
         SolveBridge.remoteSolver = ::requestSolve
-        com.lagradost.cloudstream3.utils.ExtractorRouting.fallback = ::requestExtract
+        com.lagradost.cloudstream3.utils.ExtractorRouting.exact = { url, referer, onSubtitle, onLink -> requestExtract(url, referer, exactOnly = true, onSubtitle, onLink) }
+        com.lagradost.cloudstream3.utils.ExtractorRouting.fallback = { url, referer, onSubtitle, onLink -> requestExtract(url, referer, exactOnly = false, onSubtitle, onLink) }
         com.lagradost.cloudstream3.network.WebViewHost.resolver = ::requestMedia
         com.lagradost.macos.WebViewSessions.transport = ::requestWebView
         while (true) {
@@ -229,28 +236,17 @@ internal object WorkerMain {
 
     private fun init(request: InitRequest): InitResult {
         check(installationId.isEmpty() && providers.isEmpty()) { "Worker already initialized" }
-        val phases = linkedMapOf<String, Long>()
-        var mark = System.nanoTime()
-        fun phase(name: String) {
-            val now = System.nanoTime()
-            phases[name] = (now - mark) / 1_000_000
-            mark = now
-        }
         // From the JVM starting to INIT arriving. The JVM's own clock: the
         // process table (ProcessHandle.info) is closed to the sandbox.
-        runCatching { java.lang.management.ManagementFactory.getRuntimeMXBean().uptime }
-            .onSuccess { phases["boot"] = it.coerceAtLeast(0) }
+        val bootMs = runCatching { java.lang.management.ManagementFactory.getRuntimeMXBean().uptime }.getOrDefault(0L).coerceAtLeast(0)
+        val begun = System.nanoTime()
         // Before any client is built: every connection goes through the engine's egress proxy.
         request.egress?.let(WorkerEgress::install)
-        phase("egress")
         // The roots the Mac trusts, from the one file the sandbox lets it read.
         com.lagradost.macos.SystemTrust.install(System.getProperty(com.lagradost.macos.SystemTrust.ANCHORS_PROPERTY))
-        phase("trust")
-        // Each step of the client build is timed on its own, so a slow one shows by name in `worker.started`.
-        NetworkSetup.apply(request.network, ::phase)
-        phase("network")
+        NetworkSetup.apply(request.network)
+        val connected = System.nanoTime()
         ProviderRuntimeBootstrap.initialize()
-        phase("runtime")
         val prepared = PluginBridge.prepare(request.record, File(request.artifactPath), request.reuseTranslation)
         PluginBridge.publish(prepared)
         installationId = request.record.id
@@ -265,7 +261,7 @@ internal object WorkerMain {
             unsupportedFeatures = prepared.unsupportedFeatures,
             compatibility = prepared.compatibility,
             extractors = prepared.extractors.map(WorkerDescriptors::extractor),
-            phasesMs = phases.also { phase("load") },
+            phasesMs = mapOf("boot" to bootMs, "network" to (connected - begun) / 1_000_000, "load" to (System.nanoTime() - connected) / 1_000_000),
         )
     }
 
@@ -318,12 +314,12 @@ internal object WorkerMain {
     }
 
     /**
-     * `loadExtractor` fallback: no extractor in this process claims the
-     * URL, so ask the control plane to route it to the extension that registered
-     * one. Route state comes from the current call (a routed `extract`) or
-     * starts here.
+     * `loadExtractor` asks the control plane to route a URL to the extension
+     * that registered an extractor for it: with [exactOnly] when none in this
+     * process names its host, without when none here is even alike. Route state
+     * comes from the current call (a routed `extract`) or starts here.
      */
-    private suspend fun requestExtract(url: String, referer: String?,
+    private suspend fun requestExtract(url: String, referer: String?, exactOnly: Boolean,
         onSubtitle: (com.lagradost.cloudstream3.SubtitleFile) -> Unit,
         onLink: (com.lagradost.cloudstream3.utils.ExtractorLink) -> Unit): Boolean {
         // An address the engine would route nowhere, such as a whole page passed by mistake, is not sent.
@@ -333,25 +329,29 @@ internal object WorkerMain {
         val remaining = route.remainingMs()
         if (route.hops >= com.lagradost.macos.ExtractorRouter.MAX_HOPS || remaining < com.lagradost.macos.ExtractorRouter.MIN_BUDGET_MS) return false
         val payload = FrameCodec.json.encodeToJsonElement(ExtractRequest.serializer(),
-            ExtractRequest(url, referer?.take(com.lagradost.macos.ExtractorRouter.MAX_URL_LENGTH), route.visited.toList(), route.hops, remaining))
+            ExtractRequest(url, referer?.take(com.lagradost.macos.ExtractorRouter.MAX_URL_LENGTH), route.visited.toList(), route.hops, remaining, exactOnly))
         val answer = request(Op.EXTRACT, payload, remaining + com.lagradost.macos.OperationBudget.WORKER_MARGIN_MS)
             ?.takeIf { it.type == Op.RESULT } ?: return false
         val response = runCatching { decode<com.lagradost.macos.models.LinksResponseDto>(answer.payload) }.getOrNull() ?: return false
-        return com.lagradost.macos.ExtractorRouter.deliver(response, onSubtitle, onLink)
+        // The host's own extractor was asked: whatever it found, nobody else is tried, as on Android.
+        return com.lagradost.macos.ExtractorRouter.deliver(response, onSubtitle, onLink) || exactOnly
     }
 }
 
 internal object WorkerDescriptors {
+    const val MAX_MAIN_URL = 2_000
+    const val MAX_LANG = 35
+
     fun extractor(api: com.lagradost.cloudstream3.utils.ExtractorApi) = ExtractorDescriptor(
         name = api.name.take(200),
-        mainUrl = api.mainUrl.take(2_000),
+        mainUrl = api.mainUrl.take(MAX_MAIN_URL),
         requiresReferer = api.requiresReferer,
     )
 
     fun MainAPI.descriptor() = ProviderDescriptor(
         name = name,
-        mainUrl = mainUrl,
-        lang = lang,
+        mainUrl = mainUrl.take(MAX_MAIN_URL),
+        lang = lang.take(MAX_LANG),
         supportedTypes = supportedTypes.map { it.name }.sorted(),
         hasMainPage = hasMainPage,
         hasQuickSearch = hasQuickSearch,

@@ -34,10 +34,11 @@ MAGICS = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\
           b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
 
 
-def run(*args: str) -> str:
-    result = subprocess.run(args, capture_output=True, text=True)
+def run(*args: str | Path) -> str:
+    command = list(map(str, args))
+    result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
-        raise RuntimeError(f"{' '.join(args)} failed: {result.stderr.strip()}")
+        raise RuntimeError(f"{' '.join(command)} failed: {(result.stderr or result.stdout).strip()}")
     return result.stdout
 
 
@@ -57,39 +58,36 @@ def version_tuple(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split(".") if part.isdigit())
 
 
+def load_commands(path: Path) -> tuple[list[str], list[str], str | None, str | None]:
+    """(dependencies, run paths, install name, minimum macOS) of a Mach-O file."""
+    return parse_load_commands(run("/usr/bin/otool", "-l", path))
+
+
+def parse_load_commands(text: str) -> tuple[list[str], list[str], str | None, str | None]:
+    dependencies, rpaths, install_name, min_os, command = [], [], None, None, ""
+    for line in text.splitlines():
+        key, _, value = line.strip().partition(" ")
+        value = value.strip().rsplit(" (offset ", 1)[0]  # a path may hold spaces
+        if key == "cmd":
+            command = value
+        elif command == "LC_RPATH" and key == "path":
+            rpaths.append(value)
+        elif command in ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB") and key == "name":
+            dependencies.append(value)
+        elif command == "LC_ID_DYLIB" and key == "name":
+            install_name = value
+        elif (command, key) in (("LC_BUILD_VERSION", "minos"), ("LC_VERSION_MIN_MACOSX", "version")) and min_os is None:
+            min_os = value
+    return list(dict.fromkeys(dependencies)), list(dict.fromkeys(rpaths)), install_name, min_os
+
+
 class Binary:
     def __init__(self, path: Path):
         self.path = path
-        self.archs = run("/usr/bin/lipo", "-archs", str(path)).split()
-        commands = run("/usr/bin/otool", "-l", str(path)).splitlines()
-        self.rpaths: list[str] = []
-        self.dependencies: list[str] = []
-        self.install_name: str | None = None
-        self.min_os: str | None = None
-        self.filetype = ""
-        header = run("/usr/bin/otool", "-hv", str(path))
-        for kind in ("EXECUTE", "DYLIB", "BUNDLE"):
-            if f" {kind} " in header:
-                self.filetype = kind
-                break
-        command = ""
-        for line in commands:
-            parts = line.split()
-            if len(parts) >= 2 and parts[0] == "cmd":
-                command = parts[1]
-            elif command == "LC_RPATH" and parts[:1] == ["path"]:
-                self.rpaths.append(parts[1])
-            elif command in ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB") \
-                    and parts[:1] == ["name"]:
-                self.dependencies.append(parts[1])
-            elif command == "LC_ID_DYLIB" and parts[:1] == ["name"]:
-                self.install_name = parts[1]
-            elif command == "LC_BUILD_VERSION" and parts[:1] == ["minos"] and self.min_os is None:
-                self.min_os = parts[1]
-            elif command == "LC_VERSION_MIN_MACOSX" and parts[:1] == ["version"] and self.min_os is None:
-                self.min_os = parts[1]
-        self.dependencies = list(dict.fromkeys(self.dependencies))
-        self.rpaths = list(dict.fromkeys(self.rpaths))
+        self.archs = run("/usr/bin/lipo", "-archs", path).split()
+        self.dependencies, self.rpaths, self.install_name, self.min_os = load_commands(path)
+        header = run("/usr/bin/otool", "-hv", path)
+        self.filetype = next((kind for kind in ("EXECUTE", "DYLIB", "BUNDLE") if f" {kind} " in header), "")
 
 
 def expand(token: str, loader: Path, executable: Path | None) -> Path | None:
@@ -173,10 +171,10 @@ def verify(root: Path, min_os: str | None, arch: str | None, executables: list[P
                 target = expand(dependency, binary.path, None)
                 if target is not None:
                     candidates.append(target)
-            existing = [c for c in dict.fromkeys(candidates) if c.exists()]
-            internal = [c for c in existing if inside(c, root)]
-            if internal:
-                resolved_dependencies.append({"name": dependency, "path": str(internal[0].resolve().relative_to(root))})
+            # dyld takes the first one that exists.
+            existing = [c for c in dict.fromkeys(candidates) if c.exists() and not str(c).startswith(SYSTEM_PREFIXES)]
+            if existing and inside(existing[0], root):
+                resolved_dependencies.append({"name": dependency, "path": str(existing[0].resolve().relative_to(root))})
             elif existing:
                 errors.append(f"{relative}: {dependency} resolves outside the bundle: {existing[0]}")
             else:

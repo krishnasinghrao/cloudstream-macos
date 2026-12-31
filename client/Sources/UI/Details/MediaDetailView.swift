@@ -31,7 +31,6 @@ struct MediaDetailView: View {
     @State private var cachedIsFavorite = false
     @State private var cachedWatchType: WatchType?
     @State private var cachedResume: SourceState?
-    @State private var cachedLastEpisodeData: String?
     /// Every source of this title, its primary first (ADR-0020); one entry when not merged.
     @State private var cachedSources: [SourceState] = []
     /// The library entry this page shows, so the Sources row can mark it.
@@ -100,15 +99,18 @@ struct MediaDetailView: View {
         }
     }
 
+    /// A page that was loaded again can list other episodes, or the same ones
+    /// under other data.
+    private struct RefreshKey: Equatable {
+        let version: UInt64
+        let episodes: Int
+        let last: String?
+    }
+
     private func refreshLibraryState() {
         cachedIsFavorite = LibraryStore.shared.readForDisplay(or: false, { try LibraryStore.shared.isFavorite(details: details) })
         cachedWatchType = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.watchType(details: details) })
         cachedResume = LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.resumeItem(for: details).map(SourceState.init) })
-        // The episode left last, as the provider writes it now.
-        cachedLastEpisodeData = cachedResume.flatMap { resume in
-            EpisodeHistory.Index(details.episodes).data(of: resume.lastEpisodeData, season: resume.lastSeason,
-                                                        episode: resume.lastEpisode, audio: resume.lastAudio)
-        }
         cachedSources = LibraryStore.shared.readForDisplay(or: [], { try LibraryStore.shared.titleSources(details: details).map(SourceState.init) })
         cachedItemID = cachedSources.count > 1
             ? LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.persistedItemID(for: details) }) : nil
@@ -119,8 +121,9 @@ struct MediaDetailView: View {
             noteOwner = try? LibraryStore.shared.captureProfileOperation()
             noteLoaded = true
         }
-        if !didAutoSelectSeason {
+        if !didAutoSelectSeason, details.isSeries {
             didAutoSelectSeason = true
+            preferDub = details.isAnime && cachedResume?.lastAudio == "dub"
             // Open on the season the user is actually in, not always Season 1.
             // An extra without a season is listed under Specials (0).
             if let pick = nextPick, availableSeasons.contains(pick.episode.season ?? 0) {
@@ -153,23 +156,11 @@ struct MediaDetailView: View {
         // The safe-area edge, title and toolbar background belong to the one
         // container that hosts this view (DetailsDestinationView): applied at
         // both levels they fought in full screen and clipped the toolbar.
-        .task(id: LibraryStore.shared.version) {
+        .task(id: RefreshKey(version: LibraryStore.shared.version, episodes: details.episodes.count, last: details.episodes.last?.data)) {
             refreshLibraryState()
-            // Starts finding the links the Play button would need;
-            // not while the player is busy: it finds its own.
-            if !appState.player.isActive {
-                TitleWarmup.shared.findLinksEarly(details, data: details.isSeries ? nextPick?.episode.data : details.movieData)
-            }
         }
-        // Keeps the show's extension running while its page is open.
-        .onAppear {
-            TitleWarmup.shared.pageOpened(details)
-            windowSession.holdEdits(of: pageID, commit: saveNote)
-        }
-        .onDisappear {
-            TitleWarmup.shared.pageClosed(details)
-            windowSession.releaseEdits(of: pageID)
-        }
+        .onAppear { windowSession.holdEdits(of: pageID, commit: saveNote) }
+        .onDisappear { windowSession.releaseEdits(of: pageID) }
         .userActivity(UserActivityType.viewTitle) { activity in
             activity.title = details.name
             activity.isEligibleForHandoff = true
@@ -303,17 +294,16 @@ struct MediaDetailView: View {
     /// What the primary button plays for a series.
     private var nextPick: NextEpisodeResolver.Pick? {
         NextEpisodeResolver.pick(
-            episodes: playbackOrder,
-            progress: cachedProgress,
-            lastEpisodeData: cachedLastEpisodeData,
-        )
+            in: details, progress: cachedProgress,
+            last: cachedResume.map { .init(data: $0.lastEpisodeData, season: $0.lastSeason, episode: $0.lastEpisode, audio: $0.lastAudio) },
+            edition: edition)
     }
 
-    /// Every episode in viewing order, following the sub/dub preference.
-    private var playbackOrder: [EpisodeDto] { playbackSequence.episodes }
+    private var edition: String { preferDub ? "dub" : "sub" }
 
+    /// Every episode in viewing order, following the sub/dub preference.
     private var playbackSequence: PlaybackSequence {
-        PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? (preferDub ? "dub" : "sub") : nil)
+        PlaybackSequence(episodes: details.episodes, edition: details.isAnime ? edition : nil)
     }
 
     private func downloadSeason(season: Int, source: DownloadPolicy.SourceChoice? = nil) {
@@ -550,6 +540,10 @@ struct MediaDetailView: View {
         }
         .task(id: ShapeLoad(request: shapeRequest, reloadToken: artworkReloadToken)) {
             await posterShapeLoader.load(shapeRequest, force: artworkReloadToken > 0, urgent: true)
+        }
+        .onChange(of: ArtworkRetry.shared.generation) {
+            guard case .failure = posterShapeLoader.phase(for: shapeRequest) else { return }
+            Task { await posterShapeLoader.load(shapeRequest, urgent: true) }
         }
     }
 
@@ -792,7 +786,7 @@ struct MediaDetailView: View {
             } else if let movieData = details.movieData,
                       // A broadcast has no end to download to; an old recording stays reachable.
                       PlaybackKind.catalogue(details.type) != .live
-                          || DownloadService.shared.completedRecord(provider: details.provider, episodeData: movieData) != nil {
+                          || DownloadService.shared.shownRecord(provider: details.provider, episodeData: movieData) != nil {
                 movieDownloadCapsule(movieData: movieData)
             }
 
@@ -814,7 +808,7 @@ struct MediaDetailView: View {
     }
 
     private var playButtonTitle: String {
-        // Short numbered label only; an episode *name* (e.g. a full YouTube
+        // Short numbered label only; an episode *name* (which can be a full
         // video title) does not belong in the primary button.
         if details.isSeries {
             guard let pick = nextPick else { return "Play" }
@@ -1140,9 +1134,22 @@ struct MediaDetailView: View {
     @ViewBuilder
     private func movieDownloadCapsule(movieData: String) -> some View {
         let queueItem = DownloadService.shared.queueItem(forProvider: details.provider, episodeData: movieData)
-        let completedRecord = DownloadService.shared.completedRecord(provider: details.provider, episodeData: movieData)
+        let completedRecord = DownloadService.shared.shownRecord(provider: details.provider, episodeData: movieData)
+        let control = EpisodeRow.DownloadControl.of(state: queueItem?.state, hasFile: completedRecord != nil)
 
-        if let item = queueItem, item.state == .downloading || item.state == .resolving || item.state == .queued || item.state == .paused {
+        if control == .finishing {
+            // The file is moved into place: nothing to cancel any more.
+            Button {} label: {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .controlSize(.small)
+                    Text("Finishing…")
+                }
+            }
+            .buttonStyle(HeroPillButtonStyle())
+            .disabled(true)
+        } else if control == .busy, let item = queueItem {
             Button {
                 DownloadService.shared.cancel(item)
             } label: {
@@ -1174,7 +1181,7 @@ struct MediaDetailView: View {
             .buttonStyle(HeroPillButtonStyle())
             .help(item.state == .paused ? "Paused — click to cancel the download" : "Cancel download")
             .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75), value: item.state)
-        } else if let completed = completedRecord {
+        } else if control == .saved, let completed = completedRecord {
             Menu {
                 Button("Play Local File") {
                     Task {
@@ -1253,7 +1260,7 @@ struct MediaDetailView: View {
                 LibraryStore.shared.perform { try LibraryStore.shared.setEpisodesWatched(details: details, episodes: seasonEpisodes, watched: !allWatched) }
             }
             Button("Mark All Episodes as Watched") {
-                LibraryStore.shared.perform { try LibraryStore.shared.setEpisodesWatched(details: details, episodes: playbackOrder, watched: true) }
+                LibraryStore.shared.perform { try LibraryStore.shared.setEpisodesWatched(details: details, episodes: playbackSequence.episodes, watched: true) }
             }
             Divider()
             Button("Clear Watch History", role: .destructive) {
@@ -1291,8 +1298,7 @@ struct MediaDetailView: View {
         }
 
         if details.isAnime {
-            let wanted = preferDub ? "dub" : "sub"
-            let filtered = forSeason.filter { $0.audio == wanted }
+            let filtered = forSeason.filter { $0.audio == edition }
             if !filtered.isEmpty {
                 forSeason = filtered
             }
@@ -1390,6 +1396,9 @@ struct HeroTitle: View {
         .task(id: source) {
             try? await Task.sleep(for: Self.patience)
             if !Task.isCancelled { fellBack = true }
+        }
+        .onChange(of: ArtworkRetry.shared.generation) {
+            if failed { Task { await loader.load(request, urgent: true) } }
         }
     }
 

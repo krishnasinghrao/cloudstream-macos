@@ -103,7 +103,6 @@ class ChallengePathTest {
             while (true) { SolveBridge.listPending().firstOrNull { it.targetUrl == target }?.let { return@withTimeout it }; delay(20) }
             @Suppress("UNREACHABLE_CODE") error("unreachable")
         }
-        assertEquals(SolveBridge.SOLVER_USER_AGENT, task.userAgent, "the app's solver presents the one agent the engine sends with the clearance")
         assertTrue(SolveBridge.complete(task.taskId, target, "cf_clearance=w"))
         assertEquals("cf_clearance=w", answer.await())
     }
@@ -175,7 +174,6 @@ class ChallengePathTest {
         delay(200)
         val parked = SolveBridge.listPending().filter { it.targetUrl == url }
         assertEquals(1, parked.size, "one check for the site, not one per request")
-        assertEquals(SolveBridge.SOLVER_USER_AGENT, parked.single().userAgent)
         assertTrue(SolveBridge.complete(parked.single().taskId, url, "cf_clearance=ok"))
         requests.forEach { assertEquals(200 to "real content", it.await()) }
     }
@@ -192,6 +190,31 @@ class ChallengePathTest {
         release.complete(Unit)
         withTimeout(10_000) { requests.forEach { assertEquals(503, it.await().first) } }
         assertEquals(1, solves.get(), "the failure is shared, not retried per request")
+    }
+
+    @Test fun `a site whose check can't be passed is asked once, and its answer is kept`() {
+        SolveBridge.remoteSolver = { _, _ -> null }
+        val (code, body) = fetch()
+        assertEquals(503, code)
+        assertTrue("cf_chl_opt" in body, "the first answer, whole")
+        assertEquals(1, challenged.get())
+    }
+
+    @Test fun `a check known only by its title is solved, and nothing in the retry names this app`() {
+        val seen = java.util.concurrent.CopyOnWriteArrayList<Set<String>>()
+        server.createContext("/title") { exchange ->
+            seen += exchange.requestHeaders.keys.toSet()
+            val cleared = exchange.requestHeaders.getFirst("Cookie")?.contains("cf_clearance=ok") == true
+            val body = (if (cleared) "real content" else "<title>Just a moment...</title>").toByteArray()
+            if (!cleared) exchange.responseHeaders.add("Server", "cloudflare")
+            exchange.sendResponseHeaders(if (cleared) 200 else 503, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        SolveBridge.remoteSolver = { _, _ -> "cf_clearance=ok" }
+        val request = Request.Builder().url("https://localhost:${server.address.port}/title").build()
+        assertEquals(200, client.newCall(request).execute().use { it.code })
+        assertEquals(2, seen.size)
+        assertTrue(seen.flatten().none { it.startsWith("X-", ignoreCase = true) }, seen.toString())
     }
 
     @Test fun `cookie merge is by name and rejected clearance is not sent`() = runBlocking<Unit> {

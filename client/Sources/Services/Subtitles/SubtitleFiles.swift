@@ -3,7 +3,8 @@ import Foundation
 
 /// The subtitles a user picked for what they stream, one folder per film or
 /// episode, so that the same file is never fetched twice:
-/// `<root>/<title>/<file ID>/<release>.<language>.srt`. For a downloaded video
+/// `<root>/<title>/<file ID>/<release>.<language>.srt`. Each profile has a root
+/// of its own, since a file's name says what was watched. For a downloaded video
 /// a copy goes beside the video, where it belongs to it like the ones that
 /// came with it.
 struct SubtitleFiles: Sendable {
@@ -12,11 +13,33 @@ struct SubtitleFiles: Sendable {
     var limit = 500
 
     /// Application Support/CloudStream/Subtitles, or under the isolated test root.
-    static var defaultRoot: URL {
-        if let isolated = AppEnvironment.directory("Subtitles") { return isolated }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return support.appendingPathComponent("CloudStream", isDirectory: true).appendingPathComponent("Subtitles", isDirectory: true)
+    static var defaultRoot: URL { AppEnvironment.supportDirectory("Subtitles") }
+
+    /// A profile's files, in a folder with its library's name.
+    static func forProfile(storeName: String) -> SubtitleFiles {
+        _ = adopted
+        return SubtitleFiles(root: defaultRoot.appendingPathComponent(storeName, isDirectory: true))
+    }
+
+    /// For a deleted profile, and one whose whole history is cleared.
+    static func removeFolder(storeName: String) {
+        guard !storeName.isEmpty, storeName != ".", storeName != "..", !storeName.contains("/") else { return }
+        try? FileManager.default.removeItem(at: forProfile(storeName: storeName).root)
+    }
+
+    /// Once a launch, before the first use.
+    private static let adopted: Void = adoptShared(in: defaultRoot)
+
+    /// Up to 1.7.2 all profiles shared one folder. Nothing says whose a file
+    /// was, so all go to the main profile: fetching them again would use up
+    /// the day's downloads.
+    static func adoptShared(in root: URL) {
+        let manager = FileManager.default
+        let shared = ((try? manager.contentsOfDirectory(atPath: root.path)) ?? []).filter { $0.count == 32 && $0.allSatisfy(\.isHexDigit) }
+        guard !shared.isEmpty else { return }
+        let main = root.appendingPathComponent(LibraryStore.defaultStoreName, isDirectory: true)
+        try? manager.createDirectory(at: main, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for name in shared { try? manager.moveItem(at: root.appendingPathComponent(name), to: main.appendingPathComponent(name)) }
     }
 
     private func folder(_ key: String) -> URL {

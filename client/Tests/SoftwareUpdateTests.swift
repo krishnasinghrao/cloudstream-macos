@@ -206,6 +206,13 @@ final class UpdateDownloadTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path), "a failed download leaves no file")
 
+        let stopped = Task {
+            try await network.download(.init(name: "CloudStream.dmg", url: url, size: Int64(payload.count), sha256: nil), to: destination) { _ in }
+        }
+        stopped.cancel()
+        let outcome = await stopped.result
+        XCTAssertThrowsError(try outcome.get(), "a download cancelled before it began ends too") { XCTAssertTrue($0 is CancellationError, "\($0)") }
+
         let foreign = UpdateNetwork(trustedHosts: ["github.com"], version: "1.0.0")
         do {
             try await foreign.download(.init(name: "x", url: url, size: 1, sha256: nil), to: destination) { _ in }
@@ -720,6 +727,39 @@ final class SoftwareUpdaterTests: XCTestCase {
         relaunched.automaticallyChecks = false
         relaunched.start()
         XCTAssertTrue(relaunched.lastBackgroundError?.contains("1.1.0") == true)
+    }
+
+    func testAStagedUpdateThatWasWithdrawnOrReplacedIsNotInstalled() async {
+        let fake = Fake()
+        fake.latest = release("1.1.0")
+        let updater = makeUpdater(fake)
+        func stage() async {
+            updater.checkNow()
+            await waitFor { updater.phase == .available(release("1.1.0")) }
+            updater.download()
+            await waitFor { updater.phase == .ready(release("1.1.0")) }
+        }
+        await stage()
+        await updater.runCheck(userInitiated: false)
+        XCTAssertEqual(updater.phase, .ready(release("1.1.0")), "still the latest")
+        fake.fetchError = URLError(.timedOut)
+        await updater.runCheck(userInitiated: false)
+        XCTAssertEqual(updater.phase, .ready(release("1.1.0")), "a failed check says nothing about it")
+        fake.fetchError = nil
+
+        fake.latest = release("1.0.0")
+        await updater.runCheck(userInitiated: false)
+        XCTAssertEqual(updater.phase, .upToDate)
+        updater.installAtTermination()
+        XCTAssertTrue(fake.swaps.isEmpty)
+
+        fake.latest = release("1.1.0")
+        await stage()
+        fake.latest = release("1.1.0", digest: String(repeating: "d", count: 64))
+        await updater.runCheck(userInitiated: false)
+        XCTAssertEqual(updater.phase, .available(fake.latest!), "the same version with another image")
+        updater.installAtTermination()
+        XCTAssertTrue(fake.swaps.isEmpty)
     }
 
     func testACheckThatEndsDuringADownloadDoesNotReplaceIt() async {

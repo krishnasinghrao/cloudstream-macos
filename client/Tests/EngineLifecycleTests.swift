@@ -163,7 +163,7 @@ final class EngineLifecycleTests: XCTestCase {
         let supervisor = own(DaemonSupervisor(configuration: config, makeLaunch: { [self] safe in
             launched += 1
             return prepared(root: root, index: launched, mode: "in-use", safeMode: safe)
-        }, healthProbe: { _ in false }, activitiesEnabled: false))
+        }, healthProbe: { _ in false }, reapOrphan: { .heldByAnotherOwner }, activitiesEnabled: false))
         supervisor.start()
         try await until { if case .error = supervisor.state { return supervisor.launchID == nil }; return false }
         XCTAssertEqual(launched, 1, "retrying cannot help while another copy owns the data")
@@ -183,6 +183,18 @@ final class EngineLifecycleTests: XCTestCase {
         try await until { supervisor.endpoint?.port == 50_002 }
         XCTAssertEqual(launched, 2)
         XCTAssertEqual(reaps.withLock { $0 }, 1)
+    }
+
+    func testAnOldEngineThatEndedByItselfLetsTheNewOneStart() async throws {
+        let root = try fixture()
+        var launched = 0
+        let supervisor = own(DaemonSupervisor(configuration: fastConfiguration(), makeLaunch: { [self] safe in
+            launched += 1
+            return prepared(root: root, index: launched, mode: launched == 1 ? "in-use" : "normal", safeMode: safe)
+        }, healthProbe: { _ in true }, reapOrphan: { .nothingToReap }, activitiesEnabled: false))
+        supervisor.start()
+        try await until { supervisor.endpoint?.port == 50_002 }
+        XCTAssertEqual(launched, 2)
     }
 
     func testOrphanReapIsAttemptedOnlyOncePerStart() async throws {

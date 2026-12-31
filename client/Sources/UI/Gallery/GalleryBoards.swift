@@ -73,14 +73,10 @@ struct BoardEditorSheet: View {
     let request: BoardEditorRequest
     @Environment(WindowSession.self) private var windowSession
     @Environment(AppState.self) private var appState
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var failure: String?
-    @FocusState private var nameFocused: Bool
 
-    private var isRename: Bool {
-        if case .rename = request.mode { return true }
-        return false
+    private var currentName: String? {
+        if case .rename(_, let currentName) = request.mode { return currentName }
+        return nil
     }
 
     private var parentName: String? {
@@ -88,67 +84,30 @@ struct BoardEditorSheet: View {
         return LibraryStore.shared.readForDisplay(or: nil, { try LibraryStore.shared.galleryBoard(id: parentID) })?.name
     }
 
-    private var heading: String {
-        if isRename { return "Rename Board" }
+    private var title: String {
+        if currentName != nil { return "Rename Board" }
         return parentName.map { "New Board in “\($0)”" } ?? "New Board"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(heading).font(.headline)
-            TextField("Name", text: $name, prompt: Text("Night Interiors"))
-                .textFieldStyle(.roundedBorder)
-                .focused($nameFocused)
-                .onSubmit(save)
-                .onChange(of: name) { failure = nil }
-            if let failure {
-                Label(failure, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.red)
-            } else if !isRename {
-                Text("Boards hold the stills you choose, and can hold boards of their own. A still can sit on as many boards as you like.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(isRename ? "Rename" : "Create", action: save)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(GalleryPolicy.normalizedName(name) == nil)
-            }
-        }
-        .padding(20)
-        .frame(width: 380)
-        .onAppear {
-            if case .rename(_, let currentName) = request.mode { name = currentName }
-            nameFocused = true
-        }
-        .onChange(of: ProfileStore.shared.activeID) { dismiss() }
-        .onChange(of: AppLock.shared.isLocked) { _, locked in if locked { dismiss() } }
+        NameSheet(title: title, prompt: "Night Interiors",
+                  hint: "Boards hold the stills you choose, and can hold boards of their own. A still can sit on as many boards as you like.",
+                  currentName: currentName, save: save)
     }
 
-    private func save() {
-        guard let normalized = GalleryPolicy.normalizedName(name) else { return }
+    private func save(_ name: String) throws {
         let store = LibraryStore.shared
-        do {
-            switch request.mode {
-            case .rename(let boardID, _):
-                try store.renameGalleryBoard(id: boardID, to: name)
-            case .create(let parentID, let stillID):
-                let boardID = try store.createGalleryBoard(named: name, parentID: parentID)
-                if let stillID {
-                    try store.setGalleryMembership(stillID: stillID, boardID: boardID, isMember: true)
-                    appState.presentNotice("Added to “\(normalized)”")
-                } else if parentID == nil {
-                    windowSession.navigateTo(.board(boardID))
-                }
+        switch request.mode {
+        case .rename(let boardID, _):
+            try store.renameGalleryBoard(id: boardID, to: name)
+        case .create(let parentID, let stillID):
+            let boardID = try store.createGalleryBoard(named: name, parentID: parentID)
+            if let stillID {
+                try store.setGalleryMembership(stillID: stillID, boardID: boardID, isMember: true)
+                appState.presentNotice("Added to “\(name)”")
+            } else if parentID == nil {
+                windowSession.navigateTo(.board(boardID))
             }
-            dismiss()
-        } catch {
-            failure = error.localizedDescription
         }
     }
 }

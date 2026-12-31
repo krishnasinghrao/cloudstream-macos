@@ -4,6 +4,12 @@ import com.lagradost.cloudstream3.Actor
 import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.LoadResponse.Companion.addAniListId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addImdbId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addKitsuId
+import com.lagradost.cloudstream3.LoadResponse.Companion.addMalId
+import com.lagradost.cloudstream3.LoadResponse.Companion.getImdbId
+import com.lagradost.cloudstream3.LoadResponse.Companion.getMalId
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.NextAiring
 import com.lagradost.cloudstream3.SeasonData
@@ -95,6 +101,42 @@ class DetailsMetadataTest {
         assertEquals("https://series.example", details.posterHeaders?.get("Referer"))
         assertEquals("Voice", details.actors.single().voiceActor)
         assertEquals("Hero", details.actors.single().role)
+    }
+
+    @Test
+    fun `a title's numbers at different services are kept side by side`() = runBlocking {
+        ProviderRuntimeBootstrap.initialize()
+        val api = object : MainAPI() {
+            override var name = "NumbersFixture"
+            override suspend fun load(url: String): LoadResponse = newMovieLoadResponse("Movie", url, TvType.Movie, "data") {
+                addMalId(4)
+                addAniListId(3)
+                addKitsuId(2)
+                addImdbId("tt0000001")
+                assertEquals("4", getMalId())
+                assertEquals("tt0000001", getImdbId())
+            }
+        }
+        val ids = assertNotNull(ProviderExecutor.loadDetails(api, "https://numbers.example/1").syncIds)
+        assertEquals(setOf("mal", "anilist", "kitsu", "simkl"), ids.keys)
+        assertEquals(listOf("4", "3", "2"), listOf("mal", "anilist", "kitsu").map(ids::get))
+        assertTrue("tt0000001" in ids.getValue("simkl"))
+    }
+
+    @Test
+    fun `an address without its site is completed before the extension gets it`() = runBlocking {
+        val asked = mutableListOf<String>()
+        val api = object : MainAPI() {
+            override var name = "RelativeFixture"
+            override var mainUrl = "https://relative.example"
+            override suspend fun load(url: String): LoadResponse {
+                asked += url
+                return newMovieLoadResponse("Movie", url, TvType.Movie, "data")
+            }
+        }
+        val addresses = listOf("/title/12", "//other.example/a", "https://relative.example/b", """{"id":1}""")
+        addresses.forEach { ProviderExecutor.loadDetails(api, it) }
+        assertEquals(listOf("https://relative.example/title/12", "https://other.example/a", "https://relative.example/b", """{"id":1}"""), asked)
     }
 
     @Test

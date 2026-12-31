@@ -3,6 +3,7 @@ package com.lagradost.macos
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -47,20 +48,27 @@ class DaemonStateTest {
     }
 
     @Test
-    fun `schema 1 state migrates forward and drops plaintext credentials`() {
-        val v1 = """{"repos":[{"url":"https://legacy.example/repo.json"}],"disabledProviders":["Old"],
-            "providerOverrides":{"Old":{"url":"https://mirror.example","credentials":"secret-token"}},
-            "removedPluginHashes":["abc123"]}"""
+    fun `the state 1_0_0 wrote loads, and one of another schema is left alone`() {
+        val hash = "a".repeat(64)
+        val written = """{"version":3,"completedMigrations":["swift-repositories-v1","cache-to-receipts-v1"],
+            "repos":[{"url":"https://first.example/repo.json"}],
+            "installations":{"$hash":{"id":"$hash","repositoryUrl":"https://first.example/repo.json","internalName":"Ext","artifactHash":"$hash",
+                "generation":"g1","proofHash":"$hash","installedAt":1,"metadata":{"url":"https://first.example/Ext.cs3","status":1,"version":1,"name":"Ext","internalName":"Ext"}}},
+            "unmatchedLegacyArtifacts":[{"artifactHash":"$hash","sizeBytes":5}],"network":{"dns":"quad9"}}"""
         DaemonState.stateFile.parentFile.mkdirs()
-        DaemonState.stateFile.writeText(v1)
+        DaemonState.stateFile.writeText(written)
         DaemonState.load()
         assertNull(DaemonState.recoveryError)
-        assertEquals(DaemonState.SCHEMA_VERSION, DaemonState.snapshot().version)
-        assertEquals("https://mirror.example", DaemonState.overrideFor("Old")?.url)
-        val onDisk = DaemonState.stateFile.readText()
-        assertFalse(onDisk.contains("secret-token"), "migration rewrites the file without credentials")
-        assertFalse(java.io.File(DaemonState.stateFile.parentFile, "state.json.previous").readText().contains("secret-token"))
-        assertTrue(onDisk.contains("\"version\": ${DaemonState.SCHEMA_VERSION}"))
+        assertEquals("g1", DaemonState.snapshot().installations.getValue(hash).generation)
+        assertEquals("quad9", DaemonState.networkSettings().dns)
+
+        for (other in listOf("\"version\":4", "\"version\":2", "\"schema\":3")) {
+            val foreign = written.replace("\"version\":3", other)
+            DaemonState.stateFile.writeText(foreign)
+            DaemonState.load()
+            assertNotNull(DaemonState.recoveryError, other)
+            assertEquals(foreign, DaemonState.stateFile.readText())
+        }
     }
 
     @Test

@@ -15,9 +15,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Durable SharedPreferences with Android editor semantics: removals and clear
- * are applied before puts, commit publishes atomically to a private file, and
- * one instance per file is shared across getSharedPreferences calls.
+ * SharedPreferences with Android editor semantics: removals and clear are
+ * applied before puts, commit publishes atomically to a private file, and
+ * one instance per file is shared across getSharedPreferences calls. `apply`
+ * writes at once too, as a worker that is stopped gets no time for it later,
+ * but neither waits for the drive: an extension saves cookies during a lookup.
  */
 internal class FileSharedPreferences private constructor(private val file: File) : SharedPreferences {
     private val lock = Any()
@@ -74,7 +76,7 @@ internal class FileSharedPreferences private constructor(private val file: File)
 
         override fun commit(): Boolean {
             val changed = mutableListOf<String?>()
-            synchronized(lock) {
+            val saved = synchronized(lock) {
                 // An editor starts empty again after each commit, even a failed
                 // one: a kept editor must not write its earlier values back.
                 val (edits, cleared) = synchronized(this) {
@@ -86,11 +88,12 @@ internal class FileSharedPreferences private constructor(private val file: File)
                     if (value == null || value === REMOVED) next.remove(key) else next[key] = value
                     changed += key
                 }
-                try { persist(next) } catch (_: Exception) { return false }
+                // As on Android, what can't be saved is still there until the process ends.
                 values = next
+                runCatching { persist(next) }.isSuccess
             }
             changed.forEach { key -> listeners.forEach { runCatching { it.onSharedPreferenceChanged(this@FileSharedPreferences, key) } } }
-            return true
+            return saved
         }
 
         override fun apply() { commit() }
@@ -99,7 +102,7 @@ internal class FileSharedPreferences private constructor(private val file: File)
     private fun persist(map: Map<String, Any>) {
         val encoded = JsonObject(map.mapValues { (_, value) -> encode(value) }).toString().toByteArray(Charsets.UTF_8)
         require(encoded.size <= MAX_BYTES) { "Preferences exceed size limit" }
-        com.lagradost.macos.AtomicFiles.write(file.toPath(), encoded)
+        com.lagradost.macos.AtomicFiles.write(file.toPath(), encoded, durable = false)
     }
 
     private fun load(): Map<String, Any> = try {

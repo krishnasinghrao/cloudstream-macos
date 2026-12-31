@@ -150,7 +150,7 @@ final class MergedTitlesTests: XCTestCase {
         let source = try XCTUnwrap(store.titleSources(details: a).last)
         try store.separateSource(itemID: source.id)
 
-        XCTAssertEqual(try store.mergeStrongMatches(), 0, "each launch looks for strong matches")
+        XCTAssertEqual(try store.mergeStrongMatches(), 0, "each pass looks for strong matches")
         try store.toggleFavorite(details: a)
         try store.toggleFavorite(details: b)
         try store.upsertLibraryEntry(details: a, watchType: .completed)
@@ -197,6 +197,66 @@ final class MergedTitlesTests: XCTestCase {
         XCTAssertEqual(try store.titleSources(details: b).map(\.id), [id(b), id(a)], "its card opens a source that works")
     }
 
+    /// Two sources saved apart, as an older version or a restore leaves them.
+    private func apart(_ store: LibraryStore, _ titles: [DetailsDto]) throws {
+        for title in titles {
+            var unknown = title
+            unknown.year = nil
+            try store.upsertLibraryEntry(details: unknown, watchType: .watching)
+            let item = try XCTUnwrap(store.item(id: id(title)))
+            item.releaseYear = title.year
+            try XCTUnwrap(item.modelContext).save() // the store refuses to write beside an unsaved change
+        }
+    }
+
+    func testTitlesAreMergedOnlyOnceTheInstalledExtensionsAreKnown() throws {
+        let store = LibraryStore(inMemory: true)
+        let a = details(provider: "A"), b = details(provider: "B")
+        try apart(store, [a, b])
+        try store.recordProgress(details: a, episode: nil, progressSeconds: 600, totalDurationSeconds: 1200)
+        try store.activateProfileStore(named: nil)
+        XCTAssertEqual(try store.items(withWatchType: nil).count, 2, "opening the library alone merges nothing")
+        try store.migrateProviderIdentities(providers: [.init(id: "b", name: "B")])
+        XCTAssertEqual(try store.titleSources(details: a).map(\.id), [LibraryIdentity.remote(providerID: "b", url: b.url), id(a)],
+                       "the source that works leads")
+        XCTAssertEqual(try store.items(withWatchType: nil).count, 1)
+    }
+
+    func testATitleWhoseExtensionWasRemovedGoesOnAtItsOtherSource() throws {
+        let store = LibraryStore(inMemory: true)
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        store.mutationClock = { clock }
+        func show(_ provider: String) -> DetailsDto {
+            var show = details(provider: provider)
+            show.episodes = (1...3).map { (number: Int) in
+                EpisodeDto(data: "\(provider)-\(number)", name: nil, season: 1, episode: number, posterUrl: nil, description: nil, score: nil,
+                           date: nil, runTimeMinutes: nil, audio: nil)
+            }
+            return show
+        }
+        let a = show("A"), b = show("B"), other = details(provider: "A", name: "Unrelated")
+        store.installedProviders = [.init(id: "a", name: "A"), .init(id: "b", name: "B")]
+        try store.upsertLibraryEntry(details: b, watchType: .watching)
+        try store.upsertLibraryEntry(details: a, watchType: .watching)
+        try store.recordProgress(details: a, episode: a.episodes[1], progressSeconds: 600, totalDurationSeconds: 1200)
+        clock += 60
+        try store.upsertLibraryEntry(details: other, watchType: .watching)
+        XCTAssertEqual(try store.titleSources(details: a).first?.id, id(a))
+
+        let lastUsed = try store.titleSources(details: a).map(\.lastUpdated).max()
+        try store.migrateProviderIdentities(providers: [.init(id: "b", name: "B")])
+        let front = try XCTUnwrap(store.continueWatching.first)
+        XCTAssertEqual(try store.continueWatching.map(\.id), [LibraryIdentity.remote(providerID: "b", url: b.url)], "still in Continue Watching")
+        XCTAssertEqual(front.progressSeconds, 600)
+        XCTAssertEqual(front.lastUpdated, lastUsed, "not moved to the front: nobody played it")
+        let request = try store.resumeRequest(for: front)
+        XCTAssertEqual(try LibraryStore.resumeEpisode(in: b, data: request.episodeData, season: request.season, episode: request.episode).data, "B-2")
+        XCTAssertEqual(try store.item(id: id(other))?.mergedIntoID, nil, "a title without another source stays")
+        let version = store.version
+        try store.migrateProviderIdentities(providers: [.init(id: "b", name: "B")])
+        XCTAssertEqual(store.version, version, "a second pass changes nothing")
+    }
+
     func testAClearedPositionIsNoPlay() throws {
         let store = LibraryStore(inMemory: true)
         var clock = Date(timeIntervalSince1970: 1_700_000_000)
@@ -219,8 +279,8 @@ final class MergedTitlesTests: XCTestCase {
         let store = LibraryStore(inMemory: true)
         store.autoUpdateLibraryStatusOverride = true
         func show(_ provider: String) -> DetailsDto {
-            let episodes = (1...2).map {
-                EpisodeDto(data: "\(provider)-\($0)", name: nil, season: 1, episode: $0, posterUrl: nil, description: nil, score: nil,
+            let episodes = (1...2).map { (number: Int) in
+                EpisodeDto(data: "\(provider)-\(number)", name: nil, season: 1, episode: number, posterUrl: nil, description: nil, score: nil,
                            date: nil, runTimeMinutes: nil, audio: nil)
             }
             return DetailsDto(provider: provider, url: "https://\(provider).invalid/show", name: "Show", type: "TvSeries", posterUrl: nil,

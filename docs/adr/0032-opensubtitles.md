@@ -45,3 +45,6 @@ video. The picked file is attached exactly like one the user adds by hand.
 - Providers that number anime by season differently from OpenSubtitles may find
   nothing; title, season and episode can be changed in the window.
 - Subtitles aren't matched by the video's checksum: a stream has none at hand.
+
+**Amended 31 December 2026:** each profile has a folder of its own for its files.
+It goes with the profile, and when all of its history is cleared.

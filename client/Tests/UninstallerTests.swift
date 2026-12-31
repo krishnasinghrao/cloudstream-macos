@@ -226,6 +226,7 @@ final class UninstallerTests: XCTestCase {
         helper.waitUntilExit()
         XCTAssertEqual(helper.terminationStatus, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(UninstallScript.source.contains("exit 3"), "a last question may stay open for longer than any limit")
     }
 
     func testScriptDeletesThePreferenceDomain() throws {

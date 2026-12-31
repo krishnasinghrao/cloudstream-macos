@@ -34,6 +34,19 @@ class ExtensionRoutesTest {
         assertEquals(200, http.get("/health", auth = false).status)
     }
 
+    @Test fun `health answers at once, or when asked to, after the extensions are restored`() = RouteHarness().use { http ->
+        fun phase(response: RouteHarness.Response) = response.json.obj().getValue("extensions").obj().str("phase")
+        assertEquals("idle", phase(http.get("/health")))
+        assertEquals(401, http.get("/health?untilRestored=1", auth = false).status)
+        val waiting = java.util.concurrent.CompletableFuture.supplyAsync { http.get("/health?untilRestored=1") }
+        Thread.sleep(300)
+        assertFalse(waiting.isDone)
+        runBlocking { RepositoryService.installations.restoreAll() }
+        val answer = waiting.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(200, answer.status)
+        assertEquals("ready", phase(answer))
+    }
+
     @Test fun `install then installed list reports receipt metadata without paths`() = RouteHarness().use { http ->
         val installed = http.post("/plugins/install", """{"repoUrl":"${repo.url}","internalName":"Ext"}""")
         assertEquals(200, installed.status, installed.body)
@@ -207,6 +220,14 @@ class ExtensionRoutesTest {
         assertEquals("provider unavailable", response.json.obj().str("error"))
     }
 
+    @Test fun `a homepage whose provider can't be used says why`() = RouteHarness().use { http ->
+        for (path in listOf("/home?plugin=gone", "/home/stream?plugin=gone")) {
+            val response = http.get(path)
+            assertEquals(422, response.status, path)
+            assertTrue(response.json.obj().str("detail").isNotBlank(), path)
+        }
+    }
+
     @Test fun `a home page that fails in the extension's worker answers why`() = RouteHarness().use { http ->
         val record = DaemonState.InstalledExtension(id, repo.url, "Ext", "a".repeat(64), "generation", "b".repeat(64), 1,
             RepositoryService.SitePlugin(name = "Ext"))
@@ -223,11 +244,9 @@ class ExtensionRoutesTest {
             assertEquals(failure.str("publicMessage"), response.json.obj().str("error"))
 
             val first = http.get("/home?plugin=$id:Replaced&page=0")
-            assertEquals(400, first.status)
-            assertEquals("invalid request", first.json.obj().str("error"))
+            assertEquals(502, first.status, "page 0 counts as the first")
         } finally {
             com.lagradost.cloudstream3.APIHolder.allProviders.remove(api)
-            com.lagradost.macos.worker.WorkerWarmth.forget(id)
         }
     }
 

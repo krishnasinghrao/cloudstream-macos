@@ -149,12 +149,12 @@ final class PlayerStartupBenchmarkTests: XCTestCase {
     /// A resume point nine seconds after a keyframe. A source that sends
     /// 250 KB/s took about half a minute to reach it exactly, while a timeline
     /// preview, which needs the keyframe alone, showed at once.
-    func testResumeIsExactUnlessTheSourceIsTooSlow() async throws {
+    func testResumeBeginsAtTheKeyframeBeforeThePosition() async throws {
         try requireBench()
         let slow = ProcessInfo.processInfo.environment["CS_BENCH_BASE_SLOW"] ?? ""
         guard !slow.isEmpty else { throw XCTSkip("CS_BENCH_BASE_SLOW not set") }
-        let exact = try await run("fast resume39", url: "\(base)/long_gop.mp4", start: 39, seconds: 4)
-        XCTAssertEqual(exact.firstPos ?? 0, 39, accuracy: 1)
+        let fast = try await run("fast resume39", url: "\(base)/long_gop.mp4", start: 39, seconds: 4)
+        XCTAssertEqual(fast.firstPos ?? 0, 30, accuracy: 1.5)
         let near = try await run("slow resume39", url: "\(slow)/long_gop.mp4", start: 39, seconds: 12)
         XCTAssertLessThan(try XCTUnwrap(near.restartAt, "no picture within 12 s"), 8)
         XCTAssertEqual(near.firstPos ?? 0, 30, accuracy: 1.5, "starts at the keyframe before the position")
@@ -173,14 +173,14 @@ final class PlayerStartupBenchmarkTests: XCTestCase {
                           start: 600, seconds: 12)
     }
 
-    // MARK: - Real YouTube split stream (URLs from CS_YT_DIR/yt_video.txt, yt_audio*.txt)
+    // MARK: - Real split stream (URLs from CS_SPLIT_DIR/split_video.txt, split_audio*.txt)
 
-    private func youtubeInputs() throws -> (video: String, audio: [String]) {
-        guard let dir = ProcessInfo.processInfo.environment["CS_YT_DIR"] else { throw XCTSkip("CS_YT_DIR not set") }
-        let video = try String(contentsOfFile: "\(dir)/yt_video.txt", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+    private func splitInputs() throws -> (video: String, audio: [String]) {
+        guard let dir = ProcessInfo.processInfo.environment["CS_SPLIT_DIR"] else { throw XCTSkip("CS_SPLIT_DIR not set") }
+        let video = try String(contentsOfFile: "\(dir)/split_video.txt", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         var audio: [String] = []
         for index in 0..<8 {
-            guard let url = try? String(contentsOfFile: "\(dir)/yt_audio\(index).txt", encoding: .utf8) else { break }
+            guard let url = try? String(contentsOfFile: "\(dir)/split_audio\(index).txt", encoding: .utf8) else { break }
             audio.append(url.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return (video, audio)
@@ -188,44 +188,44 @@ final class PlayerStartupBenchmarkTests: XCTestCase {
 
     static let chunkedHTTP = ("stream-lavf-o", "request_size=4194304,multiple_requests=1,reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4")
 
-    func testYouTubeStrategies() async throws {
+    func testSplitStreamStrategies() async throws {
         try requireBench()
-        let yt = try youtubeInputs()
-        let audioDtos = yt.audio.map { AudioTrackDto(url: $0, label: nil, language: nil) }
+        let split = try splitInputs()
+        let audioDtos = split.audio.map { AudioTrackDto(url: $0, label: nil, language: nil) }
         // Current production path (before this change): plain HTTP, audio-add ×N.
         MetalVideoView.optionOverridesForTesting = [("stream-lavf-o", "")]
-        _ = try await run("yt current fresh", url: yt.video, audio: audioDtos, start: nil, seconds: 10)
-        _ = try await run("yt current resume300", url: yt.video, audio: audioDtos, start: 300, seconds: 10)
+        _ = try await run("split current fresh", url: split.video, audio: audioDtos, start: nil, seconds: 10)
+        _ = try await run("split current resume300", url: split.video, audio: audioDtos, start: 300, seconds: 10)
         // Chunked HTTP only.
         MetalVideoView.optionOverridesForTesting = [Self.chunkedHTTP]
-        _ = try await run("yt chunked fresh", url: yt.video, audio: audioDtos, start: nil, seconds: 10)
-        _ = try await run("yt chunked resume300", url: yt.video, audio: audioDtos, start: 300, seconds: 10)
+        _ = try await run("split chunked fresh", url: split.video, audio: audioDtos, start: nil, seconds: 10)
+        _ = try await run("split chunked resume300", url: split.video, audio: audioDtos, start: 300, seconds: 10)
         // Chunked HTTP + EDL-merged video/audio (m4a 128k first, others delay_open).
-        let ordered = [yt.audio[1]] + yt.audio.enumerated().filter { $0.offset != 1 }.map(\.element)
-        let mergedResource = try PlaybackResource.split(video: yt.video, orderedAudio: ordered.map { AudioTrackDto(url: $0) })
+        let ordered = [split.audio[1]] + split.audio.enumerated().filter { $0.offset != 1 }.map(\.element)
+        let mergedResource = try PlaybackResource.split(video: split.video, orderedAudio: ordered.map { AudioTrackDto(url: $0) })
         let merged = mergedResource.url
-        _ = try await run("yt edl+chunked fresh", url: merged, resourceOverride: mergedResource, start: nil, seconds: 10)
-        _ = try await run("yt edl+chunked resume300", url: merged, resourceOverride: mergedResource, start: 300, seconds: 10)
+        _ = try await run("split edl+chunked fresh", url: merged, resourceOverride: mergedResource, start: nil, seconds: 10)
+        _ = try await run("split edl+chunked resume300", url: merged, resourceOverride: mergedResource, start: 300, seconds: 10)
         MetalVideoView.optionOverridesForTesting = []
     }
 
     /// The shipping path: `PlayerViewModel.loadPlan` (EDL-merged split stream)
     /// with production engine options, plus switching to a lazily opened
     /// alternate audio track.
-    func testYouTubeProductionPath() async throws {
+    func testSplitStreamProductionPath() async throws {
         try requireBench()
         MetalVideoView.optionOverridesForTesting = []
-        let yt = try youtubeInputs()
+        let split = try splitInputs()
         let labels = ["m4a (48 kbps)", "m4a (128 kbps)", "WebM Opus (50 kbps)", "WebM Opus (70 kbps)", "WebM Opus (160 kbps)"]
-        let audio = yt.audio.enumerated().map { AudioTrackDto(url: $1, label: labels[min($0, labels.count - 1)], language: nil) }
-        let link = StreamLinkDto(url: yt.video, name: "YouTube", source: "yt", quality: 720, type: "VIDEO", audioTracks: audio)
+        let audio = split.audio.enumerated().map { AudioTrackDto(url: $1, label: labels[min($0, labels.count - 1)], language: nil) }
+        let link = StreamLinkDto(url: split.video, name: "Split", source: "split", quality: 720, type: "VIDEO", audioTracks: audio)
         let plan = try PlayerViewModel.loadPlan(for: link)
         XCTAssertTrue(plan.url.hasPrefix("edl://"))
         XCTAssertTrue(plan.audioTracks.isEmpty)
 
-        _ = try await run("yt production fresh", url: plan.url, resourceOverride: plan.resource, start: nil, seconds: 10)
+        _ = try await run("split production fresh", url: plan.url, resourceOverride: plan.resource, start: nil, seconds: 10)
         var tracks: [MpvTrack] = []
-        let result = try await run("yt production resume300", url: plan.url, resourceOverride: plan.resource, start: 300, seconds: 10) { view in
+        let result = try await run("split production resume300", url: plan.url, resourceOverride: plan.resource, start: 300, seconds: 10) { view in
             view.onTracksChanged = { tracks = $0 }
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(4))

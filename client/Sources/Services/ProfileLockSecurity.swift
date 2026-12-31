@@ -16,6 +16,12 @@ enum ProfileLockSecurity {
             isolatedLocked.withLock { $0 = Set(profileIDs.map(\.uuidString)) }
             return
         }
+        // Nothing to keep is no item: macOS asks for the login password before
+        // it shows an item to an updated app.
+        guard !profileIDs.isEmpty else {
+            GenericPasswordKeychain.delete(service: service, account: account)
+            return
+        }
         let list = Array(profileIDs.map(\.uuidString)).sorted()
         guard let data = try? JSONEncoder().encode(list) else { return }
         GenericPasswordKeychain.save(data, service: service, account: account)
@@ -28,6 +34,8 @@ enum ProfileLockSecurity {
         switch GenericPasswordKeychain.readResult(service: service, account: account) {
         case .found(let data):
             guard let list = try? JSONDecoder().decode([String].self, from: data) else { return .unlocked([]) }
+            // One that 1.7.2 and earlier wrote.
+            if list.isEmpty { GenericPasswordKeychain.delete(service: service, account: account) }
             return .unlocked(Set(list.compactMap(UUID.init(uuidString:))))
         case .locked:
             return .inaccessible

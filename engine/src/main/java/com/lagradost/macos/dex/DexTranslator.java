@@ -22,6 +22,7 @@ import com.googlecode.dex2jar.ir.ts.Transformer;
 import com.googlecode.dex2jar.tools.Constants;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
@@ -172,7 +174,7 @@ public final class DexTranslator {
                 super.convertCode(method, code, context);
                 CodeSizeEvaluator size = new CodeSizeEvaluator(null);
                 code.accept(size);
-                translated = size.getMaxSize() <= MAX_CODE_BYTES;
+                translated = size.getMaxSize() <= MAX_CODE_BYTES || size.getMinSize() <= MAX_CODE_BYTES && writtenSize(code) <= MAX_CODE_BYTES;
             } catch (RuntimeException | StackOverflowError failure) {
                 // Malformed or unusual code: only this method is lost.
                 translated = false;
@@ -188,6 +190,24 @@ public final class DexTranslator {
                 code.visitInsn(Opcodes.ATHROW);
             }
             code.accept(visitor);
+        }
+
+        /**
+         * The JVM's limit is on the code as written; the estimate counts every
+         * jump and constant at its widest. dex2jar's writer doesn't refuse a
+         * method that is too large, so its size is read from what it wrote.
+         */
+        private static int writtenSize(MethodNode code) {
+            ClassWriter alone = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            alone.visit(Opcodes.V1_6, Opcodes.ACC_PUBLIC, "alone", null, "java/lang/Object", null);
+            // Its own class holds many constants, so they take the wide form there. In a nearly empty
+            // one they would be short, and a method could pass that then breaks its whole class.
+            for (int i = 0; i < 256; i++) alone.newUTF8("\u0000" + i);
+            code.accept(alone);
+            alone.visitEnd();
+            byte[] written = alone.toByteArray();
+            // After the class's own names come no interface, no field and one method, whose code is its first attribute.
+            return ByteBuffer.wrap(written).getInt(new ClassReader(written).header + 30);
         }
 
         private static MethodNode empty(DexMethodNode method) {

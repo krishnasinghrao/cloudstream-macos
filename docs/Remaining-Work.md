@@ -3,7 +3,7 @@
 The single list of what is left, open items only. A finished item is removed; the
 record of it is in the commit history and the [changelog](../CHANGELOG.md).
 
-The release after 1.7.0 is a resting point: nothing here is urgent or half done, and
+Version 1.8.0 is a resting point: nothing here is urgent or half done, and
 every item can wait for months. The one date to know is 2 August 2027 (item 9).
 
 ## The list, best first
@@ -15,16 +15,18 @@ or its first step. **Mac** means that only a real Mac with real sources can prov
 | # | What | Why | Where, and when it is done |
 |---|---|---|---|
 | 1 | **Read a log from a week of real use** (Mac: needs an exported log) | Speed was only ever measured on test servers, and they were wrong once: work that passed every test was slow on real sources ([ADR 0035](adr/0035-audio-and-quality.md)). It also shows whether the fixes of [ADR 0036](adr/0036-streams-in-pieces.md) help there. This decides whether items 2 to 4 are worth doing | `scripts/start_report.py` on `client.log`, against the goal in [Rules](Rules.md) §3: half of the starts within 4 s, 9 of 10 within 8 s. Also count the `solve.finished` outcomes: why site checks fail, and whether the site showed one (`page`). Done when the table in Rules holds the new numbers |
-| 2 | **What a stream in pieces waits for before it starts** | The app reads the list of qualities, one quality's own list and a first piece, one after another, before the player opens the address. A host that answers slowly makes each of them longer | `HLSScout` ([ADR 0033](adr/0033-standby-player.md)). First step: find such starts in the log of item 1. Done when a slow host costs no more than one of the three |
+| 2 | **What a stream in pieces waits for before it starts** | The app reads the list of qualities, one quality's own list and a first piece, one after another, before the player opens the address. A host that answers slowly makes each of them longer | `HLSScout`. First step: find such starts in the log of item 1. Done when a slow host costs no more than one of the three |
 | 3 | **Jump inside loaded 4K** | Takes about 0.7 s, 0.2 s before 1.7.0 | `ReadAheadDisk` and `MediaLoader` ([ADR 0030](adr/0030-media-loader.md)). The player test set measures it |
 | 4 | **A line barely faster than the lowest quality** | A stream with several qualities can stop once, for about 1.6 s, at its start | `StreamFit`, `HLSLadder`. Waiting longer at the start cost 2 s on every such stream, so that isn't the answer |
 | 5 | **One browser identity, matching the Mac's Safari** | Three places name three Safari versions, and they age. A site that checks can refuse an old one | `MediaResolverService`, `DownloadService`, `SolveBridge.kt`. The app reads the version from WebKit and tells the engine. Done when no version number is written down |
 | 6 | **Follow the Android app** | Extensions are built against its library and its versions of jsoup, Gson and Ktor. Going first gains nothing and can break them; falling behind does too | `python3 scripts/upstream_drift.py`, then [Maintenance](Maintenance.md), "Compatibility constraints". jsoup 1.24, Gson 2.15, Ktor 3.6 and kotlinx-datetime 0.9 wait until the Android app has them or a security fault asks for them |
 | 7 | **The first start after installing extensions** | Uses 13 to 24 s of processor time in the background, later starts 5 s | Find what it is first (artwork colours, metadata, suggestions). The `client.log` of a first start has the times |
-| 8 | **Memory of running extensions** (Mac) | Each takes 260 to 360 MB with real extensions | Measure on a Mac with 8 GB, then stop idle ones sooner (`WorkerPool`) or give each less |
+| 8 | **Memory of running extensions** (Mac) | Each takes 260 to 360 MB with real extensions | They stop after five minutes without use. Measure on a Mac with 8 GB, then give each less |
 | 9 | **Build on macOS 26** | GitHub takes the `macos-15` machines away: warnings from 2 August 2027, gone on 29 November 2027 | `runs-on` in `ci.yml`, `package.yml`, `player-tests.yml`, `fresh-clone.yml`, and the Xcode version in `.github/actions/mac-toolchain`. The app itself still has to be tested on macOS 15, its oldest version |
-| 10 | **Split the player's model** | `PlayerViewModel.swift` has almost 5,000 lines, so every change there is slow and risky | One part per sitting, moved with its tests and without a change in behaviour: subtitles, up next, then source changes |
+| 10 | **Split the player's model** | `PlayerViewModel.swift` has over 4,000 lines, so every change there is slow and risky | One part per sitting, moved with its tests and without a change in behaviour: subtitles, up next, then source changes |
 | 11 | **Player pictures in the README, and TMDB's logo in About** (Mac) | The README has no picture of the player, because the old ones showed films that aren't free. TMDB asks for its logo beside the notice that About already shows | Play an openly licensed film (Big Buck Bunny, Sintel) and take two pictures for `docs/screenshots/`. Use one of TMDB's approved logos, smaller than the app's own |
+| 12 | **Subtitles that need their own headers** | The engine passes on the headers a subtitle's host asks for. The player still loads the subtitle with the video's | `headers` in the subtitle's DTO, `MetalVideoView`. Done when a test server that refuses other headers gets the right ones |
+| 13 | **Silence at the start of some resumed DASH links** | The picture runs before the sound begins | FFmpeg's DASH demuxer, so with the next build of the player's libraries (`scripts/build_media_stack.sh`) |
 
 ## New features, only when the maintainer asks
 
@@ -71,6 +73,9 @@ None of these is known to be broken. They were never proven outside tests.
 
 - Settings of an extension that its sheet can't show: signing in, servers of
   one's own, settings kept outside SharedPreferences.
+- Extensions that ask a catalogue or tracking service through the library's own
+  clients get nothing from the services this app has no key for. The Android app
+  brings those keys; each needs the app registered with that service.
 - Extensions that look up another extension's sources, or reach Android only by
   reflection.
 - Libraries of 5,000 titles and more: the first letter in a filter takes 2 to 3 s.

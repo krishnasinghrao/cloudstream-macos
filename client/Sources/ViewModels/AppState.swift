@@ -1,3 +1,4 @@
+import Accessibility
 import CryptoKit
 import SwiftUI
 import WebKit
@@ -117,6 +118,7 @@ enum DetailCoordinate: Hashable {
 final class AppState {
     static let shared = AppState()
 
+    @ObservationIgnored private let launchedAt = ContinuousClock.now
     var windowSession: WindowSession { WindowSessionRegistry.shared.routedSession }
     @ObservationIgnored private var detailsCache = DetailsCache()
     /// Title pages being loaded for a resting pointer (`prefetchDetails`).
@@ -128,7 +130,7 @@ final class AppState {
     @ObservationIgnored private var detailsSaveGeneration: UInt64 = 0
     /// Advanced by provider setting changes made in this app (address,
     /// credentials, per-provider enable state).
-    @ObservationIgnored private var providerSettingsGeneration: UInt64 = 0
+    private var providerSettingsGeneration: UInt64 = 0
     private var detailsGeneration: DetailsCache.Generation {
         .init(engine: connection.generation, extensions: extensions.providerGeneration, settings: providerSettingsGeneration)
     }
@@ -141,6 +143,13 @@ final class AppState {
     func providerSettingsChanged() {
         providerSettingsGeneration &+= 1
         RecentSearchResults.shared.removeAll()
+        rememberExtensionSetup()
+    }
+
+    /// Backups don't wait for the engine: they hold the repositories and the
+    /// switched-off providers as of the last change.
+    private func rememberExtensionSetup() {
+        Task { await BackupService.shared.refreshExtensionSetup(appState: self) }
     }
 
     /// True when the details shown for `coordinate` come from an earlier
@@ -223,8 +232,6 @@ final class AppState {
     }
     var daemonState: DaemonState { connection.daemonState }
     var daemonVersion: String?
-    private(set) var engineRecoveryError: String?
-    private(set) var credentialRestoreErrors: [String: String] = [:]
     let extensions = ExtensionsStore()
     var providers: [PluginDto] { extensions.plugins }
     var repositories: [RepositoryDto] { extensions.repositories }
@@ -262,6 +269,7 @@ final class AppState {
             guard let self, self.isEngineBootstrapped, LibraryStore.shared.profileStoreHealth == .available else { return }
             self.reconcileLibraryIdentities()
         }
+        extensions.onRefreshed = { [weak self] in self?.rememberExtensionSetup() }
         extensions.onExtensionsRemoved = { [weak self] removed, installed in
             self?.preferences.pruneSources(removedProviders: removed, installedProviders: installed)
         }
@@ -270,11 +278,24 @@ final class AppState {
     var isEngineReady: Bool { connection.isReady }
     var isEngineBootstrapped: Bool { connection.isUsable }
 
+    /// Whether work nobody waits for may ask an extension: not while a video
+    /// plays, and not just after waking, when a failure says nothing about its site.
+    var mayUseExtensionsInBackground: Bool {
+        isEngineBootstrapped && ConnectivityMonitor.shared.isOnline && ConnectivityMonitor.shared.isSettled && !player.isActive
+    }
+
     /// Application-scoped, idempotent observation. Streams are independent
     /// replayable subscriptions, never reconsumed by a replacement window.
     func observeEngine() {
         guard !observingEngine else { return }
         observingEngine = true
+        // Which version wrote what follows, and on what Mac.
+        let info = Bundle.main.infoDictionary ?? [:], system = ProcessInfo.processInfo.operatingSystemVersion
+        DaemonLog.client("app.started", fields: [
+            "version": info["CFBundleShortVersionString"] as? String ?? "?", "build": info["CFBundleVersion"] as? String ?? "?",
+            "macOS": "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)",
+            "memoryGB": String(ProcessInfo.processInfo.physicalMemory >> 30),
+        ])
         connection.invalidate(DaemonSupervisor.shared.state)
         connectionTask = Task { [weak self] in
             guard let self else { return }
@@ -286,14 +307,12 @@ final class AppState {
                     resetEngineWork()
                     connection.beginVerification(endpoint)
                     let generation = engineGeneration
-                    engineRecoveryError = nil
                     verificationTask = Task { [weak self] in
                         await self?.verifyConnection(endpoint, generation: generation)
                     }
                 } else {
                     resetEngineWork()
                     connection.invalidate(snapshot.state)
-                    engineRecoveryError = nil
                 }
             }
         }
@@ -334,12 +353,9 @@ final class AppState {
             generation = engineGeneration
         }
         if let health {
-            guard connection.acceptHealth(health, generation: generation) else {
-                engineRecoveryError = health.recoveryError
-                if let error = health.recoveryError { presentError(error) }
-                return
-            }
+            guard connection.acceptHealth(health, generation: generation) else { return }
             daemonVersion = health.version
+            DaemonLog.client("engine.answered", fields: ["msSinceLaunch": String(Int((ContinuousClock.now - launchedAt) / .milliseconds(1)))])
             // A relayed stream belonged to the previous engine (section 9).
             player.engineReconnected()
             startSolvePolling()
@@ -352,10 +368,9 @@ final class AppState {
         WindowSessionRegistry.shared.cancelAllSearches()
         verificationTask?.cancel()
         bootstrapTask?.cancel()
-        credentialRestoreErrors = [:]
         extensions.engineChanged()
         WebViewSolverService.shared.reset()
-        // Its pin went with the old engine.
+        // An early search ended with the old engine.
         TitleWarmup.shared.reset()
         MediaResolverService.shared.reset()
         WebViewSessionService.shared.reset()
@@ -383,8 +398,19 @@ final class AppState {
         DaemonSupervisor.shared.restart(safeMode: safeMode)
     }
 
+    /// The engine can't read its list of extensions, and starting it again changes nothing.
+    var isExtensionListDamaged: Bool { connection.isFailed && connection.health?.recoveryError != nil }
+
+    func startWithoutExtensions() {
+        do {
+            try EngineDataRoot.setStateAside()
+            DaemonLog.client("engine.state_set_aside")
+            DaemonSupervisor.shared.restart()
+        } catch { presentError("Couldn't set the damaged list aside: \(error.localizedDescription)") }
+    }
+
     /// Extensions restore in the background after the engine is reachable.
-    /// Poll /health until that finishes, then refresh the installed list once.
+    /// /health answers when that has finished; then refresh the installed list once.
     private func watchExtensionRestore(generation: UInt64) {
         guard healthWatchTask == nil else { return }
         healthWatchTask = Task { [weak self] in
@@ -393,18 +419,16 @@ final class AppState {
             var watch = EngineConnection.RestoreWatch(now: ContinuousClock.now)
             while !watch.expired(at: ContinuousClock.now) {
                 guard generation == engineGeneration, !Task.isCancelled else { return }
-                let isLocked = AppLock.shared.isLocked
-                var step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: false)
+                var restored = false
                 do {
-                    let health = try await DaemonClient.shared.connectAndVerify()
+                    let health = try await DaemonClient.shared.connectAndVerify(untilRestored: true)
                     guard generation == engineGeneration, !Task.isCancelled else { return }
                     guard connection.acceptHealth(health, generation: generation) else {
-                        engineRecoveryError = health.recoveryError
                         return
                     }
                     watch.note(health.extensions, at: ContinuousClock.now)
-                    step = EngineConnection.RestoreWatch.step(isLocked: isLocked, providersRestored: connection.providersRestored)
-                    if step == .bootstrap {
+                    restored = connection.providersRestored
+                    if EngineConnection.RestoreWatch.step(isLocked: AppLock.shared.isLocked, providersRestored: restored) == .bootstrap {
                         await bootstrap()
                         guard generation == engineGeneration, !Task.isCancelled else { return }
                         if isEngineBootstrapped { return }
@@ -414,6 +438,7 @@ final class AppState {
                     // A transient /health failure does not abandon restoration.
                     DaemonLog.client("engine.restore_health_retry", fields: ["error": error.localizedDescription])
                 }
+                let step = EngineConnection.RestoreWatch.step(isLocked: AppLock.shared.isLocked, providersRestored: restored)
                 do { try await Task.sleep(for: .seconds(step == .hold ? 2 : 1)) } catch { return }
                 if step == .hold { watch.hold(at: ContinuousClock.now) }
             }
@@ -474,7 +499,6 @@ final class AppState {
         }
     }
     @ObservationIgnored private var lastIdentityReconcile: IdentityReconcileFingerprint?
-    @ObservationIgnored private var legacyImportNotice = OncePerGeneration()
     @ObservationIgnored private var lastUnresolvedIdentityCount = 0
 
     /// Whether a saved title has no usable provider installation: none was
@@ -495,41 +519,10 @@ final class AppState {
     }
 
     /// Refreshes the authoritative saved state without remote repository sync.
-    /// The provider whose worker to start at launch: the Home Discover
-    /// provider, only while Home shows Discover and the app is unlocked. A
-    /// hidden Discover section never asks for it, so warming would start an
-    /// extension process for nothing.
-    static func homeWorkerToWarm(preferences: UserPreferences, locked: Bool) -> String? {
-        guard !locked, preferences.showDiscoverOnHome, !preferences.discoverProvider.isEmpty else { return nil }
-        return preferences.discoverProvider
-    }
-
     func bootstrap() async {
         guard isEngineReady else { return }
         let generation = engineGeneration
         guard connection.providersRestored else { watchExtensionRestore(generation: generation); return }
-        // The Home provider's worker starts during the steps below, not after
-        // them, so Home's first request finds it running.
-        if let provider = Self.homeWorkerToWarm(preferences: preferences, locked: AppLock.shared.isLocked) {
-            Task { await DaemonClient.shared.warmWorker(provider: provider) }
-        }
-        // Which extensions the engine keeps running also depends on the library.
-        WorkerWarmthReport.engineStarted()
-        Task { await WorkerWarmthReport.sendIfChanged() }
-        if !preferences.repositoryMigrationComplete {
-            do {
-                try await DaemonClient.shared.importLegacyRepositories(preferences.repositoryURLs)
-                guard generation == engineGeneration, !Task.isCancelled else { return }
-                preferences.repositoryMigrationComplete = true
-            } catch {
-                guard generation == engineGeneration, !Task.isCancelled else { return }
-                // Retried on later bootstrap passes, but shown once per engine.
-                DaemonLog.client("repositories.legacy_import_failed", fields: ["error": error.localizedDescription])
-                if legacyImportNotice.shouldShow(generation: generation) {
-                    presentError("Couldn't import saved repositories: \(error.localizedDescription)")
-                }
-            }
-        }
         let refreshed = await extensions.refresh()
         guard generation == engineGeneration, !Task.isCancelled else { return }
         guard refreshed else { watchExtensionRestore(generation: generation); return }
@@ -537,19 +530,20 @@ final class AppState {
         // Credentials never persist in the engine; await resend for this generation.
         let credentialFailures = await ProviderCredentialStore.resendAll(availableProviderIds: Set(providers.filter(\.isOperational).flatMap { $0.providerIds ?? [] }))
         guard generation == engineGeneration, !Task.isCancelled else { return }
-        credentialRestoreErrors = credentialFailures
         if !credentialFailures.isEmpty {
-            presentError("Some provider credentials could not be restored. Review these providers in Extensions: " + credentialFailures.keys.sorted().joined(separator: ", "))
+            presentError(Self.credentialMessage(credentialFailures))
         }
         #if DEBUG
         await importUITestExtensionIfRequested()
         #endif
-        if preferences.activeProvider.isEmpty, let first = providers.first {
-            preferences.activeProvider = first.providers.first ?? ""
-        }
         // Still the same healthy engine (no restart raced the sync)?
         if isEngineReady && refreshed {
+            let wasUsable = connection.isUsable
             guard connection.markUsable(generation: generation) else { return }
+            if !wasUsable {
+                DaemonLog.client("engine.usable", fields: ["msSinceLaunch": String(Int((ContinuousClock.now - launchedAt) / .milliseconds(1)))])
+                ArtworkRetry.shared.bump()
+            }
             // Downloads that waited for this engine.
             DownloadService.shared.drainQueue()
             extensionsPollTask?.cancel()
@@ -560,12 +554,18 @@ final class AppState {
                     await self.extensions.refresh()
                 }
             }
-            // Remember the extension setup for backups, which no longer wait
-            // for the engine.
+            // The refresh above came before the engine counted as usable.
             await BackupService.shared.refreshExtensionSetup(appState: self)
             // Provider capabilities (homepage, VPN) for Discover and Extensions.
             await DiscoverStore.shared.refreshProviders(preferences: preferences)
         }
+    }
+
+    /// - Parameter failures: the reason for each provider ID, which ends in the provider's name.
+    static func credentialMessage(_ failures: [String: String]) -> String {
+        let names = Set(failures.keys.map { $0.split(separator: ":", maxSplits: 1).last.map(String.init) ?? $0 }).sorted()
+        let reason = failures.min { $0.key < $1.key }?.value ?? ""
+        return "Couldn't sign in again to \(names.joined(separator: ", ")): \(reason) Check them in Extensions."
     }
 
     /// User-actionable failure from a screen that has nowhere better to show
@@ -574,6 +574,13 @@ final class AppState {
 
     func presentError(_ message: String) {
         transientError = message
+        announce(message)
+    }
+
+    /// VoiceOver says what appears at the window's edge, away from where it is.
+    private func announce(_ message: String) {
+        guard !AppLock.shared.isLocked else { return }
+        AccessibilityNotification.Announcement(message).post()
     }
 
     func dismissTransientError() {
@@ -589,6 +596,7 @@ final class AppState {
     func presentNotice(_ message: String, undo: (() -> Void)? = nil) {
         transientNotice = message
         noticeUndo = undo
+        announce(message)
         noticeDismissTask?.cancel()
         noticeDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(undo == nil ? 4 : 8))
@@ -611,75 +619,72 @@ final class AppState {
     /// idle app and engine do not wake each other every few seconds.
     private func startSolvePolling() {
         solvePollTask?.cancel()
-        solvePollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.isEngineReady else {
-                    try? await Task.sleep(for: .seconds(2))
+        solvePollTask = poll { () -> (askedAt: Date, pending: [SolvePendingDto]) in
+            // While attempts run, the list is asked for without holding
+            // the request, so a withdrawn task is noticed within a second
+            // even when it was the last one.
+            let waitMs = WebViewSolverService.shared.isSolving ? 0 : AppState.longPollMilliseconds
+            let askedAt = Date()
+            let pending = try await DaemonClient.shared.pendingSolves(waitMs: waitMs)
+            return (askedAt: askedAt, pending: pending)
+        } handle: { answer in
+            let pending = answer.pending
+            WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: answer.askedAt)
+            var started = false
+            // Up to the solver's limit at once, never one task twice. A
+            // task for a site being solved already joins that attempt.
+            for task in pending where !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
+                if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
+                    DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
                     continue
                 }
-                let generation = self.engineGeneration
-                let pending: [SolvePendingDto]
-                // While attempts run, the list is asked for without holding
-                // the request, so a withdrawn task is noticed within a second
-                // even when it was the last one.
-                let solving = WebViewSolverService.shared.isSolving
-                let askedAt = Date()
-                do { pending = try await DaemonClient.shared.pendingSolves(waitMs: solving ? 0 : Self.longPollMilliseconds) }
-                catch { try? await Task.sleep(for: .seconds(2)); continue }
-                guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
-                WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: askedAt)
-                var started = false
-                // Up to the solver's limit at once, never one task twice. A
-                // task for a site being solved already joins that attempt.
-                for task in pending where !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
-                    if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
-                        DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
-                        continue
-                    }
-                    if WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent) { started = true }
-                }
-                // Tasks stay listed while they are being solved: do not spin.
-                // Short, because a request parked meanwhile waits this long before it begins.
-                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .milliseconds(500)) }
+                if WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent) { started = true }
             }
+            // Tasks stay listed while they are being solved: do not spin.
+            // Short, because a request parked meanwhile waits this long before it begins.
+            if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .milliseconds(500)) }
         }
         mediaPollTask?.cancel()
-        mediaPollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.isEngineReady else {
-                    try? await Task.sleep(for: .seconds(2))
-                    continue
-                }
-                let generation = self.engineGeneration
-                let pending: [MediaPendingDto]
-                do { pending = try await DaemonClient.shared.pendingMedia(waitMs: Self.longPollMilliseconds) }
-                catch { try? await Task.sleep(for: .seconds(2)); continue }
-                guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
-                let active = MediaResolverService.shared.activeTaskIds
-                let fresh = pending.filter { !active.contains($0.taskId) }
-                for task in fresh { MediaResolverService.shared.start(task) }
-                // Enforce an unconditional >=250ms sleep on every polling iteration to prevent busy-spinning.
-                try? await Task.sleep(for: .milliseconds(max(250, !pending.isEmpty && fresh.isEmpty ? 500 : 250)))
-            }
+        mediaPollTask = poll {
+            try await DaemonClient.shared.pendingMedia(waitMs: AppState.longPollMilliseconds)
+        } handle: { pending in
+            let active = MediaResolverService.shared.activeTaskIds
+            let fresh = pending.filter { !active.contains($0.taskId) }
+            for task in fresh { MediaResolverService.shared.start(task) }
+            // Always a pause: tasks stay listed while they are worked on.
+            try? await Task.sleep(for: .milliseconds(!pending.isEmpty && fresh.isEmpty ? 500 : 250))
         }
     }
 
     /// Extension-created WebViews: each command runs in the app's WebKit.
     private func startWebViewPolling() {
         webViewPollTask?.cancel()
-        webViewPollTask = Task { [weak self] in
+        webViewPollTask = poll {
+            try await DaemonClient.shared.pendingWebViewCommands(waitMs: AppState.longPollMilliseconds)
+        } handle: { commands in
+            // Each command is handed out once by the engine.
+            for command in commands { WebViewSessionService.shared.handle(command) }
+        }
+    }
+
+    /// Asks again and again while the engine is ready; an answer from an
+    /// engine that was replaced meanwhile is dropped.
+    private func poll<Answer: Sendable>(
+        _ ask: @escaping @MainActor () async throws -> Answer, handle: @escaping @MainActor (Answer) async -> Void
+    ) -> Task<Void, Never> {
+        Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.isEngineReady else {
                     try? await Task.sleep(for: .seconds(2))
                     continue
                 }
                 let generation = self.engineGeneration
-                let commands: [WebViewCommandDto]
-                do { commands = try await DaemonClient.shared.pendingWebViewCommands(waitMs: Self.longPollMilliseconds) }
-                catch { try? await Task.sleep(for: .seconds(2)); continue }
+                guard let answer = try? await ask() else {
+                    try? await Task.sleep(for: .seconds(2))
+                    continue
+                }
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
-                // Each command is handed out once by the engine.
-                for command in commands { WebViewSessionService.shared.handle(command) }
+                await handle(answer)
             }
         }
     }
@@ -691,23 +696,23 @@ final class AppState {
     /// view owns rendering the failure — no shared "error of the top of the
     /// path" that smears one screen's error onto the next.
     /// - Parameter refresh: bypass both this cache and the daemon's (⌘R).
-    /// - Parameter background: not the user opening the page (see `DaemonClient.details`).
-    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false, background: Bool = false) async -> Result<DetailsDto, Error> {
+    func loadDetails(for coordinate: DetailCoordinate, refresh: Bool = false) async -> Result<DetailsDto, Error> {
         if !refresh, let cached = detailsCache.current(coordinate, generation: detailsGeneration) { return .success(cached) }
 
-        guard isEngineReady else {
+        if !isEngineBootstrapped {
             // No engine: an earlier copy can still be shown, marked stale. It
             // is never served once an engine is available to revalidate it.
             if !refresh, let snapshot = detailsCache.snapshot(coordinate) { return .success(snapshot) }
-            return .failure(DaemonClient.DaemonError.notReady)
+            // Asked for while the app starts, by a click or a link. Leaving
+            // the page ends the wait, and so does an engine that failed.
+            do { try await waitForUsableEngine() } catch { return .failure(error) }
         }
         let generation = detailsGeneration
         do {
             let details = try await DaemonClient.shared.details(
                 provider: coordinate.requestProvider,
                 url: coordinate.url,
-                refresh: refresh,
-                background: background,
+                refresh: refresh
             )
             // Stored under the generation that requested it: a change during
             // the request leaves this entry stale rather than authoritative.
@@ -730,13 +735,13 @@ final class AppState {
     /// Nothing happens without an engine, for a page already held, or when
     /// two pages are already loading this way.
     func prefetchDetails(for coordinate: DetailCoordinate) async {
-        guard isEngineReady,
+        guard isEngineBootstrapped,
               detailsCache.current(coordinate, generation: detailsGeneration) == nil,
               !hoverPrefetches.contains(coordinate),
               hoverPrefetches.count < Self.maxHoverPrefetches else { return }
         hoverPrefetches.insert(coordinate)
         defer { hoverPrefetches.remove(coordinate) }
-        guard case .success(let details) = await loadDetails(for: coordinate, background: true),
+        guard case .success(let details) = await loadDetails(for: coordinate),
               let logo = TitleLogos.request(details.logoUrl, headers: details.posterHeaders) else { return }
         await ImageCache.shared.prefetch([logo])
     }
@@ -837,10 +842,7 @@ final class DetailsPageStore: Sendable {
     }
 
     static func defaultDirectory() -> URL? {
-        guard !AppEnvironment.isIsolated() else { return nil }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("CloudStream", isDirectory: true)
-            .appendingPathComponent("Details", isDirectory: true)
+        AppEnvironment.isIsolated() ? nil : AppEnvironment.supportDirectory("Details")
     }
 
     private func file(for key: String) -> URL? {
@@ -924,7 +926,7 @@ final class DetailsPageStore: Sendable {
         return details
     }
 
-    private static func refererOnly(_ headers: [String: String]?) -> [String: String]? {
+    static func refererOnly(_ headers: [String: String]?) -> [String: String]? {
         let referer = headers?.filter { $0.key.caseInsensitiveCompare("Referer") == .orderedSame }
         return (referer?.isEmpty ?? true) ? nil : referer
     }
@@ -1006,7 +1008,7 @@ enum SmokeStatus {
         }
     }
 
-    /// Live checks only (`scripts/live_extension_run.py --app`): an isolated
+    /// Live checks only (`scripts/catalog_compat_run.py --app`): an isolated
     /// launch may hand its usable engine's endpoint to the script driving it,
     /// in a 0600 file inside the private test root. Never in a normal launch.
     private static func publishEndpoint(_ connection: EngineConnection, environment: [String: String]) {
