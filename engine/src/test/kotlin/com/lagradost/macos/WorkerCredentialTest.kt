@@ -115,7 +115,7 @@ class WorkerCredentialTest {
         val handle = WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, homePreparation = { home },
             workerCommand = { _, _ -> listOf("/usr/bin/python3", script.path, home.path) })
         val network = NetworkSetup.current
-        val changed = network.copy(retryOnNetworkError = !network.retryOnNetworkError)
+        val changed = network.copy(githubMirror = !network.githubMirror)
         try {
             val start = async { handle.ensure() }
             withTimeout(10_000) { while (!File(home, "init-seen").exists()) delay(10) }
@@ -132,7 +132,7 @@ class WorkerCredentialTest {
             val configured = payloads("configure").single()
             assertEquals("Fixture", configured.getValue("provider").jsonPrimitive.content, "none for a provider it did not register")
             assertEquals("secret", configured.getValue("credentials").jsonPrimitive.content)
-            assertEquals(changed.retryOnNetworkError.toString(), payloads("network").single().getValue("retryOnNetworkError").jsonPrimitive.content)
+            assertEquals(changed.githubMirror.toString(), payloads("network").single().getValue("githubMirror").jsonPrimitive.content)
         } finally {
             handle.retire()
             WorkerPool.resetForTest() // Waits for its exit before its home goes.
@@ -153,7 +153,7 @@ class WorkerCredentialTest {
         try {
             val start = async { handle.ensure() }
             withTimeout(10_000) { while (!File(home, "init-seen").exists()) delay(10) }
-            NetworkSetup.apply(network.copy(retryOnNetworkError = !network.retryOnNetworkError))
+            NetworkSetup.apply(network.copy(githubMirror = !network.githubMirror))
             File(home, "allow-init").writeText("ready")
             withTimeout(10_000) { while (!File(home, "settings").exists()) delay(10) }
             assertTrue(handle.running, "it is published, and has not taken the change yet")
@@ -177,7 +177,7 @@ class WorkerCredentialTest {
         val handle = WorkerHandle(record, script, WorkerLauncher(sandboxed = false), false, homePreparation = { home },
             workerCommand = { _, _ -> listOf("/usr/bin/python3", script.path, home.path) })
         val network = NetworkSetup.current
-        val changed = network.copy(httpCacheMb = if (network.httpCacheMb == 60) 61 else 60, retryOnNetworkError = !network.retryOnNetworkError)
+        val changed = network.copy(httpCacheMb = if (network.httpCacheMb == 60) 61 else 60, githubMirror = !network.githubMirror)
         fun network(json: String) = FrameCodec.json.parseToJsonElement(json).jsonObject.getValue("network").jsonObject
         try {
             File(home, "allow-init").writeText("ready")
@@ -187,7 +187,7 @@ class WorkerCredentialTest {
             WorkerPool.broadcastNetwork(changed)
             withTimeout(10_000) { while (!File(home, "settings").exists() || handle.activeCalls > 0) delay(10) }
             val sent = FrameCodec.json.parseToJsonElement(File(home, "settings").readLines().single()).jsonObject.getValue("payload").jsonObject
-            assertEquals(changed.retryOnNetworkError.toString(), sent.getValue("retryOnNetworkError").jsonPrimitive.content, "the rest applies at once")
+            assertEquals(changed.githubMirror.toString(), sent.getValue("githubMirror").jsonPrimitive.content, "the rest applies at once")
             assertEquals(network.httpCacheMb.toString(), sent.getValue("httpCacheMb").jsonPrimitive.content)
             assertTrue(handle.running, "not while the player holds it")
 

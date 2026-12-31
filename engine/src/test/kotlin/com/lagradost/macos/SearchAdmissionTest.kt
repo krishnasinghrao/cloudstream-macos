@@ -138,7 +138,7 @@ class SearchAdmissionTest {
         assertNull(cache["a"], "over a quarter of the text")
         cache.removeAll { it == "c" }
         assertEquals(2L, cache.text)
-        cache.clear()
+        cache.removeAll { true }
         assertEquals(0L, cache.text)
     }
 }

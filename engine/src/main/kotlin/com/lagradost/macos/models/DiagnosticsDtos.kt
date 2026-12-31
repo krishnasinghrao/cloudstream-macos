@@ -3,13 +3,6 @@ package com.lagradost.macos.models
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class EndpointStatDto(
-    val endpoint: String,
-    val requests: Long,
-    val errors: Long,
-)
-
-@Serializable
 data class ProviderStatDto(
     val provider: String,
     val success: Long,
@@ -22,8 +15,6 @@ data class ProviderStatDto(
 @Serializable
 data class DiagnosticsDto(
     val uptimeMs: Long,
-    val requestsServed: Long,
-    val endpoints: List<EndpointStatDto> = emptyList(),
     val providers: List<ProviderStatDto> = emptyList(),
     val solveTasksCreated: Long = 0,
     val solveTasksSolved: Long = 0,

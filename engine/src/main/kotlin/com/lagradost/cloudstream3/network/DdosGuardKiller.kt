@@ -1,6 +1,6 @@
 package com.lagradost.cloudstream3.network
 
-// Android app helper ABI; identical to app/src/main/java/.../network/DdosGuardKiller.kt (pure OkHttp/nicehttp) except the androidx @AnyThread annotation.
+// Android app helper ABI; identical to app/src/main/java/.../network/DdosGuardKiller.kt (pure OkHttp/nicehttp) except the androidx @AnyThread annotation and the refused answer, which is closed here.
 
 import com.lagradost.cloudstream3.app
 import com.lagradost.nicehttp.Requests
@@ -27,6 +27,7 @@ class DdosGuardKiller(private val alwaysBypass: Boolean) : Interceptor {
 
         val response = chain.proceed(request)
         return@runBlocking if (response.code == 403) {
+            response.close()
             bypassDdosGuard(request)
         } else response
     }

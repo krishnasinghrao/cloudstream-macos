@@ -42,13 +42,16 @@ object ResponseTracker {
         response.newBuilder().body(tracked).build()
     }
 
-    fun operationStarted() {
+    @Synchronized fun operationStarted() {
         inFlight.incrementAndGet()
     }
 
     fun operationFinished() {
-        if (inFlight.decrementAndGet() > 0) return
-        val leftovers = open.values.toList()
+        // Together, or an operation that starts in between loses its first body.
+        val leftovers = synchronized(this) {
+            if (inFlight.decrementAndGet() > 0) return
+            open.values.toList()
+        }
         if (leftovers.isEmpty()) return
         leftovers.forEach { it.close() }
         reclaimed.addAndGet(leftovers.size.toLong())

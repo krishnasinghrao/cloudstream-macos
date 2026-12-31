@@ -220,6 +220,14 @@ class ExtensionRoutesTest {
         assertEquals("provider unavailable", response.json.obj().str("error"))
     }
 
+    @Test fun `a homepage whose provider can't be used says why`() = RouteHarness().use { http ->
+        for (path in listOf("/home?plugin=gone", "/home/stream?plugin=gone")) {
+            val response = http.get(path)
+            assertEquals(422, response.status, path)
+            assertTrue(response.json.obj().str("detail").isNotBlank(), path)
+        }
+    }
+
     @Test fun `a home page that fails in the extension's worker answers why`() = RouteHarness().use { http ->
         val record = DaemonState.InstalledExtension(id, repo.url, "Ext", "a".repeat(64), "generation", "b".repeat(64), 1,
             RepositoryService.SitePlugin(name = "Ext"))
@@ -236,8 +244,7 @@ class ExtensionRoutesTest {
             assertEquals(failure.str("publicMessage"), response.json.obj().str("error"))
 
             val first = http.get("/home?plugin=$id:Replaced&page=0")
-            assertEquals(400, first.status)
-            assertEquals("invalid request", first.json.obj().str("error"))
+            assertEquals(502, first.status, "page 0 counts as the first")
         } finally {
             com.lagradost.cloudstream3.APIHolder.allProviders.remove(api)
         }

@@ -4,6 +4,9 @@ import com.lagradost.cloudstream3.network.WebViewHostMatch
 import com.lagradost.cloudstream3.network.WebViewHostRequest
 import com.lagradost.cloudstream3.network.WebViewHostResult
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import java.util.UUID
@@ -25,6 +28,10 @@ data class MediaResolveSpec(
     val userAgent: String? = null,
     val script: String? = null,
     val timeoutMs: Long = 60_000,
+    /** As in [WebViewHostRequest]: answer at each match, go on with a page that still runs, end it. */
+    val early: Boolean = false,
+    val page: String? = null,
+    val stop: Boolean = false,
 )
 
 @Serializable
@@ -35,6 +42,8 @@ data class MediaResolveOutcome(
     val intercepted: MediaMatchDto? = null,
     val additional: List<MediaMatchDto> = emptyList(),
     val scriptResult: String? = null,
+    /** Set while the page still runs: what to ask for to go on with it. */
+    val page: String? = null,
 )
 
 /** A page the app should load, as returned by `GET /media/pending`. */
@@ -47,7 +56,6 @@ data class MediaPendingDto(
     val userAgent: String?,
     val script: String?,
     val timeoutMs: Long,
-    val ageMs: Long,
 )
 
 @Serializable
@@ -87,6 +95,10 @@ internal object MediaResolveBridge {
     private const val MAX_ADDITIONAL = 200
     private const val MAX_SCRIPT_RESULT = 1_000_000
     private const val MATCH_BUDGET_MS = 50L
+    /** How long a page runs on after an early answer without anybody asking for more. */
+    internal var leftPageMs = 10_000L
+    /** For the app to end a page and send its cookies: it asks at least every 2 s whether to go on. */
+    private const val STOP_WAIT_MS = 3_000L
     /** Real patterns stay in the hundreds. */
     private const val MAX_IDLE_STEPS = 10_000L
 
@@ -101,18 +113,56 @@ internal object MediaResolveBridge {
         val seen = HashSet<String>()
         var intercepted: MediaObservedRequestDto? = null
         val extra = mutableListOf<MediaObservedRequestDto>()
+        /** Counted up at each match and at the end, for whoever waits. */
+        val progress = MutableStateFlow(0)
+        /** How many of [extra] the extension has heard of. */
+        @Volatile var answered = 0
+        /** The extension found what it wanted. */
+        @Volatile var stopped = false
+        /** When the page was left to run on; null while somebody waits for it. */
+        @Volatile var leftAt: Long? = null
     }
 
     private val tasks = ConcurrentHashMap<String, Task>()
+
+    /** Forgets pages that were left to run on and nobody asked for again. */
+    private fun dropLeft() {
+        val since = System.currentTimeMillis() - leftPageMs
+        tasks.values.filter { task -> task.leftAt?.let { it < since } == true }.forEach { tasks.remove(it.id) }
+    }
 
     /**
      * Parks [spec] for the app and waits (bounded) for it. Returns what matched
      * — possibly only additional URLs when the page never reached the intercept
      * pattern, as Android returns on timeout — or null when nothing ran.
+     *
+     * With [MediaResolveSpec.early] it also returns at each new additional URL
+     * while the page runs on; the extension then goes on with that page or ends
+     * it. Android tells it of each match at once, and many stop at the first.
      */
     suspend fun resolve(spec: MediaResolveSpec): MediaResolveOutcome? {
+        dropLeft()
+        val task = if (spec.page == null) park(spec) else tasks[spec.page] ?: return null
+        task.leftAt = null
+        if (spec.stop) task.stopped = true
+        var runsOn = false
+        try {
+            val left = task.createdAt + task.spec.timeoutMs - System.currentTimeMillis()
+            withTimeoutOrNull(minOf(left, if (spec.stop) STOP_WAIT_MS else spec.timeoutMs).coerceAtLeast(0)) {
+                task.progress.first { task.done.isCompleted || spec.early && !spec.stop && task.hasNews() }
+                runsOn = !task.done.isCompleted
+            }
+            return outcome(task, task.done.takeIf { it.isCompleted }?.await(), runsOn)
+        } finally {
+            if (runsOn) task.leftAt = System.currentTimeMillis() else tasks.remove(task.id)
+        }
+    }
+
+    private fun Task.hasNews() = synchronized(this) { intercepted == null && extra.size > answered }
+
+    private fun park(spec: MediaResolveSpec): Task {
         val target = runCatching { java.net.URI(spec.url) }.getOrNull()
-        require(spec.url.length <= MAX_URL && target?.scheme?.lowercase() in setOf("http", "https") && target?.host != null) {
+        require(spec.url.length <= MAX_URL && target?.scheme?.lowercase() in setOf("http", "https") && target?.let(MediaResourcePolicy::host) != null) {
             "WebViewResolver needs an http(s) URL"
         }
         // Loaded in the app's WebKit, outside the worker sandbox.
@@ -120,25 +170,27 @@ internal object MediaResolveBridge {
         require(spec.method.uppercase() in setOf("GET", "POST")) { "Unsupported WebViewResolver method" }
         require(spec.additional.size <= MAX_PATTERNS && spec.headers.size <= 32) { "Too many WebViewResolver patterns or headers" }
         val task = Task(UUID.randomUUID().toString(), spec.copy(
-            // Header values go to the app's web view: no control characters (request splitting), bounded length.
-            headers = spec.headers.filter { (name, value) ->
-                name.matches(HEADER_NAME) && !name.equals("host", true) && value.length <= 4_000 && value.none { it < ' ' || it == '\u007f' }
-            },
-            userAgent = spec.userAgent?.take(512)?.takeIf { it.none { c -> c < ' ' || c == '\u007f' } }, script = spec.script?.take(100_000),
+            headers = pageHeaders(spec.headers),
+            userAgent = spec.userAgent?.take(512)?.takeIf { it.none(Char::isISOControl) }, script = spec.script?.take(100_000),
             timeoutMs = spec.timeoutMs.coerceIn(1_000, MAX_TIMEOUT_MS),
         ), compile(spec.intercept), spec.additional.map(::compile))
         synchronized(tasks) {
             if (tasks.size >= MAX_PENDING) throw WorkerCapacityException()
             tasks[task.id] = task
         }
-        PendingSignal.parkedMedia()
-        try {
-            val completion = withTimeoutOrNull(task.spec.timeoutMs) { task.done.await() }
-            return outcome(task, completion)
-        } finally {
-            tasks.remove(task.id)
-        }
+        PendingSignal.parked()
+        return task
     }
+
+    /** The headers an extension may give a page: they go to the app's web view, so no control characters (request splitting) and bounded length. */
+    fun pageHeaders(headers: Map<String, String>): Map<String, String> = headers.filter { (name, value) ->
+        name.matches(HEADER_NAME) && !name.equals("host", true) && value.length <= 4_000 && value.none { it < ' ' || it == '\u007f' }
+    }
+
+    /** Host → `Cookie` header of a page's store as the app reports it, bounded. */
+    fun pageCookies(cookies: Map<String, String>): Map<String, String> = cookies.entries.take(16)
+        .filter { (host, value) -> host.length <= 253 && value.length <= 8_000 && value.none { it < ' ' || it.code > 126 } }
+        .associate { it.key.lowercase() to it.value }
 
     private fun compile(spec: PatternSpec): Pattern {
         require(spec.pattern.length <= MAX_PATTERN_LENGTH) { "WebViewResolver pattern is too long" }
@@ -154,15 +206,17 @@ internal object MediaResolveBridge {
     }
 
     fun pending(): List<MediaPendingDto> {
+        dropLeft()
         val now = System.currentTimeMillis()
         return tasks.values.filter { !it.done.isCompleted }.sortedBy { it.createdAt }.map {
             MediaPendingDto(it.id, it.spec.url, it.spec.method.uppercase(), it.spec.headers, it.spec.userAgent, it.spec.script,
-                it.spec.timeoutMs - (now - it.createdAt), now - it.createdAt)
+                it.spec.timeoutMs - (now - it.createdAt))
         }
     }
 
-    /** Records requests the page made; true in `stop` once the intercept pattern matched. */
+    /** Records requests the page made; true in `stop` once the intercept pattern matched or the extension has what it wants. */
     fun observe(request: MediaObserveRequestDto): MediaObserveResponseDto {
+        dropLeft()
         val task = tasks[request.taskId] ?: return MediaObserveResponseDto(known = false, stop = true)
         for (observed in request.requests.take(500)) {
             val url = observed.url
@@ -184,33 +238,33 @@ internal object MediaResolveBridge {
                 }
             }
         }
-        return MediaObserveResponseDto(known = true, stop = synchronized(task) { task.intercepted != null })
+        if (task.hasNews()) task.progress.update { it + 1 }
+        return MediaObserveResponseDto(known = true, stop = task.stopped || synchronized(task) { task.intercepted != null })
     }
 
     /** The app finished the page (stopped, loaded or timed out). False for an unknown task. */
     fun complete(request: MediaCompleteRequestDto): Boolean {
         val task = tasks[request.taskId] ?: return false
-        return task.done.complete(request)
+        return task.done.complete(request).also { task.progress.update { it + 1 } }
     }
 
-    private fun outcome(task: Task, completion: MediaCompleteRequestDto?): MediaResolveOutcome? {
-        val (intercepted, extra) = synchronized(task) { task.intercepted to task.extra.toList() }
+    private fun outcome(task: Task, completion: MediaCompleteRequestDto?, runsOn: Boolean): MediaResolveOutcome? {
+        val (intercepted, extra) = synchronized(task) { task.answered = task.extra.size; task.intercepted to task.extra.toList() }
         if (completion == null && intercepted == null && extra.isEmpty()) return null
         val pageUrl = completion?.pageUrl?.takeIf { it.length <= MAX_URL && (it.startsWith("https://") || it.startsWith("http://")) } ?: task.spec.url
-        val userAgent = (completion?.userAgent ?: task.spec.userAgent)?.take(512)?.takeIf { it.none { c -> c < ' ' } }
-        val cookies = completion?.cookies.orEmpty().entries.take(16)
-            .filter { (host, value) -> host.length <= 253 && value.length <= 8_000 && value.none { it < ' ' || it.code > 126 } }
-            .associate { it.key.lowercase() to it.value }
+        val userAgent = (completion?.userAgent ?: task.spec.userAgent)?.take(512)?.takeIf { it.none(Char::isISOControl) }
+        val cookies = pageCookies(completion?.cookies.orEmpty())
         fun headers(url: String): Map<String, String> = buildMap {
             put("Referer", pageUrl)
             userAgent?.let { put("User-Agent", it) }
-            val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+            val host = runCatching { MediaResourcePolicy.host(java.net.URI(url))?.lowercase() }.getOrNull()
             host?.let { cookies[it] }?.let { put("Cookie", it) }
         }
         return MediaResolveOutcome(
             intercepted = intercepted?.let { MediaMatchDto(it.url, it.method, headers(it.url)) },
             additional = extra.map { MediaMatchDto(it.url, it.method, headers(it.url)) },
             scriptResult = completion?.scriptResult?.take(MAX_SCRIPT_RESULT),
+            page = task.id.takeIf { runsOn },
         )
     }
 
@@ -235,7 +289,7 @@ internal object MediaResolveBridge {
         override fun toString(): String = text.toString()
     }
 
-    // ---- extension side (worker or in-process)
+    // ---- extension side (worker)
 
     /** The extension's request as it crosses to the engine. */
     fun spec(request: WebViewHostRequest, remainingMs: Long = MAX_TIMEOUT_MS) = MediaResolveSpec(
@@ -244,21 +298,17 @@ internal object MediaResolveBridge {
         additional = request.additionalUrls.map { PatternSpec(it.pattern, it.toPattern().flags()) },
         userAgent = request.userAgent, script = request.script,
         timeoutMs = request.timeoutMs.coerceAtMost(remainingMs),
+        early = request.early, page = request.page, stop = request.stop,
     )
 
     fun hostResult(outcome: MediaResolveOutcome): WebViewHostResult = WebViewHostResult(
         intercepted = outcome.intercepted?.let { WebViewHostMatch(it.url, it.method, it.headers) },
         additional = outcome.additional.map { WebViewHostMatch(it.url, it.method, it.headers) },
         scriptResult = outcome.scriptResult,
-    )
-
-    /** Control plane (in-process providers): resolve directly through the app. */
-    fun install() {
-        com.lagradost.cloudstream3.network.WebViewHost.resolver = { request -> resolve(spec(request))?.let(::hostResult) }
-    }
+    ).also { it.page = outcome.page }
 
     /** Tests only. */
-    internal fun clearForTest() = tasks.values.toList().forEach { it.done.complete(null); tasks.remove(it.id) }
+    internal fun clearForTest() = tasks.values.toList().forEach { it.done.complete(null); it.progress.update { n -> n + 1 }; tasks.remove(it.id) }
 
     private val HEADER_NAME = Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}")
     private val METHOD = Regex("[A-Z]{3,7}")

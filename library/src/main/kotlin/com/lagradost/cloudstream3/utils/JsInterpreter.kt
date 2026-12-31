@@ -19,6 +19,7 @@ import kotlin.math.log10
 import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.round
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -467,14 +468,20 @@ private class Parser(private val lex: Lexer) {
 
     private fun parseVarDecl(): VarDecl {
         lex.consume() // var / let / const
-        val decls = mutableListOf<Pair<String, Node?>>()
-        do {
-            val name = lex.expect(TT.IDENT).raw
-            val init = if (lex.matchIf(TT.EQ)) parseAssign() else null
-            decls.add(name to init)
-        } while (lex.matchIf(TT.COMMA))
+        val decls = parseDeclarators(lex.expect(TT.IDENT).raw)
         lex.matchIf(TT.SEMI)
         return VarDecl(decls)
+    }
+
+    /** `a = 1, b, c = 2`, with the first name already read. */
+    private fun parseDeclarators(first: String): List<Pair<String, Node?>> {
+        val decls = mutableListOf<Pair<String, Node?>>()
+        var name = first
+        while (true) {
+            decls.add(name to if (lex.matchIf(TT.EQ)) parseAssign() else null)
+            if (!lex.matchIf(TT.COMMA)) return decls
+            name = lex.expect(TT.IDENT).raw
+        }
     }
 
     private fun parseFunctionDecl(): Node {
@@ -526,7 +533,6 @@ private class Parser(private val lex: Lexer) {
         lex.expect(TT.LPAREN)
         // for..in check
         if (lex.peek().type == TT.IDENT && (lex.peek().raw == "var" || lex.peek().raw == "let" || lex.peek().raw == "const")) {
-            val savedIdx = lex.peek()
             lex.consume()
             val varName = lex.expect(TT.IDENT).raw
             if (lex.peek().type == TT.IDENT && lex.peek().raw == "in") {
@@ -535,23 +541,16 @@ private class Parser(private val lex: Lexer) {
                 lex.expect(TT.RPAREN)
                 return ForInStmt(varName, obj, parseStatement())
             }
-            // backtrack is hard so we just reconstruct as normal for
-            val init: Node? = if (lex.peek().type != TT.SEMI) {
-                val initExpr = if (lex.matchIf(TT.EQ)) parseAssign() else null
-                VarDecl(listOf(varName to initExpr))
-            } else VarDecl(listOf(varName to null))
-            lex.matchIf(TT.SEMI)
-            val test = if (lex.peek().type != TT.SEMI) parseAssign() else null
-            lex.matchIf(TT.SEMI)
-            val update = if (lex.peek().type != TT.RPAREN) parseAssign() else null
-            lex.expect(TT.RPAREN)
-            return ForStmt(init, test, update, parseStatement())
+            return parseForRest(VarDecl(parseDeclarators(varName)))
         }
-        val init = if (lex.peek().type != TT.SEMI) parseAssign() else null
+        return parseForRest(if (lex.peek().type != TT.SEMI) parseSeq() else null)
+    }
+
+    private fun parseForRest(init: Node?): Node {
         lex.matchIf(TT.SEMI)
         val test = if (lex.peek().type != TT.SEMI) parseAssign() else null
         lex.matchIf(TT.SEMI)
-        val update = if (lex.peek().type != TT.RPAREN) parseAssign() else null
+        val update = if (lex.peek().type != TT.RPAREN) parseSeq() else null
         lex.expect(TT.RPAREN)
         return ForStmt(init, test, update, parseStatement())
     }
@@ -1163,7 +1162,7 @@ private class JsInterpreter(
      * [execNode] only catches [Exception]).
      */
     private fun checkBudget() {
-        instructionCount++
+        if (instructionCount < maxInstructions) instructionCount++
         if (instructionCount >= maxInstructions) {
             throw JsExecutionLimitExceeded("script exceeded max instruction count of $maxInstructions")
         }
@@ -1173,6 +1172,8 @@ private class JsInterpreter(
         // Only sample the clock every 1024 ticks. Calling elapsedNow() on every single
         // statement would add measurable overhead to normal (non-runaway) scripts.
         if (instructionCount and 0x3FFL == 0L && startMark.elapsedNow() >= maxExecutionTime) {
+            // Later statements, such as a `finally` block's, stop at once too.
+            instructionCount = maxInstructions
             throw JsExecutionLimitExceeded("script exceeded max execution time of $maxExecutionTime")
         }
     }
@@ -1478,7 +1479,8 @@ private class JsInterpreter(
             }
             "indexOf" -> nativeFn("indexOf") { args ->
                 val v = args.getOrNull(0); val start = args.getOrNull(1)?.let { toNumber(it).toInt() } ?: 0
-                obj.elements.indexOfFirst { strictEq(it, v) }.let { if (it < start) -1.0 else it.toDouble() }
+                val from = if (start < 0) maxOf(0, obj.elements.size + start) else start
+                (from until obj.elements.size).firstOrNull { strictEq(obj.elements[it], v) }?.toDouble() ?: -1.0
             }
             "map" -> nativeFn("map") { args ->
                 val fn = args.getOrNull(0)
@@ -1520,7 +1522,7 @@ private class JsInterpreter(
             "sort" -> nativeFn("sort") { args ->
                 val fn = args.getOrNull(0)
                 if (fn == null) obj.elements.sortWith { a, b -> toJsString(a).compareTo(toJsString(b)) }
-                else obj.elements.sortWith { a, b -> toNumber(callAny(fn, listOf(a, b), null)).toInt() }
+                else obj.elements.sortWith { a, b -> toNumber(callAny(fn, listOf(a, b), null)).sign.toInt() }
                 obj
             }
             "includes" -> nativeFn("includes") { args -> obj.elements.any { looseEq(it, args.getOrNull(0)) } }

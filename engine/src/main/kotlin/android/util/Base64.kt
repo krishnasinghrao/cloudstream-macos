@@ -39,11 +39,10 @@ object Base64 {
 
     @JvmStatic
     fun decode(str: String, flags: Int): ByteArray {
-        // Android ignores whitespace (wrapped input) and accepts missing padding.
-        var cleaned = str.filterNot { it == '\n' || it == '\r' || it == ' ' || it == '\t' }
-        if (flags and URL_SAFE != 0) {
-            cleaned = cleaned.replace('-', '+').replace('_', '/')
-        }
+        // Android skips every character outside the alphabet and accepts missing padding.
+        val last = if (flags and URL_SAFE != 0) "-_" else "+/"
+        val cleaned = str.filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it in last || it == '=' }
+            .replace('-', '+').replace('_', '/')
         val padded = cleaned.trimEnd('=').let { it.padEnd((it.length + 3) / 4 * 4, '=') }
         return try {
             java.util.Base64.getDecoder().decode(padded)

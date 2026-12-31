@@ -175,7 +175,7 @@ service other than the providers themselves.
 | Profiles | one SwiftData store per profile | ADR-0013 |
 | Backup / restore | `Services/Backup/` | Versioned JSON, merge or replace, Android import (all accounts or one), per-profile daily backups scheduled for the life of the app, 7 kept per profile (ADR-0012) |
 | Lock | `AppLock` | System owner authentication; covers main window, Settings, menus and links (ADR-0014) |
-| Network policy | daemon `NetworkSetup` + `network/` | DoH resolvers, HTTP disk cache, one retry on connection errors; configured via `/settings/network` |
+| Network policy | daemon `NetworkSetup` + `network/` | DoH resolvers, HTTP disk cache; configured via `/settings/network` |
 | Offline detection | `ConnectivityMonitor` | Banner; downloads pause and resume automatically |
 | Details cache | daemon `ProviderExecutor`, client `DetailsCache` | Engine: 10 min per `(provider, url)`; `⌘R` sends `refresh=1`. Client: an entry is authoritative only for the engine generation, installed-extension generation and provider-settings generation it was loaded under, for 10 min; least recently used entries are evicted; without a usable engine the copy is display-only and is revalidated when one answers |
 | Movie and episode history | `EpisodeProgress` (`kind`) | Movies have one row per title under a fixed key; statistics count the rows History shows; a one-time, marker-committed backfill; deleting a row moves or clears the title's resume pointer in the same transaction |

@@ -325,6 +325,28 @@ class WorkerEgressProxyTest {
         }
     }
 
+    @Test fun `after a network change quiet tunnels are closed, one that moves bytes is not`() {
+        val silent = origin { Thread.sleep(30_000) }
+        val ticking = origin { socket -> repeat(60) { socket.getOutputStream().apply { write(1); flush() }; Thread.sleep(50) } }
+        val proxy = WorkerEgressProxy(addressAllowed = { true })
+        try {
+            tunnel(proxy.issue("quiet"), silent.localPort).use { quiet ->
+                tunnel(proxy.issue("busy"), ticking.localPort).use { busy ->
+                    proxy.dropQuiet()
+                    quiet.soTimeout = 200
+                    assertFalse(ended(quiet), "it has been quiet for less than a second")
+                    Thread.sleep(1_200)
+                    proxy.dropQuiet()
+                    quiet.soTimeout = 5_000
+                    assertTrue(ended(quiet))
+                    assertEquals(60, busy.getInputStream().readAllBytes().size)
+                }
+            }
+        } finally {
+            proxy.close(); silent.close(); ticking.close()
+        }
+    }
+
     @Test fun `the JDK client in a worker reaches origins only through the proxy`() {
         val proxy = WorkerEgressProxy(addressAllowed = { true }, resolve = { listOf(InetAddress.getLoopbackAddress()) })
         try {

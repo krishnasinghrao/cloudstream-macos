@@ -1,11 +1,10 @@
 package com.lagradost.macos
 
 import com.lagradost.cloudstream3.MainAPI
-import com.lagradost.macos.models.LinksResponseDto
-import com.lagradost.macos.models.OperationFailureDto
-import com.lagradost.macos.models.StreamLinkDto
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.newMovieSearchResponse
+import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -162,6 +161,28 @@ class LinksStreamingTest {
     }
 
     @Test
+    fun `a refresh runs anew, is joined by later requests and never waits for a slow reader`() = runBlocking {
+        val api = GatedApi("Refresh-${System.nanoTime()}")
+        val before = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-refresh", onLink = {}, onSubtitle = {}) }
+        api.firstSent.await()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val refresh = async(Dispatchers.IO) {
+            ProviderExecutor.loadLinksStreaming(api, "episode-refresh", onLink = { reading.await() }, onSubtitle = {}, refresh = true)
+        }
+        withTimeout(5_000) { while (api.calls.get() < 2) delay(10) }
+        val later = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-refresh", onLink = {}, onSubtitle = {}) }
+        api.release.complete(Unit)
+        try {
+            withTimeout(5_000) {
+                assertEquals(listOf("second", "first"), before.await().links.map { it.source })
+                assertEquals(listOf("second", "first"), later.await().links.map { it.source }, "the refresh's reader is still at its first link")
+            }
+        } finally { reading.countDown() }
+        assertEquals(listOf("second", "first"), refresh.await().links.map { it.source })
+        assertEquals(2, api.calls.get())
+    }
+
+    @Test
     fun `links are reported progressively before resolution completes`() = runBlocking {
         val api = StagedApi("Staged-${System.nanoTime()}")
         val arrivals = mutableListOf<Pair<String, Long>>()
@@ -221,13 +242,54 @@ class LinksStreamingTest {
     }
 
     @Test
-    fun `a partial resolution is kept briefly, one cut short by its time limit is not`() {
-        fun response(vararg codes: String) = LinksResponseDto(provider = "P", providerId = "P",
-            links = listOf(StreamLinkDto(url = "https://cdn.example/a.mp4", name = "n", source = "s", quality = 720, type = "VIDEO")),
-            failures = codes.map { OperationFailureDto(code = it, stage = "links", requestId = "r", publicMessage = it, retryable = false) })
-        assertEquals(3 * 60_000L, ProviderExecutor.linksTtl(response()))
-        assertEquals(ProviderExecutor.PARTIAL_LINKS_CACHE_TTL_MS, ProviderExecutor.linksTtl(response("http_403")))
-        assertEquals(null, ProviderExecutor.linksTtl(response("http_403", "timeout")))
-        assertEquals(null, ProviderExecutor.linksTtl(response().copy(links = emptyList())))
+    fun `what a lookup found before its time ran out is shown again at once, unless there is more time now`() = runBlocking {
+        val api = GatedApi("CutShort-${System.nanoTime()}")
+        suspend fun load(budgetMs: Long?) = ProviderExecutor.loadLinks(api, "episode-late", budgetMs = budgetMs)
+        val cut = load(1_000)
+        assertEquals(listOf("first"), cut.links.map { it.source })
+        assertEquals(listOf("timeout"), cut.failures.map { it.code })
+        assertEquals(listOf("first"), load(1_000).links.map { it.source })
+        assertEquals(1, api.calls.get(), "no more time than before: the extension isn't asked again")
+
+        api.release.complete(Unit)
+        assertEquals(2, load(2_000).links.size)
+        assertEquals(2, api.calls.get())
+        assertEquals(2, load(null).links.size)
+        assertEquals(2, api.calls.get(), "a complete answer serves any request")
+    }
+
+    @Test
+    fun `a partial resolution is kept for a shorter time than a complete one`() = runBlocking {
+        var clock = 0L
+        ProviderExecutor.now = { clock }
+        try {
+            val api = GatedApi("Partial-${System.nanoTime()}")
+            ProviderExecutor.loadLinks(api, "episode-partial", budgetMs = 1_000)
+            clock += ProviderExecutor.PARTIAL_LINKS_CACHE_TTL_MS + 1
+            api.release.complete(Unit)
+            assertEquals(2, ProviderExecutor.loadLinks(api, "episode-partial", budgetMs = 1_000).links.size)
+            clock += ProviderExecutor.PARTIAL_LINKS_CACHE_TTL_MS + 1
+            ProviderExecutor.loadLinks(api, "episode-partial", budgetMs = 1_000)
+            assertEquals(2, api.calls.get())
+        } finally {
+            ProviderExecutor.now = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `a process that remembers nothing asks the extension each time`() = runBlocking {
+        val calls = AtomicInteger()
+        val api = object : MainAPI() {
+            override var name = "Forgetful-${System.nanoTime()}"
+            override suspend fun search(query: String, page: Int) = newSearchResponseList(
+                listOf(newMovieSearchResponse("Found", "https://staged.example/1")).also { calls.incrementAndGet() }, false)
+        }
+        ProviderExecutor.remembersAnswers = false
+        try {
+            repeat(2) { assertEquals(1, ProviderExecutor.searchOne(api, "x").results.size) }
+        } finally {
+            ProviderExecutor.remembersAnswers = true
+        }
+        assertEquals(2, calls.get())
     }
 }

@@ -1298,9 +1298,9 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
 
         private fun encodedBytes(details: DetailsDto): Long =
             encodedBytes(details.url, details.name, details.posterUrl, details.backgroundPosterUrl, details.logoUrl, details.plot,
-                details.movieData, details.uniqueUrl) +
+                details.movieData) +
                 details.tags.sumOf { encodedBytes(it) } +
-                details.actors.sumOf { encodedBytes(it.name, it.role, it.image, it.voiceActor, it.voiceActorImage) } +
+                details.actors.sumOf { encodedBytes(it.name, it.role, it.image, it.voiceActor) } +
                 details.episodes.sumOf { EPISODE_KEYS_BYTES + encodedBytes(it.data, it.name, it.posterUrl, it.description, it.audio) } +
                 details.recommendations.orEmpty().sumOf { encodedBytes(it) } +
                 details.trailers.orEmpty().sumOf { encodedBytes(it.url, it.referer) + encodedBytes(it.headers) } +

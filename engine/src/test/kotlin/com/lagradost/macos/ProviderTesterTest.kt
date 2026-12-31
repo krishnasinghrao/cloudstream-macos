@@ -14,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Provider end-to-end health check. */
 class ProviderTesterTest {
@@ -39,6 +40,22 @@ class ProviderTesterTest {
 
     private class BrokenDetails(name: String) : Fixture(name) {
         override suspend fun load(url: String): LoadResponse = error("the site changed")
+    }
+
+    private class Unreachable(name: String) : Fixture(name) {
+        override val hasMainPage = true
+        override val mainPage = com.lagradost.cloudstream3.mainPageOf("a" to "Shelf")
+        override suspend fun getMainPage(page: Int, request: com.lagradost.cloudstream3.MainPageRequest) =
+            throw java.net.UnknownHostException("fixture.example")
+        override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit,
+            callback: (ExtractorLink) -> Unit): Boolean = throw java.net.UnknownHostException("cdn.example")
+    }
+
+    @Test
+    fun `a homepage or links that fail say why`() = runBlocking {
+        val steps = ProviderTester.test(Unreachable("Unreachable")).steps.associateBy { it.name }
+        val reason = "The provider's site address couldn't be found"
+        for (name in listOf("homepage", "links")) assertTrue(steps.getValue(name).detail.orEmpty().startsWith(reason), "$name: ${steps[name]}")
     }
 
     @AfterTest

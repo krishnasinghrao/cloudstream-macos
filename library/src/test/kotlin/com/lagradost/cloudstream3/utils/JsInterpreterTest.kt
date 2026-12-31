@@ -2438,4 +2438,33 @@ class JsInterpreterTest {
         assertTrue(bool("var u = null; function f() { return u === null } f()"))
         assertTrue(bool("function f() { return typeof missing === 'undefined' } f()"))
     }
+
+    @Test
+    fun aForLoopTakesSeveralVariablesAndSteps() {
+        assertEquals("0,9;1,8;", str("var r=''; for (var i=0, j=9; i<2; i++, j--) { r += i+','+j+';' } r", "r"))
+        assertEquals("0,9;1,8;", str("var r='', i, j; for (i=0, j=9; i<2; i++, j--) { r += i+','+j+';' } r", "r"))
+        assertEquals("0;1;", str("var r=''; for (var i in ['a','b']) { r += i+';' } r", "r"))
+        assertEquals(3.0, num("var n=0; for (;n<3;) n++; n", "n"))
+    }
+
+    @Test
+    fun indexOfFindsAnEntryAfterTheStart() {
+        assertEquals(2.0, num("['a','b','a'].indexOf('a', 1)"))
+        assertEquals(2.0, num("['a','b','a'].indexOf('a', -1)"))
+        assertEquals(0.0, num("['a','b','a'].indexOf('a', -9)"))
+        assertEquals(-1.0, num("['a','b'].indexOf('a', 5)"))
+    }
+
+    @Test
+    fun sortHonoursComparatorsThatAnswerFractions() {
+        assertEquals("0.1,0.2,0.3", str("[0.3,0.1,0.2].sort(function(a,b){ return a-b }).join(',')"))
+    }
+
+    @Test
+    fun aFinallyBlockStopsWithItsScriptAtTheTimeLimit() {
+        val mark = TimeSource.Monotonic.markNow()
+        evalJsInternal("try { while(true){} } finally { while(true){} }",
+            maxExecutionTime = 200.milliseconds, maxInstructions = Long.MAX_VALUE)
+        assertTrue(mark.elapsedNow() < 2.seconds)
+    }
 }

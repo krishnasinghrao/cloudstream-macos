@@ -89,7 +89,8 @@ internal object MediaRelay {
     /** Own calls through the entire response body, not just response headers. */
     private class RelayRead(val resourceID: String) {
         private val calls = HashSet<Call>()
-        private var cancelled = false
+        @Volatile var cancelled = false
+            private set
         @Synchronized fun own(call: Call): Call {
             if (cancelled) call.cancel() else calls.add(call)
             return call
@@ -380,11 +381,7 @@ internal object MediaRelay {
         dns(relayDns)
     }.build()
 
-    private fun origin(uri: URI): String {
-        val scheme = uri.scheme.lowercase(Locale.ROOT)
-        return "$scheme://${uri.host.lowercase(Locale.ROOT)}:${if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80}"
-    }
-
+    private fun origin(uri: URI): String = MediaResourcePolicy.origin(uri) ?: throw RejectedMediaResourceException("host")
 
     /** Fetches `resource`, following only valid HTTP(S) redirects. The caller closes the response. */
     private fun open(resource: Resource, head: Boolean, range: String?, read: RelayRead): Response {
@@ -418,7 +415,7 @@ internal object MediaRelay {
     private fun checkHostAllowed(rawUrl: String) {
         if (clientOverride != null) return
         val uri = runCatching { URI(rawUrl) }.getOrNull() ?: throw RejectedMediaResourceException("url")
-        val host = uri.host ?: throw RejectedMediaResourceException("host")
+        val host = MediaResourcePolicy.host(uri) ?: throw RejectedMediaResourceException("host")
         if (host.contains(':') || host.all { it in '0'..'9' || it == '.' }) {
             val addr = runCatching { java.net.InetAddress.getByName(host) }.getOrNull()
                 ?: throw RejectedMediaResourceException("invalid address")
@@ -464,21 +461,12 @@ internal object MediaRelay {
             withContext(Dispatchers.IO) { open(resource, head, range, read) }
         } catch (failure: Exception) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
-            DaemonLog.warn("relay.upstream_failed", mapOf("error" to failure.javaClass.simpleName))
+            // The player hung up or its session ended: nothing failed.
+            if (!read.cancelled) DaemonLog.warn("relay.upstream_failed", mapOf("error" to failure.javaClass.simpleName))
             call.respond(HttpStatusCode.BadGateway, ""); return
         }
-        val encoding = response.header("Content-Encoding")?.lowercase(Locale.ROOT)
         val manifest = ManifestRewriter.kind(response.request.url.toString(), response.header("Content-Type"))
             ?: ManifestRewriter.kind(resource.url, response.header("Content-Type"))
-        val refused = when {
-            encoding != null && encoding != "identity" -> HttpStatusCode.BadGateway
-            else -> null
-        }
-        if (refused != null) {
-            response.close()
-            DaemonLog.warn("relay.refused", mapOf("status" to refused.value))
-            call.respond(refused, ""); return
-        }
         if (manifest != null && response.code == 206) {
             // Recognised only by its content type: fetch it whole.
             response.close()
@@ -488,6 +476,12 @@ internal object MediaRelay {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 call.respond(HttpStatusCode.BadGateway, ""); return
             }
+        }
+        val encoding = response.header("Content-Encoding")?.lowercase(Locale.ROOT)
+        if (encoding != null && encoding != "identity") {
+            response.close()
+            DaemonLog.warn("relay.refused", mapOf("status" to HttpStatusCode.BadGateway.value))
+            call.respond(HttpStatusCode.BadGateway, ""); return
         }
         if (manifest != null && head && response.code == 200) {
             // A HEAD carries no body to rewrite: answer with the manifest type

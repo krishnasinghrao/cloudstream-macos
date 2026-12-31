@@ -65,10 +65,10 @@ internal class WorkerEgressProxy(
     private val handshakeTimeoutMs: Long = HANDSHAKE_TIMEOUT_MS,
 ) : AutoCloseable {
     private val server = ServerSocket().apply { bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 128) }
-    /** One user of the proxy; [active] counts its connections and [open] holds their sockets. */
+    /** One user of the proxy; [active] counts its connections and [open] holds their sockets, each with the time of its last byte. */
     private class Credential(val owner: String, val password: String, val limit: Int) {
         val active = AtomicInteger()
-        val open: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+        val open = ConcurrentHashMap<Socket, AtomicLong>()
         val lastSaturationLog = AtomicLong(0)
         @Volatile var revoked = false
     }
@@ -110,7 +110,19 @@ internal class WorkerEgressProxy(
     fun revoke(settings: EgressSettings) {
         val credential = credentials.remove(settings.username) ?: return
         credential.revoked = true
-        credential.open.forEach { runCatching { it.close() } }
+        credential.open.keys.forEach { runCatching { it.close() } }
+    }
+
+    /**
+     * After a change of network: closes every connection over which nothing has
+     * come or gone for [quietMs]. Its other end is on the network that is gone,
+     * and whoever waits for it would wait out its own time limit.
+     */
+    fun dropQuiet(quietMs: Long = 1_000) {
+        val since = System.currentTimeMillis() - quietMs
+        credentials.values.forEach { credential ->
+            credential.open.entries.filter { it.value.get() <= since }.forEach { runCatching { it.key.close() } }
+        }
     }
 
     init {
@@ -179,9 +191,9 @@ internal class WorkerEgressProxy(
         }
     }
 
-    /** Runs [block] while [socket] is one that [revoke] closes. */
-    private inline fun held(credential: Credential, socket: Socket, block: () -> Unit) {
-        credential.open += socket
+    /** Runs [block] while [socket] is one that [revoke] and [dropQuiet] close. */
+    private inline fun held(credential: Credential, socket: Socket, activity: AtomicLong, block: () -> Unit) {
+        credential.open[socket] = activity
         try {
             // Revoked just before the socket was listed: nobody else closes it.
             if (!credential.revoked) block()
@@ -189,7 +201,8 @@ internal class WorkerEgressProxy(
     }
 
     private fun tunnel(credential: Credential, socket: Socket, input: DataInputStream, output: OutputStream) {
-        held(credential, socket) {
+        val activity = AtomicLong(System.currentTimeMillis())
+        held(credential, socket, activity) {
             socket.soTimeout = REQUEST_TIMEOUT_MS
             val target = readConnect(input, output) ?: return
             val (upstream, refusal) = connect(target, credential.owner)
@@ -198,7 +211,7 @@ internal class WorkerEgressProxy(
                 reply(output, refusal)
                 return
             }
-            upstream.use { remote -> held(credential, remote) {
+            upstream.use { remote -> held(credential, remote, activity) {
                 reply(output, REPLY_SUCCEEDED)
                 // A tunnel used to hold its slot until both peers closed it, so
                 // an upstream that vanished (a NAT or Wi-Fi drop, no FIN) kept
@@ -217,7 +230,7 @@ internal class WorkerEgressProxy(
                 // and request headers passing through the tunnel.
                 runCatching { socket.tcpNoDelay = true }
                 runCatching { remote.tcpNoDelay = true }
-                val activity = AtomicLong(System.currentTimeMillis())
+                activity.set(System.currentTimeMillis())
                 val sent = AtomicBoolean()
                 // The reply direction closes both on an error or an idle timeout.
                 val back = pool.submit {
