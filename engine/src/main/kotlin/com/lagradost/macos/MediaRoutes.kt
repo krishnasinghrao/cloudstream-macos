@@ -110,10 +110,6 @@ internal fun Route.mediaRoutes() {
 
     get("/search/stream") {
         Metrics.recordRequest("search/stream")
-        if (!RateLimiter.check("search")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val query = call.request.queryParameters["q"].orEmpty().trim()
         if (query.isEmpty()) {
             call.respond(
@@ -156,10 +152,6 @@ internal fun Route.mediaRoutes() {
 
     get("/home") {
         Metrics.recordRequest("home")
-        if (!RateLimiter.check("home")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
         val provider = ProviderExecutor.findProvider(pluginId)
@@ -188,10 +180,6 @@ internal fun Route.mediaRoutes() {
     // waiting for the slowest one.
     get("/home/stream") {
         Metrics.recordRequest("home/stream")
-        if (!RateLimiter.check("home")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
         val provider = ProviderExecutor.findProvider(pluginId)
@@ -240,10 +228,6 @@ internal fun Route.mediaRoutes() {
 
     get("/details") {
         Metrics.recordRequest("details")
-        if (!RateLimiter.check("details")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val url = call.request.queryParameters["url"].orEmpty()
         if (pluginId.isBlank() || url.isEmpty()) {
@@ -269,10 +253,6 @@ internal fun Route.mediaRoutes() {
     // carry them reliably (contract v2, ipc-api.md).
     post("/links") {
         Metrics.recordRequest("links")
-        if (!RateLimiter.check("links")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<LinksRequestDto>()
         if (request.data.isEmpty()) {
             call.respond(
@@ -296,10 +276,6 @@ internal fun Route.mediaRoutes() {
     // POST /extract — a trailer's address, resolved in the process of the extension that gave it.
     post("/extract") {
         Metrics.recordRequest("extract")
-        if (!RateLimiter.check("links")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<ExtractRequestDto>()
         val target = request.url.trim()
         if (!(target.startsWith("https://", ignoreCase = true) || target.startsWith("http://", ignoreCase = true)) || target.length > 4096) {
@@ -317,10 +293,6 @@ internal fun Route.mediaRoutes() {
     // is written the moment it is produced, so the client can start playback without waiting for the slowest extractor.
     post("/links/stream") {
         Metrics.recordRequest("links/stream")
-        if (!RateLimiter.check("links")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<LinksRequestDto>()
         if (request.data.isEmpty()) {
             call.respond(
@@ -367,10 +339,6 @@ internal fun Route.mediaRoutes() {
     // extractorData while a download/playback uses them (VerifierJobs).
     post("/links/verify/start") {
         Metrics.recordRequest("links/verify/start")
-        if (!RateLimiter.check("media")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<VerifierStartRequestDto>()
         call.respond(VerifierStartResponseDto(jobId = VerifierJobs.start(request.source, request.extractorData)))
     }
@@ -401,20 +369,12 @@ internal fun Route.mediaRoutes() {
     // ---- Split-stream transport: per-resource headers for one playback session.
 
     post("/media/inspect") {
-        if (!RateLimiter.check("media")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val resource = call.receive<com.lagradost.macos.models.MediaRelayResourceDto>()
         call.respond(MediaRelay.inspect(MediaRelay.Resource(resource.url, resource.headers)))
     }
 
     post("/media/relay") {
         Metrics.recordRequest("media/relay")
-        if (!RateLimiter.check("media")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<MediaRelayRequestDto>()
         val registration = try {
             MediaRelay.register(request.resources.map { MediaRelay.Resource(it.url, it.headers) })
@@ -546,10 +506,6 @@ internal fun Route.mediaRoutes() {
 
     post("/settings/network") {
         Metrics.recordRequest("settings/network")
-        if (!RateLimiter.check("write")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<NetworkSettingsDto>()
         val requested = DaemonState.NetworkSettings(
             dns = request.dns,
@@ -590,10 +546,6 @@ internal fun Route.mediaRoutes() {
 
     post("/network/test") {
         Metrics.recordRequest("network/test")
-        if (!RateLimiter.check("diagnose")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited", detail = "wait a few seconds between tests"))
-            return@post
-        }
         val request = call.receive<ConnectivityTestRequestDto>()
         val targets = ProviderExecutor.providers(request.providers.ifEmpty { null })
             .map { it.name to it.mainUrl }
@@ -604,10 +556,6 @@ internal fun Route.mediaRoutes() {
     // NDJSON: one result per provider as it finishes, then "done".
     post("/test/run") {
         Metrics.recordRequest("test/run")
-        if (!RateLimiter.check("diagnose")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited", detail = "a test run just finished — wait a few seconds"))
-            return@post
-        }
         val request = call.receive<ProviderTestRequestDto>()
         val providers = ProviderExecutor.providers(request.providers.ifEmpty { null })
         val query = request.query?.trim()?.take(100)?.ifEmpty { null } ?: ProviderTester.DEFAULT_QUERY

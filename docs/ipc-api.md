@@ -66,7 +66,6 @@ Extension and repository routes return typed errors:
 | `load_failed` | 422 | Extension failed to start; nothing was published |
 | `download_failed` | 502 | Network or storage failure |
 | `recovery_required` | 503 | Saved state needs repair; mutations disabled |
-| `rate_limited` | 429 | Slow down |
 
 ## Media operation failures (v5)
 
