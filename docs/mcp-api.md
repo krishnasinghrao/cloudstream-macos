@@ -109,7 +109,6 @@ The executable ignores the file when the process it names is no longer running.
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/mcp` | `POST` | Streamable HTTP MCP endpoint: one JSON-RPC message per request, answered with one JSON object (`202` with no body for a notification). No sessions and no `GET` stream (`405`). For `2026-07-28` requests, `MCP-Protocol-Version`, `Mcp-Method` and (for `tools/call`) `Mcp-Name` must match the body, or the answer is `400` with error `-32020`; an unknown method is `404` |
-| `/mcp/tools` | `GET` | Tool definitions, schemas and tiers (used by `cloudstream-mcp`) |
 | `/mcp/call` | `POST` | One call: `{"name": "...", "arguments": {...}}` (used by `cloudstream-mcp`) |
 
 Every request must carry a loopback `Host` (`127.0.0.1`, `localhost` or `[::1]`, optional port), no `Origin` header (browsers always send one) and `Authorization: Bearer <token>`. Answers: `401` wrong or revoked token, `403` another host or any origin, `423` app locked, `503` server off, `405`/`404` other methods or paths, `411`/`413`/`431`/`501` for a missing length, an oversized body or headers, or a chunked body, and `408` when a request does not arrive within 10 seconds. Every response carries `Cache-Control: no-store`.

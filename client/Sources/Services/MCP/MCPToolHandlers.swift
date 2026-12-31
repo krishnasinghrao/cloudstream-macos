@@ -27,8 +27,8 @@ struct MCPDependencies: Sendable {
     var repoPlugins: @Sendable (_ repoUrl: String) async throws -> [RepoPluginDto]
     var plugins: @Sendable () async throws -> [PluginDto]
     let health: @Sendable () async throws -> HealthDto
-    let workerLimits: @Sendable () async throws -> WorkerLimitsDto
-    let preflightExtension: @Sendable (_ path: String) async throws -> ExtensionPreflightDto
+    let workerLimits: @Sendable () async throws -> MCPJSONValue
+    let preflightExtension: @Sendable (_ path: String) async throws -> MCPJSONValue
     var search: @Sendable (_ query: String, _ providers: [String]?, _ limit: Int) async throws -> MCPSearchOutcome
     var details: @Sendable (_ provider: String, _ url: String, _ refresh: Bool) async throws -> DetailsDto
     let setPluginEnabled: @Sendable (_ installationId: String, _ enabled: Bool) async throws -> PluginDto
@@ -299,68 +299,47 @@ enum MCPToolError: LocalizedError, Sendable {
 }
 
 struct MCPToolDispatcher: Sendable {
-    let definitions: [MCPToolDefinition]
-    private let definitionsByName: [String: MCPToolDefinition]
-    private let handler: @MainActor @Sendable (MCPToolCallRequest, MCPToolExecutionContext) async -> MCPToolCallResponse
-
-    init(
-        definitions: [MCPToolDefinition],
-        handler: @escaping @MainActor @Sendable (MCPToolCallRequest, MCPToolExecutionContext) async -> MCPToolCallResponse
-    ) {
-        self.definitions = definitions
-        self.definitionsByName = Dictionary(uniqueKeysWithValues: definitions.map { ($0.name, $0) })
-        self.handler = handler
-    }
-
-    func definition(named name: String) -> MCPToolDefinition? {
-        definitionsByName[name]
-    }
-
-    @MainActor
-    func dispatch(call: MCPToolCallRequest, context: MCPToolExecutionContext) async -> MCPToolCallResponse {
-        await handler(call, context)
-    }
+    private static let definitionsByName = Dictionary(uniqueKeysWithValues: MCPToolCatalog.all.map { ($0.name, $0) })
+    private let dependencies: MCPDependencies
+    private let addresses = MCPKnownAddresses()
 
     static func live() -> MCPToolDispatcher {
         make(dependencies: .live())
     }
 
     static func make(dependencies: MCPDependencies) -> MCPToolDispatcher {
-        let defs = MCPToolCatalog.all
-        let defsByName = Dictionary(uniqueKeysWithValues: defs.map { ($0.name, $0) })
-        let addresses = MCPKnownAddresses()
-        return MCPToolDispatcher(definitions: defs) { call, context in
-            guard let def = defsByName[call.name] else {
-                return MCPToolCallResponse(
-                    ok: false,
-                    tool: call.name,
-                    tier: .readOnly,
-                    outcome: "unknown_tool",
-                    payload: .object([:]),
-                    error: "Unknown tool."
-                )
-            }
-            let args = call.arguments ?? [:]
-            do {
-                return try await execute(def: def, args: args, deps: dependencies, addresses: addresses, context: context)
-            } catch {
-                var outcome = "error"
-                if let toolError = error as? MCPToolError {
-                    switch toolError {
-                    case .invalidArguments: outcome = "invalid_arguments"
-                    case .notFound: outcome = "not_found"
-                    case .unavailable: outcome = "unavailable"
-                    }
+        MCPToolDispatcher(dependencies: dependencies)
+    }
+
+    private init(dependencies: MCPDependencies) {
+        self.dependencies = dependencies
+    }
+
+    func definition(named name: String) -> MCPToolDefinition? {
+        Self.definitionsByName[name]
+    }
+
+    @MainActor
+    func dispatch(_ def: MCPToolDefinition, arguments: [String: MCPJSONValue], context: MCPToolExecutionContext) async -> MCPToolCallResponse {
+        do {
+            return try await Self.execute(def: def, args: arguments, deps: dependencies, addresses: addresses, context: context)
+        } catch {
+            var outcome = "error"
+            if let toolError = error as? MCPToolError {
+                switch toolError {
+                case .invalidArguments: outcome = "invalid_arguments"
+                case .notFound: outcome = "not_found"
+                case .unavailable: outcome = "unavailable"
                 }
-                return MCPToolCallResponse(
-                    ok: false,
-                    tool: def.name,
-                    tier: def.tier,
-                    outcome: outcome,
-                    payload: .object([:]),
-                    error: error.localizedDescription
-                )
             }
+            return MCPToolCallResponse(
+                ok: false,
+                tool: def.name,
+                tier: def.tier,
+                outcome: outcome,
+                payload: .object([:]),
+                error: error.localizedDescription
+            )
         }
     }
 
@@ -717,16 +696,7 @@ struct MCPToolDispatcher: Sendable {
             return ok(def, MCPToolCallResponse.envelope(origin: .extensionOutput, data: data))
 
         case "extensions_worker_limits":
-            let limits = try await deps.workerLimits()
-            let data: MCPJSONValue = .object([
-                "maxRunning": .int(limits.maxRunning),
-                "overflow": .int(limits.overflow),
-                "runningWorkers": .int(limits.runningWorkers),
-                "physicalMemoryBytes": limits.physicalMemoryBytes.map { .int(Int($0)) } ?? .null,
-                "maxIdleResidentBytes": .int(Int(limits.maxIdleResidentBytes)),
-                "idleStopMs": .int(Int(limits.idleStopMs)),
-            ])
-            return ok(def, MCPToolCallResponse.envelope(origin: .system, data: data))
+            return ok(def, MCPToolCallResponse.envelope(origin: .system, data: try await deps.workerLimits()))
 
         case "repos_list":
             let repos = try await deps.repos()
@@ -780,41 +750,8 @@ struct MCPToolDispatcher: Sendable {
                 throw MCPToolError.invalidArguments("path must be an absolute path to a .cs3 file.")
             }
             let report = try await deps.preflightExtension(path)
-            let data: MCPJSONValue = .object([
-                "runtimeProfile": .string(report.runtimeProfile),
-                "sha256": .string(report.sha256),
-                "fileSizeBytes": .int(Int(report.fileSizeBytes)),
-                "name": .optionalString(report.name),
-                "internalName": .optionalString(report.internalName),
-                "pluginClassName": .optionalString(report.pluginClassName),
-                "version": .optionalInt(report.version),
-                "apiVersion": .optionalInt(report.apiVersion),
-                "dexCount": .int(report.dexCount),
-                "assetCount": .int(report.assetCount),
-                "requiresResources": .bool(report.requiresResources),
-                "hasResourceTable": .bool(report.hasResourceTable),
-                "hasAndroidUi": .bool(report.hasAndroidUi),
-                "usesWebView": .bool(report.usesWebView),
-                "androidGraphicsRefs": .array(report.androidGraphicsRefs.map(MCPJSONValue.string)),
-                "missingHostClassCount": .int(report.missingHostClassCount),
-                "missingHostMemberCount": .int(report.missingHostMemberCount),
-                "missingStartupCount": .int(report.missingStartupCount),
-                "missingProviderCount": .int(report.missingProviderCount),
-                "missingOtherCount": .int(report.missingOtherCount),
-                "missing": .array(report.missing.prefix(64).map { item in
-                    .object([
-                        "type": .string(String(item.type.prefix(512))),
-                        "role": .string(item.role),
-                        "isMember": .bool(item.isMember),
-                    ])
-                }),
-                "oversizedMethodCount": .int(report.oversizedMethodCount),
-                "oversizedMethods": .array(report.oversizedMethods.map(MCPJSONValue.string)),
-                "impossibleReason": .optionalString(report.impossibleReason),
-                "verdict": .string(report.verdict),
-                "warnings": .array(report.warnings.map(MCPJSONValue.string)),
-            ])
-            return ok(def, MCPToolCallResponse.envelope(origin: .extensionArtifact, data: data, warnings: report.warnings))
+            let warnings = report.objectValue?["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            return ok(def, MCPToolCallResponse.envelope(origin: .extensionArtifact, data: report, warnings: warnings))
 
         case "search_providers":
             let query = try requiredString("query", in: args, maxLength: 200)
@@ -1353,12 +1290,12 @@ struct MCPToolDispatcher: Sendable {
             guard let target = plugins.first(where: { $0.id == installationId }) else {
                 throw MCPToolError.notFound("Installed extension not found.")
             }
-            let limits = try? await deps.workerLimits()
+            let limits = try? await deps.workerLimits().objectValue
             var warnings: [String] = []
-            if enabled, let limits {
+            if enabled, let maxRunning = limits?["maxRunning"]?.intValue, let overflow = limits?["overflow"]?.intValue {
                 let enabledAfter = plugins.filter { $0.enabled }.count + (target.enabled ? 0 : 1)
-                if enabledAfter > limits.maxRunning {
-                    warnings.append("Enabling this extension brings enabled extensions to \(enabledAfter), exceeding this Mac's RAM-based worker cap (\(limits.maxRunning) base + \(limits.overflow) overflow).")
+                if enabledAfter > maxRunning {
+                    warnings.append("Enabling this extension brings enabled extensions to \(enabledAfter), exceeding this Mac's RAM-based worker cap (\(maxRunning) base + \(overflow) overflow).")
                 }
             }
             if let preview = await gateTier2(

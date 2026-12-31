@@ -263,11 +263,12 @@ actor DaemonClient {
         try await post("extensions/developer/install", body: DeveloperInstallRequestDto(path: path))
     }
 
-    func workerLimits() async throws -> WorkerLimitsDto {
+    /// The engine's answer as it is: only the AI server passes it on.
+    func workerLimits() async throws -> MCPJSONValue {
         try await get("workers/limits")
     }
 
-    func preflightExtension(path: String) async throws -> ExtensionPreflightDto {
+    func preflightExtension(path: String) async throws -> MCPJSONValue {
         try await post("extensions/preflight", body: ExtensionPreflightRequestDto(path: path))
     }
 

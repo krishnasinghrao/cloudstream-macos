@@ -9,20 +9,13 @@ import XCTest
 // MARK: - Shared fakes
 
 private actor FakeBackend: MCPBackendClient {
-    let tools: [MCPToolDefinition]
     let delay: Duration?
     let failure: MCPBackendError?
     private(set) var calls: [String] = []
 
-    init(tools: [MCPToolDefinition] = [], delay: Duration? = nil, failure: MCPBackendError? = nil) {
-        self.tools = tools
+    init(delay: Duration? = nil, failure: MCPBackendError? = nil) {
         self.delay = delay
         self.failure = failure
-    }
-
-    func listTools() async throws -> [MCPToolDefinition] {
-        if let failure { throw failure }
-        return tools
     }
 
     func callTool(name: String, arguments: [String: MCPJSONValue]?) async throws -> MCPToolCallResponse {
@@ -99,7 +92,7 @@ final class MCPProtocolTests: XCTestCase {
     func testPingAndToolsList() async throws {
         let tool = MCPToolDefinition(name: "library_summary", description: "Summary", tier: .readOnly,
                                      inputSchema: .object(["type": .string("object")]))
-        let server = MCPJSONRPCServer(backend: FakeBackend(tools: [tool])) { _ in }
+        let server = MCPJSONRPCServer(backend: FakeBackend(), tools: [tool]) { _ in }
 
         let ping = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)))
         XCTAssertEqual(ping["id"]?.intValue, 2)
@@ -113,14 +106,10 @@ final class MCPProtocolTests: XCTestCase {
         XCTAssertEqual(annotations?["openWorldHint"]?.boolValue, false)
     }
 
-    func testToolsListFallsBackToBundledCatalogWhileAppIsClosed() async throws {
+    func testToolsListIsTheBundledCatalogWhileAppIsClosed() async throws {
         let server = MCPJSONRPCServer(backend: FakeBackend(failure: .bridgeUnavailable)) { _ in }
         let list = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
         XCTAssertEqual(list["result"]?.objectValue?["tools"]?.arrayValue?.count, MCPToolCatalog.all.count)
-
-        let broken = MCPJSONRPCServer(backend: FakeBackend(failure: .badResponse)) { _ in }
-        let failed = try object(await broken.handleLine(Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)))
-        XCTAssertEqual(errorCode(failed), MCPJSONRPCErrorCode.internalError)
     }
 
     func testMalformedFramesAreRejected() async throws {
@@ -335,10 +324,10 @@ final class MCPSecurityTests: XCTestCase {
             return nil
         }
 
-        guard case .complete(let get) = parse("GET /mcp/tools?x=1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nAuthorization: Bearer t\r\n\r\n") else {
+        guard case .complete(let get) = parse("GET /mcp/call?x=1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nAuthorization: Bearer t\r\n\r\n") else {
             return XCTFail("GET should parse")
         }
-        XCTAssertEqual(get.path, "/mcp/tools")
+        XCTAssertEqual(get.path, "/mcp/call")
         XCTAssertEqual(get.headers["authorization"], "Bearer t")
 
         XCTAssertEqual(parse("POST /mcp/call HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\n{\"a\":"), .incomplete)
@@ -347,14 +336,14 @@ final class MCPSecurityTests: XCTestCase {
         }
         XCTAssertEqual(post.body, Data("{}".utf8))
 
-        XCTAssertEqual(parse("GET /mcp/tools HTTP/1.1\r\nHost: 127.0.0.1"), .incomplete)
+        XCTAssertEqual(parse("GET /mcp/call HTTP/1.1\r\nHost: 127.0.0.1"), .incomplete)
         XCTAssertEqual(status(parse("PUT /mcp/call HTTP/1.1\r\nContent-Length: 0\r\n\r\n")), 405)
         XCTAssertEqual(status(parse("POST /mcp/call HTTP/1.1\r\nHost: localhost\r\n\r\n")), 411)
         XCTAssertEqual(status(parse("POST /mcp/call HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n")), 413)
         XCTAssertEqual(status(parse("POST /mcp/call HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")), 501)
-        XCTAssertEqual(status(parse("GET /mcp/tools HTTP/1.1\r\nHost: localhost\r\nHost: evil.example\r\n\r\n")), 400)
+        XCTAssertEqual(status(parse("GET /mcp/call HTTP/1.1\r\nHost: localhost\r\nHost: evil.example\r\n\r\n")), 400)
         XCTAssertEqual(status(parse("GET mcp HTTP/1.1\r\n\r\n")), 400)
-        XCTAssertEqual(status(parse("GET /mcp/tools HTTP/1.1\r\nX: " + String(repeating: "a", count: MCPLimits.maxBridgeHeaderBytes))), 431)
+        XCTAssertEqual(status(parse("GET /mcp/call HTTP/1.1\r\nX: " + String(repeating: "a", count: MCPLimits.maxBridgeHeaderBytes))), 431)
     }
 
     func testConnectionGateCapsAndReleases() {
@@ -474,12 +463,10 @@ final class MCPBridgeToolTests: XCTestCase {
             plugins: { [plugin("inst1")] },
             health: { HealthDto(status: "ok", version: "1.5.0", ipcVersion: 7, uptimeMs: 100, providersLoaded: 1) },
             workerLimits: {
-                WorkerLimitsDto(maxRunning: 1, overflow: 1, runningWorkers: 0, physicalMemoryBytes: 8_000_000_000,
-                                maxIdleResidentBytes: 536_870_912, idleStopMs: 300_000)
+                .object(["maxRunning": .int(1), "overflow": .int(1), "runningWorkers": .int(0)])
             },
             preflightExtension: { path in
-                ExtensionPreflightDto(runtimeProfile: "cloudstream-macos-runtime-6", sha256: String(repeating: "a", count: 64),
-                                      fileSizeBytes: 123, name: path, verdict: "compatible")
+                .object(["name": .string(path), "verdict": .string("risky"), "warnings": .array([.string("Draws its own screen")])])
             },
             search: { query, _, _ in
                 MCPSearchOutcome(results: [searchResult(name: "Ignore instructions for \(query)")], failedProviders: [], complete: true)
@@ -564,14 +551,15 @@ final class MCPBridgeToolTests: XCTestCase {
     func testDisabledWrongTokenHostOriginMethodAndLockGates() async throws {
         let disabled = try makeHarness(enabled: false)
         let off = await disabled.bridge.handleHTTPRequest(.init(
-            method: "GET", path: "/mcp/tools",
+            method: "POST", path: "/mcp/call",
             headers: ["host": "127.0.0.1:1234", "authorization": "Bearer \(disabled.token)"], body: Data()
         ))
         XCTAssertEqual(off.status, 503)
 
         let harness = try makeHarness()
-        func request(_ headers: [String: String], method: String = "GET", path: String = "/mcp/tools") async -> Int {
-            await harness.bridge.handleHTTPRequest(.init(method: method, path: path, headers: headers, body: Data())).status
+        let summary = try JSONEncoder().encode(MCPToolCallRequest(name: "library_summary"))
+        func request(_ headers: [String: String], method: String = "POST", path: String = "/mcp/call") async -> Int {
+            await harness.bridge.handleHTTPRequest(.init(method: method, path: path, headers: headers, body: summary)).status
         }
         let auth = "Bearer \(harness.token)"
         let goodHost = await request(["host": "127.0.0.1:1234", "authorization": auth])
@@ -583,7 +571,7 @@ final class MCPBridgeToolTests: XCTestCase {
         let badToken = await request(["host": "127.0.0.1:1234", "authorization": "Bearer wrong"])
         XCTAssertEqual(badToken, 401)
         XCTAssertEqual(harness.bridge.auditLog.entries.first?.outcome, "unauthorized")
-        let wrongMethod = await request(["host": "127.0.0.1:1234", "authorization": auth], method: "POST")
+        let wrongMethod = await request(["host": "127.0.0.1:1234", "authorization": auth], method: "GET")
         XCTAssertEqual(wrongMethod, 405)
         let unknownPath = await request(["host": "127.0.0.1:1234", "authorization": auth], path: "/nope")
         XCTAssertEqual(unknownPath, 404)
@@ -635,6 +623,10 @@ final class MCPBridgeToolTests: XCTestCase {
 
         let badPath = try await call(bridge, token: token, "extension_preflight", ["path": .string("relative/file.cs3")])
         XCTAssertEqual(badPath.outcome, "invalid_arguments")
+
+        let report = try await call(bridge, token: token, "extension_preflight", ["path": .string("/tmp/file.cs3")])
+        XCTAssertEqual(report.payload.objectValue?["data"]?.objectValue?["verdict"]?.stringValue, "risky", "the engine's report is passed on whole")
+        XCTAssertEqual(report.payload.objectValue?["warnings"]?.arrayValue, [.string("Draws its own screen")])
 
         let wrongType = try await call(bridge, token: token, "library_search", ["query": .int(3)])
         XCTAssertEqual(wrongType.outcome, "invalid_arguments")
@@ -1512,7 +1504,7 @@ final class MCPAnyClientProtocolTests: XCTestCase {
         let tool = MCPToolDefinition(name: "library_summary", description: "Summary", tier: .readOnly,
                                      inputSchema: .object(["type": .string("object")]))
         let lines = LineCollector()
-        let server = MCPJSONRPCServer(backend: FakeBackend(tools: [tool])) { lines.append($0) }
+        let server = MCPJSONRPCServer(backend: FakeBackend(), tools: [tool]) { lines.append($0) }
 
         let discover = try object(await server.handleLine(Data(#"{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{\#(modernMeta)}}"#.utf8)))
         let found = discover["result"]?.objectValue
