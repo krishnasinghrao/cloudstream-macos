@@ -142,12 +142,7 @@ struct HLSLadder: Equatable, Sendable {
 
     /// The best quality that needs no more than its share of `speed` (bits/s),
     /// else the lowest there is.
-    /// - Parameters:
-    ///   - correction: how much more the stream needs than its
-    ///   playlist says, once one of its qualities was measured.
-    ///   - broken: qualities that could not be loaded.
-    func best(for speed: Double, correction: Double = 1, except broken: Set<Int> = []) -> Quality {
-        let whole = qualities.filter { !broken.contains($0.bandwidth) }
-        return whole.last { Double($0.bandwidth) * max(1, correction) <= speed * Self.share } ?? whole.first ?? qualities[0]
+    func best(for speed: Double) -> Quality {
+        qualities.last { Double($0.bandwidth) <= speed * Self.share } ?? qualities[0]
     }
 }

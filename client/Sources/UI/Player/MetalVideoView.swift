@@ -443,8 +443,6 @@ final class MetalVideoView: NSView {
         // writes that follow the load are applied.
         setOption(mpv, "volume", String(initialVolume))
         setOption(mpv, "mute", initialMuted ? "yes" : "no")
-        // Behind the player that is on screen: it plays when it takes over.
-        if loading.standsBy { setOption(mpv, "pause", "yes") }
 
         // Benchmarks/tests only: override or add options (empty in production).
         for (name, value) in Self.optionOverridesForTesting {
@@ -576,7 +574,6 @@ final class MetalVideoView: NSView {
         showedPicture = false
         eofReported = false
         cancelScout()
-        elapsedHeardAt = nil
         startPaceTask?.cancel()
         startPaceLogged = false
         renderLock.withLock { startPace = StartPace() }
@@ -591,8 +588,7 @@ final class MetalVideoView: NSView {
         queuedNextURL = nil
         let loadTag = nextCommandTag(.load)
         // A new file starts from the standard buffer until its own bitrate is known.
-        standsBy = loading.standsBy
-        bufferPlan = standsBy ? .standby : .standard
+        bufferPlan = .standard
         let plan = bufferPlan
         // Never for a stream with a key: what mpv keeps is already unscrambled.
         diskBudget = loading.aheadOnDisk && decryption == nil && resource.origin != .authorizedLocal
@@ -603,7 +599,6 @@ final class MetalVideoView: NSView {
             guard let self else { return }
             var direct = loading
             direct.isFile = false
-            direct.standsBy = standsBy
             if isPlaylist {
                 direct.aheadOnDisk = false
                 if decryption == nil { direct.hls = HLSPlan(isCertain: true) }
@@ -681,7 +676,6 @@ final class MetalVideoView: NSView {
             guard let self else { return }
             var one = loading
             one.hls = ladder
-            one.standsBy = standsBy
             loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
                        startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: one)
         }
@@ -693,8 +687,6 @@ final class MetalVideoView: NSView {
     /// what the host delivered just now (bytes/s).
     var onQualities: ((HLSLadder, Int, Double?) -> Void)?
     private var scout: HLSScout?
-    /// It gets ready behind the player that plays; false once it is that one.
-    var standsBy = false
     private var scoutTask: Task<Void, Never>?
     /// Whether the host of the loading stream answered; nil while nobody asked.
     private var scoutHeard: Bool?
@@ -708,7 +700,7 @@ final class MetalVideoView: NSView {
         guard let scout = HLSScout.make(for: resource, headers: headers, userAgent: userAgent, isCertain: plan.isCertain) else { return }
         self.scout = scout
         scoutTask = Task { [weak self] in
-            let found = await scout.look(known: plan.rate, ceiling: plan.ceiling, onLadder: { [weak self] in await self?.stopOpening(for: scout) })
+            let found = await scout.look(known: plan.rate, onLadder: { [weak self] in await self?.stopOpening(for: scout) })
             guard let self, !Task.isCancelled, self.scout === scout else { return }
             scoutHeard = scout.hasAnswer
             scoutAsked = scout.askedToWait
@@ -753,7 +745,6 @@ final class MetalVideoView: NSView {
         return scout?.hasAnswer ?? scoutHeard
     }
 
-    var receivedBytes: Int64 { loaders.current?.loader.log.bytes ?? 0 }
 
     var complaints: String? { core?.complaints }
 
@@ -762,16 +753,6 @@ final class MetalVideoView: NSView {
         (loaders.current?.loader.askedToWait ?? scout?.askedToWait ?? scoutAsked).map { .seconds($0) }
     }
 
-    /// Where the picture is now, between two of mpv's reports.
-    var playhead: Double? {
-        guard showedPicture, let heard = elapsedHeardAt else { return nil }
-        guard isMoving, !isStarved else { return currentElapsed }
-        return currentElapsed + min(0.5, (ContinuousClock.now - heard) / .seconds(1)) * playbackSpeed
-    }
-    private var elapsedHeardAt: ContinuousClock.Instant?
-    private var isMoving = true
-    private var isStarved = false
-    private var playbackSpeed = 1.0
 
     /// The model has committed to another file but its load is not submitted
     /// yet (a relay is registering, SwiftUI has not updated the view). The
@@ -1047,20 +1028,15 @@ final class MetalVideoView: NSView {
                 reportEndOfFile()
             }
         case "pause":
-            isMoving = value.boolValue != true
             if value.boolValue == true { startPaceTask?.cancel() }
-        case "speed":
-            playbackSpeed = value.doubleValue ?? 1
         case "duration":
             if let seconds = value.doubleValue, let average = loaders.current?.loader.noteDuration(seconds) {
                 onPropertyChange?("file-bitrate", .double(average * 8))
             }
         case "time-pos":
-            elapsedHeardAt = .now
             if let position = value.doubleValue { endCarefulStart(at: position) }
         case "paused-for-cache":
-            isStarved = value.boolValue ?? false
-            loaders.current?.loader.noteStarving(isStarved)
+            loaders.current?.loader.noteStarving(value.boolValue ?? false)
         case "dwidth", "dheight":
             if let dimension = value.int64Value {
                 renderLock.lock()

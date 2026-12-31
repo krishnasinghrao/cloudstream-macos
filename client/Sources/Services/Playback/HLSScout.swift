@@ -52,21 +52,19 @@ final class HLSScout: @unchecked Sendable {
 
     /// - Parameters:
     ///   - known: what this host delivered lately (bytes/s): no need to measure.
-    ///   - ceiling: the most a quality may need (bits/s), after one that was too much.
     ///   - onLadder: the address turned out to hold several qualities.
-    func look(known: Double?, ceiling: Int? = nil, onLadder: @Sendable () async -> Void = {}) async -> Finding? {
+    func look(known: Double?, onLadder: @Sendable () async -> Void = {}) async -> Finding? {
         guard let master = await playlist(source.url), var ladder = HLSLadder(playlist: master.text, from: master.from) else { return nil }
         ladder.cookies = master.cookies
         await onLadder()
         let speed = if let known { Speed.measured(known) } else { await measure(ladder) }
-        var quality = switch speed {
+        let quality = switch speed {
         case .measured(let rate): ladder.best(for: rate * 8)
-        // Something shows soon, and a better quality follows if the line has more.
+        // Something shows, at least.
         case .silent: ladder.qualities[0]
         // The player may still be let in where this wasn't.
         case .refused: ladder.top
         }
-        if let ceiling, quality.bandwidth > ceiling { quality = ladder.qualities.last { $0.bandwidth <= ceiling } ?? ladder.qualities[0] }
         return Finding(ladder: ladder, quality: quality, rate: speed.rate)
     }
 

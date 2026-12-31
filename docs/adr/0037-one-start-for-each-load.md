@@ -32,8 +32,8 @@ played its DASH streams from the beginning, where nothing jumps.
 
 **A load has one start.** A stream with a position begins at the keyframe before it,
 with the jump mpv makes as it opens (`start` with `hr-seek=no` for that file). The
-second jump and its timer are gone. Files on this Mac, and a source that takes over
-from a playing one, begin exactly. The user's own jumps stay exact.
+second jump and its timer are gone. Files on this Mac, and a quality picked by hand,
+begin exactly. The user's own jumps stay exact.
 
 **FFmpeg's DASH reader is repaired** (`scripts/media-patches/ffmpeg-dash-survives-a-jump.patch`):
 an interruption ends the read, three failed pieces in a row (one, when the server

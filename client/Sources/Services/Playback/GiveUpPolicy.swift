@@ -19,16 +19,6 @@ struct GiveUpPolicy: Sendable {
     /// After a start, a higher-ranked link that arrives within this time,
     /// before the first frame, replaces the one loading.
     var startSwitchWindow: Duration = .seconds(3)
-    /// A link whose stream has not opened by now gets company: another source
-    /// loads beside it, and whichever shows a picture first plays.
-    var companionAfter: Duration = .seconds(4)
-    /// The first source sends data, only the stream isn't open yet: loading a
-    /// second one would take from the same line. It gets this long, and so
-    /// does a stream in pieces (`silentStream`).
-    var companionAfterData: Duration = .seconds(8)
-    /// A host that has not answered at all by now gives way to a companion of
-    /// another quality too.
-    var unansweredSource: Duration = .seconds(6)
     /// A link whose stream has not opened by now gives way to the next one
     /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
@@ -38,8 +28,6 @@ struct GiveUpPolicy: Sendable {
     /// of 25 to 27 December 2026 were given up at `silentSource`, and the last
     /// two that did open had needed 7.6 and 8.2 s.
     var silentStream: Duration = .seconds(20)
-    /// How many sources one start may try beside the first.
-    var companions = 3
     /// How long one load may stay without a first frame before it counts as
     /// failed. Longer than the engine's own 20 s network timeout, so that
     /// timeout normally reports first. Extended once while buffering.
@@ -72,32 +60,17 @@ struct GiveUpPolicy: Sendable {
     // MARK: While playing
 
     var stall = Stall()
-    var starvation = Starvation()
+    /// A video that waits and gets nothing at all for this long changes its
+    /// source. A slow source that still sends stays.
+    var noData: Duration = .seconds(20)
 
     /// Live streams (ADR-0022): one stall of `long`, or `count` stalls of at
-    /// least `minimum` within `window`, reconnects the stream. On-demand video
-    /// uses [Starvation] instead.
+    /// least `minimum` within `window`, reconnects the stream.
     struct Stall: Sendable {
         var minimum: Duration = .seconds(1)
         var long: Duration = .seconds(12)
         var count = 3
         var window: Duration = .seconds(90)
-    }
-
-    /// An on-demand source is left only when playback starved: stalled for
-    /// `starvedTotal` within `window`, or for `long` at once, while the
-    /// stream downloaded slower than it plays. Buffering within `settle` of a
-    /// load, seek or resume is expected and not counted. Decision D1.
-    struct Starvation: Sendable {
-        var settle: Duration = .seconds(10)
-        var starvedTotal: Duration = .seconds(30)
-        var window: Duration = .seconds(120)
-        var long: Duration = .seconds(25)
-        /// From here on the next source gets ready behind this one. It takes
-        /// over at the limits above, or sooner when it has proven faster than
-        /// the video plays while this one still stands still.
-        var prepareTotal: Duration = .seconds(8)
-        var prepareLong: Duration = .seconds(5)
     }
 
     /// How long to leave a busy site alone, which may have asked for a time.

@@ -1076,14 +1076,14 @@ final class BackupProfileTests: XCTestCase {
         let store = LibraryStore(inMemory: true)
         let source = try seededStore().exportSnapshot()
         let document = BackupDocument(createdAt: Date(), appVersion: "t", items: source.items, episodes: source.episodes,
-            playback: source.playback, preferences: ["stallAction": .string("ask"), "nextEpisodeCountdown": .int(9999)],
+            playback: source.playback, preferences: ["resumeBehavior": .string("sometimes"), "nextEpisodeCountdown": .int(9999)],
             repositories: [], disabledProviders: [])
         let pending = BackupService.Pending(source: .mac(document), snapshot: source, document: document,
                                             owner: try store.captureProfileOperation())
         let result = try await service.restoreDetailed(pending, mode: .replace, includePreferences: true, appState: nil, store: store)
         XCTAssertTrue(result.preferencesApplied)
         XCTAssertEqual(try store.watchType(details: series()), .watching, "the library is restored all the same")
-        XCTAssertEqual(result.warnings.filter { $0.contains("next episode countdown, stall action") }.count, 1)
+        XCTAssertEqual(result.warnings.filter { $0.contains("next episode countdown, resume behavior") }.count, 1)
     }
 
     func testRepeatedAutomaticBackupFailuresAreReportedOnce() throws {

@@ -254,22 +254,6 @@ final class SourceLearningTests: XCTestCase {
         XCTAssertEqual(events(), ["playedToTheEnd:src-a"])
     }
 
-    func testASourceLeftForBufferingCountsAsFailed() async throws {
-        let (vm, events) = player()
-        defer { vm.close() }
-        let savedAction = UserPreferences.shared.stallAction
-        defer { UserPreferences.shared.stallAction = savedAction }
-        UserPreferences.shared.stallAction = .switchAutomatically
-        vm.fastStartLimit = .zero
-        vm.starvationPolicy = .init(settle: .zero, starvedTotal: .seconds(60), window: .seconds(120), long: .milliseconds(80))
-        start(vm, ["src-a", "src-b"])
-        vm.handlePlaybackRestart()
-        vm.handleBuffering(true)
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
-        XCTAssertEqual(events(), ["failed:src-a"])
-    }
-
     func testNothingIsCountedWithLearningOffOrForAStreamOutsideHistory() {
         let (vm, events) = player(learning: false)
         defer { vm.close() }

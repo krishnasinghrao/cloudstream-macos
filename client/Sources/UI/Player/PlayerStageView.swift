@@ -1,29 +1,13 @@
 import AppKit
 
-/// Where the player's pictures are shown. The model asks for a second player
-/// through it, and brings that one forward.
+/// The player window's picture: hands the model's loads to the video view, and
+/// the view's reports to the model.
 @MainActor
-protocol PlayerStage: AnyObject {
-    /// Loads `request` in a second player behind the first, paused. Nil when
-    /// there can't be one.
-    func prepareStandby(_ request: StreamLoadRequest) -> (any PlayerTransport)?
-    func dropStandby()
-    /// The second player takes the first one's place, and the first one ends.
-    /// `reports` is what the second one said so far.
-    func bringStandbyForward(for request: StreamLoadRequest, telling reports: [PlayerReport])
-}
-
-/// The player window's picture: the video that plays, and for a moment a
-/// second one behind it that gets ready to take over (StandbySource). Both
-/// are whole players of their own; only the first one's reports reach the
-/// model as the playing file's.
-@MainActor
-final class PlayerStageView: NSView, PlayerStage {
+final class PlayerStageView: NSView {
     private(set) var main: MetalVideoView
-    private(set) var standby: MetalVideoView?
     /// Nil once the window's content is gone.
     private weak var player: PlayerViewModel?
-    /// The load the main player has.
+    /// The load the player has.
     private var loadedID: Int
     private var videoWidth: Int64 = 0
     private var videoHeight: Int64 = 0
@@ -33,36 +17,30 @@ final class PlayerStageView: NSView, PlayerStage {
         loadedID = request.id
         main = MetalVideoView(frame: .zero)
         super.init(frame: .zero)
-        show(main, below: nil)
-        player.stage = self
+        main.frame = bounds
+        main.autoresizingMask = [.width, .height]
+        addSubview(main)
         player.videoView = main
         connect(main)
-        start(main, with: request)
-        settleIn(main)
+        start(with: request)
+        settleIn()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func show(_ view: MetalVideoView, below other: NSView?) {
-        view.frame = bounds
-        view.autoresizingMask = [.width, .height]
-        addSubview(view, positioned: .below, relativeTo: other)
-    }
-
     // MARK: Loading
 
-    /// The model's current load, if the main player doesn't have it yet.
+    /// The model's current load, if the player doesn't have it yet.
     func update(to request: StreamLoadRequest) {
         if player?.videoView !== main { player?.videoView = main }
-        if player?.stage !== self { player?.stage = self }
         guard loadedID != request.id else { return }
         loadedID = request.id
         (videoWidth, videoHeight) = (0, 0)
         // The engine did not start for an earlier request: try again with this one.
         guard main.isInitialized else {
-            start(main, with: request)
-            settleIn(main)
+            start(with: request)
+            settleIn()
             return
         }
         main.loadStream(
@@ -71,97 +49,54 @@ final class PlayerStageView: NSView, PlayerStage {
             hlsBitrate: request.hlsBitrate, languages: request.languages, loading: request.loading)
     }
 
-    /// Creates the view's engine with `request` as its first file.
-    private func start(_ view: MetalVideoView, with request: StreamLoadRequest) {
-        if let player { view.configureInitialAudio(volume: player.volume, muted: player.isMuted) }
-        view.setup(
+    /// Creates the engine with `request` as its first file.
+    private func start(with request: StreamLoadRequest) {
+        if let player { main.configureInitialAudio(volume: player.volume, muted: player.isMuted) }
+        main.setup(
             resource: request.resource, headers: request.headers, subtitles: request.subtitles, audioTracks: request.audioTracks,
             startAt: request.startAt, decryption: request.decryption, hlsBitrate: request.hlsBitrate,
             languages: request.languages, loading: request.loading)
     }
 
-    /// What the user set applies to a new main player too.
-    private func settleIn(_ view: MetalVideoView) {
+    /// What the user set applies to a new engine too.
+    private func settleIn() {
         guard let player else { return }
-        player.setRenderer(view.rendererName)
+        player.setRenderer(main.rendererName)
         player.applySubtitleStyle()
         player.applyVideoFill()
         player.applySessionPreferences()
     }
 
-    // MARK: PlayerStage
-
-    func prepareStandby(_ request: StreamLoadRequest) -> (any PlayerTransport)? {
-        dropStandby()
-        guard main.isInitialized, player != nil else { return nil }
-        let view = MetalVideoView(frame: bounds)
-        standby = view
-        // Behind the first one, which covers all of it: drawn, but not seen.
-        show(view, below: main)
-        connect(view)
-        start(view, with: request)
-        guard view.isInitialized, standby === view else {
-            if standby === view { dropStandby() }
-            return nil
-        }
-        return view
-    }
-
-    func dropStandby() {
-        guard let old = standby else { return }
-        standby = nil
-        end(old)
-    }
-
-    func bringStandbyForward(for request: StreamLoadRequest, telling reports: [PlayerReport]) {
-        guard let next = standby, let player else { return }
-        let old = main
-        main = next
-        standby = nil
-        next.standsBy = false
-        loadedID = request.id
-        (videoWidth, videoHeight) = (0, 0)
-        player.videoView = next
-        player.setRenderer(next.rendererName)
-        for report in reports { tell(report, of: next) }
-        end(old)
-    }
-
     /// The whole view goes: its window closed.
     func end() {
-        dropStandby()
-        if player?.stage === self { player?.stage = nil }
         if player?.videoView === main { player?.videoView = nil }
-        end(main)
-        player = nil
-    }
-
-    private func end(_ view: MetalVideoView) {
-        view.removeFromSuperview()
+        main.removeFromSuperview()
         // A still asked for just before is answered once mpv's core is gone:
         // filed when its frame was written, else reported lost.
-        let id = ObjectIdentifier(view)
-        view.shutdown(whenDestroyed: { [weak player] in
+        let id = ObjectIdentifier(main)
+        main.shutdown(whenDestroyed: { [weak player] in
             Task { @MainActor in player?.settleUnansweredStills(fromView: id) }
         })
+        player = nil
     }
 
     // MARK: Reports
 
     private func connect(_ view: MetalVideoView) {
-        view.onPropertyChange = { [weak self, weak view] name, value in view.map { self?.heard(.property(name, value), from: $0) } }
-        view.onEndOfFile = { [weak self, weak view] in view.map { self?.heard(.endOfFile, from: $0) } }
-        view.onPlaybackFailed = { [weak self, weak view] in view.map { self?.heard(.failed($0.lastFailureReason), from: $0) } }
-        view.onEngineFailed = { [weak self, weak view] stage in view.map { self?.heard(.engineFailed(stage), from: $0) } }
-        view.onCommandReply = { [weak self, weak view] reply in view.map { self?.heard(.reply(reply), from: $0) } }
-        view.onTracksChanged = { [weak self, weak view] tracks in view.map { self?.heard(.tracks(tracks), from: $0) } }
-        view.onChaptersChanged = { [weak self, weak view] chapters in view.map { self?.heard(.chapters(chapters), from: $0) } }
-        view.onPlaybackRestart = { [weak self, weak view] in view.map { self?.heard(.restarted, from: $0) } }
-        view.onFileLoaded = { [weak self, weak view] in view.map { self?.heard(.opened, from: $0) } }
-        view.onStartFile = { [weak self, weak view] in view.map { self?.heard(.started, from: $0) } }
-        view.onQualities = { [weak self, weak view] ladder, playing, rate in
-            view.map { self?.heard(.qualities(ladder, playing: playing, rate: rate), from: $0) }
+        view.onPropertyChange = { [weak self] name, value in self?.heard(name, value) }
+        view.onStartFile = { [weak self] in self?.player?.handleStreamStarted() }
+        view.onFileLoaded = { [weak self] in self?.player?.handleStreamOpened() }
+        view.onPlaybackRestart = { [weak self] in self?.player?.handlePlaybackRestart() }
+        view.onEndOfFile = { [weak self] in self?.player?.handleEndOfFile() }
+        view.onPlaybackFailed = { [weak self] in
+            guard let self else { return }
+            player?.handlePlaybackError(reason: main.lastFailureReason)
         }
+        view.onEngineFailed = { [weak self] stage in self?.player?.handleEngineFailure(stage) }
+        view.onCommandReply = { [weak self] reply in self?.player?.handleCommandReply(reply) }
+        view.onTracksChanged = { [weak self] tracks in self?.player?.updateTracks(tracks) }
+        view.onChaptersChanged = { [weak self] chapters in self?.player?.updateChapters(chapters) }
+        view.onQualities = { [weak self] ladder, playing, rate in self?.player?.handleQualities(ladder, playing: playing, rate: rate) }
         view.onScrollSeek = { [weak self] seconds in
             self?.player?.seek(by: seconds)
             self?.player?.showHUD()
@@ -173,37 +108,11 @@ final class PlayerStageView: NSView, PlayerStage {
         }
     }
 
-    private func heard(_ report: PlayerReport, from view: MetalVideoView) {
-        if case .property(let name, let value) = report {
-            if name == "time-pos" { view.currentElapsed = value.doubleValue ?? 0 }
-            if name == "duration" { view.currentDuration = value.doubleValue ?? 0 }
-        }
-        if view === main {
-            tell(report, of: view)
-        } else if view === standby {
-            player?.handleStandby(report)
-        }
-    }
-
-    /// Passes the main player's report on to the model.
-    private func tell(_ report: PlayerReport, of view: MetalVideoView) {
+    private func heard(_ name: String, _ value: MpvValue) {
+        let view = main
+        if name == "time-pos" { view.currentElapsed = value.doubleValue ?? 0 }
+        if name == "duration" { view.currentDuration = value.doubleValue ?? 0 }
         guard let player else { return }
-        switch report {
-        case .started: player.handleStreamStarted()
-        case .opened: player.handleStreamOpened()
-        case .restarted: player.handlePlaybackRestart()
-        case .tracks(let tracks): player.updateTracks(tracks)
-        case .chapters(let chapters): player.updateChapters(chapters)
-        case .qualities(let ladder, let playing, let rate): player.handleQualities(ladder, playing: playing, rate: rate)
-        case .endOfFile: player.handleEndOfFile()
-        case .failed(let reason): player.handlePlaybackError(reason: reason)
-        case .engineFailed(let stage): player.handleEngineFailure(stage)
-        case .reply(let reply): player.handleCommandReply(reply)
-        case .property(let name, let value): tell(name, value, of: view, to: player)
-        }
-    }
-
-    private func tell(_ name: String, _ value: MpvValue, of view: MetalVideoView, to player: PlayerViewModel) {
         switch name {
         case "demuxer-cache-state":
             if case .ranges(let ranges) = value { player.handleSeekableRanges(ranges) }

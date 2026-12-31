@@ -62,8 +62,8 @@
     {"name": "DASH in one file for each quality, from 0:30", "path": "line/dash-whole/index.mpd", "from": 30}
   ],
   "changes": [
-    {"name": "First source never answers", "links": ["silent/minute.mkv", "plain/minute.mkv"]},
-    {"name": "Source stops while it plays", "links": ["stops/minute.mkv", "plain/minute.mkv"]},
+    {"name": "First source never answers", "links": ["silent/minute.mkv", "plain/minute.mkv"], "source": 2, "most": {"firstMs": 14000}},
+    {"name": "Source stops while it plays", "links": ["stops/minute.mkv", "plain/minute.mkv"], "source": 2, "most": {"waitedSeconds": 27}},
     {"name": "Two qualities, slow line", "links": ["narrow/hls-qualities/index.m3u8"]},
     {"name": "Two qualities, the line gets faster", "links": ["rising/hls-long/index.m3u8"]},
     {"name": "Two qualities, the line gets slower", "links": ["falling/hls-qualities/index.m3u8"]},

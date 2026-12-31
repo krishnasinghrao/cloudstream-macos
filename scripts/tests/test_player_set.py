@@ -192,6 +192,7 @@ class ReportTests(unittest.TestCase):
             ("hls-languages/index.m3u8", {"sounds": 1}, "hls-languages/index.m3u8: sounds is 1, not 2"),
             ("hevc-hlg.mkv", {"seekMs": None}, "hevc-hlg.mkv: a jump didn't arrive"),
             ("24 Mbit/s line", {"played": False}, "24 Mbit/s line: no picture (unknown)"),
+            ("First source never answers", {"firstMs": 15_000}, "First source never answers: firstMs is 15000, 14000 at most"),
             ("DASH from far away, another source on the same line", {"source": 2},
              "DASH from far away, another source on the same line: source 2 plays, not 1"),
         ):
@@ -201,13 +202,15 @@ class ReportTests(unittest.TestCase):
 
     def test_what_got_worse(self):
         good = good_run()
-        slow, change, line = (PLAN[kind][0]["name"] for kind in ("connections", "changes", "starts"))
+        slow, change, line = (next(entry["name"] for entry in PLAN[kind] if "most" not in entry) for kind in ("connections", "changes", "starts"))
         for name, fields, worse in (
             ("base", {}, False), ("h264-4k.mp4", {"firstMs": 600}, False), ("h264-4k.mp4", {"firstMs": 900}, True),
             ("h264-4k.mp4", {"fps": 20.0}, False), ("h264-4k.mp4", {"fps": 8.0}, True), ("mpeg2.ts", {"subtitles": 1}, True),
             (slow, {"waitedSeconds": 5.0}, False), (slow, {"waitedSeconds": 9.0}, True), (slow, {"playedSeconds": 20.0}, True),
             (change, {"gapMs": 900}, False), (change, {"gapMs": 1500}, True), (change, {"waitedSeconds": 3.0}, True),
             (line, {"aheadMs": -25}, False), (line, {"aheadMs": -45}, True), (line, {"skipped": 20}, True),
+            # Judged by its own limit, whatever the older player did.
+            ("First source never answers", {"firstMs": 11_000}, False),
             ("The app's window", {"keptMB": 4.0}, False), ("The app's window", {"keptMB": 20.0}, True), ("The app's window", {"alive": 1}, True),
         ):
             with self.subTest(name=name, fields=fields):

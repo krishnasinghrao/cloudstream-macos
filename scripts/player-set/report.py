@@ -164,6 +164,9 @@ def expected_problems(plan, results):
                 problems.append(f"{entry['name']}: no picture ({got.get('reason', 'unknown')})")
             elif got.get("source") != entry.get("source", got.get("source")):
                 problems.append(f"{entry['name']}: source {got.get('source')} plays, not {entry['source']}")
+            else:
+                problems += [f"{entry['name']}: {field} is {got.get(field)}, {most} at most"
+                             for field, most in entry.get("most", {}).items() if got.get(field) is None or got[field] > most]
     return problems
 
 
@@ -195,12 +198,16 @@ LIMITS = [
 SAME = ("channels", "sounds", "subtitles", "height")
 
 
-def regressions(after, before):
-    """What the older run did better, by more than two Macs differ."""
+def regressions(after, before, by_rule=()):
+    """What the older run did better, by more than two Macs differ.
+
+    `by_rule`: names that have limits of their own in the plan (`most`), since
+    the player deliberately does something else there than it used to.
+    """
     problems = []
     for kind in ("clip", "connection", "change", "ahead", "preview", "start", "closing", "encryption"):
         old, new = by_name(before, kind), by_name(after, kind)
-        for name in old.keys() & new.keys():
+        for name in (old.keys() & new.keys()) - set(by_rule):
             was, now = old[name], new[name]
             if was.get("played") and not now.get("played"):
                 problems.append(f"{name}: played before")
@@ -252,7 +259,8 @@ def versions(results):
 
 def compare(plan, after, before=None):
     """(Markdown, problems)"""
-    problems = expected_problems(plan, after) + (regressions(after, before) if before else [])
+    by_rule = [entry["name"] for kind in ("connections", "changes", "starts") for entry in plan[kind] if "most" in entry]
+    problems = expected_problems(plan, after) + (regressions(after, before, by_rule) if before else [])
     text = "## Player test set\n\n"
     text += f"This change: {versions(after)}.\n\n"
     text += f"Before: {versions(before)}. Two numbers mean before → now.\n\n" if before else "There is no run of the older player to compare with.\n\n"

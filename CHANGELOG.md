@@ -19,6 +19,12 @@ on real sources, and only its fixes came out, with the version after it.
   many Mbps a stream needs, are gone: their numbers were often far off.
 - **The next episode is ready more often**: it is opened ahead, and earlier,
   also when its link needs other connection settings than this episode's.
+- **One source plays at a time.** CloudStream no longer loads a second source beside a slow one,
+  nor changes source or quality by itself while a video plays: that took from the same line and
+  often guessed wrong. The next source plays when one fails, doesn't open, or sends nothing
+  any more. A slow one stays until you pick another, or a lower quality, under Quality & Sources.
+- **Picking another quality of a stream** opens it anew at the same place, with a short pause.
+- The setting "When a source keeps buffering" is gone, since nothing is left for it to decide.
 
 ### Fixed
 
@@ -39,6 +45,8 @@ on real sources, and only its fixes came out, with the version after it.
   each title switched off.
 - **With App Lock on**, a minimized video goes on playing: the screen stays on, since a dark
   screen locks the app.
+- **Sources that a failure jumped over** are tried after the others. They were left out until you
+  pressed Try Again.
 
 ## 1.7.2
 

@@ -70,56 +70,6 @@ final class HLSQualityTests: XCTestCase {
         XCTAssertEqual(ladder.best(for: 11.5e6).label, "1080p")
         XCTAssertEqual(ladder.best(for: 11e6).label, "720p", "8 is more than 70 % of 11")
         XCTAssertEqual(ladder.best(for: 0.3e6).label, "360p", "the lowest one is all there is")
-        XCTAssertEqual(ladder.best(for: 11.5e6, correction: 1.5).label, "720p", "the stream needs more than its playlist says")
-    }
-
-    private let start = ContinuousClock.now
-
-    func testAQualityIsLeftBeforeTheVideoRunsOut() throws {
-        let ladder = try ladder(), watch = QualityWatch(current: 8_000_000, now: start)
-        let slow = QualityWatch.Facts(speed: 3e6, bitrate: 7e6, ahead: 10)
-        XCTAssertNil(watch.next(in: ladder, slow, now: start + .seconds(2)), "just begun")
-        XCTAssertEqual(watch.next(in: ladder, slow, now: start + .seconds(6))?.label, "360p")
-        XCTAssertNil(watch.next(in: ladder, .init(speed: 3e6, bitrate: 7e6, ahead: 40), now: start + .seconds(6)), "plenty in hand: the line may recover")
-        XCTAssertNil(watch.next(in: ladder, .init(speed: 7.5e6, bitrate: 7e6, ahead: 5), now: start + .seconds(6)), "it keeps up")
-        let lowest = QualityWatch(current: 1_500_000, now: start)
-        XCTAssertNil(lowest.next(in: ladder, .init(speed: 0.5e6, bitrate: 1.4e6, ahead: 2), now: start + .seconds(60)), "nothing lower")
-    }
-
-    func testABetterQualityOnceTheLineHasProvenFaster() throws {
-        let ladder = try ladder()
-        var watch = QualityWatch(current: 1_500_000, now: start)
-        let fast = QualityWatch.Facts(speed: 40e6, bitrate: 1.4e6, ahead: 30)
-        XCTAssertNil(watch.next(in: ladder, fast, now: start + .seconds(8)), "not at once")
-        XCTAssertEqual(watch.next(in: ladder, fast, now: start + .seconds(13))?.label, "1080p")
-        XCTAssertEqual(watch.next(in: ladder, .init(lately: 6e6, ahead: 60), now: start + .seconds(13))?.label, "720p", "a full buffer rests, the last speed counts")
-        XCTAssertNil(watch.next(in: ladder, .init(speed: 40e6, ahead: 5), now: start + .seconds(13)), "too little in hand")
-        XCTAssertNil(watch.next(in: ladder, .init(speed: 40e6, ahead: 30, remaining: 20), now: start + .seconds(13)), "nearly over")
-        // It didn't hold: the next try waits longer.
-        watch.changed(to: 8_000_000, now: start + .seconds(13))
-        watch.changed(to: 1_500_000, now: start + .seconds(30))
-        XCTAssertNil(watch.next(in: ladder, fast, now: start + .seconds(50)))
-        XCTAssertNotNil(watch.next(in: ladder, fast, now: start + .seconds(55)))
-    }
-
-    func testAQualityThatCanNotBeLoadedIsNotAskedForAgain() throws {
-        let ladder = try ladder()
-        let fast = QualityWatch.Facts(speed: 40e6, bitrate: 1.4e6, ahead: 30)
-        var watch = QualityWatch(current: 1_500_000, now: start)
-        watch.failed(8_000_000, now: start + .seconds(13))
-        XCTAssertNil(watch.next(in: ladder, fast, now: start + .seconds(20)))
-        XCTAssertEqual(watch.next(in: ladder, fast, now: start + .seconds(26))?.label, "720p")
-        watch.failed(3_500_000, now: start + .seconds(26))
-        XCTAssertNil(watch.next(in: ladder, fast, now: start + .seconds(3600)))
-        // One that only took too long gets another chance, later.
-        var slow = QualityWatch(current: 1_500_000, now: start)
-        slow.gaveUp(now: start + .seconds(13))
-        XCTAssertNil(slow.next(in: ladder, fast, now: start + .seconds(30)))
-        XCTAssertEqual(slow.next(in: ladder, fast, now: start + .seconds(38))?.label, "1080p")
-        // Down past a broken one.
-        var down = QualityWatch(current: 8_000_000, now: start)
-        down.failed(3_500_000, now: start)
-        XCTAssertEqual(down.next(in: ladder, .init(speed: 6e6, bitrate: 7.5e6, ahead: 5), now: start + .seconds(6))?.label, "360p")
     }
 
     // MARK: Measuring
@@ -156,8 +106,6 @@ final class HLSQualityTests: XCTestCase {
         let look = await HLSScout(source: video, transport: host).look(known: 750_000)
         XCTAssertEqual(look?.quality.label, "720p")
         XCTAssertEqual(host.requests.count, 1)
-        let capped = await HLSScout(source: video, transport: host).look(known: 9_000_000, ceiling: 3_000_000)
-        XCTAssertEqual(capped?.quality.label, "360p")
     }
 
     func testAHostThatTurnsTheMeasuringAwayPlaysAsBefore() async {

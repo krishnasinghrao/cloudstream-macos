@@ -140,11 +140,6 @@ final class UserPreferences {
         didSet { defaults.set(usesMoreConnections, forKey: "usesMoreConnections") }
     }
 
-    /// What playback does when a source keeps buffering.
-    var stallAction: StallAction {
-        didSet { defaults.set(stallAction.rawValue, forKey: "stallAction") }
-    }
-
     /// Preferred sources (normalised keys), most preferred first.
     var sourcePriority: [String] {
         didSet { defaults.set(sourcePriority, forKey: "sourcePriority") }
@@ -451,8 +446,6 @@ final class UserPreferences {
         self.showScrubPreviews = defaults.object(forKey: "showScrubPreviews") as? Bool ?? true
         self.lastVolume = min(100, max(0, defaults.object(forKey: "lastVolume") as? Double ?? 100))
         self.playbackMaxQuality = defaults.integer(forKey: "playbackMaxQuality")
-        // "ask" (before 1.2.0) is no longer a choice: it reads as the default.
-        self.stallAction = StallAction(rawValue: defaults.string(forKey: "stallAction") ?? "") ?? .switchAutomatically
         self.sourcePriority = defaults.stringArray(forKey: "sourcePriority") ?? []
         self.avoidedSources = defaults.stringArray(forKey: "avoidedSources") ?? []
         self.knownSources = Self.loadKnownSources(defaults)
@@ -546,7 +539,6 @@ final class UserPreferences {
         }
         // Read as the app uses them: the stored value may be from a build
         // that wrote it another way (see `init`).
-        if result["stallAction"] != nil { result["stallAction"] = .string(stallAction.rawValue) }
         if result["subtitleTextColor"] != nil, let subtitleTextColor { result["subtitleTextColor"] = .string(subtitleTextColor) }
         if result["subtitleBackgroundColor"] != nil, let subtitleBackgroundColor {
             result["subtitleBackgroundColor"] = .string(subtitleBackgroundColor)
@@ -591,7 +583,6 @@ final class UserPreferences {
         if let v = bool("learnSourceRanking") { learnSourceRanking = v }
         if let v = bool("showScrubPreviews") { showScrubPreviews = v }
         if let v = int("playbackMaxQuality"), v >= 0 { playbackMaxQuality = v }
-        if let v = string("stallAction").flatMap(StallAction.init(rawValue:)) { stallAction = v }
         if let v = strings("sourcePriority") { sourcePriority = v.map(LinkRanker.sourceKey) }
         if let v = strings("avoidedSources") { avoidedSources = v.map(LinkRanker.sourceKey) }
         if let records = string("knownSourceRecords").flatMap({ Self.sourcesFromBackup($0) }) {
@@ -775,23 +766,6 @@ enum ResumeBehavior: String, CaseIterable, Identifiable, Sendable {
         case .ask: return "Ask Every Time"
         case .alwaysResume: return "Always Resume"
         case .alwaysStartOver: return "Always Start Over"
-        }
-    }
-}
-
-/// Settings ▸ Playback ▸ "When a source keeps buffering".
-/// The player never asks: it moves to the next source on its own, or, with
-/// Do Nothing, stays where it is.
-enum StallAction: String, CaseIterable, Identifiable, Sendable {
-    case switchAutomatically
-    case never
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .switchAutomatically: return "Switch Automatically"
-        case .never: return "Do Nothing"
         }
     }
 }
