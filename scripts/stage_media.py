@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage ffmpeg and libmpv with their complete non-system dependency closure.
 
-    stage_media.py stage <ffmpeg> <libmpv.dylib> <staging dir> [--sign IDENTITY] [--min-os 15.0]
+    stage_media.py stage <ffmpeg> <libmpv.dylib> <staging dir> [--min-os 15.0]
     stage_media.py check <ffmpeg> <libmpv.dylib> <staging dir>
 
 `stage` builds Binaries/ and Frameworks/ in a private directory, then swaps
@@ -95,7 +95,7 @@ def resolve(token: str, loader: Path, loader_rpaths: list[str], executable: Path
     return target.resolve() if target is not None and target.exists() else None
 
 
-def stage(ffmpeg: Path, libmpv: Path, staging: Path, identity: str | None, min_os: str | None) -> None:
+def stage(ffmpeg: Path, libmpv: Path, staging: Path, min_os: str | None) -> None:
     ffmpeg, libmpv = ffmpeg.resolve(), libmpv.resolve()
     for source in (ffmpeg, libmpv):
         if not source.is_file():
@@ -164,10 +164,7 @@ def stage(ffmpeg: Path, libmpv: Path, staging: Path, identity: str | None, min_o
 
         # Load commands are final: sign libraries first, the executable last.
         for destination in sorted(plan, key=lambda p: (p.name == "ffmpeg", str(p))):
-            command = ["/usr/bin/codesign", "--force", "--sign", identity or "-"]
-            if identity:
-                command += ["--options", "runtime", "--timestamp"]
-            run(*command, destination)
+            run("/usr/bin/codesign", "--force", "--sign", "-", destination)
 
         verifier = [sys.executable, str(Path(__file__).with_name("verify_macho_closure.py")), str(private),
                     "--executable", str(binaries / "ffmpeg")]
@@ -187,7 +184,6 @@ def stage(ffmpeg: Path, libmpv: Path, staging: Path, identity: str | None, min_o
                         "libmpv": {"path": str(libmpv), "sha256": sha256(libmpv)}},
             "provenance": json.loads(provenance.read_text()) if provenance.is_file() else None,
             "minimumOS": min_os,
-            "signing": "identity" if identity else "ad-hoc",
             "staged": {str(path.relative_to(private)): {"sha256": sha256(path), "from": str(source)}
                        for path, (source, _) in sorted(plan.items())},
         }
@@ -243,7 +239,6 @@ def main() -> int:
     parser.add_argument("ffmpeg", type=Path)
     parser.add_argument("libmpv", type=Path)
     parser.add_argument("staging", type=Path)
-    parser.add_argument("--sign")
     parser.add_argument("--min-os")
     arguments = parser.parse_args()
     if arguments.action == "check":
@@ -252,7 +247,7 @@ def main() -> int:
             print(f"  {problem}", file=sys.stderr)
         return 1 if problems else 0
     try:
-        stage(arguments.ffmpeg, arguments.libmpv, arguments.staging, arguments.sign or None, arguments.min_os)
+        stage(arguments.ffmpeg, arguments.libmpv, arguments.staging, arguments.min_os)
     except StagingError as failure:
         print(f"error: {failure}", file=sys.stderr)
         return 1

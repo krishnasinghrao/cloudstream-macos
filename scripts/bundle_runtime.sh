@@ -55,15 +55,15 @@ lipo -archs "$JAVA_BIN" | tr ' ' '\n' | grep -qx "$RUNTIME_ARCH" || { echo "erro
 
 # Native closure: a JDK built against a package manager's libraries (Homebrew
 # OpenJDK links java.desktop against /opt/homebrew) produces an image that
-# only runs on Macs with those libraries. That is allowed for a development
-# build on this Mac and refused for a distribution build (CS_DISTRIBUTION=1).
+# only runs on Macs with those libraries. That is allowed for a build that
+# stays on this Mac and refused for one that must be portable (CS_PORTABLE=1).
 RUNTIME_PORTABLE=true
 RUNTIME_PROBLEMS="$(mktemp "${TMPDIR:-/tmp}/cloudstream-runtime-closure.XXXXXX")"
 if ! python3 "$REPO_ROOT/scripts/verify_macho_closure.py" "$OUTPUT_DIR" --arch "$RUNTIME_ARCH" > /dev/null 2> "$RUNTIME_PROBLEMS"; then
     RUNTIME_PORTABLE=false
-    if [[ "${CS_DISTRIBUTION:-0}" == "1" ]]; then
+    if [[ "${CS_PORTABLE:-0}" == "1" ]]; then
         cat "$RUNTIME_PROBLEMS" >&2
-        echo "error: the JDK at $JDK_DIR is not self-contained; use a vendor JDK 17 (for example Temurin) for distribution builds" >&2
+        echo "error: the JDK at $JDK_DIR is not self-contained; use a vendor JDK 17 (for example Temurin)" >&2
         rm -f "$RUNTIME_PROBLEMS"
         exit 1
     fi

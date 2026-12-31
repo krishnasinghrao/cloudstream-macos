@@ -219,7 +219,7 @@ jobs:
           [[ -f "$CS_MEDIA_PREFIX/media-provenance.json" ]] || { echo "::error::The media stack has no provenance record"; exit 1; }
           scripts/check_min_os.sh --min "$target" "$CS_MEDIA_PREFIX/lib" "$CS_MEDIA_PREFIX/bin/ffmpeg"
           ./gradlew :engine:jar :engine:sbom --console=plain
-          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
+          CS_PORTABLE=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
           CS_MEDIA_MIN_OS="$target" scripts/bundle_media.sh
           python3 scripts/stage_media.py check "$CS_MEDIA_PREFIX/bin/ffmpeg" "$CS_MEDIA_PREFIX/lib/libmpv.2.dylib" client/Resources
           if otool -L client/Resources/Binaries/* client/Resources/Frameworks/*.dylib | grep -E '/opt/homebrew|/usr/local/'; then

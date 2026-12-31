@@ -3,22 +3,12 @@
 # binary can reference symbols that don't exist on older systems, so the app
 # would fail to launch on the older systems it claims to support.
 #
-# usage: check_min_os.sh <App.app>                  (limit = LSMinimumSystemVersion)
-#        check_min_os.sh --min <version> <path>...  (files or directories)
+# usage: check_min_os.sh --min <version> <path>...  (files or directories)
 set -euo pipefail
 
-if [ "${1:-}" = "--min" ]; then
-    TARGET="${2:?usage: check_min_os.sh --min <version> <path>...}"
-    shift 2
-    [ $# -gt 0 ] || { echo "usage: check_min_os.sh --min <version> <path>..." >&2; exit 2; }
-    ROOTS=("$@")
-    STRIP=""
-else
-    APP="${1:?usage: check_min_os.sh <App.app>}"
-    TARGET=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist")
-    ROOTS=("$APP/Contents")
-    STRIP="$APP/"
-fi
+[ "${1:-}" = "--min" ] && [ $# -gt 2 ] || { echo "usage: check_min_os.sh --min <version> <path>..." >&2; exit 2; }
+TARGET="$2"
+shift 2
 
 newer() { # true when version $1 > version $2
     [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
@@ -36,10 +26,10 @@ while IFS= read -r -d '' file; do
         mode == "legacy" && $1 == "version" { print $2; exit }')
     [ -z "$minos" ] && continue
     if newer "$minos" "$TARGET"; then
-        echo "  requires macOS $minos: ${file#"$STRIP"}" >&2
+        echo "  requires macOS $minos: $file" >&2
         bad=$((bad + 1))
     fi
-done < <(find "${ROOTS[@]}" -type f -print0)
+done < <(find "$@" -type f -print0)
 
 if [ "$bad" -gt 0 ]; then
     echo "error: $bad of $checked binaries need a newer macOS than the app's minimum ($TARGET)." >&2

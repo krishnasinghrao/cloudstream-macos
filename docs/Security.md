@@ -141,10 +141,10 @@ the key file.
 
 | File | Entitlement | Why it is there |
 |---|---|---|
-| App | `cs.disable-library-validation` | Development builds are ad-hoc signed, so libmpv and the bundled libraries carry no team identity to validate against. A Developer ID build signs every nested library with one identity and may not need it; unverified without such a build |
+| App | `cs.disable-library-validation` | Builds are ad-hoc signed, so libmpv and the bundled libraries carry no team identity to validate against. A Developer ID build signs every nested library with one identity and may not need it; unverified without such a build |
 | App | `network.client`, `network.server` | App Sandbox entitlements; inert because the app is not sandboxed (Hardened Runtime only) |
 | `java` | `cs.allow-jit`, `cs.allow-unsigned-executable-memory`, `cs.disable-library-validation` | HotSpot's JIT, and Netty's native libraries extracted at run time. `allow-dyld-environment-variables` is not granted |
-| ffmpeg, `jspawnhelper` (ad-hoc builds only) | `cs.disable-library-validation` (`client/adhoc-tool.entitlements`) | Every build runs under the Hardened Runtime. Ad-hoc libraries carry no team identity, so library validation would refuse them. Developer ID builds sign every library with one team, so these tools get no entitlements there |
+| ffmpeg, `jspawnhelper` | `cs.disable-library-validation` (`client/adhoc-tool.entitlements`) | Every build runs under the Hardened Runtime. Ad-hoc libraries carry no team identity, so library validation would refuse them. |
 
 The app has no JIT entitlements since 1.7.0. It compiles no code at run time:
 the JVM has its own entitlements and WebKit's JIT runs in WebKit's processes. The
@@ -205,7 +205,7 @@ Noted by the October 2026 audit and kept on purpose:
 - **TMDB API key in `Info.plist`.** A client key for public metadata (search suggestions, release dates, posters and title logos), so anyone can extract it. Abuse costs only request quota; proxy it through a server if that ever matters. Release builds take it from the `TMDB_API_KEY` repository secret (`package.yml`); requests carry only a title's name or its IMDb/TMDB ID, never anything about the user, and the answers are not cached on disk.
 - **OpenSubtitles API key in `Info.plist`.** Their terms want one key for the app, inside the app, so anyone can extract it. Without a user's own account it only opens the public search and the few downloads a day each address gets. Release builds take it from the `OPENSUBTITLES_API_KEY` repository secret.
 - **`NSAllowsArbitraryLoads`.** Provider artwork and direct downloads are often plain HTTP, so App Transport Security is relaxed app-wide. That content is untrusted anyway: images go through the bounded decoder, downloads through the protocol whitelist, and anything carrying credentials through the relay. Engine IPC is loopback only and authenticated.
-- **Development builds are ad-hoc signed.** They carry the Hardened Runtime like a release, but no Developer ID or notarization, and library validation is disabled (see Entitlements). Never distribute a development DMG.
+- **Builds are ad-hoc signed, releases too.** They carry the Hardened Runtime, but no Developer ID or notarization, and library validation is disabled (see Entitlements).
 
 ## Verification hooks
 

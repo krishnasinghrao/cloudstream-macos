@@ -6,10 +6,7 @@ contents="${1:?usage: stage_frameworks.sh APP_CONTENTS}"
 [[ -d "$contents" && "$contents" == */Contents ]] || { echo 'Invalid app Contents directory' >&2; exit 1; }
 destination="$contents/Frameworks"
 source="$contents/Resources/Frameworks"
-if [[ -L "$destination" ]]; then
-    [[ "$(readlink "$destination")" == "Resources/Frameworks" ]] || { echo 'Unexpected Frameworks symlink' >&2; exit 1; }
-    rm "$destination"
-fi
+[[ ! -L "$destination" ]] || { echo 'Unexpected Frameworks symlink' >&2; exit 1; }
 mkdir -p "$destination"
 if [[ -d "$source" ]]; then
     ditto "$source" "$destination"
