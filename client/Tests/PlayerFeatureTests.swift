@@ -2430,6 +2430,28 @@ final class PlayerIntentTests: XCTestCase {
         XCTAssertNil(vm.notice)
     }
 
+    // MARK: Sound and subtitles
+
+    func testAReloadKeepsTheChosenSoundWithoutTheTitlesMemory() throws {
+        UserPreferences.shared.rememberPlaybackPerTitle = false
+        let details = series()
+        let (vm, fake) = start(details, links: ["a", "b"])
+        defer { vm.close() }
+        let tracks = [MpvTrack(id: 1, type: "audio", title: nil, lang: "ja", codec: "aac", isDefault: true, isSelected: true),
+                      MpvTrack(id: 2, type: "audio", title: nil, lang: "en", codec: "aac")]
+        vm.updateTracks(tracks)
+        vm.handlePlaybackRestart()
+        vm.selectAudioTrack(2)
+        vm.selectSubtitleTrack(0)
+        fake.selectedSounds = []
+        vm.failover(to: 1)
+        vm.activeAudioTrackId = 1 // what the new file starts with
+        vm.updateTracks(tracks)
+        XCTAssertEqual(fake.selectedSounds, [2])
+        XCTAssertEqual(vm.titlePrefs?.subtitlesOff, true)
+        XCTAssertNil(try LibraryStore.shared.playbackPrefs(details: details), "nothing is kept for later")
+    }
+
     // MARK: A source picked by hand
 
     func testAPickIsRememberedOnceItShowsAPicture() throws {

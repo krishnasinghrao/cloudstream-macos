@@ -14,6 +14,8 @@ on real sources, and only its fixes came out, with the version after it.
 - **A source you pick by hand** is remembered for the title once it plays, not when it fails to
   open. Every later start waited for such a source first.
 - **A jump you make while a source still loads** is made as soon as it is open.
+- **The sound and subtitles you chose** stay when a source loads again, also with the memory for
+  each title switched off.
 
 ## Unreleased
 

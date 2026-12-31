@@ -481,7 +481,8 @@ final class PlayerViewModel {
     private(set) var sleepTimer: SleepTimer?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
 
-    /// Title-level playback memory loaded at session start.
+    /// The title's playback memory, loaded at session start, with what the
+    /// user chose since.
     @ObservationIgnored private(set) var titlePrefs: TitlePlaybackSnapshot?
     /// Load request whose tracks already received the remembered languages.
     @ObservationIgnored private var trackPrefsAppliedForLoad: Int?
@@ -3619,13 +3620,15 @@ final class PlayerViewModel {
         }
     }
 
-    /// Persists a user choice into the title's playback memory.
+    /// A choice of the user's holds for this session, whatever loads next, and
+    /// goes into the title's playback memory when the setting says so.
     private func rememberForTitle(_ mutate: (inout TitlePlaybackSnapshot) -> Void) {
-        guard preferences.rememberPlaybackPerTitle, let session, session.persistsProgress else { return }
+        guard let session else { return }
         var snapshot = titlePrefs ?? TitlePlaybackSnapshot()
         mutate(&snapshot)
-        guard LibraryStore.shared.perform({ try LibraryStore.shared.updatePlaybackPrefs(details: session.details, mutate) }) else { return }
         titlePrefs = snapshot
+        guard preferences.rememberPlaybackPerTitle, session.persistsProgress else { return }
+        LibraryStore.shared.perform { try LibraryStore.shared.updatePlaybackPrefs(details: session.details, mutate) }
     }
 
     func setAspectRatio(_ ratio: String) {
