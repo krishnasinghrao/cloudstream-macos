@@ -272,6 +272,12 @@ final class AppState {
     var isEngineReady: Bool { connection.isReady }
     var isEngineBootstrapped: Bool { connection.isUsable }
 
+    /// Whether work nobody waits for may ask an extension: not while a video
+    /// plays, and not just after waking, when a failure says nothing about its site.
+    var mayUseExtensionsInBackground: Bool {
+        isEngineBootstrapped && ConnectivityMonitor.shared.isOnline && ConnectivityMonitor.shared.isSettled && !player.isActive
+    }
+
     /// Application-scoped, idempotent observation. Streams are independent
     /// replayable subscriptions, never reconsumed by a replacement window.
     func observeEngine() {

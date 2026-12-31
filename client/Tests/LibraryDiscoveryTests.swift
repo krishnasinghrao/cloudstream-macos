@@ -521,7 +521,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         try store.activateProfileStore(named: nil)
         XCTAssertFalse(store.owns(original), "Returning to the same owner must not revive an operation")
         pending?.resume(returning: series([episode(1), episode(2)]))
-        await run.value
+        _ = await run.value
         XCTAssertNil(try store.resumeItem(for: initial)?.lastEpisodeCheck)
         XCTAssertFalse(checker.isRunning)
     }
@@ -547,7 +547,7 @@ final class LibraryDiscoveryTests: XCTestCase {
             default: checker.cancelCurrentRun()
             }
             pending?.resume(returning: series([episode(1), episode(2)]))
-            await run.value
+            _ = await run.value
             XCTAssertNil(try store.resumeItem(for: initial)?.lastEpisodeCheck)
             XCTAssertFalse(checker.isRunning)
         }
@@ -573,7 +573,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         await waitForEpisodeRequest { permission != nil }
         try store.activateProfileStore(named: "fixture-other")
         permission?.resume(returning: true)
-        await run.value
+        _ = await run.value
         XCTAssertEqual(delivered, 0)
     }
 
@@ -594,7 +594,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         await waitForEpisodeRequest { pending != nil }
         await checker.runOnce(canCheck: { true }, engineGeneration: { 1 }, reportError: { XCTFail($0) })
         pending?.resume(returning: series([episode(1), episode(2)], url: "u/other"))
-        await run.value
+        _ = await run.value
         XCTAssertEqual(requests, 1)
         XCTAssertEqual(try store.resumeItem(for: initial)?.knownEpisodeCount, 2)
         XCTAssertNil(try store.resumeItem(for: series([], url: "u/other")))
@@ -1133,6 +1133,41 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertTrue(backoff.isPaused("P"))
         XCTAssertTrue(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).isEmpty,
                       "both titles wait for the next check instead of crowding out others")
+    }
+
+    /// Asleep, offline or playing: nothing is asked, or held against a title or site.
+    func testAnEpisodeCheckThatCannotRunLeavesEverythingDue() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: series([episode(1)], url: "u/a"), watchType: .watching)
+        let preferences = UserPreferences(defaults: AppEnvironment.scratchDefaults(UUID().uuidString)!)
+        preferences.checkForNewEpisodes = true
+        let backoff = ProviderBackoff()
+        let state = EpisodeCheckAuthorization()
+        var requests = 0
+        let checker = EpisodeUpdateChecker(library: store, preferences: preferences, backoff: backoff, spacing: .zero,
+            authorization: { 0 }, loadDetails: { _, _ in
+                requests += 1
+                if requests == 1 {
+                    state.authorization = nil // the Mac went to sleep meanwhile
+                    throw self.dnsFailure()
+                }
+                return self.series([self.episode(1), self.episode(2)], url: "u/a")
+            })
+        func run() async -> Bool {
+            await checker.runOnce(canCheck: { state.authorization != nil }, engineGeneration: { 1 }, reportError: { XCTFail($0) })
+        }
+        let cutOff = await run()
+        XCTAssertFalse(cutOff)
+        XCTAssertFalse(backoff.isPaused("P"))
+        XCTAssertEqual(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).count, 1)
+        let refused = await run()
+        XCTAssertFalse(refused)
+        XCTAssertEqual(requests, 1)
+        state.authorization = 0
+        let ran = await run()
+        XCTAssertTrue(ran)
+        XCTAssertEqual(requests, 2)
+        XCTAssertTrue(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).isEmpty)
     }
 
     func testHydratorLeavesAProviderAloneAfterADNSFailure() async throws {

@@ -152,7 +152,7 @@ final class LibraryMetadataHydrator {
         return await runOnce(
             online: { ConnectivityMonitor.shared.isOnline },
             canUseProviders: {
-                appState.isEngineBootstrapped && appState.player.session == nil && !EpisodeUpdateChecker.shared.isRunning
+                appState.mayUseExtensionsInBackground && !EpisodeUpdateChecker.shared.isRunning
             },
             engineGeneration: { appState.connection.generation }
         )
@@ -215,19 +215,22 @@ final class LibraryMetadataHydrator {
                 worked += 1
 
                 var providerFailed = false
+                var hasEpisodes: Bool?
                 if doProvider {
                     guard await spaced(self.spacingDuration), providersUsable() else { break }
                     do {
                         let details = try await self.loadDetails(item.provider, item.url)
                         guard current() else { break }
                         self.backoff.recordSuccess(item.provider)
+                        hasEpisodes = details.isSeries
                         // Only the captured row is written; a provider payload
                         // cannot redirect the update to another title.
                         let changed = (try? self.library.absorbMetadata(details: details, itemID: item.id, notify: false)) == true
                         if changed { providerFacts += 1 }
                         learned(changed)
                     } catch {
-                        guard current() else { break }
+                        // Also when a video began or the Mac just woke: then it isn't the title's failure.
+                        guard current(), providersUsable() else { break }
                         if Self.isProviderUnavailable(error) {
                             self.unavailableProviders.insert(item.provider)
                         } else {
@@ -242,7 +245,7 @@ final class LibraryMetadataHydrator {
                 // After a failed provider step the title already waits for
                 // its retry; TMDB goes ahead only once that keeps happening.
                 guard doTMDb, tmdbOn, !providerFailed || item.failures >= 2 else { continue }
-                guard let query = try? self.library.tmdbQuery(itemID: item.id) else {
+                guard let query = try? self.library.tmdbQuery(itemID: item.id, hasEpisodes: hasEpisodes) else {
                     // A kind of media TMDB does not list: nothing to ask.
                     try? self.library.absorbTMDb(nil, itemID: item.id, notify: false)
                     continue
