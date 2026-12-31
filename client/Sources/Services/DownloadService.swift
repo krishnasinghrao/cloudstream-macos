@@ -1798,7 +1798,7 @@ final class DownloadService {
     private func attemptStream(_ item: QueueItem, link: StreamLinkDto, token: UUID,
                                manifest: DirectFileJob.Manifest? = nil) async -> AttemptResult {
         var one = link
-        if manifest == .hls || DownloadPolicy.isHLS(url: link.url, type: link.type), link.drm == nil, !Self.needsRelay(link),
+        if manifest == .hls || DownloadPolicy.isHLS(url: link.url, type: link.type), link.drm == nil, !DownloadPolicy.needsRelay(link),
            let ladder = await readQualities(link), ladder.cookies == nil {
             one = DownloadPolicy.oneQuality(of: link, in: ladder, preferred: UserPreferences.shared.preferredQuality)
         }
