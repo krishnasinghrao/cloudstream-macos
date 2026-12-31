@@ -1,21 +1,14 @@
 import SwiftUI
-import SwiftData
 import AppKit
 
 /// Application delegate: guarantees the daemon never outlives the app
 /// — `onDisappear` is unreliable on quit.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var sigtermSource: (any DispatchSourceSignal)?
-    private var sigintSource: (any DispatchSourceSignal)?
-
-    override init() {
-        signal(SIGPIPE, SIG_IGN)
-        super.init()
-    }
+    private var signalSources: [any DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
-        if MainActor.assumeIsolated({ IdentityMigrationProcessProbe.runIfRequested() || DownloadFinalizationProcessProbe.runIfRequested() }) { return }
+        if MainActor.assumeIsolated({ DownloadFinalizationProcessProbe.runIfRequested() }) { return }
         #endif
         guard !AppEnvironment.isUnitTestHost else { return }
         setupSignalHandlers()
@@ -30,6 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             #endif
+            let info = Bundle.main.infoDictionary ?? [:], system = ProcessInfo.processInfo
+            DaemonLog.client("app.started", fields: [
+                "version": info["CFBundleShortVersionString"] as? String ?? "?", "build": info["CFBundleVersion"] as? String ?? "?",
+                "macOS": system.operatingSystemVersionString, "memoryGB": String(system.physicalMemory >> 30),
+            ])
             // Open the active profile's library before any window reads it,
             // then arm the lock (locks immediately if enabled).
             ProfileStore.shared.activateStoredProfile()
@@ -52,32 +50,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupSignalHandlers() {
-        signal(SIGPIPE, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
-        let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        termSource.setEventHandler {
-            MainActor.assumeIsolated {
-                ApplicationShutdown.shared.begin {
-                    SoftwareUpdater.shared.installAtTermination()
-                    exit(0)
+        signalSources = [SIGTERM, SIGINT].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler {
+                MainActor.assumeIsolated {
+                    ApplicationShutdown.shared.begin {
+                        SoftwareUpdater.shared.installAtTermination()
+                        exit(0)
+                    }
                 }
             }
+            source.resume()
+            return source
         }
-        termSource.resume()
-        self.sigtermSource = termSource
-
-        signal(SIGINT, SIG_IGN)
-        let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        intSource.setEventHandler {
-            MainActor.assumeIsolated {
-                ApplicationShutdown.shared.begin {
-                    SoftwareUpdater.shared.installAtTermination()
-                    exit(0)
-                }
-            }
-        }
-        intSource.resume()
-        self.sigintSource = intSource
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -464,50 +450,6 @@ private struct PlaybackCommands: View {
 }
 
 #if DEBUG
-/// A separate debug app process exercises production ModelContainer/SQLite
-/// transactions at deterministic kill points. Release builds contain no probe.
-@MainActor
-private enum IdentityMigrationProcessProbe {
-    static func runIfRequested() -> Bool {
-        let environment = ProcessInfo.processInfo.environment
-        guard let phase = environment["CS_IDENTITY_PROCESS_PHASE"] else { return false }
-        guard ["schema-snapshot", "schema-opened", "identity-commit", "identity-committed"].contains(phase),
-              AppEnvironment.isIsolated(environment),
-              let path = environment["CS_TEST_ROOT"], path.hasPrefix("/"), path != "/" else { exit(64) }
-        let root = URL(fileURLWithPath: path, isDirectory: true)
-        let profile = environment["CS_IDENTITY_PROCESS_PROFILE"]
-        guard profile == nil || profile == "CloudStreamMac-Profile-fixture" else { exit(64) }
-        let target = (profile ?? LibraryStore.defaultStoreName) + ".store"
-        do {
-            let store = LibraryStore(storeDirectory: root, containerFactory: { schema, configurations in
-                let isTarget = configurations.first?.url.lastPathComponent == target
-                if isTarget, phase == "schema-snapshot" { try stop(at: phase, root: root) }
-                let model = try ModelContainer(for: schema, configurations: configurations)
-                if isTarget, phase == "schema-opened" { try stop(at: phase, root: root) }
-                return model
-            })
-            guard store.sharedStoreHealth == .available else { exit(65) }
-            store.persistenceFault = { boundary in
-                if phase == "identity-commit", boundary == .identityCommit { try stop(at: phase, root: root) }
-            }
-            if let profile { try store.activateProfileStore(named: profile) }
-            else { try store.migrateProviderIdentities(providers: []) }
-            if phase == "identity-committed" { try stop(at: phase, root: root) }
-            exit(66)
-        } catch { exit(67) }
-    }
-
-    private static func stop(at phase: String, root: URL) throws -> Never {
-        let ready = root.appendingPathComponent("identity-process-ready")
-        try Data(phase.utf8).write(to: ready, options: .atomic)
-        let handle = try FileHandle(forWritingTo: ready)
-        try handle.synchronize()
-        try handle.close()
-        raise(SIGSTOP)
-        exit(68) // Resuming rather than killing is not an accepted fixture path.
-    }
-}
-
 /// A separate debug app process runs one real download through the
 /// production queue, store and file operations and stops at a finalization
 /// boundary to be killed. A second process, started with

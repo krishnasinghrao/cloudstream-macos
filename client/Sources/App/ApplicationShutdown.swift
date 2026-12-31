@@ -24,7 +24,6 @@ final class ApplicationShutdown {
     private let persist: @MainActor () throws -> Void
     private let quiesce: @MainActor () -> Void
     private let terminate: @MainActor (@escaping @Sendable () -> Void) -> Void
-    private(set) var persistenceError: String?
 
     init(persist: @escaping @MainActor () throws -> Void,
          quiesce: @escaping @MainActor () -> Void,
@@ -39,10 +38,7 @@ final class ApplicationShutdown {
         state = .stopping
         if persistProgress {
             do { try persist() }
-            catch {
-                persistenceError = error.localizedDescription
-                DaemonLog.client("store.shutdown_flush_failed", fields: ["error": error.localizedDescription])
-            }
+            catch { DaemonLog.client("store.shutdown_flush_failed", fields: ["error": error.localizedDescription]) }
         }
         quiesce()
         terminate { [weak self] in Task { @MainActor in self?.finish() } }

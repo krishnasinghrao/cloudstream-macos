@@ -24,7 +24,7 @@ final class ApplicationShutdownTests: XCTestCase {
         XCTAssertEqual(events, ["persist", "quiesce", "terminate"])
     }
 
-    func testFailedSignalFlushStillQuiescesAndStopsWithVisibleError() async {
+    func testFailedSignalFlushStillQuiescesAndStops() async {
         var quiesced = false
         let shutdown = ApplicationShutdown(persist: {
             throw NSError(domain: "fixture", code: 1,
@@ -34,7 +34,6 @@ final class ApplicationShutdownTests: XCTestCase {
         shutdown.begin { finished.fulfill() }
         await fulfillment(of: [finished], timeout: 2)
         XCTAssertTrue(quiesced)
-        XCTAssertEqual(shutdown.persistenceError, "Fixture disk unavailable")
     }
 
     func testConfirmedOrdinaryQuitDoesNotRepeatItsCompletedFlush() async {
@@ -45,6 +44,5 @@ final class ApplicationShutdownTests: XCTestCase {
         shutdown.begin(persistProgress: false) { finished.fulfill() }
         await fulfillment(of: [finished], timeout: 2)
         XCTAssertEqual(flushes, 0)
-        XCTAssertNil(shutdown.persistenceError)
     }
 }
