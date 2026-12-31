@@ -201,9 +201,11 @@ data class LinksRequestDto(
     val budgetMs: Long? = null,
 )
 
-/** POST /extract — run the bundled extractors on one URL (trailers; IPC v3). */
+/** POST /extract — resolve one address (a trailer) with the extractors of the extension that gave it. */
 @Serializable
 data class ExtractRequestDto(
+    /** Provider ID, as for `/details`. */
+    val plugin: String = "",
     val url: String,
     val referer: String? = null,
 )

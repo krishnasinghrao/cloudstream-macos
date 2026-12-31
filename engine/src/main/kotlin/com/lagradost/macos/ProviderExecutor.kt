@@ -684,17 +684,17 @@ object ProviderExecutor {
     }
 
     /**
-     * Runs the registered extractors (bundled + plugin) on a single URL —
-     * trailers point at YouTube and friends rather than at a provider page.
-     * Returns an empty response when no extractor claims the URL.
+     * Runs the extractors registered in this process (built-in and the
+     * extension's) on a single URL. The engine itself asks a worker instead
+     * ([ExtractorRouter.extractFor]). Empty when no extractor claims the URL.
      */
     suspend fun extract(url: String, referer: String?, budgetMs: Long = EXTRACT_TIMEOUT_MS): LinksResponseDto {
         val links = mutableListOf<StreamLinkDto>()
         val subtitles = LinkedHashMap<String, SubtitleDto>()
         val intake = LinkIntake()
         val failures = mutableListOf<OperationFailureDto>()
-        // Extractors of other extensions run in their workers; the loadExtractor
-        // fallback routes to them and reports their failures here.
+        // Extractors of other extensions run in their workers: loadExtractor's
+        // hooks ask the engine for them and report their failures here.
         val outer = currentCoroutineContext()[ExtractorRoute]
         val route = outer?.reportingTo(failures) ?: ExtractorRoute.within(budgetMs, failures = failures)
         try { safeProvider(null, "extract") {

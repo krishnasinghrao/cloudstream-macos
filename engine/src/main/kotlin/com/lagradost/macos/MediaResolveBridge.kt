@@ -235,7 +235,7 @@ internal object MediaResolveBridge {
         override fun toString(): String = text.toString()
     }
 
-    // ---- extension side (worker or in-process)
+    // ---- extension side (worker)
 
     /** The extension's request as it crosses to the engine. */
     fun spec(request: WebViewHostRequest, remainingMs: Long = MAX_TIMEOUT_MS) = MediaResolveSpec(
@@ -251,11 +251,6 @@ internal object MediaResolveBridge {
         additional = outcome.additional.map { WebViewHostMatch(it.url, it.method, it.headers) },
         scriptResult = outcome.scriptResult,
     )
-
-    /** Control plane (in-process providers): resolve directly through the app. */
-    fun install() {
-        com.lagradost.cloudstream3.network.WebViewHost.resolver = { request -> resolve(spec(request))?.let(::hostResult) }
-    }
 
     /** Tests only. */
     internal fun clearForTest() = tasks.values.toList().forEach { it.done.complete(null); tasks.remove(it.id) }

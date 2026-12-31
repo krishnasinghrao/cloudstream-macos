@@ -6,7 +6,6 @@ import com.lagradost.cloudstream3.newAudioFile
 import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
-import com.lagradost.cloudstream3.utils.ExtractorRouting
 import com.lagradost.cloudstream3.utils.Levenshtein
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.schemaStripRegex
@@ -22,7 +21,6 @@ import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerHandle
 import com.lagradost.macos.worker.WorkerPlugin
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -37,7 +35,7 @@ internal class ExtractorRoute private constructor(
     val visited: Set<String>,
     val hops: Int,
     private val deadlineAt: Long,
-    /** Collects failures of routed calls for callers that report them (`/extract`). */
+    /** Collects failures of routed calls for callers that report them. */
     val failures: MutableList<OperationFailureDto>?,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ExtractorRoute> {
@@ -91,19 +89,6 @@ internal object ExtractorRouter {
             .sortedByDescending { it.record.installedAt }
             .map { it to (it.initResult?.extractors ?: it.record.extractorDescriptors) }
             .filter { it.second.isNotEmpty() }
-
-    /** Makes in-process `loadExtractor` calls (control plane) fall back to worker extractors. */
-    fun install() {
-        ExtractorRouting.fallback = { url, referer, onSubtitle, onLink ->
-            val route = currentCoroutineContext()[ExtractorRoute]
-                ?: ExtractorRoute.within(OperationBudget.DEFAULT_MS)
-            val result = route(url, referer, route)
-            if (result == null) false else {
-                route.failures?.let { sink -> synchronized(sink) { sink.addAll(result.failures) } }
-                deliver(result, onSubtitle, onLink)
-            }
-        }
-    }
 
     /** Installations to try for [url], at most one per installation. */
     fun candidates(url: String, exclude: Set<String>): List<WorkerHandle> {
@@ -170,9 +155,9 @@ internal object ExtractorRouter {
                     failures += OperationFailures.capture(null, "extract", failure).failure.copy(installationId = handle.installationId)
                     continue
                 }
-                val clean = sanitize(response)
+                val clean = sanitize(response, handle.installationId)
                 if (clean.links.isNotEmpty() || clean.subtitles.isNotEmpty()) return clean.copy(failures = failures + clean.failures)
-                failures += response.failures.take(MAX_FAILURES)
+                failures += clean.failures
             }
         } finally { routes.release() }
         return empty(failures)
@@ -182,7 +167,7 @@ internal object ExtractorRouter {
     fun claimsExactly(url: String, origin: String): Boolean = byPrefix(url, setOf(origin)).isNotEmpty()
 
     /**
-     * Extracts [url] as [provider]'s own extension would: in that extension's
+     * Extracts [url] (a trailer) as [provider]'s own extension would: in that extension's
      * process, whose `loadExtractor` tries its extractors and the built-in ones
      * and asks the engine for those of others.
      */
@@ -191,7 +176,8 @@ internal object ExtractorRouter {
         val request = ExtractRequest(url, referer, visited = listOf(provider.handle.installationId), hops = 0, budgetMs = OperationBudget.DEFAULT_MS)
         return try {
             sanitize(provider.handle.call(Op.EXTRACT, FrameCodec.json.encodeToJsonElement(ExtractRequest.serializer(), request),
-                LinksResponseDto.serializer(), OperationBudget.DEFAULT_MS + OperationBudget.WORKER_MARGIN_MS))
+                LinksResponseDto.serializer(), OperationBudget.DEFAULT_MS + OperationBudget.WORKER_MARGIN_MS),
+                provider.handle.installationId, PluginBridge.providerId(provider))
         } catch (failure: Throwable) {
             empty(listOf(OperationFailures.capture(provider, "extract", failure).failure))
         }
@@ -215,12 +201,12 @@ internal object ExtractorRouter {
         failures = failures.take(MAX_FAILURES), outcome = if (failures.isEmpty()) "success" else "failure")
 
     /** Worker output is untrusted: bound it and sanitize every URL. */
-    fun sanitize(response: LinksResponseDto): LinksResponseDto = response.copy(
+    fun sanitize(response: LinksResponseDto, installationId: String, providerId: String? = null): LinksResponseDto = response.copy(
         provider = "extractor",
         providerId = null,
         links = response.links.take(RemoteProvider.MAX_LINKS).map(RemoteProvider::cleanLink),
         subtitles = response.subtitles.take(RemoteProvider.MAX_SUBTITLES).map(RemoteProvider::cleanSubtitle),
-        failures = response.failures.take(MAX_FAILURES),
+        failures = response.failures.take(MAX_FAILURES).map { OperationFailures.fromWorker(it, installationId, providerId) },
     )
 
     /** Hands a routed result to the library callbacks; true when anything was produced. */

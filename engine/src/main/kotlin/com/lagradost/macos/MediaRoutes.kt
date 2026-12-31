@@ -1,5 +1,6 @@
 package com.lagradost.macos
 
+import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.macos.models.ConnectivityTestRequestDto
 import com.lagradost.macos.models.ErrorResponseDto
 import com.lagradost.macos.models.NetworkSettingsDto
@@ -64,6 +65,17 @@ internal fun <T> ndjsonLine(json: Json, serializer: SerializationStrategy<T>, va
         for (c in text) if (c in unicodeLineEnds) append("\\u%04x".format(c.code)) else append(c)
         append('\n')
     }
+}
+
+/**
+ * The provider a request names. When there is none to use (not installed, off,
+ * or a name two installations share), answers 422 with why and returns null:
+ * distinct from a malformed request, and final for downloads.
+ */
+private suspend fun ApplicationCall.provider(idOrName: String): MainAPI? = ProviderExecutor.findProvider(idOrName) ?: run {
+    respond(HttpStatusCode.UnprocessableEntity,
+        ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(idOrName)))
+    null
 }
 
 /** Answers with a failed stage's own status and sentence. */
@@ -244,17 +256,7 @@ internal fun Route.mediaRoutes() {
             )
             return@get
         }
-        // 422, distinct from a malformed request: the provider is missing,
-        // disabled, or named by a title that two installations share.
-        val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null) {
-            call.respond(
-                HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(pluginId)),
-            )
-            return@get
-        }
-
+        val provider = call.provider(pluginId) ?: return@get
         val refresh = call.request.queryParameters["refresh"] == "1"
         // A page that another caller waits for goes on without this one.
         call.withConnectionCancellation {
@@ -282,16 +284,7 @@ internal fun Route.mediaRoutes() {
             )
             return@post
         }
-        // 422, distinct from a malformed request: the provider isn't
-        // installed or is disabled. Download clients treat it as terminal.
-        val provider = ProviderExecutor.findProvider(request.plugin)
-        if (provider == null) {
-            call.respond(
-                HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(request.plugin)),
-            )
-            return@post
-        }
+        val provider = call.provider(request.plugin) ?: return@post
 
         call.withConnectionCancellation {
             val links: LinksResponseDto = ProviderExecutor.loadLinks(provider, request.data, refresh = request.refresh, budgetMs = request.budgetMs)
@@ -300,7 +293,7 @@ internal fun Route.mediaRoutes() {
         }
     }
 
-    // POST /extract — extractor-only resolution for one URL (trailers).
+    // POST /extract — a trailer's address, resolved in the process of the extension that gave it.
     post("/extract") {
         Metrics.recordRequest("extract")
         if (!RateLimiter.check("links")) {
@@ -312,11 +305,12 @@ internal fun Route.mediaRoutes() {
         if (!(target.startsWith("https://", ignoreCase = true) || target.startsWith("http://", ignoreCase = true)) || target.length > 4096) {
             call.respond(
                 HttpStatusCode.BadRequest,
-                ErrorResponseDto(error = "invalid request", detail = "usage: POST /extract {\"url\": \"https://…\", \"referer\": null}"),
+                ErrorResponseDto(error = "invalid request", detail = "usage: POST /extract {\"plugin\": \"<provider>\", \"url\": \"https://…\", \"referer\": null}"),
             )
             return@post
         }
-        call.withConnectionCancellation { call.respond(ProviderExecutor.extract(target, request.referer)) }
+        val provider = call.provider(request.plugin) ?: return@post
+        call.withConnectionCancellation { call.respond(ExtractorRouter.extractFor(provider, target, request.referer)) }
     }
 
     // POST /links/stream — progressive NDJSON resolution. Each extractor result
@@ -338,14 +332,7 @@ internal fun Route.mediaRoutes() {
             )
             return@post
         }
-        val provider = ProviderExecutor.findProvider(request.plugin)
-        if (provider == null) {
-            call.respond(
-                HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(request.plugin)),
-            )
-            return@post
-        }
+        val provider = call.provider(request.plugin) ?: return@post
 
         val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {

@@ -1,5 +1,9 @@
 package com.lagradost.macos
 
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.utils.ExtractorApi
+import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.extractorApis
 import com.lagradost.macos.worker.ExtractRequest
 import com.lagradost.macos.worker.ExtractorDescriptor
 import com.lagradost.macos.worker.RemoteProvider
@@ -26,7 +30,6 @@ class ExtractorRoutingTest {
     @BeforeTest fun before() {
         ExtensionTestSupport.resetHome()
         WorkerPool.resetForTest()
-        ExtractorRouter.install()
         ExtensionTestSupport.allowUnsandboxedWorkers()
     }
 
@@ -81,15 +84,44 @@ class ExtractorRoutingTest {
 
     @Test fun `extract routes to extractor-only extensions`() = runBlocking<Unit> {
         install()
-        val response = ProviderExecutor.extract("https://host.invalid/v/7", null)
+        val response = ExtractorRouter.extractFor(consumerProvider(), "https://host.invalid/v/7", null)
         assertEquals(listOf("https://cdn.invalid/7.m3u8"), response.links.map { it.url })
+    }
+
+    @Test fun `a trailer never runs an extractor in the engine's own process`() = runBlocking<Unit> {
+        install()
+        var ranHere = false
+        val here = object : ExtractorApi() {
+            override val name = "Here"
+            override val mainUrl = "https://host.invalid"
+            override val requiresReferer = false
+            override suspend fun getUrl(url: String, referer: String?, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit) {
+                ranHere = true
+            }
+        }
+        extractorApis.add(here)
+        try {
+            val id = PluginBridge.providerId(consumerProvider())
+            val answer = RouteHarness().use { it.post("/extract", """{"plugin":"$id","url":"https://host.invalid/v/7"}""") }
+            assertEquals(200, answer.status)
+            assertTrue("https://cdn.invalid/7.m3u8" in answer.body, answer.body)
+            assertFalse(ranHere)
+        } finally { extractorApis.remove(here) }
+    }
+
+    @Test fun `a trailer without a provider that can be used is refused`() = RouteHarness().use { routes ->
+        for (body in listOf("""{"url":"https://host.invalid/v/7"}""", """{"plugin":"gone","url":"https://host.invalid/v/7"}""")) {
+            val answer = routes.post("/extract", body)
+            assertEquals(422, answer.status)
+            assertTrue("provider unavailable" in answer.body)
+        }
     }
 
     @Test fun `route cycles end instead of bouncing between extensions`() = runBlocking<Unit> {
         install()
         // cyclefixture.test -> consumer's extractor -> host.invalid/loop -> host's extractor -> cyclefixture.test (already visited).
         val started = System.currentTimeMillis()
-        val response = ProviderExecutor.extract("http://cyclefixture.test/start", null)
+        val response = ExtractorRouter.extractFor(consumerProvider(), "http://cyclefixture.test/start", null)
         assertEquals(emptyList(), response.links)
         assertTrue(System.currentTimeMillis() - started < 30_000, "the cycle is cut, not timed out")
         assertTrue(handle(host).running && handle(consumer).running)
