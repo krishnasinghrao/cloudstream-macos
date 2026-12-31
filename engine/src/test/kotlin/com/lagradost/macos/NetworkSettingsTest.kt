@@ -188,6 +188,19 @@ class NetworkSettingsTest {
     // ---- Connectivity
 
     @Test
+    fun `a site that asks for a check is reachable, and no check is started`() = runBlocking<Unit> {
+        val client = OkHttpClient.Builder().addInterceptor(SolveInterceptor()).addInterceptor(Interceptor { chain ->
+            ok(chain.request()).newBuilder().code(403).header("Server", "cloudflare")
+                .body("<title>Just a moment...</title><script>cf_chl_opt</script>".toResponseBody()).build()
+        }).build()
+        val result = ConnectivityTester.test(listOf("Checked" to "https://checked.example/"), client).single()
+        assertTrue(result.reachable)
+        assertEquals(403, result.status)
+        assertTrue(SolveBridge.listPending().none { it.targetUrl.startsWith("https://checked.example") })
+        assertFalse(SolveBridge.recentlyFailed("https://checked.example/"))
+    }
+
+    @Test
     fun `connectivity test reports unreachable hosts without throwing`() = runBlocking {
         val offline = OkHttpClient.Builder()
             .addInterceptor(Interceptor { throw UnknownHostException("blocked.example") })

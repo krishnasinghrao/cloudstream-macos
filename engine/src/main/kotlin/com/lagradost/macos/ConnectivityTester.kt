@@ -28,6 +28,9 @@ object ConnectivityTester {
         val resolver = client.dns
         val probe = client.newBuilder()
             .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            // A site check is an answer too: solving it here would outlast the
+            // time limit, and failing it would hold back the extension's own.
+            .apply { interceptors().removeAll { it is SolveInterceptor } }
             // No cached answers: this measures the network, not the disk.
             .cache(null)
             // A site URL is whatever an extension declares. The engine is not
