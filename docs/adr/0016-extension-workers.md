@@ -244,5 +244,7 @@ hold kept updates back for hours on a day with much use. What is left:
   A trailer is resolved in the process of the extension that gave it.
 - Each start empties the extension's temporary folder and a cache folder of its own
   that has grown past 100 MB.
+- The engine has no way left to load an extension itself; `isolation` in the launch
+  options is ignored. The in-process runtime is part of the tests.
 - A worker hands a few known lines to the engine's log (`WorkerLogLine`). It has none
   of its own.

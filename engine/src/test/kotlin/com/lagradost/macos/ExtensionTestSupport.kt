@@ -22,7 +22,7 @@ internal object ExtensionTestSupport {
         ProviderOverrides.clearForTest()
         ProviderExecutor.invalidateCaches()
         OperationHealth.clearForTest()
-        RepositoryService.installations = RepositoryService.defaultInstallations()
+        RepositoryService.installations = InstallationManager(BridgeExtensionRuntime, RepositoryService.transport)
     }
 
     /** Routes and sync hooks use [manager] until the next reset. */

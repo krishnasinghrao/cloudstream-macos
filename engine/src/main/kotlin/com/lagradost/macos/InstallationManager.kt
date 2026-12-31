@@ -62,26 +62,6 @@ internal interface ExtensionRuntime {
     fun isCurrent(record: DaemonState.InstalledExtension): Boolean
 }
 
-internal object BridgeExtensionRuntime : ExtensionRuntime {
-    private class Prepared(val descriptor: PluginBridge.LoadedPlugin) : PreparedExtension {
-        override val providerNames = descriptor.providers.map { it.name }
-        override val extractorCount = descriptor.extractorCount
-        override val jarHashes = descriptor.jarHashes
-        override val unsupportedFeatures = descriptor.unsupportedFeatures
-        override val providerDescriptors = descriptor.providers.map { with(com.lagradost.macos.worker.WorkerDescriptors) { it.descriptor() } }
-        override val compatibility = descriptor.compatibility
-        override val extractorDescriptors = descriptor.extractors.map { com.lagradost.macos.worker.WorkerDescriptors.extractor(it) }
-    }
-    override fun prepare(record: DaemonState.InstalledExtension, artifact: File, reuseTranslation: Boolean): PreparedExtension =
-        Prepared(PluginBridge.prepare(record, artifact, reuseTranslation))
-    override fun publish(record: DaemonState.InstalledExtension, prepared: PreparedExtension): AutoCloseable? =
-        PluginBridge.publish((prepared as Prepared).descriptor)?.let { AutoCloseable { PluginBridge.retire(it) } }
-    override fun discard(prepared: PreparedExtension) { PluginBridge.discard((prepared as Prepared).descriptor) }
-    override fun remove(id: String): AutoCloseable? = PluginBridge.detach(id)?.let { AutoCloseable { PluginBridge.retire(it) } }
-    override fun isCurrent(record: DaemonState.InstalledExtension): Boolean =
-        PluginBridge.loadedInstallation(record.id)?.generation == record.generation
-}
-
 /**
  * The only authority for installing, updating, enabling and removing
  * extension code. Every operation on one installation is serialized (callers
@@ -89,7 +69,7 @@ internal object BridgeExtensionRuntime : ExtensionRuntime {
  * the previous generation serves until both succeed.
  */
 internal class InstallationManager(
-    private val runtime: ExtensionRuntime,
+    internal val runtime: ExtensionRuntime,
     private val fetcher: RepositoryFetcher,
     private val proofs: InstallationProofStore = InstallationProofStore(),
     /** Whether a call or the player still needs the extension's running worker. */
@@ -102,8 +82,6 @@ internal class InstallationManager(
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val background = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
-    /** Runtime hosting extension code (the worker runtime answers `/extract` for extension extractors). */
-    val runtimeForExtract: ExtensionRuntime get() = runtime
     private val errors = ConcurrentHashMap<String, String>()
     /** The last update of each installation that did not start, of any kind; those worth a restart are saved as well. */
     private val failedUpdates = ConcurrentHashMap<String, DaemonState.FailedUpdate>()

@@ -34,8 +34,7 @@ object RepositoryService {
     private val json = Json { ignoreUnknownKeys = true }
     internal val transport: RepositoryFetcher = RepositoryContentFetcher(RepositoryTransport())
     /** The single lifecycle authority (replaceable only by tests). */
-    @Volatile internal var installations = InstallationManager(BridgeExtensionRuntime, transport)
-    internal fun defaultInstallations() = InstallationManager(BridgeExtensionRuntime, transport)
+    @Volatile internal var installations = InstallationManager(com.lagradost.macos.worker.WorkerExtensionRuntime(), transport)
 
     /** Managed cache location; OS-enforced worker confinement is a separate requirement. */
     val pluginCacheDir: File get() = CloudDirs.pluginCacheDir
@@ -679,8 +678,7 @@ object RepositoryService {
         // Registration is not a running process: a worker starts on first use.
         val handle = (loaded?.plugin as? com.lagradost.macos.worker.WorkerPlugin)?.handle
         val process = when {
-            loaded == null -> null
-            handle == null -> "in_process"
+            handle == null -> null
             handle.running -> "running"
             else -> "not_started"
         }

@@ -163,21 +163,16 @@ data class LaunchOptions(
     val policy: ExtensionPolicy = ExtensionPolicy(),
     /** Start without loading any extension (user request or crash-loop protection). */
     val safeMode: Boolean = false,
-    /** `worker` (one sandboxed process per extension, production) or `in-process` (development, tests). */
-    val isolation: String = ISOLATION_IN_PROCESS,
     /** PEM file of the roots the Mac trusts beyond the JDK's (SystemTrust); null trusts `cacerts` only. */
     val systemTrustAnchors: String? = null,
 ) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
-        const val ISOLATION_WORKER = "worker"
-        const val ISOLATION_IN_PROCESS = "in-process"
 
         /** Nothing may load and nothing may be added: used when the managed policy is unknown. */
         val FAIL_CLOSED = LaunchOptions(ExtensionPolicy(allowCommunityTier = false, allowUserRepositories = false,
             allowedRepositories = emptyList(), safeModeOnly = true, requireSandbox = true, allowDeveloperExtensions = false,
-            managed = true), safeMode = true,
-            isolation = ISOLATION_WORKER)
+            managed = true), safeMode = true)
 
         /** [required]: the supervisor always sends this line, so its absence must
          * not silently drop an organization's policy. */

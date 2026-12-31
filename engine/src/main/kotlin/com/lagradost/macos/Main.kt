@@ -124,19 +124,15 @@ fun main(args: Array<String>) {
     // Persisted state: repositories, disabled providers, overrides, network.
     DaemonState.load()
 
-    // Extension hosting: one sandboxed worker per extension (ADR-0016), or in-process for development.
-    if (DaemonRuntime.options.isolation == LaunchOptions.ISOLATION_WORKER) {
-        val runtime = com.lagradost.macos.worker.WorkerExtensionRuntime()
-        RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
-        com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, generation, reason -> RepositoryService.installations.quarantine(id, generation, reason) }
-        Runtime.getRuntime().addShutdownHook(Thread({
-            com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
-        }, "worker-pool-shutdown"))
-        com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
-        com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
-        com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
-        DaemonLog.info("extensions.isolation", mapOf("mode" to "worker", "sandboxed" to runtime.sandboxed))
-    }
+    // Extension hosting: one sandboxed worker per extension (ADR-0016).
+    com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, generation, reason -> RepositoryService.installations.quarantine(id, generation, reason) }
+    Runtime.getRuntime().addShutdownHook(Thread({
+        com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
+    }, "worker-pool-shutdown"))
+    com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
+    com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
+    com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
+    DaemonLog.info("extensions.isolation", mapOf("mode" to "worker", "sandboxed" to isolationHealth().sandboxed))
 
     // TLS trust: the JDK's roots plus those the Mac trusts, before any client is built.
     SystemTrust.install(DaemonRuntime.options.systemTrustAnchors)
@@ -329,15 +325,10 @@ private fun resolveToken(args: Array<String>): Pair<String, Boolean> {
     return Pair(token, true)
 }
 
-internal fun isolationHealth(): com.lagradost.macos.models.IsolationHealthDto {
-    val runtime = RepositoryService.installations.runtimeForExtract as? com.lagradost.macos.worker.WorkerExtensionRuntime
-        ?: return com.lagradost.macos.models.IsolationHealthDto(mode = LaunchOptions.ISOLATION_IN_PROCESS, sandboxed = false)
-    return com.lagradost.macos.models.IsolationHealthDto(
-        mode = LaunchOptions.ISOLATION_WORKER,
-        sandboxed = runtime.sandboxed,
-        runningWorkers = com.lagradost.macos.worker.WorkerPool.runningCount(),
-    )
-}
+internal fun isolationHealth() = com.lagradost.macos.models.IsolationHealthDto(
+    sandboxed = (RepositoryService.installations.runtime as? com.lagradost.macos.worker.WorkerExtensionRuntime)?.sandboxed == true,
+    runningWorkers = com.lagradost.macos.worker.WorkerPool.runningCount(),
+)
 
 /**
  * The Host values the loopback listener answers (DNS-rebinding defence): the

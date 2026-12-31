@@ -169,7 +169,7 @@ data class PluginDto(
     val unsupportedFeatures: List<String> = emptyList(),
     /** Static host-compatibility evidence; null until the extension has been translated. */
     val compatibility: CompatibilityDto? = null,
-    /** Extension process: `not_started` (registered, starts on first use), `running`, or `in_process` (development isolation). */
+    /** Extension process: `not_started` (registered, starts on first use) or `running`. */
     val process: String? = null,
     /** Last outcome per provider and stage for the installed version, newest first. */
     val health: List<OperationHealthDto> = emptyList(),
