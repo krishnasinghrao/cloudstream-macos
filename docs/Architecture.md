@@ -27,7 +27,7 @@ profile activation clears every window's profile-specific navigation. The
 shared details cache retains coordinates active in any main window. Player,
 connection, downloads and durable stores remain application-scoped.
 
-### Stable media identity foundation
+### Stable media identity
 
 `LibraryIdentity` generates new remote keys from the stable provider ID and
 original URL bytes using length framing and SHA-256. Display names are excluded
@@ -51,8 +51,6 @@ one distinct installed provider ID for the saved name. Ambiguous/unavailable
 owners remain unchanged. Backup exports use format v2 with identity metadata and
 playback timestamps; v1 remains readable with unknown fields kept unknown. Merge
 maps incoming references to the local stable owner's key and rejects conflicts.
-Explicit reassignment, minimum-OS and per-field chronological merge acceptance
-remain separate gates.
 
 The supervisor publishes independent replayable connection snapshots containing
 state, endpoint and launch identity, including disconnection. `AppState` consumes
@@ -70,7 +68,7 @@ coordinator: persist playback, quiesce application tasks/transfers, then stop
 owned processes before completing quit. An export of the gallery is stopped too and
 gets up to five seconds to remove what it wrote. An ordinary quit asks first when it
 would cut a download or a gallery transfer short, or a save failed. A signal-path save failure is recorded while cleanup
-continues. Signal-level durable-store acceptance remains a separate test gate.
+continues.
 
 AppCDS remains optional. Recording uses a private safe-mode worker root and
 records jar, JRE modules and archive SHA-256 hashes. Before launch, the client
@@ -256,7 +254,7 @@ The contract is [`ipc-api.md`](ipc-api.md).
 * **Engine:** embedded `libmpv` linked as `mpv.framework`; SwiftUI hosts an AppKit `MetalVideoView`.
 * **Rendering:** The default renderer uses mpv's OpenGL API on a private CGL context to draw into pooled IOSurfaces; Metal presents them on a `CAMetalLayer`. The software render API remains the fallback (`CS_PLAYER_RENDERER=sw`). See [ADR-0019](adr/0019-gpu-render-bridge.md). Frame storage belongs to a render-queue generation; teardown retains that generation until its context and GPU work finish. A main-actor event sink is invalidated before native shutdown, fencing late events.
 * **Resource boundary:** `MediaResourcePolicy` accepts provider HTTP(S) URLs with a host and no userinfo/control characters, preserving their original URI spelling. It validates root, playlist, audio and subtitle resources plus request-header syntax before native requests. `PlaybackResource` distinguishes remote resources, closed application-generated EDL plans and explicitly authorized local files. Providers cannot supply pseudo-protocols or claim local authority; selected/downloaded local media and selected subtitle sidecars retain their explicit authorization through reloads. The daemon applies the same validation before URL cleanup and returns terminal `rejected_media_resource` failures without secret URL/header values.
-* **Nested access:** libmpv disables configuration/scripts, file autoload and unsafe playlists, and passes a remote protocol whitelist to both lavf demuxing and streaming. Setup fails if a required boundary option is rejected. Local fixtures verify valid HLS, generated playlists/split tracks, local playback, and rejection of remote manifests/redirects referencing local files. External-player recursive confinement and final packaged validation remain remediation gates.
+* **Nested access:** libmpv disables configuration/scripts, file autoload and unsafe playlists, and passes a remote protocol whitelist to both lavf demuxing and streaming. Setup fails if a required boundary option is rejected. Local fixtures verify valid HLS, generated playlists/split tracks, local playback, and rejection of remote manifests/redirects referencing local files.
 * **Header forwarding:** headers are rejected as a whole if names, control characters, case-insensitive duplicates or connection/framing fields are unsafe. Native HTTP header lists preserve commas using mpv's list API; Referer/User-Agent use their dedicated options. Reload clears previous resource headers. Split streams whose audio needs other headers than the video are read through the engine's relay (see Split streams); downloader inputs carry separate scoped headers.
 * **Subtitles:** validated remote `.vtt`/`.srt` resources and explicitly authorized local subtitle files attach after file load, with the existing ASS appearance settings. At most 16 provider subtitles are opened per file, the title's remembered language and the preferred ones first (`SubtitleSelection`); up to 4 more in those languages may join late, and files the user adds don't count. Find Subtitles… searches OpenSubtitles.com (`Services/Subtitles`, [ADR-0032](adr/0032-opensubtitles.md)); a picked file is kept for its film or episode and opened with it again.
 * **Sequence:** `PlaybackSequence` is the episode order and edition of one session: the sub/dub edition of the episode that started it, then season/episode, with provider order kept for episodes without coordinates. The details screen builds its order with the same type; next/previous, Up Next, autoplay and prefetch read the session's sequence, never the provider's raw list. An episode opened from a downloaded one, or without a network, plays from its downloaded file when there is one; a stream otherwise goes on streaming.
@@ -353,9 +351,6 @@ independent resume/history/settings. Remote provider IDs remain separate.
 rows keep their identity when the record's path/display name changes. Backup
 exports continue to omit machine-specific local titles and files.
 
-Download origin-profile admission, completion/deletion journals, interruption
-and minimum-OS acceptance remain separate pending remediation gates.
-
 
 Title merge metadata is additive: optional note/rating/favorite/list/resume edit
 dates default to nil for old rows. User mutations and automatic list promotion
@@ -384,8 +379,7 @@ key with an identified legacy title is rejected atomically rather than guessing
 ownership. Portable input cannot contain local download namespaces/types and
 cannot replace a retained local placeholder through a forged portable ID.
 Restore exposes equal-time/unknown-time warnings and an actual failed pre-merge
-safety-copy warning. The remaining external restore phases, catalog lifecycle,
-history tombstones and per-profile backup scheduler are still separate work.
+safety-copy warning.
 
 
 Profile-sensitive episode checks capture `LibraryStore.ProfileOperationContext`
@@ -407,8 +401,6 @@ returned provider payload. Locking or switching profiles through AppLock cancels
 the batch; generation checks also protect direct store switches. Notification
 permission and delivery remain in the owned batch, with ownership checked after
 permission and stale delivered/pending requests removed by their unique identifier.
-Other profile-sensitive restore and download paths remain separate D03
-acceptance work; this check does not certify them.
 
 Spotlight has one ordered writer (`SpotlightIndexer`) for the library domain.
 It keeps only the newest desired state, and an OS call that is already running
@@ -421,8 +413,7 @@ work is retried rather than suppressed. While a lock or the setting forbids an i
 the domain is emptied once, not with every change of the library. Profile activation, startup and
 preference changes (Settings or restore) invalidate and reschedule. Settings
 shows the last failure and offers a retry. Test hosts use an injected backend
-and never touch the system index. Live query results, minimum-OS and packaged
-behavior are still unverified.
+and never touch the system index.
 
 
 Continue Watching entry points (Home, Dock, menu bar, and Shortcuts) capture a
@@ -440,10 +431,8 @@ fallback requires non-nil season and episode and exactly one candidate; ambiguou
 editions and unavailable series episodes produce an actionable title-selection
 error instead of selecting an arbitrary episode or attempting movie playback.
 Player link resolution propagates cancellation from its awaiting caller, and a
-cancelled old caller can close only its own playback generation. This leaves
-D04’s durable edition/sequence/history work and the broader playback-intent
-coordination in R02 pending. Local-download Continue Watching now uses the authorized-local route described
-below; Downloads’ direct local playback remains available.
+cancelled old caller can close only its own playback generation. Continue Watching
+plays a downloaded title from its file, as described below.
 
 
 Downloaded Continue Watching bypasses provider details and readiness. The stored

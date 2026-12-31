@@ -115,7 +115,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Sync shows a spinner while running.
 - [ ] Settings ▸ Storage ▸ Clear All clears disk *and* memory cache (posters reload); each cache's own Clear empties only that cache and its size drops to zero.
 
-## Watch history & playback (Offline-Features Phases 1, 4, 5)
+## Watch history & playback
 
 - [ ] Detail page: watched episodes show a tick, part-watched ones a progress bar; context menu marks watched/unwatched and "all previous".
 - [ ] Reopening a part-watched episode offers Resume / Start Over.
@@ -127,13 +127,13 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Player ▸ tools ▸ Open In lists only installed players; IINA/mpv open with the right position and title.
 - [ ] Sleep timer stops playback; screenshot lands in the chosen folder.
 
-## Network & metadata (Phases 2, 3)
+## Network & metadata
 
 - [ ] Settings ▸ Network: switching DNS applies without restart; Test Connection reports each provider.
 - [ ] Wi-Fi off: offline banner appears, downloads pause; Wi-Fi on: they resume on their own.
 - [ ] Detail page shows recommendations, trailer, airing status/next episode where the provider has them; ⌘R reloads.
 
-## Library, discovery & history (Phase 6)
+## Library, discovery & history
 
 - [ ] Home ▸ Discover shows the selected provider's homepage; providers without one are not offered.
 - [ ] Search type filters (Movies/Series/Anime…) narrow results.
@@ -141,7 +141,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] "N NEW" badge appears on a followed show after a new episode; notification fires once.
 - [ ] History (⌘Y) lists recent episodes; stats are plausible; notes and personal rating persist.
 
-## Backup, profiles & lock (Phase 7)
+## Backup, profiles & lock
 
 - [ ] File ▸ Export Backup, then Import (Merge) on a fresh profile restores library, ticks and per-show settings.
 - [ ] Import (Replace) asks twice and writes a safety backup first.
@@ -151,13 +151,13 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] While locked: Settings window is covered, menu bar shows "CloudStream is locked", Dock menu is empty, a `cloudstreamapp://continue` link does nothing.
 - [ ] Open a title page, a sheet (Change Poster, Extension Settings), a question (Clear History) or leave an Undo notice up, then lock with ⌃⌘L: only the lock screen shows, without a toolbar, and the window (and its tab, and Mission Control) is called "CloudStream". Go menu items are disabled, and VoiceOver reads only the lock screen. The same in full screen. After unlocking the toolbar is back and the layout doesn't jump.
 
-## Diagnostics (Phase 8)
+## Diagnostics
 
 - [ ] Settings ▸ Diagnostics ▸ Test All Providers streams results; Stop cancels; Copy Report copies text.
 - [ ] "Disable N Failing" disables only failing providers.
 - [ ] Log viewer switches Engine/App, filters, "Problems only" works; exported file contains no tokens or cookies.
 
-## macOS integration (Phase 9)
+## macOS integration
 
 - [ ] Spotlight: typing a library title shows it; choosing it opens its page. Turning the setting off removes results.
 - [ ] Menu bar extra lists Continue Watching and download status; can be hidden in Settings.
@@ -181,21 +181,25 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] VoiceOver: poster cards announce title; scrubber is adjustable (±10 s); all icon buttons have labels.
 - [ ] Full Keyboard Access: Tab reaches sidebar, cards, and HUD controls.
 
-## Extensions (plan T7.8)
+## Extensions: keyboard and VoiceOver
 
 - [ ] VoiceOver reads every extension row as name, version, state chip and tier ("Verified repository" / "Community repository"); decorative icons are skipped.
 - [ ] Icon-only buttons announce their action with the target's name ("Sync <repository>", "More actions for <extension>", "Details for <extension>", "Dismiss error").
 - [ ] The per-extension switch announces "Enable <name>" and its state.
 - [ ] Keyboard only: Tab reaches the section picker, filter field, Sync All, Update All, Refresh and Add Repository; every row menu opens with Space; sheets close with Esc and confirm with Return.
 - [ ] Consent, re-trust (fingerprints shown and read aloud) and uninstall confirmations are reachable and dismissible from the keyboard.
-- [ ] Safe-mode, sandbox-fallback, managed-policy and legacy-extension banners are read before the list.
+- [ ] Safe-mode, sandbox-fallback and managed-policy banners are read before the list.
 - [ ] Settings → Advanced: Restart in Safe Mode is reachable and announces its purpose.
 
 
-## Audit remediation — interactive gates (2026-10-02)
+## Whole flows
 
 These need a person at the running, packaged app. Automated tests cover the
-logic behind each; none of the items below has been performed yet.
+logic behind each.
+
+- [ ] Player: pick another quality of a stream while it plays — it opens at the same place after a short pause, with the same sound and subtitles.
+- [ ] Downloads: queue a season to an external drive and pull it out — the items wait with one notice and go on once it is back.
+- [ ] Extensions: search, leave the app alone for six minutes, search again — the extensions have stopped meanwhile (Activity Monitor) and answer again.
 
 - [ ] Lock: with a file panel for Export or Import open, lock the app (sleep, or switch user) — the panel result is refused and nothing is read or written.
 - [ ] Profiles: start Continue Watching, switch profile before it loads — nothing plays and the new profile's history is untouched.

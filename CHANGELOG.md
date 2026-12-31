@@ -9,6 +9,8 @@ on real sources, nor 1.7.2: what lasted of both came out with 1.8.0.
 
 ## Unreleased
 
+## 1.8.0
+
 Everything since 1.7.0. The player loads one source at a time and starts sooner,
 extensions run only while you use them, and downloads wait instead of failing.
 

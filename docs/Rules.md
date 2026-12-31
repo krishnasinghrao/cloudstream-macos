@@ -35,11 +35,11 @@ rather than claiming it.
 
 | Metric | Goal | Last measured |
 | :--- | :--- | :--- |
-| **App bundle** | `< 180 MB` | 160.6 MB (26 December 2026). CI fails a package over the goal |
-| **DMG** | `< 95 MB` | 85.7 MB (26 December 2026). CI fails a package over the goal |
-| **First picture of a stream** | half within 4 s, 9 of 10 within 8 s | Before 1.7.0: half within 6.2 s, a quarter over 12.1 s, and 30 % of starts without a picture (one user's log, 16 to 25 December 2026). Not yet measured with 1.7.0: `scripts/start_report.py` reads it from `client.log` |
-| **Idle CPU** | `< 0.5%` for each process | About 0.1 % (app) and 0.2 % (engine), without extensions: on Home, minimized, hidden, with a paused video and after one (the build of 27 December 2026 on GitHub's Mac). CI fails a package that is far over it (`scripts/idle_cost.py`) |
-| **Idle memory** | `< 160 MB`, app and engine together, without extensions | Not settled: 51 or 150 MB for the app in two samples, 73 MB for the engine. A running extension adds a process of 260 to 360 MB, which is why few run at once on a Mac with 8 GB. CI fails a package that holds twice the goal on Home |
+| **App bundle** | `< 180 MB` | 159.3 MB (31 December 2026). CI fails a package over the goal |
+| **DMG** | `< 95 MB` | 85.1 MB (31 December 2026). CI fails a package over the goal |
+| **First picture of a stream** | half within 4 s, 9 of 10 within 8 s | Before 1.7.0: half within 6.2 s, a quarter over 12.1 s, and 30 % of starts without a picture (one user's log, 16 to 25 December 2026). Not yet measured with 1.8.0: `scripts/start_report.py` reads it from `client.log` |
+| **Idle CPU** | `< 0.5%` for each process | About 0.1 % (app) and 0.2 % (engine), without extensions: on Home, minimized, hidden, with a paused video and after one (the build of 31 December 2026 on GitHub's Mac). CI fails a package that is far over it (`scripts/idle_cost.py`) |
+| **Idle memory** | `< 160 MB`, app and engine together, without extensions | 100 MB on Home: 43 for the app, 57 for the engine (31 December 2026, GitHub's Mac, an empty library). A running extension adds a process of 260 to 360 MB, which is why each stops after five minutes without use. CI fails a package that holds over 150 MB on Home |
 | **App window** | `< 200 ms` to the first window with the saved library | Not measured from the click |
 | **Engine ready** | `< 1,200 ms` to the first `/health` answer | Not yet measured on a user's Mac: `engine.answered` in `client.log` has it, counted from the app's start |
 | **4K playback, downloads** | `< 2.5%` CPU for 4K HEVC with hardware decoding, `< 1.0%` for a download that ffmpeg copies | Not measured: GitHub's Macs have no hardware decoding |
