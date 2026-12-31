@@ -1583,12 +1583,35 @@ final class DownloadService {
             case .notDirect(let manifest):
                 // The "direct" link served a playlist or manifest: remux it instead.
                 guard isCurrent(item, token), item.state == .downloading else { return .stopped }
-                return await attemptFFmpeg(item, link: link, token: token, manifest: manifest)
+                return await attemptStream(item, link: link, token: token, manifest: manifest)
             case .result(let result):
                 return result
             }
         }
-        return await attemptFFmpeg(item, link: link, token: token)
+        return await attemptStream(item, link: link, token: token)
+    }
+
+    /// The qualities an HLS address offers. Tests replace it.
+    var readQualities: @Sendable (StreamLinkDto) async -> HLSLadder? = { link in
+        guard let resource = try? PlaybackResource.remote(link.url),
+              let scout = HLSScout.make(for: resource, headers: link.headers,
+                                        userAgent: link.headers.first { $0.key.lowercased() == "user-agent" }?.value ?? DownloadService.defaultUserAgent,
+                                        isCertain: true) else { return nil }
+        return await scout.ladder()
+    }
+
+    /// An HLS stream may hold several qualities: "Download quality" chooses
+    /// among them too. One that needs the relay, a key or its list's cookies
+    /// is left to ffmpeg, which takes the largest.
+    private func attemptStream(_ item: QueueItem, link: StreamLinkDto, token: UUID,
+                               manifest: DirectFileJob.Manifest? = nil) async -> AttemptResult {
+        var one = link
+        if manifest == .hls || DownloadPolicy.isHLS(url: link.url, type: link.type), link.drm == nil, !Self.needsRelay(link),
+           let ladder = await readQualities(link), ladder.cookies == nil {
+            one = DownloadPolicy.oneQuality(of: link, in: ladder, preferred: UserPreferences.shared.preferredQuality)
+        }
+        guard isCurrent(item, token), item.state == .downloading else { return .stopped }
+        return await attemptFFmpeg(item, link: one, token: token, manifest: manifest, soundIsHLS: one.audioTracks.count > link.audioTracks.count)
     }
 
     private enum DirectAttempt {
@@ -1642,9 +1665,9 @@ final class DownloadService {
     }
 
     /// [manifest]: what a link that looked like a file really served; its
-    /// address does not say so.
+    /// address does not say so. [soundIsHLS]: nor do those of separate sound.
     private func attemptFFmpeg(_ item: QueueItem, link: StreamLinkDto, token: UUID,
-                               manifest: DirectFileJob.Manifest? = nil) async -> AttemptResult {
+                               manifest: DirectFileJob.Manifest? = nil, soundIsHLS: Bool = false) async -> AttemptResult {
         guard let ffmpegPath = Self.ffmpegBinaryPath() else {
             return .failed(.unknown("bundled ffmpeg missing"))
         }
@@ -1657,7 +1680,7 @@ final class DownloadService {
         // Input kinds come from the original addresses: a relay URL has no extension.
         let videoIsHLS = manifest == .hls || DownloadPolicy.isHLS(url: link.url, type: link.type)
         let hlsInputs = [videoIsHLS]
-            + link.audioTracks.map { DownloadPolicy.isHLS(url: $0.url, type: nil) }
+            + link.audioTracks.map { soundIsHLS || DownloadPolicy.isHLS(url: $0.url, type: nil) }
         let videoInput: KeyedDownload.Input = switch manifest {
         case .hls?: .hls
         case .dash?: .dash

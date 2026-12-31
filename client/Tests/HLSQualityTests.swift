@@ -62,17 +62,77 @@ final class HLSQualityTests: XCTestCase {
         }
     }
 
+    /// The library's tests read the same file and hand on its address whole
+    /// (`M3u8HelperTest`): this is what the app makes of it.
+    func testAStreamAsTheLibraryHandsItOver() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("library/src/test/resources/several-qualities.m3u8")
+        let ladder = try ladder(String(contentsOf: file, encoding: .utf8))
+        XCTAssertEqual(ladder.qualities.map(\.label), ["360p", "720p", "1080p"])
+        XCTAssertTrue(ladder.playlist(of: ladder.top).contains("sound/en.m3u8"), "with its languages")
+
+        // A download gets one quality with its sound.
+        let link = StreamLinkDto(url: base.absoluteString, name: "n", source: "s", quality: 1080, type: "M3U8", headers: ["Referer": "https://r.example/"])
+        let hd = DownloadPolicy.oneQuality(of: link, in: ladder, preferred: 720)
+        XCTAssertEqual(hd.url, "https://cdn.example/show/720/index.m3u8")
+        XCTAssertEqual(hd.audioTracks, [AudioTrackDto(url: "https://cdn.example/show/sound/ja.m3u8", label: "Original", language: "ja")], "the stream's own choice")
+        XCTAssertEqual(hd.headers, link.headers)
+        XCTAssertEqual(DownloadPolicy.oneQuality(of: link, in: ladder, preferred: 0).url, "https://cdn.example/show/1080/index.m3u8")
+        let own = [AudioTrackDto(url: "https://cdn.example/own.m4a", label: nil, language: "en")]
+        let split = StreamLinkDto(url: link.url, name: "n", source: "s", quality: 1080, type: "M3U8", audioTracks: own)
+        XCTAssertEqual(DownloadPolicy.oneQuality(of: split, in: ladder, preferred: 720).audioTracks, own, "sound the extension gave wins")
+        let arguments = try DownloadService.ffmpegArguments(link: hd, outputPath: "/tmp/x.part", format: "mp4", hlsInputs: [true, true])
+        XCTAssertEqual(arguments.filter { $0 == "-i" }.count, 2)
+        XCTAssertTrue(arguments.contains("1:a:0"))
+    }
+
     // MARK: Choosing
 
     func testTheBestQualityThatNeedsSeventyPercentOfTheLine() throws {
         let ladder = try ladder()
-        XCTAssertEqual(ladder.best(for: 100e6).label, "1080p")
-        XCTAssertEqual(ladder.best(for: 11.5e6).label, "1080p")
-        XCTAssertEqual(ladder.best(for: 11e6).label, "720p", "8 is more than 70 % of 11")
-        XCTAssertEqual(ladder.best(for: 0.3e6).label, "360p", "the lowest one is all there is")
+        XCTAssertEqual(ladder.best(for: 100e6, upTo: 0).label, "1080p")
+        XCTAssertEqual(ladder.best(for: 11.5e6, upTo: 0).label, "1080p")
+        XCTAssertEqual(ladder.best(for: 11e6, upTo: 0).label, "720p", "8 is more than 70 % of 11")
+        XCTAssertEqual(ladder.best(for: 0.3e6, upTo: 0).label, "360p", "the lowest one is all there is")
+    }
+
+    func testTheLimitInSettingsHoldsInsideAStream() throws {
+        let ladder = try ladder()
+        XCTAssertEqual(ladder.best(upTo: 720).label, "720p")
+        XCTAssertEqual(ladder.best(for: 3e6, upTo: 720).label, "360p", "the line still decides below it")
+        XCTAssertEqual(ladder.best(upTo: 240).label, "360p", "the lowest one when all are above")
+        let wide = try self.ladder("""
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480
+            a.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x536
+            b.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x800
+            c.m3u8
+            """)
+        XCTAssertEqual(wide.qualities.map(\.size), [480, 720, 1080], "a wide film counts by its width")
+        XCTAssertEqual(wide.best(upTo: 1080).label, "800p")
+        XCTAssertEqual(wide.best(upTo: 720).label, "536p")
     }
 
     // MARK: Measuring
+
+    func testTheLimitSparesMeasuringMoreThanItAllows() async {
+        var pages = pages(piece: .init(status: 403))
+        pages["https://cdn.example/show/720/index.m3u8"] = .init(text: "#EXTM3U\n#EXTINF:4,\n1.ts\n")
+        pages["https://cdn.example/show/720/1.ts"] = .init(size: 8_000_000, rate: 20_000_000)
+        let host = ScriptedHost(pages)
+        let look = await HLSScout(source: video, transport: host).look(known: nil, upTo: 720)
+        XCTAssertEqual(look?.quality.label, "720p")
+        XCTAssertFalse(host.requests.contains { $0.url.path.contains("1080") })
+    }
+
+    /// A new connection to a distant host sends little at first.
+    func testADistantFastLineIsMeasuredUntilItShowsItsSpeed() async throws {
+        let host = ScriptedHost(pages(piece: .init(size: 20_000_000, rate: 4_000_000, doublesEvery: 0.2)))
+        let look = await HLSScout(source: video, transport: host).look(known: nil)
+        XCTAssertEqual(try XCTUnwrap(look).quality.label, "1080p")
+    }
 
     private let video = MediaLoader.Source(url: URL(string: "https://cdn.example/show/master.m3u8")!, headers: ["User-Agent": "test", "X-Own": "1"])
 
@@ -157,6 +217,8 @@ private final class ScriptedHost: MediaTransport, @unchecked Sendable {
         var size = 0
         /// Bytes a second; 0 never sends any.
         var rate = 100_000_000
+        /// Begins at 60 kB a second and grows to `rate`, twice as fast after each of these.
+        var doublesEvery: TimeInterval?
         var status = 200
         var headers: [String: String] = [:]
     }
@@ -188,8 +250,14 @@ private final class ScriptedHost: MediaTransport, @unchecked Sendable {
             guard page.rate > 0 else { return }
             var sent = 0
             let began = Date()
+            func arrived(after time: TimeInterval) -> Double {
+                guard let double = page.doublesEvery else { return time * Double(page.rate) }
+                let first = 60_000.0, full = double * log2(Double(page.rate) / first)
+                let grown = first * double / M_LN2 * (exp2(min(time, full) / double) - 1)
+                return grown + max(0, time - full) * Double(page.rate)
+            }
             while sent < body.count, !connection.isCancelled {
-                let due = min(body.count, max(sent, Int(Date().timeIntervalSince(began) * Double(page.rate))))
+                let due = min(body.count, max(sent, Int(arrived(after: Date().timeIntervalSince(began)))))
                 if due > sent { events.data(connection, body[sent..<due]) }
                 sent = due
                 try? await Task.sleep(for: .milliseconds(5))
