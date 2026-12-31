@@ -752,13 +752,13 @@ object ProviderExecutor {
             cached.subtitles.forEach(onSubtitle)
             return cached
         }
-        if (refresh) return resolveLinks(provider, data, onLink, onSubtitle, refresh = true, budgetMs = budgetMs, revision = revision)
-        return joinLinksFlight(provider, data, onLink, onSubtitle, budgetMs, revision)
+        return joinLinksFlight(provider, data, onLink, onSubtitle, refresh, budgetMs, revision)
     }
 
     /**
      * One resolution shared by identical requests in flight: the
-     * same provider, data and budget, without `refresh`. A request that
+     * same provider, data and budget. A refresh starts its own, which later
+     * requests join. A request that
      * arrives while one runs joins it: it receives every link and subtitle
      * found so far, in order, then follows live, and gets the same complete
      * response. The resolution runs outside any one caller, so a caller that
@@ -788,10 +788,11 @@ object ProviderExecutor {
         data: String,
         onLink: (StreamLinkDto) -> Unit,
         onSubtitle: (SubtitleDto) -> Unit,
+        refresh: Boolean,
         budgetMs: Long?,
         revision: Long,
     ): LinksResponseDto {
-        val key = "${linksCacheKey(provider, data)}\u0000${budgetMs ?: ""}"
+        val key = "${linksCacheKey(provider, data)}\u0000${budgetMs ?: ""}\u0000$revision"
         // Unlimited, so reporting never waits on a slow caller.
         val channel = Channel<Any>(Channel.UNLIMITED)
         val flight = synchronized(linksFlights) {
@@ -802,7 +803,7 @@ object ProviderExecutor {
             if (running == null) {
                 flight.job = flightScope.launch {
                     try {
-                        flight.result.complete(resolveLinks(provider, data, refresh = false, budgetMs = budgetMs, revision = revision,
+                        flight.result.complete(resolveLinks(provider, data, refresh = refresh, budgetMs = budgetMs, revision = revision,
                             onLink = { report(flight, it) }, onSubtitle = { report(flight, it) }))
                     } catch (failure: Throwable) {
                         flight.result.completeExceptionally(failure)

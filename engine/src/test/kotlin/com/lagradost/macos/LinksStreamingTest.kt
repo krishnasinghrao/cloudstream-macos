@@ -161,6 +161,28 @@ class LinksStreamingTest {
     }
 
     @Test
+    fun `a refresh runs anew, is joined by later requests and never waits for a slow reader`() = runBlocking {
+        val api = GatedApi("Refresh-${System.nanoTime()}")
+        val before = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-refresh", onLink = {}, onSubtitle = {}) }
+        api.firstSent.await()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val refresh = async(Dispatchers.IO) {
+            ProviderExecutor.loadLinksStreaming(api, "episode-refresh", onLink = { reading.await() }, onSubtitle = {}, refresh = true)
+        }
+        withTimeout(5_000) { while (api.calls.get() < 2) delay(10) }
+        val later = async(Dispatchers.IO) { ProviderExecutor.loadLinksStreaming(api, "episode-refresh", onLink = {}, onSubtitle = {}) }
+        api.release.complete(Unit)
+        try {
+            withTimeout(5_000) {
+                assertEquals(listOf("second", "first"), before.await().links.map { it.source })
+                assertEquals(listOf("second", "first"), later.await().links.map { it.source }, "the refresh's reader is still at its first link")
+            }
+        } finally { reading.countDown() }
+        assertEquals(listOf("second", "first"), refresh.await().links.map { it.source })
+        assertEquals(2, api.calls.get())
+    }
+
+    @Test
     fun `links are reported progressively before resolution completes`() = runBlocking {
         val api = StagedApi("Staged-${System.nanoTime()}")
         val arrivals = mutableListOf<Pair<String, Long>>()
