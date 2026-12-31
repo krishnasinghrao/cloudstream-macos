@@ -635,26 +635,33 @@ object ProviderExecutor {
     /**
      * A partial result (links found while a mirror failed) is kept this long:
      * reopening the title, a retry or the next episode within a minute or so
-     * starts from those links instead of scraping again. Never one cut short
-     * by its time limit, which a longer limit could improve on.
+     * starts from those links instead of scraping again. One cut short by its
+     * time limit counts only for a request that allows no more time than that.
      */
     internal const val PARTIAL_LINKS_CACHE_TTL_MS = 90_000L
     private const val LINKS_CACHE_MAX_ENTRIES = 64
 
-    private data class CachedLinks(val response: LinksResponseDto, val storedAt: Long, val ttlMs: Long = LINKS_CACHE_TTL_MS)
+    /** [budgetMs] is the time the request allowed; see [linksBudget]. */
+    private data class CachedLinks(val response: LinksResponseDto, val storedAt: Long, val budgetMs: Long) {
+        val ttlMs = if (response.failures.isEmpty()) LINKS_CACHE_TTL_MS else PARTIAL_LINKS_CACHE_TTL_MS
+        val cutShort = response.failures.any { it.code == "timeout" || it.code == "network_timeout" }
+    }
+
+    /** The time a request allows; without a limit of its own, all that the extension wants. */
+    private fun linksBudget(budgetMs: Long?): Long = budgetMs?.coerceIn(1_000L, 45_000L) ?: Long.MAX_VALUE
 
     private val linksCache = AnswerCache<CachedLinks>(LINKS_CACHE_MAX_ENTRIES) { it.response.textLength() }
 
     private fun linksCacheKey(provider: MainAPI, data: String) = "${PluginBridge.providerId(provider)}\u0000$data"
 
-    private fun cachedLinks(provider: MainAPI, data: String): LinksResponseDto? = synchronized(linksCache) {
+    private fun cachedLinks(provider: MainAPI, data: String, budgetMs: Long?): LinksResponseDto? = synchronized(linksCache) {
         val key = linksCacheKey(provider, data)
         val entry = linksCache[key] ?: return null
         if (now() - entry.storedAt > entry.ttlMs) {
             linksCache.remove(key)
             return null
         }
-        entry.response
+        entry.response.takeUnless { entry.cutShort && linksBudget(budgetMs) > entry.budgetMs }
     }
 
     private var linksRevision = 0L
@@ -662,22 +669,14 @@ object ProviderExecutor {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 256
     }
 
-    private fun storeLinks(provider: MainAPI, data: String, response: LinksResponseDto, revision: Long) {
+    private fun storeLinks(provider: MainAPI, data: String, response: LinksResponseDto, revision: Long, budgetMs: Long?) {
         // Never cache an empty resolution: a transient scrape failure would
         // otherwise pin "no streams" for the whole TTL.
         if (response.links.isEmpty()) return
         synchronized(linksCache) {
             val key = linksCacheKey(provider, data)
-            if (linksRevisions[key] == revision) linksCache[key] = CachedLinks(response, now(), linksTtl(response) ?: return)
+            if (linksRevisions[key] == revision) linksCache[key] = CachedLinks(response, now(), linksBudget(budgetMs))
         }
-    }
-
-    /** How long a resolution is kept: in full, as partial, or (null) not at all. */
-    internal fun linksTtl(response: LinksResponseDto): Long? = when {
-        response.links.isEmpty() -> null
-        response.failures.isEmpty() -> LINKS_CACHE_TTL_MS
-        response.failures.any { it.code == "timeout" || it.code == "network_timeout" } -> null
-        else -> PARTIAL_LINKS_CACHE_TTL_MS
     }
 
     /**
@@ -747,7 +746,7 @@ object ProviderExecutor {
             if (refresh) { linksCache.remove(key); linksRevisions[key] = ++linksRevision }
             linksRevisions.getOrPut(key) { ++linksRevision }
         }
-        (if (refresh) null else cachedLinks(provider, data))?.let { cached ->
+        (if (refresh) null else cachedLinks(provider, data, budgetMs))?.let { cached ->
             cached.links.forEach(onLink)
             cached.subtitles.forEach(onSubtitle)
             return cached
@@ -857,7 +856,7 @@ object ProviderExecutor {
         var thrown = false
         try {
             safeProvider(provider, "loadLinks") {
-                val budget = minOf(OperationBudget.forHint(provider.loadLinksTimeoutMs), budgetMs?.coerceIn(1_000L, 45_000L) ?: Long.MAX_VALUE)
+                val budget = minOf(OperationBudget.forHint(provider.loadLinksTimeoutMs), linksBudget(budgetMs))
                 if (provider is RemoteProvider) {
                     // The worker enforces [budget] itself and reports what it
                     // found; the host deadline adds the transport margin, as for
@@ -902,7 +901,7 @@ object ProviderExecutor {
             links = finalLinks, subtitles = remote?.subtitles ?: synchronized(subtitles) { subtitles.values.toList() },
             failures = failures, outcome = if (failures.isEmpty()) "success" else if (finalLinks.isEmpty()) "failure" else "partial",
             skipped = skipped)
-        storeLinks(provider, data, response, revision)
+        storeLinks(provider, data, response, revision, budgetMs)
         return response
     }
 
