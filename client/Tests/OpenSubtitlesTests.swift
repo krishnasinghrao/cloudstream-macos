@@ -351,6 +351,32 @@ final class OpenSubtitlesTests: XCTestCase {
         XCTAssertNil(files.chosen(for: "unknown"))
     }
 
+    func testEachProfileHasItsOwnFiles() throws {
+        let checked = try SubtitleText.check(server.with { $0.file })
+        let first = SubtitleFiles.forProfile(storeName: "first-" + suite), second = SubtitleFiles.forProfile(storeName: "second-" + suite)
+        defer { SubtitleFiles.removeFolder(storeName: "second-" + suite) }
+        _ = try first.save(checked, of: subtitle(), for: "film")
+        XCTAssertTrue(second.saved(for: "film").isEmpty)
+        _ = try second.save(checked, of: subtitle(), for: "film")
+        SubtitleFiles.removeFolder(storeName: "first-" + suite)
+        XCTAssertTrue(first.saved(for: "film").isEmpty)
+        XCTAssertEqual(second.saved(for: "film").count, 1)
+        SubtitleFiles.removeFolder(storeName: "..")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: SubtitleFiles.defaultRoot.path))
+    }
+
+    func testFilesOfTheTimeBeforeGoToTheMainProfile() throws {
+        let root = directory.appendingPathComponent("shared")
+        _ = try SubtitleFiles(root: root).save(try SubtitleText.check(server.with { $0.file }), of: subtitle(), for: "film")
+        let other = SubtitleFiles(root: root.appendingPathComponent("CloudStreamMac-Profile-1"))
+        _ = try other.save(try SubtitleText.check(server.with { $0.file }), of: subtitle(), for: "show")
+        SubtitleFiles.adoptShared(in: root)
+        SubtitleFiles.adoptShared(in: root)
+        XCTAssertEqual(SubtitleFiles(root: root.appendingPathComponent(LibraryStore.defaultStoreName)).saved(for: "film").count, 1)
+        XCTAssertTrue(SubtitleFiles(root: root).saved(for: "film").isEmpty)
+        XCTAssertEqual(other.saved(for: "show").count, 1, "another profile's folder stays")
+    }
+
     // MARK: Limits and account
 
     @MainActor
