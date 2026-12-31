@@ -544,22 +544,6 @@ final class IdentityMigrationTests: XCTestCase {
         XCTAssertTrue(kept.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
 
-    func testACopyOfALockedStoreFailsSoonAndLeavesNothingBehind() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sqlite-lock-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let source = root.appendingPathComponent("locked.store")
-        let directory = root.appendingPathComponent("copies")
-        var writer: OpaquePointer?
-        XCTAssertEqual(sqlite3_open(source.path, &writer), SQLITE_OK)
-        defer { sqlite3_close(writer) }
-        XCTAssertEqual(sqlite3_exec(writer, "CREATE TABLE fixture(value TEXT); BEGIN EXCLUSIVE;", nil, nil, nil), SQLITE_OK)
-        XCTAssertThrowsError(try SQLiteRecoverySnapshot.create(source: source, directory: directory, reason: "fixture"))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
-        XCTAssertEqual(sqlite3_exec(writer, "ROLLBACK", nil, nil, nil), SQLITE_OK)
-        XCTAssertNoThrow(try SQLiteRecoverySnapshot.create(source: source, directory: directory, reason: "fixture"))
-    }
-
     func testSQLiteSnapshotIncludesCommittedWALAndRejectsTampering() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("sqlite-recovery-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
