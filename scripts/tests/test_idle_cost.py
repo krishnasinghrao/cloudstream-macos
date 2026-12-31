@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import idle_cost  # noqa: E402
 
 
-def result(app=(0.1, 0.5), engine=(0.2, 17), display=False, memory=(110, 73)):
+def result(app=(0.1, 0.5), engine=(0.2, 17), display=False, memory=(43, 56)):
     rows = {who: {"cpu_percent": cost[0], "wakeups_per_second": cost[1], "memory_mb": held}
             for who, cost, held in (("app", app, memory[0]), ("engine", engine, memory[1])) if cost}
     return {"processes": rows, "display_on": display}
@@ -32,9 +32,9 @@ class IdleCostTests(unittest.TestCase):
         self.assertIn("engine used 9.00 %", idle_cost.over_limit("home-minimized", result(engine=(9, 17)))[0])
         self.assertIn("wasn't there", idle_cost.over_limit("closed", result(engine=None))[0])
 
-    def test_twice_the_memory_is_refused_until_a_video_was_opened(self):
+    def test_much_more_memory_is_refused_until_a_video_was_opened(self):
         self.assertEqual(idle_cost.over_limit("home-front", result(memory=(250, 150))),
-                         ["home-front: the app and the engine hold 400 MB, more than 320 MB"])
+                         ["home-front: the app and the engine hold 400 MB, more than 150 MB"])
         self.assertEqual(idle_cost.over_limit("paused", result(memory=(250, 150))), [])
 
     def test_a_process_that_is_ending_is_left_out(self):

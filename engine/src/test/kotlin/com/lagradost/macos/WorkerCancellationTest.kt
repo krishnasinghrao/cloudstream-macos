@@ -298,6 +298,29 @@ class WorkerCancellationTest {
         }
     }
 
+    @Test fun `a site that just failed its check is refused at once and takes no turn`() = runBlocking<Unit> {
+        val exit = CompletableDeferred<Unit>()
+        val asked = java.util.concurrent.LinkedBlockingQueue<CompletableDeferred<String?>>()
+        val worker = WorkerClient("refused-fixture", listOf("/usr/bin/python3", script.path, home.path), home,
+            solve = { CompletableDeferred<String?>().also { asked += it }.await() },
+            onExit = { _, _, _ -> exit.complete(Unit) })
+        try {
+            val first = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(5_000, "first", solves = 2), 20_000) }
+            until { asked.size == 2 }
+            SolveBridge.fail(SolveBridge.newTask("https://challenge.example/0", shared = false, installation = "refused-fixture").taskId)
+            val second = async(Dispatchers.IO) { worker.call(Op.SEARCH, request(5_000, "second", solves = 1), 20_000) }
+            delay(300)
+            asked.first().complete("a=1")
+            delay(300)
+            assertEquals(2, asked.size, "it doesn't wait for a free turn")
+            assertEquals(JsonPrimitive("first"), first.await())
+            assertEquals(JsonPrimitive("second"), second.await())
+        } finally {
+            worker.kill("test cleanup")
+            withTimeout(5_000) { exit.await() }
+        }
+    }
+
     private companion object {
         /** Answers each request on its own thread after `sleepMs`; records and ignores `cancel`. */
         val WORKER = """

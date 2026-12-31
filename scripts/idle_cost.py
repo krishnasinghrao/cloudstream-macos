@@ -38,9 +38,9 @@ LIMITS = {"home-front": IDLE, "home-minimized": IDLE, "home-hidden": IDLE, "paus
 # The engine runs without a window of its own: the same in every state. It wakes
 # about 18 times a second.
 ENGINE = (1.5, 30)
-# MB, the app and its engine together with no video opened yet: twice the goal in
-# docs/Rules.md, because GitHub's Macs differ. It is there to notice a doubling.
-MEMORY = 320
+# MB, the app and its engine together with no video opened yet: they held 100
+# on GitHub's Macs in December 2026. It is there to notice a jump.
+MEMORY = 150
 
 
 def over_limit(name, result):
