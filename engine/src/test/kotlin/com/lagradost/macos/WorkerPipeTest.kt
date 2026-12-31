@@ -621,6 +621,30 @@ class WorkerPipeTest {
         }
     }
 
+    @Test fun `whether another extension names a host is answered at once while every extraction slot is taken`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-unclaimed-").toFile()
+        val exited = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val script = """
+            for index in range(${WorkerClient.MAX_NESTED_EXTRACTS}): send({'id':-1-index,'type':'extract','payload':{'url':'https://host.example/%d'%index,'budgetMs':15000}})
+            send({'id':-100,'type':'extract','payload':{'url':'https://nobody.example/','budgetMs':15000,'exactOnly':True}})
+            first=read()
+            send({'id':call['id'],'type':'result','payload':[first['id'],first.get('code')]})
+            sys.stdin.buffer.read()
+        """
+        val client = WorkerClient("unclaimed", listOf("python3", "-c", FRAMES + script.trimIndent()), home, solve = { null },
+            extract = { finish.await(); LinksResponseDto(provider = "extractor") }, claimsExactly = { "nobody" !in it },
+            onExit = { _, _, _ -> exited.complete(Unit) })
+        try {
+            assertEquals(JsonArray(listOf(JsonPrimitive(-100), JsonPrimitive("unclaimed"))), client.call(Op.LINKS, JsonNull, 20_000))
+        } finally {
+            finish.complete(Unit)
+            client.kill("test cleanup")
+            withTimeout(5_000) { exited.await() }
+            home.deleteRecursively()
+        }
+    }
+
     /** For each `links` call asks for three pages and five extractions of a site named by the payload; lists the answers it got. */
     private val asking = """
         answers=[]

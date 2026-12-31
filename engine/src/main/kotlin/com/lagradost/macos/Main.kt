@@ -131,9 +131,6 @@ fun main(args: Array<String>) {
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
         com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
         com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
-        // Extractors of one extension serve every extension's providers.
-        ExtractorRouter.install()
-        MediaResolveBridge.install()
         DaemonLog.info("extensions.isolation", mapOf("mode" to "worker", "sandboxed" to runtime.sandboxed))
     }
 

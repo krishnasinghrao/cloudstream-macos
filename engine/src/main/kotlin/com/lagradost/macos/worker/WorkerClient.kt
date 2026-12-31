@@ -59,6 +59,8 @@ internal class WorkerClient(
     private val extract: suspend (ExtractRequest) -> com.lagradost.macos.models.LinksResponseDto = {
         com.lagradost.macos.models.LinksResponseDto(provider = "extractor")
     },
+    /** Whether another extension ships an extractor that names the address's very host. */
+    private val claimsExactly: (url: String) -> Boolean = { false },
     /** Called once when the process exits; [expected] is false for crashes and kills. */
     private val onExit: (client: WorkerClient, expected: Boolean, reason: String) -> Unit,
     /** Called when the worker is marked for recycling and has no call left. */
@@ -473,6 +475,8 @@ internal class WorkerClient(
     private suspend fun answerExtract(id: Long, request: ExtractRequest) {
         val live = liveCallRemainingMs()
         if (live < MIN_SOLVE_BUDGET_MS) return refuse(id, "Extraction request refused", "no_live_call")
+        // Asked for nearly every mirror and mostly answered with no: never behind the extractions that run.
+        if (request.exactOnly && !claimsExactly(request.url)) return refuse(id, "No extractor names this host", "unclaimed")
         val budget = minOf(request.budgetMs ?: com.lagradost.macos.OperationBudget.DEFAULT_MS, live)
         try {
             val response = admitted(extractSlots, budget) { remaining -> extract(request.copy(budgetMs = remaining)) }

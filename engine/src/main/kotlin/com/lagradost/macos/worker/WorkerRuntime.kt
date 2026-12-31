@@ -230,6 +230,7 @@ internal class WorkerHandle(
                 // The worker's agent is not used: the app's WebKit always solves as SolveBridge.SOLVER_USER_AGENT.
                 solve = { request -> SolveBridge.solveForWorker(request.targetUrl, record.id) },
                 extract = { request -> com.lagradost.macos.ExtractorRouter.answer(record.id, request) },
+                claimsExactly = { url -> com.lagradost.macos.ExtractorRouter.claimsExactly(url, record.id) },
                 resolveMedia = { spec -> com.lagradost.macos.MediaResolveBridge.resolve(spec) },
                 webView = { request -> com.lagradost.macos.WebViewSessionBridge.handle(views, request) },
                 onExit = { exited, expected, reason ->
@@ -1343,7 +1344,11 @@ internal class RemoteProvider(val handle: WorkerHandle, private val descriptor: 
         fun cleanSubtitle(subtitle: SubtitleDto): SubtitleDto {
             val url = com.lagradost.macos.MediaResourcePolicy.normalizedURL(subtitle.url)
             com.lagradost.macos.MediaResourcePolicy.remoteURL(url, "subtitle.url")
-            return subtitle.copy(url = URLSanitizer.sanitizeStream(url))
+            // Without headers that can't be sent it may still load, as before.
+            val headers = runCatching {
+                com.lagradost.macos.MediaResourcePolicy.normalizedHeaders(subtitle.headers).also(com.lagradost.macos.MediaResourcePolicy::headers)
+            }.getOrDefault(emptyMap())
+            return subtitle.copy(url = URLSanitizer.sanitizeStream(url), headers = headers)
         }
 
         const val MAX_RESULTS = 500

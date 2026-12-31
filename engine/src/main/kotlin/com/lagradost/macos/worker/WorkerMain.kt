@@ -57,7 +57,8 @@ internal object WorkerMain {
         val input = DataInputStream(BufferedInputStream(System.`in`))
         ProviderExecutor.remembersAnswers = false
         SolveBridge.remoteSolver = ::requestSolve
-        com.lagradost.cloudstream3.utils.ExtractorRouting.fallback = ::requestExtract
+        com.lagradost.cloudstream3.utils.ExtractorRouting.exact = { url, referer, onSubtitle, onLink -> requestExtract(url, referer, exactOnly = true, onSubtitle, onLink) }
+        com.lagradost.cloudstream3.utils.ExtractorRouting.fallback = { url, referer, onSubtitle, onLink -> requestExtract(url, referer, exactOnly = false, onSubtitle, onLink) }
         com.lagradost.cloudstream3.network.WebViewHost.resolver = ::requestMedia
         com.lagradost.macos.WebViewSessions.transport = ::requestWebView
         while (true) {
@@ -319,12 +320,12 @@ internal object WorkerMain {
     }
 
     /**
-     * `loadExtractor` fallback: no extractor in this process claims the
-     * URL, so ask the control plane to route it to the extension that registered
-     * one. Route state comes from the current call (a routed `extract`) or
-     * starts here.
+     * `loadExtractor` asks the control plane to route a URL to the extension
+     * that registered an extractor for it: with [exactOnly] when none in this
+     * process names its host, without when none here is even alike. Route state
+     * comes from the current call (a routed `extract`) or starts here.
      */
-    private suspend fun requestExtract(url: String, referer: String?,
+    private suspend fun requestExtract(url: String, referer: String?, exactOnly: Boolean,
         onSubtitle: (com.lagradost.cloudstream3.SubtitleFile) -> Unit,
         onLink: (com.lagradost.cloudstream3.utils.ExtractorLink) -> Unit): Boolean {
         // An address the engine would route nowhere, such as a whole page passed by mistake, is not sent.
@@ -334,7 +335,7 @@ internal object WorkerMain {
         val remaining = route.remainingMs()
         if (route.hops >= com.lagradost.macos.ExtractorRouter.MAX_HOPS || remaining < com.lagradost.macos.ExtractorRouter.MIN_BUDGET_MS) return false
         val payload = FrameCodec.json.encodeToJsonElement(ExtractRequest.serializer(),
-            ExtractRequest(url, referer?.take(com.lagradost.macos.ExtractorRouter.MAX_URL_LENGTH), route.visited.toList(), route.hops, remaining))
+            ExtractRequest(url, referer?.take(com.lagradost.macos.ExtractorRouter.MAX_URL_LENGTH), route.visited.toList(), route.hops, remaining, exactOnly))
         val answer = request(Op.EXTRACT, payload, remaining + com.lagradost.macos.OperationBudget.WORKER_MARGIN_MS)
             ?.takeIf { it.type == Op.RESULT } ?: return false
         val response = runCatching { decode<com.lagradost.macos.models.LinksResponseDto>(answer.payload) }.getOrNull() ?: return false
