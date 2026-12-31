@@ -107,6 +107,8 @@ fun main(args: Array<String>) {
     // Local structured logging (SEC-03) — first, so everything after is recorded.
     DaemonLog.init()
     DaemonLog.info("daemon.starting", mapOf("ipcVersion" to HealthDto.IPC_VERSION))
+    // Older versions kept a record of what was used here, titles' sources included; nothing reads it now.
+    runCatching { java.io.File(CloudDirs.stateDir, "worker-usage.json").delete() }
     Metrics.startedAtMs // initialize the uptime clock at launch, not at the first /health request
 
     // Persisted state: repositories, disabled providers, overrides, network.
@@ -118,8 +120,6 @@ fun main(args: Array<String>) {
         RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
         com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, generation, reason -> RepositoryService.installations.quarantine(id, generation, reason) }
         Runtime.getRuntime().addShutdownHook(Thread({
-            // A small file, written before waiting on the workers.
-            com.lagradost.macos.worker.WorkerWarmth.save()
             com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
         }, "worker-pool-shutdown"))
         com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
@@ -157,10 +157,6 @@ fun main(args: Array<String>) {
                 DaemonLog.info("extensions.restored", mapOf("phase" to result.phase, "restored" to result.restored,
                     "failed" to result.failed, "quarantined" to result.quarantined))
                 RepositoryService.installations.collectGarbage()
-                // The extensions used most, and those the library relies on, start ahead.
-                com.lagradost.macos.worker.WorkerWarmth.start(com.lagradost.macos.worker.WorkerPool.scope, handles = {
-                    PluginBridge.allProviders().filterIsInstance<com.lagradost.macos.worker.RemoteProvider>().map { it.handle }.distinct()
-                })
             } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 DaemonLog.error("extensions.restore_failed", mapOf("error" to failure.javaClass.simpleName))

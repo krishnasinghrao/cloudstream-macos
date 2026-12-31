@@ -227,7 +227,6 @@ class ExtensionRoutesTest {
             assertEquals("invalid request", first.json.obj().str("error"))
         } finally {
             com.lagradost.cloudstream3.APIHolder.allProviders.remove(api)
-            com.lagradost.macos.worker.WorkerWarmth.forget(id)
         }
     }
 

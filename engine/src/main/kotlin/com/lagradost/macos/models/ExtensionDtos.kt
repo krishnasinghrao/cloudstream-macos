@@ -371,10 +371,8 @@ data class WorkerLimitsDto(
     val maxRunning: Int,
     val overflow: Int,
     val runningWorkers: Int,
-    val keepWarm: Int,
     val physicalMemoryBytes: Long? = null,
     val maxIdleResidentBytes: Long,
     val idleStopMs: Long,
-    val warmIdleStopMs: Long,
 )
 

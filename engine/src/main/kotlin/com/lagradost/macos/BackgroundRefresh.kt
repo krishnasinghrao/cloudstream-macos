@@ -17,19 +17,16 @@ internal object BackgroundRefresh {
     const val INITIAL_DELAY_MS = 30_000L
     /**
      * An automatic update never replaces an extension that is in use: one
-     * running a call, kept for the player, or used in the last [IN_USE_MS].
-     * Replacing it stops its worker, so the next search, play or next
-     * episode had to start the new version from cold (about 9 s). Held
-     * updates are tried again every [DEFERRED_RETRY_MS].
+     * running a call or kept for the player. Held updates are tried again
+     * every [DEFERRED_RETRY_MS].
      */
-    const val IN_USE_MS = 15 * 60_000L
     const val DEFERRED_RETRY_MS = 20 * 60_000L
 
     data class Result(val at: Long, val repositories: Int, val syncFailures: Int, val updated: List<String>, val updateFailures: List<String>,
         val deferred: List<String> = emptyList())
 
     /** Whether an extension is in use (tests replace it). */
-    @Volatile internal var inUse: (String) -> Boolean = { id -> com.lagradost.macos.worker.WorkerPool.isInUse(id, IN_USE_MS) }
+    @Volatile internal var inUse: (String) -> Boolean = { id -> com.lagradost.macos.worker.WorkerPool.isInUse(id) }
 
     @Volatile var last: Result? = null
         private set
@@ -96,6 +93,6 @@ internal object BackgroundRefresh {
     /** Tests only. */
     internal fun resetForTest() {
         last = null
-        inUse = { id -> com.lagradost.macos.worker.WorkerPool.isInUse(id, IN_USE_MS) }
+        inUse = { id -> com.lagradost.macos.worker.WorkerPool.isInUse(id) }
     }
 }

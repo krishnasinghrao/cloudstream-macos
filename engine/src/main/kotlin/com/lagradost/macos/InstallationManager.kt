@@ -90,7 +90,7 @@ internal class InstallationManager(
     private val fetcher: RepositoryFetcher,
     private val proofs: InstallationProofStore = InstallationProofStore(),
     /** Whether a call or the player still needs the extension's running worker. */
-    private val inUse: (id: String) -> Boolean = { com.lagradost.macos.worker.WorkerPool.isInUse(it, recentMs = 0) },
+    private val inUse: (id: String) -> Boolean = { com.lagradost.macos.worker.WorkerPool.isInUse(it) },
     /** How often relearning looks whether the extension is still in use. */
     private val inUseRecheckMs: Long = 5_000,
     /** Monotonic, so that a Mac that slept doesn't count the time (tests replace it). */
@@ -436,8 +436,6 @@ internal class InstallationManager(
         errors.remove(id)
         forgetProviderChanges(id)
         if (removeData) ExtensionStorage.delete(id)
-        // A removed extension is no longer ranked for starting ahead.
-        com.lagradost.macos.worker.WorkerWarmth.forget(id)
         AuditLog.record("extension.uninstall", mapOf("installation" to id, "repository" to record.repositoryUrl,
             "extension" to record.internalName, "sha256" to record.artifactHash), actor)
         collectGarbage()

@@ -68,8 +68,6 @@ internal class WorkerHandle(
     private val initTimeoutMs: Long = INIT_TIMEOUT_MS,
 ) {
     private val lifecycleLock = Any()
-    /** Its worker was stopped for working while nobody asked it for anything: not started ahead until it is asked again. */
-    @Volatile var restless = false
     private val callers = java.util.concurrent.atomic.AtomicInteger()
     val awaitingOrActiveCalls: Int get() = callers.get()
     private val expected = java.util.concurrent.atomic.AtomicInteger()
@@ -425,8 +423,6 @@ internal class WorkerHandle(
     suspend fun <T> call(type: String, request: JsonElement, serializer: KSerializer<T>, timeoutMs: Long,
         waitForCapacity: Boolean = true, onEvent: ((JsonElement) -> Unit)? = null): T {
         callers.incrementAndGet()
-        restless = false
-        WorkerPool.noteDemand()
         if (type == Op.DETAILS || type == Op.LINKS) lastTitleUse = System.currentTimeMillis()
         try {
             while (true) {
@@ -493,69 +489,8 @@ internal object WorkerPool {
     private val defaultLimits = limitsFor(physicalMemoryBytes)
 
     @Volatile var maxRunning = defaultLimits.first
-    /** An idle worker stops after this long; see [keepWarm] for the recent ones. */
+    /** An idle worker stops after this long, whoever used it: the next start takes about a second. */
     @Volatile var idleStopMs = 5 * 60_000L
-    /**
-     * The most recently used workers stay this long instead: a worker's cold
-     * start costs about 9 s even with the class archive (13 Dec log), and the
-     * extensions just used are the ones a user comes back to. The rest still
-     * stop after [idleStopMs], and the memory checks apply to all of them.
-     */
-    @Volatile var warmIdleStopMs = DEFAULT_WARM_IDLE_STOP_MS
-    /**
-     * The best-ranked extensions (WorkerWarmth: use, library titles, recency)
-     * stay running this long when idle, and are started ahead.
-     */
-    const val DEFAULT_WARM_IDLE_STOP_MS = 3 * 60 * 60_000L
-    /** How many of the best-ranked workers [warmIdleStopMs] covers, by this Mac's memory. */
-    @Volatile var keepWarm = WorkerWarmth.keepWarmCount(physicalMemoryBytes, defaultLimits.first)
-    /**
-     * With no call to any extension for this long, nobody uses the app: it is
-     * minimized, or open behind other work. Nothing is kept warm then, and
-     * nothing started ahead. The first call after it brings the warm ones back.
-     */
-    @Volatile var restAfterMs = DEFAULT_REST_AFTER_MS
-    const val DEFAULT_REST_AFTER_MS = 15 * 60_000L
-    @Volatile private var lastDemand = System.currentTimeMillis()
-
-    fun isResting(now: Long = System.currentTimeMillis()): Boolean = now - lastDemand > restAfterMs
-
-    /** An extension is asked for something. */
-    internal fun noteDemand(now: Long = System.currentTimeMillis()) {
-        val rested = isResting(now)
-        lastDemand = now
-        if (rested && !shuttingDown) scope.launch { WorkerWarmth.wake() }
-    }
-
-    /**
-     * An idle worker that uses more of a processor core than this is stopped,
-     * warm or not: an extension's own timers and threads go on after its last
-     * call.
-     */
-    @Volatile var maxIdleCpuShare = DEFAULT_MAX_IDLE_CPU_SHARE
-    const val DEFAULT_MAX_IDLE_CPU_SHARE = 0.05
-    /** By PID: the time used when it was last looked at, and when. Only the reaper uses it. */
-    private val idleCpu = HashMap<Long, Pair<Long, Long>>()
-
-    /**
-     * Which of [idle] worked through the time since the last look, in percent
-     * of a core. One that was called since then starts over.
-     */
-    private fun busyWhileIdle(idle: List<Pair<Reservation, Long>>, usage: Map<Long, ProcessUsage>, now: Long): Map<Reservation, Int> {
-        val before = HashMap(idleCpu)
-        idleCpu.clear()
-        return idle.mapNotNull { (slot, pid) ->
-            val used = usage[pid]?.cpuMs ?: return@mapNotNull null
-            idleCpu[pid] = used to now
-            val (then, at) = before[pid] ?: return@mapNotNull null
-            val elapsed = now - at
-            if (elapsed < MIN_CPU_WINDOW_MS || (slot.client?.lastUsed ?: now) > at) return@mapNotNull null
-            val share = (used - then).toDouble() / elapsed
-            if (share > maxIdleCpuShare) slot to (share * 100).toInt() else null
-        }.toMap()
-    }
-    private const val MIN_CPU_WINDOW_MS = 30_000L
-
     /**
      * An idle worker whose resident memory has grown past this is restarted:
      * long sessions with many loaded classes and caches
@@ -568,10 +503,8 @@ internal object WorkerPool {
     /** A worker that answered this recently is likely to be asked again. */
     const val RECENT_USE_MS = 2 * 60_000L
     const val RECYCLE_GRACE_MS = RECENT_USE_MS
-    /** What a process holds in memory, and the processor time it has used since it began. */
-    internal data class ProcessUsage(val residentBytes: Long, val cpuMs: Long = 0)
-    /** Usage of each process by PID, measured together; unknown ones are absent (tests replace it). */
-    @Volatile internal var processUsage: (List<Long>) -> Map<Long, ProcessUsage> = ::measuredUsage
+    /** What each process holds in memory, by PID, measured together; unknown ones are absent (tests replace it). */
+    @Volatile internal var residentBytes: (List<Long>) -> Map<Long, Long> = ::measuredResidentBytes
     /** Workers allowed past [maxRunning] while every running one is busy. */
     @Volatile var overflow = defaultLimits.second
     /**
@@ -610,11 +543,9 @@ internal object WorkerPool {
             maxRunning = maxRunning,
             overflow = overflow,
             runningWorkers = runningCount(),
-            keepWarm = keepWarm,
             physicalMemoryBytes = physicalMemoryBytes,
             maxIdleResidentBytes = maxIdleResidentBytes,
             idleStopMs = idleStopMs,
-            warmIdleStopMs = warmIdleStopMs,
         )
     /**
      * How long a start may wait for a busy worker to finish before capacity is
@@ -664,11 +595,11 @@ internal object WorkerPool {
         private set
     val isShuttingDown: Boolean get() = shuttingDown
 
-    /** Whether [installationId]'s worker runs or starts for a call, is pinned, or was used within [recentMs]. */
-    fun isInUse(installationId: String, recentMs: Long, now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
+    /** Whether [installationId]'s worker runs or starts for a call, or is pinned for the player. */
+    fun isInUse(installationId: String, now: Long = System.currentTimeMillis()): Boolean = synchronized(poolLock) {
         reservations.values.any { slot ->
             slot.handle.record.id == installationId && slot.state != State.RELEASED &&
-                (slot.calls > 0 || slot.handle.awaitingOrActiveCalls > 0 || isPinned(slot.handle, now) || now - (slot.client?.lastUsed ?: 0L) < recentMs)
+                (slot.calls > 0 || slot.handle.awaitingOrActiveCalls > 0 || isPinned(slot.handle, now))
         }
     }
 
@@ -771,19 +702,14 @@ internal object WorkerPool {
     /**
      * The idle worker to stop for another one, or null: among those with a
      * queued call only if [expectingCall], else never one of them. First any
-     * unused for [RECENT_USE_MS]; of the recent ones the extensions worth
-     * keeping running (WorkerWarmth) and the one whose title is open go last.
-     * The caller holds [poolLock].
+     * unused for [RECENT_USE_MS]; of the recent ones the one whose title is
+     * open goes last. The caller holds [poolLock].
      */
     private fun idleVictim(now: Long, expectingCall: Boolean): Reservation? {
         val idle = reservations.values.filter { isIdle(it) && !isPinned(it.handle, now) && it.handle.expectsCall == expectingCall }
-        if (idle.size < 2) return idle.firstOrNull()
-        val warm = WorkerWarmth.ranked(reservations.values.filter { it.state == State.RUNNING }.map { it.handle }, now)
-            .take(keepWarm.coerceAtLeast(0)).toSet()
         return idle.minWithOrNull(compareBy<Reservation>(
             { usedRecently(it, now) },
             { now - it.handle.lastTitleUse < RECENT_USE_MS },
-            { it.handle in warm },
             { it.client?.lastUsed ?: 0L },
         ))
     }
@@ -968,18 +894,6 @@ internal object WorkerPool {
         DaemonLog.info("worker.unpinned", mapOf("installation" to pin.handle.installationId))
     }
 
-    /**
-     * Starts [handle]'s worker in the background so the first request finds it
-     * running (the Home provider while the app starts). A retired
-     * handle, a running worker or a pool that is shutting down is left alone.
-     */
-    fun warm(handle: WorkerHandle): Boolean {
-        if (handle.retired || handle.running || shuttingDown) return false
-        scope.launch { runCatching { handle.ensure() } }
-        DaemonLog.info("worker.warm", mapOf("installation" to handle.installationId))
-        return true
-    }
-
     fun unpinAll() {
         val dropped = synchronized(poolLock) { pins.values.toList().also { pins.clear() } }
         dropped.forEach { DaemonLog.info("worker.unpinned", mapOf("installation" to it.handle.installationId, "reason" to "all")) }
@@ -998,64 +912,46 @@ internal object WorkerPool {
         val due = candidates.mapNotNull { (slot, pid) ->
             if (pid == null || now - (slot.client?.lastUsed ?: now) < RECYCLE_GRACE_MS) null else slot to pid
         }
-        val usage = if (due.isEmpty()) emptyMap() else processUsage(due.map { it.second })
+        val sizes = if (due.isEmpty()) emptyMap() else residentBytes(due.map { it.second })
         val oversized = due.mapNotNull { (slot, pid) ->
-            val bytes = usage[pid]?.residentBytes ?: return@mapNotNull null
-            if (bytes > maxIdleResidentBytes) slot to bytes else null
+            sizes[pid]?.takeIf { it > maxIdleResidentBytes }?.let { slot to it }
         }.toMap()
-        val busy = busyWhileIdle(due, usage, now)
         val victims = synchronized(poolLock) {
-            val running = reservations.values.filter { it.state == State.RUNNING && it.client != null }
-            val warm = if (isResting(now)) emptySet()
-                else WorkerWarmth.ranked(running.map { it.handle }, now).take(keepWarm.coerceAtLeast(0)).toSet()
-            val recent = running.filter { it.handle in warm }.toSet()
             reservations.values.filter {
-                val limit = if (it in recent) warmIdleStopMs else idleStopMs
-                idle(it) && (now - (it.client?.lastUsed ?: now) > limit || it in oversized || it in busy || it.client?.recycleRequested == true)
-            }
-                .onEach { it.state = State.STOPPING }
+                idle(it) && (now - (it.client?.lastUsed ?: now) > idleStopMs || it in oversized || it.client?.recycleRequested == true)
+            }.onEach { it.state = State.STOPPING }
         }
         victims.forEach {
             val bytes = oversized[it]
             val reason = it.client?.recycleReason
             if (bytes != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "residentMb" to bytes / (1024 * 1024)))
             else if (reason != null) DaemonLog.info("worker.recycled", mapOf("installation" to it.handle.installationId, "reason" to reason))
-            else if (it in busy) {
-                it.handle.restless = true
-                DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId, "reason" to "busy", "cpuPercent" to busy.getValue(it)))
-            } else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
+            else DaemonLog.info("worker.idle_stop", mapOf("installation" to it.handle.installationId))
             it.handle.stop()
         }
         return victims.map { it.handle.installationId }
     }
 
     /**
-     * `ps` reports resident size in KiB and processor time as
-     * `[[days-]hours:]minutes:seconds[.hundredths]`; one call covers every PID,
-     * instead of a process per worker each minute. The engine itself is not
-     * sandboxed. PIDs that are gone are absent from the result.
+     * `ps` reports resident size in KiB; one call covers every PID, instead of
+     * a process per worker each minute. The engine itself is not sandboxed.
+     * PIDs that are gone are absent from the result.
      */
-    private fun measuredUsage(pids: List<Long>): Map<Long, ProcessUsage> = runCatching {
+    private fun measuredResidentBytes(pids: List<Long>): Map<Long, Long> = runCatching {
         // One PID ps can't take would fail the whole call.
         val valid = pids.filter { it in 1..Int.MAX_VALUE }
         if (valid.isEmpty()) return@runCatching emptyMap()
-        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=,time=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
-        val text = process.inputStream.bufferedReader().use { it.readText() }
+        val process = ProcessBuilder("/bin/ps", "-o", "pid=,rss=", "-p", valid.joinToString(",")).redirectErrorStream(true).start()
+        // Waited for before it is read, or a hanging one would hold the reaper; the few lines fit the pipe.
         if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) { process.destroyForcibly(); return@runCatching emptyMap() }
+        val text = process.inputStream.bufferedReader().use { it.readText() }
         text.lineSequence().mapNotNull { line ->
             val fields = line.trim().split(Regex("\\s+"))
             val pid = fields.getOrNull(0)?.toLongOrNull()
             val kib = fields.getOrNull(1)?.toLongOrNull()
-            val time = fields.getOrNull(2)?.let(::cpuMsOf)
-            if (pid != null && kib != null && time != null && pid in valid) pid to ProcessUsage(kib * 1024, time) else null
+            if (pid != null && kib != null && pid in valid) pid to kib * 1024 else null
         }.toMap()
     }.getOrDefault(emptyMap())
-
-    internal fun cpuMsOf(time: String): Long? {
-        val days = time.substringBefore('-', "0").toLongOrNull() ?: return null
-        val seconds = time.substringAfter('-').split(':').fold(0.0) { sum, part -> sum * 60 + (part.toDoubleOrNull() ?: return null) }
-        return days * 86_400_000 + Math.round(seconds * 1000)
-    }
 
     /**
      * Engine shutdown: recorded before workers are stopped, so their exits —
@@ -1155,16 +1051,9 @@ internal object WorkerPool {
         // Tests of a full pool count on it stopping an idle worker at once; those of the burst set it.
         burst = 0
         idleStopMs = 5 * 60_000L
-        warmIdleStopMs = 20 * 60_000L
-        WorkerWarmth.resetForTest()
-        // Tests that idle-stop by [idleStopMs] keep nothing warm; one test sets it.
-        keepWarm = 0
         capacityWaitMs = DEFAULT_CAPACITY_WAIT_MS
         maxIdleResidentBytes = DEFAULT_MAX_IDLE_RESIDENT_BYTES
-        processUsage = ::measuredUsage
-        maxIdleCpuShare = DEFAULT_MAX_IDLE_CPU_SHARE
-        restAfterMs = DEFAULT_REST_AFTER_MS
-        lastDemand = System.currentTimeMillis()
+        residentBytes = ::measuredResidentBytes
     }
 }
 
