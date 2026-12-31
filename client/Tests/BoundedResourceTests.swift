@@ -154,6 +154,13 @@ final class BoundedResourceTests: XCTestCase {
         task.cancel()
         do { _ = try await task.value; XCTFail("cancelled load returned data") }
         catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        // Cancelled before it began: every one of them still ends.
+        for _ in 0..<50 {
+            let early = Task { try await BoundedHTTPResource.load(slow, maxBytes: 8 * 1_048_576) }
+            early.cancel()
+            do { _ = try await early.value; XCTFail("cancelled load returned data") }
+            catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        }
     }
 
     func testDecoderRejectsHugeDimensionsAndDownsamplesLargeArtwork() throws {
@@ -351,6 +358,78 @@ final class BoundedResourceTests: XCTestCase {
         XCTAssertNotNil(logo)
         XCTAssertLessThan(ContinuousClock.now - started, .seconds(3), "the cards' slow hosts held every ordinary turn")
         for card in cards { _ = await card.value }
+    }
+
+    /// Cards scrolled past before their turn load nothing; one that somebody
+    /// still waits for comes.
+    @MainActor
+    func testACardThatLeftBeforeItsTurnIsNotLoaded() async throws {
+        let cache = ImageCache(directory: directory)
+        for index in 0..<ImageCache.maxConcurrentLoads {
+            server.set("/held-\(index).png", .init(body: Data(repeating: 7, count: 3 * 65_536), contentType: "image/png", chunkDelay: 0.5))
+        }
+        let holding = (0..<ImageCache.maxConcurrentLoads).map { index in
+            Task { await cache.image(for: server.url("/held-\(index).png"), rendition: .thumbnail) }
+        }
+        // All turns are taken, though a session opens only six connections to one host.
+        try await requested("/held-", times: 6)
+        for name in ["wanted"] + (0..<10).map({ "gone-\($0)" }) {
+            server.set("/\(name).png", .init(body: try png(width: 40, height: 60), contentType: "image/png"))
+        }
+        let gone = (0..<10).map { index in Task { await cache.image(for: server.url("/gone-\(index).png"), rendition: .thumbnail) } }
+        let wanted = server.url("/wanted.png")
+        let leaving = Task { await cache.image(for: wanted, rendition: .thumbnail) }
+        let staying = Task { await cache.image(for: wanted, rendition: .thumbnail) }
+        try await Task.sleep(for: .milliseconds(100))
+        (gone + [leaving]).forEach { $0.cancel() }
+        for task in gone { _ = await task.value }
+        let image = await staying.value
+        XCTAssertNotNil(image)
+        for task in holding { _ = await task.value }
+        XCTAssertFalse(server.requests.contains { $0.hasPrefix("GET /gone-") })
+        XCTAssertEqual(server.requests.filter { $0.hasPrefix("GET /wanted.png") }.count, 1)
+        // Back in view, a card that left is loaded after all.
+        let back = await cache.image(for: server.url("/gone-0.png"), rendition: .thumbnail)
+        XCTAssertNotNil(back)
+    }
+
+    @MainActor
+    private func requested(_ prefix: String, times: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while server.requests.filter({ $0.hasPrefix("GET \(prefix)") }).count < times, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @MainActor
+    func testAnAddressThatJustFailedIsNotAskedAgainUntilThereIsAReason() async throws {
+        let cache = ImageCache(directory: directory)
+        let url = server.url("/dead.png")
+        let first = await cache.image(for: url, rendition: .thumbnail)
+        XCTAssertNil(first)
+        server.set("/dead.png", .init(body: try png(width: 40, height: 60), contentType: "image/png"))
+        let asked = server.requests.count
+        let again = await cache.image(for: url, rendition: .thumbnail)
+        XCTAssertNil(again)
+        XCTAssertEqual(server.requests.count, asked)
+        cache.forgetFailures()
+        let later = await cache.image(for: url, rendition: .thumbnail)
+        XCTAssertNotNil(later)
+    }
+
+    func testTheNewestWaitingCallerGoesFirstWhereAsked() async {
+        let limiter = AsyncLimiter(limit: 1, newestFirst: true)
+        let order = Locked<[Int]>([])
+        let first = Task { try? await limiter.run { try? await Task.sleep(for: .milliseconds(300)) } }
+        try? await Task.sleep(for: .milliseconds(50))
+        var waiting: [Task<Void?, Never>] = []
+        for index in 0..<3 {
+            waiting.append(Task { try? await limiter.run { order.withLock { $0.append(index) } } })
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        _ = await first.value
+        for task in waiting { _ = await task.value }
+        XCTAssertEqual(order.withLock { $0 }, [2, 1, 0])
     }
 
     /// Settings ▸ Storage changes the artwork limit at once and remembers it.

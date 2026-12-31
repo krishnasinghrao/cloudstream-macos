@@ -522,6 +522,7 @@ final class AppState {
             guard connection.markUsable(generation: generation) else { return }
             if !wasUsable {
                 DaemonLog.client("engine.usable", fields: ["msSinceLaunch": String(Int((ContinuousClock.now - launchedAt) / .milliseconds(1)))])
+                ArtworkRetry.shared.bump()
             }
             // Downloads that waited for this engine.
             DownloadService.shared.drainQueue()
