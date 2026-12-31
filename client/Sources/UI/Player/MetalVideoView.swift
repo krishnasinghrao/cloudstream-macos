@@ -116,7 +116,8 @@ final class MetalVideoView: NSView {
     private var observedWindow: NSWindow?
 
     private var pendingAudioTracks: [PlaybackAudio] = []
-    private var pendingSubtitles: [PlaybackSubtitle] = []
+    /// All of the file's subtitles, for when the same stream loads again.
+    private var subtitles: [PlaybackSubtitle] = []
     private var addedSubtitleURLs: Set<String> = []
     private var fileLoaded = false
     private var eofReported = false
@@ -568,7 +569,7 @@ final class MetalVideoView: NSView {
         }
         guard mpvHandle != nil, let core else { return }
         pendingAudioTracks = audioTracks
-        pendingSubtitles = subtitles
+        self.subtitles = subtitles
         addedSubtitleURLs = []
         fileLoaded = false
         showedPicture = false
@@ -604,7 +605,7 @@ final class MetalVideoView: NSView {
                 if decryption == nil { direct.hls = HLSPlan(isCertain: true) }
             }
             // Subtitles may have been found since; they wait for the file.
-            loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
+            loadStream(resource: resource, headers: headers, subtitles: self.subtitles, audioTracks: audioTracks,
                        startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: direct)
         }
 
@@ -676,7 +677,7 @@ final class MetalVideoView: NSView {
             guard let self else { return }
             var one = loading
             one.hls = ladder
-            loadStream(resource: resource, headers: headers, subtitles: pendingSubtitles.isEmpty ? subtitles : pendingSubtitles, audioTracks: audioTracks,
+            loadStream(resource: resource, headers: headers, subtitles: self.subtitles, audioTracks: audioTracks,
                        startAt: startAt, decryption: decryption, hlsBitrate: hlsBitrate, languages: languages, loading: one)
         }
     }
@@ -973,11 +974,8 @@ final class MetalVideoView: NSView {
     /// queued for FILE_LOADED.
     func addSubtitles(_ subtitles: [PlaybackSubtitle]) {
         guard !subtitles.isEmpty else { return }
-        if fileLoaded {
-            attachSubtitles(subtitles)
-        } else {
-            pendingSubtitles += subtitles
-        }
+        self.subtitles += subtitles
+        if fileLoaded { attachSubtitles(subtitles) }
     }
 
     private func handleFileLoaded() {
@@ -989,7 +987,7 @@ final class MetalVideoView: NSView {
         // now that it is the playing file it gets the full buffer.
         Self.applyBufferPlan(mpv, bufferPlan, onDisk: diskBudget != nil)
 
-        // 1. External audio stream(s) (e.g. YouTube DASH / split streams).
+        // 1. External audio stream(s) (split streams).
         //    Headers are the global per-load `http-header-fields` (the daemon
         //    defaults audio headers to the link's own).
         if !pendingAudioTracks.isEmpty {
@@ -1003,11 +1001,7 @@ final class MetalVideoView: NSView {
         }
 
         // 2. External subtitles
-        if !pendingSubtitles.isEmpty {
-            let subs = pendingSubtitles
-            pendingSubtitles = []
-            attachSubtitles(subs)
-        }
+        attachSubtitles(subtitles)
     }
 
     /// Opens what it is given: how many that is was decided by `SubtitleSelection`.
@@ -1818,16 +1812,6 @@ final class MetalVideoView: NSView {
         Self.setFlagAsync(mpv, "pause", !play)
     }
 
-    func togglePlayPause() {
-        guard let mpv = mpvHandle else { return }
-        Self.commandAsync(mpv, ["cycle", "pause"])
-    }
-
-    func seek(by seconds: Double) {
-        guard let mpv = mpvHandle else { return }
-        Self.commandAsync(mpv, ["seek", String(format: "%.3f", seconds), "relative"])
-    }
-
     func seek(to seconds: Double) {
         guard let mpv = mpvHandle else { return }
         // Also in a file that began at a keyframe (`startOptions`).
@@ -1842,11 +1826,6 @@ final class MetalVideoView: NSView {
     func setSpeed(_ speed: Double) {
         guard let mpv = mpvHandle else { return }
         Self.setDoubleAsync(mpv, "speed", speed)
-    }
-
-    func toggleMute() {
-        guard let mpv = mpvHandle else { return }
-        Self.commandAsync(mpv, ["cycle", "mute"])
     }
 
     func setMuted(_ muted: Bool) {

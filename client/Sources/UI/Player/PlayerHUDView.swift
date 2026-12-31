@@ -61,7 +61,8 @@ struct PlayerHUDView: View {
         .frame(maxWidth: 720)
         .modifier(PlayerHUDSurface(cornerRadius: 18))
         .onHover { hovering in
-            player.isInteractingWithHUD = hovering
+            // The pointer leaves the bar for the panel that opened from it.
+            player.isInteractingWithHUD = hovering || subtitleStylePopover
         }
     }
 

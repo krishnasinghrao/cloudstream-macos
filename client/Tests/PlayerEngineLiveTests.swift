@@ -455,7 +455,7 @@ final class PlayerEngineLiveTests: XCTestCase {
                 view.seek(to: Double(index % 3))
                 view.setPlaying(index.isMultiple(of: 2))
                 view.setVolume(Double(index))
-                view.togglePlayPause()
+                view.setMuted(index.isMultiple(of: 2))
             }
         }
         XCTAssertLessThan(elapsed, .milliseconds(50), "200 async commands must not wait on the playback core (T1)")

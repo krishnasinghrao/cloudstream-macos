@@ -936,6 +936,8 @@ final class MediaLoader: @unchecked Sendable {
                         guard fetch.transfer === transfer else { return }
                         fetch.lastSign = .now
                         fetch.run.append(data)
+                        // Some servers send all of the file, whatever part was asked for.
+                        if fetch.run.edge > fetch.through + 1 { self.cancelSide() }
                         self.condition.broadcast()
                     }
                 },

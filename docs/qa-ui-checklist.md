@@ -25,6 +25,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Settings ▸ Subtitles: signing in to OpenSubtitles.com shows the downloads left today; signing out clears it.
 - [ ] Subtitle color Yellow/Cyan/Green render visibly and correctly.
 - [ ] No PiP button in the HUD.
+- [ ] Subtitle Appearance stays open while a video plays and the pointer rests in it for some seconds.
 - [ ] Continuous Playback OFF (Settings ▸ Playback): episode end closes the player. ON: next episode auto-starts.
 - [ ] Up Next: let the stream buffer during the countdown (throttle the network): the countdown waits, and the next episode starts only after this one's video has run out.
 - [ ] 4K source on a 4K or 5K display: Show Stream Info reports the source size and fine detail and subtitle edges are sharp, not a stretched 1080p picture.

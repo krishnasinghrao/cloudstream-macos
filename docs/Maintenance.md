@@ -189,7 +189,7 @@ unless provisioned: `CS_MPV_ENGINE_TESTS=1` (via `make test-live-player`),
 repository syncs (targets from `CS_LIVE_REPO_URL`, `CS_LIVE_EXTENSION`,
 `CS_LIVE_QUERY` and `CS_LIVE_CATALOG_URL`, which CI reads from repository
 variables; the project names no third-party repository), the identity script below, and the player benchmarks
-(`CS_MPV_BENCH`, `CS_YT_DIR`; `make test-player-bench` provisions them).
+(`CS_MPV_BENCH`, `CS_SPLIT_DIR`; `make test-player-bench` provisions them).
 Live extension playback (`CS_LIVE_PLAYBACK_TESTS`) plays links exported to
 `/tmp/cs_live_links.json`. `make test-client-full`
 (`scripts/run_full_client_tests.sh`) provisions every tier: fixtures, the
@@ -230,7 +230,7 @@ logs `storage.fullfsync_unavailable` once and keeps the `fsync` guarantee.
 media into `/tmp/cs-bench`, serves it from two local CDN simulators (with and
 without range support, `scripts/bench_cdn.py`) and runs
 `PlayerStartupBenchmarkTests` against them, including the split-track
-YouTube-style inputs. The servers are stopped on exit.
+split-stream inputs. The servers are stopped on exit.
 
 ## Player test set
 

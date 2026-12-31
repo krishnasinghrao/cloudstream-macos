@@ -13,12 +13,9 @@ final class FakeTransport: PlayerTransport {
     var playing: Bool?
 
     func setPlaying(_ play: Bool) { playing = play }
-    func togglePlayPause() {}
-    func seek(by seconds: Double) {}
     func seek(to seconds: Double) { seeks.append(seconds) }
     func setSubtitleDelay(_ seconds: Double) { delays.append(seconds) }
     func setSpeed(_ speed: Double) { speeds.append(speed) }
-    func toggleMute() {}
     var volumes: [Double] = []
     var mutes: [Bool] = []
     var selectedSounds: [Int64] = []
@@ -376,6 +373,24 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.selectedLinkIndex, 0, "the current link stays")
         XCTAssertEqual(vm.loadRequest?.id, playing, "nothing reloads behind the pause")
         XCTAssertEqual(vm.phase, .ready)
+    }
+
+    /// The engine can pause without the app asking.
+    func testAPauseByTheEngineFetchesFreshLinksToo() async {
+        let vm = PlayerViewModel()
+        let fake = FakeTransport()
+        defer { vm.close() }
+        vm.pauseRefreshDelay = .milliseconds(50)
+        vm.startVerifier = { _, _ in nil }
+        vm.stopVerifier = { _ in }
+        var refreshes = 0
+        vm.freshLinks = { provider, _, _ in refreshes += 1; return LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        vm.playResolved(details: series(), episode: episode(1), links: [link("a")])
+        vm.videoView = fake
+        vm.handlePlaybackRestart()
+        vm.handleEnginePause(true)
+        XCTAssertFalse(vm.isPlaying)
+        await settle { refreshes == 1 }
     }
 
     func testABriefPauseOrAKeptAliveLinkFetchesNothing() async {
@@ -1036,6 +1051,21 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertTrue(unpinned.isEmpty, "the old engine took its pin with it")
         vm.close()
         await settle { unpinned == ["pin-2"] }
+        first.cancel(); second.cancel()
+    }
+
+    func testAPinThatFailedIsAskedForAgainWithTheNextEpisode() async {
+        struct Refused: Error {}
+        let vm = PlayerViewModel()
+        var asked = 0
+        vm.pinWorker = { _ in asked += 1; throw Refused() }
+        vm.linksStream = { _, _ in AsyncThrowingStream { _ in } }
+        let first = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        await settle { asked == 1 }
+        try? await Task.sleep(for: .milliseconds(20))
+        let second = Task { await vm.play(details: self.series(), episode: self.episode(2), preferences: .shared) }
+        await settle { asked == 2 }
+        vm.close()
         first.cancel(); second.cancel()
     }
 

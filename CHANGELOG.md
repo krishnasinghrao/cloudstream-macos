@@ -47,6 +47,9 @@ on real sources, and only its fixes came out, with the version after it.
   screen locks the app.
 - **Sources that a failure jumped over** are tried after the others. They were left out until you
   pressed Try Again.
+- **Subtitle Appearance** stays open while you use it. It went away with the control bar.
+- **Small player repairs**: subtitles found late stay when a source loads again, the first timeline
+  preview shows the place you point at, and a preview takes no more data than it needs.
 
 ## 1.7.2
 

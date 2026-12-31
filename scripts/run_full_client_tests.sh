@@ -89,7 +89,7 @@ data['CloudStreamMacTests']['EnvironmentVariables'].update({
     'CS_BENCH_BASE': base,
     'CS_BENCH_BASE_NORANGE': norange,
     'CS_BENCH_BASE_SLOW': slow,
-    'CS_YT_DIR': media,
+    'CS_SPLIT_DIR': media,
     'CS_LIVE_PLAYBACK_TESTS': '1',
     'CS_IDENTITY_LEGACY_TOOL': tool,
     'CS_IDENTITY_PROCESS_APP': str(products / 'Debug' / 'CloudStream.app' / 'Contents' / 'MacOS' / 'CloudStream'),

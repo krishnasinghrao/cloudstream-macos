@@ -196,7 +196,9 @@ final class ScrubPreviewDecoder: @unchecked Sendable {
             args += ["-1", MetalVideoView.lengthPrefixed("demuxer-lavf-o", demuxer)]
         }
         guard Self.command(mpv, args) >= 0 else { return false }
-        return wait(for: MPV_EVENT_FILE_LOADED, on: mpv, sourceID: source.id, timeout: Self.loadTimeout)
+        // Until its first picture is there: that has the same event as a seek,
+        // and would pass for the one asked for next.
+        return wait(for: MPV_EVENT_PLAYBACK_RESTART, on: mpv, sourceID: source.id, timeout: Self.loadTimeout)
     }
 
     /// Blocks this queue until `event` arrives. False on timeout, a file

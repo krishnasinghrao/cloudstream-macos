@@ -7,12 +7,9 @@ import SwiftUI
 @MainActor
 protocol PlayerTransport: AnyObject {
     func setPlaying(_ play: Bool)
-    func togglePlayPause()
-    func seek(by seconds: Double)
     func seek(to seconds: Double)
     func setSubtitleDelay(_ seconds: Double)
     func setSpeed(_ speed: Double)
-    func toggleMute()
     func setVolume(_ volume: Double)
     func setMuted(_ muted: Bool)
     func selectAudioTrack(_ id: Int64)
@@ -776,7 +773,7 @@ final class PlayerViewModel {
     }
 
     /// Plays a title's trailer: raw trailers load directly; others go
-    /// through the daemon's extractors (YouTube & co.). Trailers never
+    /// through the daemon's extractors. Trailers never
     /// record progress.
     func playTrailer(_ trailer: TrailerDto, for details: DetailsDto) async {
         let links: [StreamLinkDto]
@@ -1684,7 +1681,11 @@ final class PlayerViewModel {
         workerPin = (provider, token, nil)
         let (pin, unpin) = (pinWorker, unpinWorker)
         Task { [weak self] in
-            guard let id = try? await pin(provider) else { return }
+            guard let id = try? await pin(provider) else {
+                // The next episode asks again.
+                if self?.workerPin?.token == token { self?.workerPin = nil }
+                return
+            }
             guard let self, self.workerPin?.token == token else {
                 await unpin(id)
                 return
@@ -1767,7 +1768,7 @@ final class PlayerViewModel {
 
     /// What the engine loads for a link.
     /// * Split (DASH-style) links — video-only URL + separate audio files, as
-    ///   the YouTube extractor produces — are merged into one EDL manifest so
+    ///   some sites give them — are merged into one EDL manifest so
     ///   video and audio open, buffer, and seek together on one timeline.
     ///   Adding audio with `audio-add` after load left the first frames
     ///   silent, ran each track on its own connection, and let a starved
@@ -2693,7 +2694,12 @@ final class PlayerViewModel {
         guard isPlaying != playing else { return }
         isPlaying = playing
         updateNowPlaying()
-        if playing { scheduleHUDHide() } else { showHUD() }
+        if playing {
+            scheduleHUDHide()
+        } else {
+            schedulePauseRefresh()
+            showHUD()
+        }
     }
 
     /// mpv `seekable`. A source that cannot seek (server ignores HTTP Range,
