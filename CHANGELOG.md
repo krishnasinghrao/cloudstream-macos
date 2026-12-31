@@ -34,6 +34,11 @@ on real sources, and only its fixes came out, with the version after it.
   episode, and for live channels.
 - **The quality a stream starts with** is measured better on lines to distant servers, which
   begin slowly.
+- **One choice at the start**: the links that come within the first second are compared, and the
+  best one starts. The first one started at once, and a better one replaced it, often as it was
+  opening.
+- **Sources come in your order**: the one you picked for the title, then the order and the quality in
+  Settings. The app no longer learns which ones to try first, and that setting is gone.
 
 ### Fixed
 
@@ -63,6 +68,8 @@ on real sources, and only its fixes came out, with the version after it.
   chose only among sources, and the largest quality was played or saved.
 - **Timeline previews of a stream** load its smallest quality instead of its largest.
 - **A source of unknown quality** comes after the others. It was taken for a 400p one.
+- **A single source that stays silent** gives way to fresh links after 10 to 20 seconds. It could
+  hold the player for 45.
 
 ## 1.7.2
 

@@ -711,10 +711,6 @@ final class LibraryStore {
             context.delete(row)
             removed += 1
         }
-        for row in try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })) {
-            context.delete(row)
-            removed += 1
-        }
         for row in try context.fetch(FetchDescriptor<LibraryPageEntry>(predicate: #Predicate { $0.itemID == itemID })) {
             context.delete(row)
             removed += 1
@@ -2506,19 +2502,6 @@ final class LibraryStore {
             row.itemID = itemID
             preferenceOwners[itemID] = row
         }
-        // Learned sources follow their title; one that would collide is
-        // dropped, as use relearns it.
-        let learned = try transaction.fetch(FetchDescriptor<LearnedSource>())
-        var learnedKeys = Set(learned.filter { mapping[$0.itemID] == nil }.map { "\($0.itemID)|\($0.sourceKey)" })
-        for row in learned {
-            guard let itemID = mapping[row.itemID] else { continue }
-            guard learnedKeys.insert("\(itemID)|\(row.sourceKey)").inserted else {
-                transaction.delete(row)
-                continue
-            }
-            row.itemID = itemID
-            row.id = "\(itemID)|\(row.sourceKey)"
-        }
         // What titles are about, and what was done around them, follow too (ADR-0027).
         let facts = try transaction.fetch(FetchDescriptor<TitleFacts>())
         var factOwners = Set(facts.filter { mapping[$0.itemID] == nil }.map(\.itemID))
@@ -2761,7 +2744,7 @@ final class LibraryStore {
 
     static let historyMigrationName = "history-backfill-v2"
     static let downloadOrphansMigrationName = "download-orphans-v1"
-    static let learnedSourcesMigrationName = "learned-sources-v2"
+    static let learnedSourcesMigrationName = "learned-sources-v3"
     private static let seriesMediaTypes: Set<String> = ["tvseries", "anime", "cartoon", "asiandrama", "ova"]
 
     /// One-time history migration per profile store. Its marker commits with
@@ -2834,11 +2817,10 @@ final class LibraryStore {
         }
     }
 
-    /// One-time cleanup per profile store: learned sources from before
-    /// learning was kept per source and quality. Those scores were gathered
-    /// while the app's own bursts and refusals counted against sources, so
-    /// they are dropped rather than carried over. Housekeeping: a failure is
-    /// logged and retried at the next opening.
+    /// One-time cleanup per profile store: the scores that versions up to 1.7
+    /// kept for each title's sources. Nothing reads them any more
+    /// (ADR-0039). Housekeeping: a failure is logged and retried at the next
+    /// opening.
     private func clearLegacyLearnedSourcesLogged() {
         do { try clearLegacyLearnedSources() } catch {
             DaemonLog.client("store.learned_sources_clear_failed", fields: ["error": error.localizedDescription])
@@ -2852,81 +2834,13 @@ final class LibraryStore {
             let done = try context.fetchCount(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == name })) > 0
             guard again || !done else { return }
             var removed = 0
-            for row in try context.fetch(FetchDescriptor<LearnedSource>()) where !SourceLearning.isLearningKey(row.sourceKey) {
+            for row in try context.fetch(FetchDescriptor<LearnedSource>()) {
                 context.delete(row)
                 removed += 1
             }
             if !done { context.insert(LibraryMigrationRecord(name: name)) }
             try save(context: context, notify: false)
             if removed > 0 { DaemonLog.client("store.learned_sources_cleared", fields: ["count": String(removed)]) }
-        }
-    }
-
-    // MARK: - Learned source ranking
-
-    /// A title's learned sources.
-    func learnedSources(details: DetailsDto) throws -> [SourceLearning.Record] {
-        try learnedSources(itemID: persistedItemID(for: details))
-    }
-
-    func learnedSources(itemID: String) throws -> [SourceLearning.Record] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        return try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })).map(\.record)
-    }
-
-    /// A title's learned sources and, for the head start, the same
-    /// extension's other titles'.
-    func learnedSourceContext(details: DetailsDto) throws -> (show: [SourceLearning.Record], others: [SourceLearning.Record]) {
-        let itemID = try persistedItemID(for: details)
-        return (try learnedSources(itemID: itemID), try learnedSources(providerKey: details.providerKey, excludingItemID: itemID))
-    }
-
-    /// The same extension's learned sources in its other titles: the head
-    /// start a source gets in a show it has not played in yet.
-    func learnedSources(providerKey: String, excludingItemID itemID: String) throws -> [SourceLearning.Record] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        let rows = try context.fetch(FetchDescriptor<LearnedSource>(
-            predicate: #Predicate { $0.providerKey == providerKey && $0.itemID != itemID }))
-        return rows.map(\.record)
-    }
-
-    /// Counts one play event for a title's source. Silent: nothing a
-    /// library view shows changes.
-    func recordSourceSignal(_ signal: SourceLearning.Signal, details: DetailsDto, sourceKey: String, host: String?,
-                            quality: Int?, now: Date = Date()) throws {
-        try recordSourceSignal(signal, itemID: persistedItemID(for: details), providerKey: details.providerKey,
-                               sourceKey: sourceKey, host: host, quality: quality, now: now)
-    }
-
-    func recordSourceSignal(_ signal: SourceLearning.Signal, itemID: String, providerKey: String, sourceKey: String,
-                            host: String?, quality: Int?, now: Date = Date()) throws {
-        let id = "\(itemID)|\(sourceKey)"
-        try withMutation(shared: false) { context in
-            let existing = try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.id == id })).first
-            let row = existing ?? LearnedSource(itemID: itemID, providerKey: providerKey, sourceKey: sourceKey)
-            if existing == nil { context.insert(row) }
-            let next = SourceLearning.recording(signal, into: existing?.record, sourceKey: sourceKey, host: host,
-                                                quality: quality, now: now)
-            row.host = next.host
-            row.quality = next.quality
-            row.score = next.score
-            row.events = next.events
-            row.updatedAt = next.updatedAt
-            try save(context: context, notify: false)
-        }
-    }
-
-    /// "Reset learned sources" for one title. Returns how many it had.
-    @discardableResult
-    func resetLearnedSources(details: DetailsDto) throws -> Int {
-        let itemID = try persistedItemID(for: details)
-        return try withMutation(shared: false) { context in
-            let rows = try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID }))
-            rows.forEach(context.delete)
-            if !rows.isEmpty { try save(context: context, notify: false) }
-            return rows.count
         }
     }
 
@@ -3689,8 +3603,6 @@ final class LibraryStore {
             for row in try context.fetch(FetchDescriptor<TitlePlaybackPrefs>()) {
                 if isLocalDownload(row.itemID, stored: local) { existingPrefs[row.itemID] = row } else { context.delete(row) }
             }
-            // Not in backups: what was learned about the replaced library goes with it.
-            for row in try context.fetch(FetchDescriptor<LearnedSource>()) { context.delete(row) }
             for row in try context.fetch(FetchDescriptor<TitleSignal>()) { context.delete(row) }
             let restored = Set(snapshot.items.map(\.id))
             for row in try context.fetch(FetchDescriptor<TitleFacts>()) where !restored.contains(row.itemID) { context.delete(row) }

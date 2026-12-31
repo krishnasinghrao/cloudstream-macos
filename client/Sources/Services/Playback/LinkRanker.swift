@@ -35,10 +35,12 @@ enum LinkRanker {
         name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    /// A link's learning key: its source and its quality, as "source@quality"
-    /// (0 when the quality is unknown). Learned scores are kept by it.
-    static func learningKey(_ link: StreamLinkDto) -> String {
-        "\(sourceKey(link))@\(max(0, link.quality))"
+    /// The same source at the same quality, whatever its address is now.
+    static func sourceAndQuality(_ link: StreamLinkDto) -> String { "\(sourceKey(link))@\(link.quality)" }
+
+    /// The host a link's stream comes from.
+    static func host(of link: StreamLinkDto) -> String? {
+        URL(string: link.url)?.host(percentEncoded: false)?.lowercased()
     }
 
     /// 0 = preferred sources (by list position), then unranked, then avoided.
@@ -74,30 +76,18 @@ enum LinkRanker {
 
     /// Stable: equal links keep provider/arrival order.
     static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences) -> [StreamLinkDto] {
-        rank(links, prefs, learned: [:])
-    }
-
-    /// With a show's learned scores by learning key (`learningKey`,
-    /// source and quality): the user's source order and quality setting
-    /// come first, and a learned score only orders links they leave equal
-    /// (a higher score first; a link without one counts as 0). Learning
-    /// never lifts a source above one the user ranked higher, or a lower
-    /// quality above a higher one. Avoided sources stay last whatever they
-    /// scored, as avoiding one is the user's own choice.
-    static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences, learned: [String: Double]) -> [StreamLinkDto] {
         // Normalize source names and classify HDR once per link, rather than
         // repeating that work for every comparison in the sort.
         typealias First = (Int, Int)
-        typealias Then = (Int, Int, Int, Int, Double, Int)
+        typealias Then = (Int, Int, Int, Int, Int)
         let keyed: [(link: StreamLinkDto, first: First, then: Then)] = links.enumerated().map { offset, link in
             let tier = sourceTier(link, prefs)
             let avoided = tier.0 == 2
-            let score: Double = avoided ? 0 : -(learned[learningKey(link)] ?? 0)
             var quality = qualityRank(link.quality, cap: prefs.maxQuality)
             // A stream with several qualities is named after its best one and may well hold the one wanted.
             if quality.0 == 1, StreamFit.isAdaptive(link) { quality.1 = 0 }
             let first: First = (isDolbyVisionOnly(link) ? 1 : 0, avoided ? 1 : 0)
-            let then: Then = (tier.0, tier.1, quality.0, quality.1, score, offset)
+            let then: Then = (tier.0, tier.1, quality.0, quality.1, offset)
             return (link: link, first: first, then: then)
         }
         return keyed.sorted { a, b in
@@ -110,9 +100,8 @@ enum LinkRanker {
     /// its link of the remembered quality first, then its other links. An
     /// explicit pick for one title outranks the global order (even an avoided
     /// source); when the source is not offered the order is unchanged.
-    static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences, remembered: RememberedSource?,
-                     learned: [String: Double] = [:]) -> [StreamLinkDto] {
-        let ranked = rank(links, prefs, learned: learned)
+    static func rank(_ links: [StreamLinkDto], _ prefs: SourcePreferences, remembered: RememberedSource?) -> [StreamLinkDto] {
+        let ranked = rank(links, prefs)
         guard let remembered else { return ranked }
         var exact: [StreamLinkDto] = []
         var sameSource: [StreamLinkDto] = []

@@ -58,17 +58,12 @@ final class FakeTransport: PlayerTransport {
 final class PlayerFeatureTests: XCTestCase {
     private var savedCountdown = 10
     private var savedContinuous = true
-    private var savedLearning = true
 
     override func setUp() async throws {
         savedCountdown = UserPreferences.shared.nextEpisodeCountdown
         savedContinuous = UserPreferences.shared.continuousPlayback
         // Rates one test's plays measure must not choose the next test's qualities.
         ConnectionSpeed.shared.reset()
-        // What one test's plays teach the shared store must not reorder the
-        // next test's links; SourceLearningTests covers learning.
-        savedLearning = UserPreferences.shared.learnSourceRanking
-        UserPreferences.shared.learnSourceRanking = false
         UserPreferences.shared.nextEpisodeCountdown = 10
         UserPreferences.shared.continuousPlayback = true
     }
@@ -76,7 +71,6 @@ final class PlayerFeatureTests: XCTestCase {
     override func tearDown() async throws {
         UserPreferences.shared.nextEpisodeCountdown = savedCountdown
         UserPreferences.shared.continuousPlayback = savedContinuous
-        UserPreferences.shared.learnSourceRanking = savedLearning
     }
 
     private func episode(_ n: Int) -> EpisodeDto {
@@ -540,33 +534,26 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.session?.selectedLinkIndex, 1)
     }
 
-    func testAUsableFirstLinkStartsWithoutTheGracePeriod() {
-        // Any source not avoided, at or below the quality cap.
-        let link = StreamLinkDto(url: "https://cdn/x", name: "Fast 1080p", source: "Fast", quality: 1080, type: "video")
-        let none = SourcePreferences.none
-        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: nil, preferences: none))
-        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "other", quality: nil), preferences: none),
-                      "the remembered source replaces it if it arrives before the first frame")
-        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 720), preferences: none))
-        var capped = SourcePreferences()
-        capped.maxQuality = 720
-        XCTAssertFalse(SourceChoice.startsImmediately(link, remembered: nil, preferences: capped), "above the cap")
-        let hd = StreamLinkDto(url: "https://cdn/y", name: "Fast 720p", source: "Fast", quality: 720, type: "video")
-        let unknown = StreamLinkDto(url: "https://cdn/u", name: "Fast", source: "Fast", quality: 0, type: "video")
-        XCTAssertTrue(SourceChoice.startsImmediately(hd, remembered: nil, preferences: capped))
-        XCTAssertTrue(SourceChoice.startsImmediately(unknown, remembered: nil, preferences: capped), "an unknown quality is not above the cap")
-        var avoided = SourcePreferences()
-        avoided.avoided = ["fast"]
-        XCTAssertFalse(SourceChoice.startsImmediately(link, remembered: nil, preferences: avoided), "an avoided source waits")
-        // The title's own pick and the first-priority source start at once
-        // whatever the cap or the avoided list says.
-        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: 1080), preferences: capped))
-        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: RememberedSource(key: "fast", quality: nil), preferences: avoided))
-        var preferred = capped
-        preferred.priority = ["fast"]
-        XCTAssertTrue(SourceChoice.startsImmediately(link, remembered: nil, preferences: preferred))
-        let dolbyVision = StreamLinkDto(url: "https://cdn/z", name: "Fast 1080p DV", source: "Fast", quality: 1080, type: "video")
-        XCTAssertFalse(SourceChoice.startsImmediately(dolbyVision, remembered: nil, preferences: none), "every other stream ranks above it")
+    func testAStartWaitsForMoreUnlessNothingCanRankAbove() {
+        func link(_ source: String, _ quality: Int, name: String = "") -> StreamLinkDto {
+            StreamLinkDto(url: "https://cdn/x", name: name, source: source, quality: quality, type: "video")
+        }
+        func isTop(_ link: StreamLinkDto, _ remembered: RememberedSource? = nil, priority: [String] = [], avoided: Set<String> = [], limit: Int = 0) -> Bool {
+            SourceChoice.nothingRanksAbove(link, remembered: remembered, preferences: SourcePreferences(priority: priority, avoided: avoided, maxQuality: limit))
+        }
+        XCTAssertFalse(isTop(link("Fast", 1080)), "a larger one may come")
+        XCTAssertTrue(isTop(link("Fast", 2160)))
+        XCTAssertTrue(isTop(link("Fast", 1080), limit: 1080))
+        XCTAssertFalse(isTop(link("Fast", 720), limit: 1080))
+        XCTAssertFalse(isTop(link("Fast", 1080), limit: 720))
+        XCTAssertFalse(isTop(link("Fast", 1080), avoided: ["fast"], limit: 1080))
+        XCTAssertFalse(isTop(link("Fast", 1080), priority: ["mine"], limit: 1080), "the user's first source may come")
+        XCTAssertTrue(isTop(link("Mine", 1080), priority: ["mine"], limit: 1080))
+        let picked = RememberedSource(key: "fast", quality: 720)
+        XCTAssertTrue(isTop(link("Fast", 720), picked, priority: ["mine"], limit: 1080), "the source picked for this title")
+        XCTAssertFalse(isTop(link("Fast", 1080), picked))
+        XCTAssertFalse(isTop(link("Other", 2160), picked))
+        XCTAssertFalse(isTop(link("Fast", 2160, name: "Fast 2160p DV")), "every other stream ranks above it")
     }
 
     func testSkipIntroChapterJumpsToItsEnd() {
@@ -786,131 +773,59 @@ final class PlayerFeatureTests: XCTestCase {
         }
     }
 
-    /// A silent last mirror keeps loading while fresh links are fetched
-    /// behind it; they take over the start if it still has not opened,
-    /// long before the load deadline (the 12 Dec 2026 log's 94 s start).
-    func testASilentLastMirrorGetsFreshLinksBehindItLongBeforeTheLoadDeadline() async {
+    /// A silent last mirror gives way to fresh links long before the load
+    /// deadline (the 12 Dec 2026 log's 94 s start).
+    func testASilentLastMirrorGivesWayToFreshLinks() async {
         let vm = PlayerViewModel()
         defer { vm.close() }
+        vm.isOnline = { true }
+        vm.networkSettled = { true }
         var requests = 0
         vm.loadDeadline = .seconds(30)
         vm.silentSourceDeadline = .milliseconds(40)
         vm.freshLinks = { provider, _, _ in
             requests += 1
-            return LinksResponseDto(provider: provider, links: [self.link("only"), self.freshLink("1")], subtitles: [])
+            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
         }
         vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: true)
         await settle { vm.activeLink?.url == self.freshLink("1").url }
-        XCTAssertEqual(vm.phase, .loading, "the start moved on to the fresh link")
-        XCTAssertEqual(requests, 1)
-        XCTAssertEqual(vm.session?.links.filter { $0.url == self.link("only").url }.count, 1, "the silent link is not queued again")
+        XCTAssertEqual(vm.phase, .loading)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(requests, 1, "asked once: the fresh one has the whole load time")
+        XCTAssertEqual(vm.phase, .loading)
 
-        // A last mirror whose stream opened is left loading; fresh links only join as mirrors.
+        // A last mirror whose stream opened is slow, not silent.
         requests = 0
         vm.playResolved(details: series(), episode: episode(2), links: [link("slow")], persistsProgress: true)
         await settle { vm.phase == .loading && vm.activeLink?.url == self.link("slow").url }
         vm.handleStreamOpened()
         try? await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(requests, 0, "an opened stream is slow, not silent")
+        XCTAssertEqual(requests, 0)
         XCTAssertEqual(vm.activeLink?.url, link("slow").url)
     }
 
-    /// A silent last mirror that fails, or reaches its load deadline, while
-    /// fresh links are already on their way waits for them: the running
-    /// refresh is neither thrown away nor asked for a second time.
-    func testALastMirrorThatFailsWhileFreshLinksAreOnTheirWayWaitsForThem() async {
+    /// While the first search still runs, a silent source waits for its next link.
+    func testASilentSourceGivesWayToALinkThatComesLater() async {
         let vm = PlayerViewModel()
         defer { vm.close() }
         vm.isOnline = { true }
         vm.networkSettled = { true }
-        var requests = 0
-        vm.loadDeadline = .milliseconds(150)
         vm.silentSourceDeadline = .milliseconds(30)
-        vm.freshLinks = { provider, _, _ in
-            requests += 1
-            try? await Task.sleep(for: .milliseconds(500))
-            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
-        }
-        vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: true)
-        await settle { vm.phase == .resolving }
-        XCTAssertEqual(requests, 1, "the load deadline waits for the refresh already running")
-        await settle { vm.activeLink?.url == self.freshLink("1").url }
-        XCTAssertEqual(vm.phase, .loading)
-        XCTAssertEqual(requests, 1)
-    }
-
-    /// F-009: just after waking, a failed silent last mirror is loaded once
-    /// more. When that retry fails too, the refresh already running behind
-    /// the mirror still decides the start: it is not lost or asked twice.
-    func testASilentLastMirrorRetriedAfterWakingStillWaitsForItsRefresh() async throws {
-        let vm = PlayerViewModel()
-        defer { vm.close() }
-        vm.isOnline = { true }
-        var settled = false
-        vm.networkSettled = { settled }
-        vm.wakeRetryDelay = .milliseconds(10)
-        vm.loadDeadline = .seconds(30)
-        vm.silentSourceDeadline = .milliseconds(30)
-        var requests = 0
-        vm.freshLinks = { provider, _, _ in
-            requests += 1
-            try? await Task.sleep(for: .milliseconds(400))
-            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
-        }
-        vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: true)
-        await settle { requests == 1 }
-        let first = vm.loadRequest?.id
-        vm.handlePlaybackError(reason: "loading_failed")
-        await settle { vm.loadRequest?.id != first }
-        XCTAssertEqual(vm.activeLink?.url, link("only").url, "the same mirror once more after waking")
-        settled = true
-        vm.handlePlaybackError(reason: "loading_failed")
-        await settle { vm.activeLink?.url == self.freshLink("1").url }
-        XCTAssertEqual(vm.phase, .loading)
-        XCTAssertEqual(requests, 1, "the refresh already running, not a second one")
-    }
-
-    /// Fresh links fetched behind a silent last mirror that come back empty
-    /// were this failure's refresh: the load deadline ends the start then,
-    /// instead of asking the provider again.
-    func testAnEmptyRefreshBehindASilentLastMirrorIsNotRepeatedAtTheDeadline() async {
-        let vm = PlayerViewModel()
-        defer { vm.close() }
-        vm.isOnline = { true }
-        vm.networkSettled = { true }
-        var requests = 0
-        vm.loadDeadline = .milliseconds(200)
-        vm.silentSourceDeadline = .milliseconds(30)
-        vm.freshLinks = { provider, _, _ in
-            requests += 1
-            return LinksResponseDto(provider: provider, links: [], subtitles: [])
-        }
-        vm.playResolved(details: series(), episode: episode(1), links: [link("only")], persistsProgress: true)
-        await settle { vm.phase == .failed }
-        XCTAssertEqual(requests, 1, "one refresh for this failure")
-    }
-
-    /// A last mirror that opens while fresh links are on their way keeps
-    /// loading; the links only join as mirrors behind it.
-    func testFreshLinksThatArriveAfterTheSilentMirrorOpenedOnlyJoinAsMirrors() async {
-        let vm = PlayerViewModel()
-        defer { vm.close() }
-        vm.isOnline = { true }
-        vm.networkSettled = { true }
-        var requests = 0
-        vm.loadDeadline = .seconds(30)
-        vm.silentSourceDeadline = .milliseconds(30)
-        vm.freshLinks = { provider, _, _ in
-            requests += 1
-            try? await Task.sleep(for: .milliseconds(200))
-            return LinksResponseDto(provider: provider, links: [self.freshLink("1")], subtitles: [])
-        }
-        vm.playResolved(details: series(), episode: episode(1), links: [link("slow")], persistsProgress: true)
-        await settle { requests == 1 }
-        vm.handleStreamOpened()
-        await settle { vm.session?.links.contains { $0.url == self.freshLink("1").url } == true }
-        XCTAssertEqual(vm.activeLink?.url, link("slow").url, "the opened stream keeps loading")
-        XCTAssertEqual(vm.phase, .loading)
+        vm.giveUp.linkCollection = .zero
+        var refreshes = 0
+        vm.freshLinks = { provider, _, _ in refreshes += 1; return LinksResponseDto(provider: provider, links: [], subtitles: []) }
+        var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
+        vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
+        let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
+        defer { play.cancel() }
+        await settle { feed != nil }
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("silent"), subtitle: nil, error: nil))
+        await settle { vm.session != nil }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(vm.activeLink?.name, "silent")
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("next"), subtitle: nil, error: nil))
+        await settle { vm.activeLink?.name == "next" }
+        XCTAssertEqual(refreshes, 0)
     }
 
     /// A prepared episode whose link the site now refuses gets
@@ -976,34 +891,6 @@ final class PlayerFeatureTests: XCTestCase {
         XCTAssertEqual(vm.activeLink?.name, "a", "the same mirror again")
         vm.handlePlaybackError(reason: "loading_failed")
         XCTAssertEqual(vm.activeLink?.name, "b", "then on as usual")
-    }
-
-    /// When the user's first-choice source was not among the
-    /// links, the start carries on without a word on screen, whether or not
-    /// the source was there. The log keeps it (player.usual_source_missing).
-    func testAMissingUsualSourceShowsNoNotice() async {
-        let preferences = UserPreferences.shared
-        let saved = preferences.sourcePriority
-        defer { preferences.sourcePriority = saved }
-        preferences.sourcePriority = ["src-usual"]
-        for offered in [["src-other"], ["src-other", "src-usual"]] {
-            let vm = PlayerViewModel()
-            var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
-            vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
-            let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: preferences) }
-            await settle { feed != nil }
-            for source in offered {
-                let candidate = StreamLinkDto(url: "https://cdn.example/\(source).m3u8", name: source, source: source, quality: 1080, type: "video")
-                feed?.yield(LinksStreamEventDto(type: "link", link: candidate, subtitle: nil, error: nil))
-            }
-            await settle { vm.phase == .loading }
-            vm.handlePlaybackRestart()
-            feed?.yield(LinksStreamEventDto(type: "done", link: nil, subtitle: nil, error: nil))
-            await play.value
-            XCTAssertEqual(vm.phase, .ready)
-            XCTAssertNil(vm.notice, "offered \(offered): the player says nothing about sources")
-            vm.close()
-        }
     }
 
     func testVerifierFollowsTheActiveLinkAndIsReleasedOnEveryExit() async {
@@ -1733,54 +1620,44 @@ final class PlayerGuardTests: XCTestCase {
         XCTAssertNil(vm.upNext)
     }
 
-    // MARK: No grace period before a usable first link
+    // MARK: One choice at the start
 
-    func testAUsableFirstLinkStartsAtOnceAndABetterOneReplacesItBeforeTheFirstFrame() async {
+    func testTheLinksOfTheFirstMomentAreRankedTogetherAndOneStarts() async {
         let vm = PlayerViewModel()
         defer { vm.close() }
+        vm.giveUp.linkCollection = .milliseconds(200)
         var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
         vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
         let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
         defer { play.cancel() }
         await settle { feed != nil }
         func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
-        let sent = ContinuousClock.now
         send(link("first", quality: 720))
-        await settle { vm.session != nil }
-        XCTAssertLessThan(ContinuousClock.now - sent, vm.giveUp.betterFirstLinkWait, "no grace period for a usable first link")
         send(link("low", quality: 360))
-        await settle { vm.session?.links.count == 2 }
-        XCTAssertEqual(vm.activeLink?.name, "first", "a link that ranks lower only joins the list")
         send(link("best", quality: 1080))
-        await settle { vm.activeLink?.name == "best" }
-        XCTAssertEqual(vm.session?.links.map(\.name), ["best", "first", "low"], "the replaced link stays as an untried mirror")
-        XCTAssertEqual(vm.session?.selectedLinkIndex, 0)
-        XCTAssertEqual(vm.phase, .loading)
-        XCTAssertNil(vm.notice, "nothing has played: the switch is silent")
-        vm.handlePlaybackRestart() // the first frame
-        send(link("top", quality: 2160))
+        await settle { vm.session != nil }
+        XCTAssertEqual(vm.session?.links.map(\.name), ["best", "first", "low"])
+        let load = vm.loadRequest?.id
+        send(link("late", quality: 1440))
         await settle { vm.session?.links.count == 4 }
-        XCTAssertEqual(vm.activeLink?.name, "best", "after the first frame a better link only joins the list")
-        XCTAssertEqual(vm.session?.links.map(\.name), ["best", "top", "first", "low"])
+        XCTAssertEqual(vm.loadRequest?.id, load, "one choice for each start")
+        XCTAssertEqual(vm.session?.links.map(\.name), ["best", "late", "first", "low"])
     }
 
-    func testABetterLinkAfterTheSwitchWindowOnlyJoinsTheList() async throws {
+    func testALinkThatNothingRanksAboveStartsAtOnce() async {
         let vm = PlayerViewModel()
         defer { vm.close() }
-        vm.startSwitchWindow = .milliseconds(200)
+        vm.giveUp.linkCollection = .seconds(60)
         var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
         vm.linksStream = { _, _ in AsyncThrowingStream { feed = $0 } }
         let play = Task { await vm.play(details: self.series(), episode: self.episode(1), preferences: .shared) }
         defer { play.cancel() }
         await settle { feed != nil }
-        func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
-        send(link("first", quality: 720))
-        await settle { vm.session != nil }
-        try await Task.sleep(for: .milliseconds(300))
-        send(link("best", quality: 1080))
-        await settle { vm.session?.links.count == 2 }
-        XCTAssertEqual(vm.activeLink?.name, "first", "still loading, but the window has closed")
-        XCTAssertEqual(vm.session?.links.map(\.name), ["first", "best"])
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("a", quality: 720), subtitle: nil, error: nil))
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(vm.session)
+        feed?.yield(LinksStreamEventDto(type: "link", link: link("top", quality: 2160), subtitle: nil, error: nil))
+        await settle { vm.activeLink?.name == "top" }
     }
 
     func testALinkThatArrivesLateJoinsTheUntriedMirrorsInRankOrder() async {
@@ -2006,7 +1883,6 @@ final class PlayerGuardTests: XCTestCase {
 final class PlayerIntentTests: XCTestCase {
     private var savedCountdown = 10
     private var savedContinuous = true
-    private var savedLearning = true
     private var savedMemory = true
     private var savedResume = ResumeBehavior.ask
 
@@ -2014,12 +1890,10 @@ final class PlayerIntentTests: XCTestCase {
         let preferences = UserPreferences.shared
         savedCountdown = preferences.nextEpisodeCountdown
         savedContinuous = preferences.continuousPlayback
-        savedLearning = preferences.learnSourceRanking
         savedMemory = preferences.rememberPlaybackPerTitle
         savedResume = preferences.resumeBehavior
         preferences.nextEpisodeCountdown = 10
         preferences.continuousPlayback = true
-        preferences.learnSourceRanking = false
         preferences.rememberPlaybackPerTitle = true
         preferences.resumeBehavior = .ask
     }
@@ -2028,7 +1902,6 @@ final class PlayerIntentTests: XCTestCase {
         let preferences = UserPreferences.shared
         preferences.nextEpisodeCountdown = savedCountdown
         preferences.continuousPlayback = savedContinuous
-        preferences.learnSourceRanking = savedLearning
         preferences.rememberPlaybackPerTitle = savedMemory
         preferences.resumeBehavior = savedResume
     }

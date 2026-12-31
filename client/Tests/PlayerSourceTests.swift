@@ -5,17 +5,6 @@ import XCTest
 /// stream opens anew in another quality.
 @MainActor
 final class PlayerSourceTests: XCTestCase {
-    private var savedLearning = true
-
-    override func setUp() async throws {
-        savedLearning = UserPreferences.shared.learnSourceRanking
-        UserPreferences.shared.learnSourceRanking = false
-    }
-
-    override func tearDown() async throws {
-        UserPreferences.shared.learnSourceRanking = savedLearning
-    }
-
     private let episode = EpisodeDto(data: "source-1", name: "One", season: 1, episode: 1, posterUrl: nil, description: nil, score: nil, date: nil,
                                      runTimeMinutes: 24, audio: nil)
 

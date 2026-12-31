@@ -115,11 +115,6 @@ final class UserPreferences {
         didSet { defaults.set(rememberPlaybackPerTitle, forKey: "rememberPlaybackPerTitle") }
     }
 
-    /// Learn which sources work for each show and try those first (3.5).
-    var learnSourceRanking: Bool {
-        didSet { defaults.set(learnSourceRanking, forKey: "learnSourceRanking") }
-    }
-
     /// Thumbnails above the timeline while hovering or dragging. Each new
     /// position fetches a little of the stream over a second connection.
     var showScrubPreviews: Bool {
@@ -442,7 +437,6 @@ final class UserPreferences {
         self.manualSkipSeconds = (defaults.object(forKey: "manualSkipSeconds") as? Double).flatMap { $0 > 0 ? $0 : nil } ?? 85
         self.rememberPlaybackPerTitle = defaults.object(forKey: "rememberPlaybackPerTitle") as? Bool ?? true
         self.usesMoreConnections = defaults.object(forKey: "usesMoreConnections") as? Bool ?? true
-        self.learnSourceRanking = defaults.object(forKey: "learnSourceRanking") as? Bool ?? true
         self.showScrubPreviews = defaults.object(forKey: "showScrubPreviews") as? Bool ?? true
         self.lastVolume = min(100, max(0, defaults.object(forKey: "lastVolume") as? Double ?? 100))
         self.playbackMaxQuality = defaults.integer(forKey: "playbackMaxQuality")
@@ -580,7 +574,6 @@ final class UserPreferences {
         if let v = double("manualSkipSeconds"), v > 0, v <= 600 { manualSkipSeconds = v }
         if let v = bool("rememberPlaybackPerTitle") { rememberPlaybackPerTitle = v }
         if let v = bool("usesMoreConnections") { usesMoreConnections = v }
-        if let v = bool("learnSourceRanking") { learnSourceRanking = v }
         if let v = bool("showScrubPreviews") { showScrubPreviews = v }
         if let v = int("playbackMaxQuality"), v >= 0 { playbackMaxQuality = v }
         if let v = strings("sourcePriority") { sourcePriority = v.map(LinkRanker.sourceKey) }

@@ -25,8 +25,6 @@ struct StartTimeline: Equatable {
         case linksRequested = "links_ms"
         /// The first usable link arrived.
         case firstLink = "first_link_ms"
-        /// A link of the user's preferred (or remembered) source arrived.
-        case preferredLink = "preferred_ms"
         /// The player was handed a stream to open.
         case loadIssued = "load_ms"
         /// mpv began opening it (its start-file).

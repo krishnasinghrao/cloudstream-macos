@@ -6,26 +6,18 @@ import Foundation
 enum SourceChoice {
     // MARK: Starting
 
-    /// Whether a first link starts playback at once: the title's
-    /// remembered source at its quality, the user's first-priority source, or
-    /// any source not avoided at or below the quality cap (an unknown quality
-    /// counts as below). A link that ranks higher and arrives soon after
-    /// still replaces it before the first frame. A Dolby Vision-only stream
-    /// waits, since every other stream ranks above it.
-    /// A source this show learned "often fails" waits too: a better one may
-    /// come.
-    static func startsImmediately(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences,
-                                  learnedScore: Double? = nil) -> Bool {
+    /// Whether no link that may still come can rank above this one, so a start
+    /// needn't wait for more: the title's remembered source at its quality, or
+    /// without one the first in the user's order at the quality wanted.
+    static func nothingRanksAbove(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences) -> Bool {
         guard !LinkRanker.isDolbyVisionOnly(link) else { return false }
         let key = LinkRanker.sourceKey(link)
-        if let remembered, key == remembered.key, remembered.quality == nil || remembered.quality == link.quality { return true }
-        if let learnedScore, learnedScore <= SourceLearning.failsScore { return false }
-        if key == preferences.priority.first { return true }
-        return !preferences.avoided.contains(key) && (LinkRanker.qualityRank(link.quality, cap: preferences.maxQuality).0 != 1)
+        if let remembered { return key == remembered.key && remembered.quality == link.quality }
+        guard preferences.priority.first.map({ $0 == key }) ?? !preferences.avoided.contains(key) else { return false }
+        return preferences.maxQuality > 0 ? link.quality == preferences.maxQuality : link.quality >= 2160
     }
 
-    /// The title's remembered source or the user's first-priority source:
-    /// the link a start is really waiting for.
+    /// The title's remembered source or the user's first-priority source.
     static func isPreferredSource(_ link: StreamLinkDto, remembered: RememberedSource?, preferences: SourcePreferences) -> Bool {
         let key = LinkRanker.sourceKey(link)
         return key == remembered?.key || key == preferences.priority.first
@@ -39,7 +31,7 @@ enum SourceChoice {
     /// each would cost a load deadline to fail again.
     static func nextLink(after current: Int, in links: [StreamLinkDto], failed: Set<String>, failedHosts: Set<String> = []) -> Int? {
         let untried = links.indices.filter { $0 > current && !failed.contains(links[$0].url) }
-        return untried.first { !failedHosts.contains(SourceLearning.host(of: links[$0]) ?? "") } ?? untried.first
+        return untried.first { !failedHosts.contains(LinkRanker.host(of: links[$0]) ?? "") } ?? untried.first
     }
 
     /// Another link of `link`'s source that has not failed, at its quality

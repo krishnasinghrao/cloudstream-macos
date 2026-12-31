@@ -140,7 +140,6 @@ final class PlaybackPolicyTests: XCTestCase {
             XCTAssertEqual(ranked.suffix(2), ["Library", "None"], "limit \(limit)")
             XCTAssertEqual(ranked.first, limit == 0 ? "High" : "Low")
         }
-        XCTAssertTrue(SourceChoice.startsImmediately(links[0], remembered: nil, preferences: SourcePreferences(maxQuality: 360)))
     }
 
     func testAStreamNamedAfterItsBestQualityMayHoldTheOneWanted() {

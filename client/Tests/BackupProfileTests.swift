@@ -999,6 +999,16 @@ final class BackupProfileTests: XCTestCase {
         XCTAssertNotNil(try LibraryStore(storeDirectory: root).playbackPrefs(itemID: gone))
     }
 
+    /// Nothing reads what earlier versions learned about sources: it is emptied.
+    func testLearnedSourcesOfEarlierVersionsAreEmptied() throws {
+        let store = LibraryStore(inMemory: true)
+        let context = try XCTUnwrap(store.container).mainContext
+        context.insert(LearnedSource(itemID: "title", sourceKey: "src@1080"))
+        try context.save()
+        try store.clearLegacyLearnedSources(again: true)
+        XCTAssertEqual(try ModelContext(try XCTUnwrap(store.container)).fetchCount(FetchDescriptor<LearnedSource>()), 0)
+    }
+
     func testAProfileNeverOpenedIsNoBackupFailure() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("never-opened-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

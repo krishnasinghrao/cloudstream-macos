@@ -45,7 +45,7 @@ final class StartTimelineTests: XCTestCase {
         timeline.linksAtLoad = 2
         let fields = timeline.fields
         XCTAssertEqual(fields["first_link_ms"], "1200", "the first arrival counts")
-        XCTAssertNil(fields["preferred_ms"], "a stage that did not happen is left out")
+        XCTAssertNil(fields["load_ms"], "a stage that did not happen is left out")
         XCTAssertEqual(fields["path"], "resolved")
         XCTAssertEqual(fields["links"], "2")
         XCTAssertEqual(Set(fields.keys), ["path", "links", "challenges", "mirror", "first_link_ms"],
@@ -53,7 +53,6 @@ final class StartTimelineTests: XCTestCase {
     }
 
     func testAResolvedStartRecordsEveryStageInOrder() async {
-        UserPreferences.shared.sourcePriority = ["src-wanted"]
         let vm = PlayerViewModel()
         defer { vm.close() }
         var feed: AsyncThrowingStream<LinksStreamEventDto, Error>.Continuation?
@@ -63,29 +62,19 @@ final class StartTimelineTests: XCTestCase {
         await settle { feed != nil }
         func send(_ link: StreamLinkDto) { feed?.yield(LinksStreamEventDto(type: "link", link: link, subtitle: nil, error: nil)) }
         send(link("other", quality: 720))
+        send(link("second", quality: 720))
         await settle { vm.session != nil }
-        try? await Task.sleep(for: .milliseconds(20))
-        send(link("wanted", quality: 720))
-        await settle { vm.session?.links.count == 2 }
         vm.handleStreamStarted()
         vm.handleStreamOpened()
         vm.handlePlaybackRestart()
 
         let timeline = try? XCTUnwrap(vm.lastStartTimeline)
         XCTAssertEqual(timeline?.path, .resolved)
-        // mpv's start-file can come before or after the preferred source
-        // arrives (in the hosted test run it came first), so the preferred
-        // link is checked on its own rather than in the sequence.
         let order: [StartTimeline.Stage] = [.linksRequested, .firstLink, .loadIssued, .streamStarted, .streamOpened, .firstFrame]
         let offsets = order.compactMap { timeline?.offset($0) }
         XCTAssertEqual(offsets.count, order.count, "every stage recorded: \(timeline?.fields ?? [:])")
         XCTAssertEqual(offsets, offsets.sorted(), "stages in the order they happened")
-        XCTAssertLessThanOrEqual(timeline?.offset(.preferredLink) ?? .seconds(60), timeline?.offset(.streamOpened) ?? .zero,
-                                 "the preferred source arrived before the stream opened")
-        XCTAssertGreaterThanOrEqual(timeline?.offset(.preferredLink) ?? .zero,
-                                    (timeline?.offset(.firstLink) ?? .zero) + .milliseconds(20),
-                                    "the preferred source arrived after the first link")
-        XCTAssertEqual(timeline?.linksAtLoad, 1, "playback started on the first link")
+        XCTAssertEqual(timeline?.linksAtLoad, 2, "ranked together")
         XCTAssertEqual(timeline?.mirror, 1)
     }
 

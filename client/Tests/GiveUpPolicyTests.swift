@@ -30,38 +30,38 @@ final class GiveUpPolicyTests: XCTestCase {
         XCTAssertNotEqual(step("loading_failed/http_403") { $0.networkSettled = false; $0.wakeRetryUsed = true }, .retryAfterWake)
     }
 
-    func testABusySiteIsTriedOnceMoreAndNeverCountsAgainstTheSource() {
+    func testABusySiteIsTriedOnceMore() {
         XCTAssertEqual(step("loading_failed/http_429"), .retryAfterBusySite)
-        XCTAssertEqual(step("loading_failed/http_429") { $0.rateLimitRetryUsed = true }, .moveOn(countsAgainstSource: false))
+        XCTAssertEqual(step("loading_failed/http_429") { $0.rateLimitRetryUsed = true }, .moveOn)
     }
 
-    func testAHandPickIsNeitherRefetchedNorLearnedFrom() {
+    func testAHandPickIsNotRefetched() {
         let picked = step("loading_failed/http_403") { $0.handPicked = true; $0.fetchedAhead = true }
-        XCTAssertEqual(picked, .moveOn(countsAgainstSource: false))
-        XCTAssertEqual(step("load_deadline") { $0.handPicked = true }, .moveOn(countsAgainstSource: false))
+        XCTAssertEqual(picked, .moveOn)
+        XCTAssertEqual(step("load_deadline") { $0.handPicked = true }, .moveOn)
     }
 
     func testLinksFetchedAheadThatExpiredAreFetchedAgainFirst() {
         XCTAssertEqual(step("loading_failed/http_410") { $0.fetchedAhead = true }, .refreshLinks(reason: "expired", sameSource: false))
-        XCTAssertEqual(step("loading_failed/http_410"), .moveOn(countsAgainstSource: true), "links fetched just now are not stale")
+        XCTAssertEqual(step("loading_failed/http_410"), .moveOn, "links fetched just now are not stale")
         XCTAssertEqual(step("loading_failed/http_410") { $0.fetchedAhead = true; $0.canRefreshLinks = false },
-                       .moveOn(countsAgainstSource: true))
+                       .moveOn)
     }
 
     func testAPlayingLinkTheSiteNowRefusesIsFetchedAgainFromTheSameSource() {
         XCTAssertEqual(step("loading_failed/http_403") { $0.starting = false }, .refreshLinks(reason: "refused", sameSource: true))
         XCTAssertEqual(step("loading_failed/http_403") { $0.starting = false; $0.playingLinkKnown = false },
-                       .moveOn(countsAgainstSource: false))
+                       .moveOn)
     }
 
     func testAReloadAfterABreakOffThatFailsFetchesFreshLinks() {
         XCTAssertEqual(step("load_deadline") { $0.reloadAfterBreakOff = true }, .refreshLinks(reason: "premature_eof", sameSource: false))
     }
 
-    func testARefusalSaysNothingAboutTheSourceButOtherFailuresDo() {
-        XCTAssertEqual(step("loading_failed/http_403"), .moveOn(countsAgainstSource: false))
-        XCTAssertEqual(step("loading_failed/http_401"), .moveOn(countsAgainstSource: false))
-        XCTAssertEqual(step("load_deadline"), .moveOn(countsAgainstSource: true))
+    func testAnythingElseMovesOn() {
+        XCTAssertEqual(step("loading_failed/http_403"), .moveOn)
+        XCTAssertEqual(step("loading_failed/http_401"), .moveOn)
+        XCTAssertEqual(step("load_deadline"), .moveOn)
     }
 
     func testTheNextLinkSkipsFailedOnesAndABusySite() {

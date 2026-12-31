@@ -13,12 +13,11 @@ import Foundation
 struct GiveUpPolicy: Sendable {
     // MARK: Starting
 
-    /// A first link that should not start at once (an avoided source, above
-    /// the quality cap) waits this long for better links.
-    var betterFirstLinkWait: Duration = .milliseconds(1500)
-    /// After a start, a higher-ranked link that arrives within this time,
-    /// before the first frame, replaces the one loading.
-    var startSwitchWindow: Duration = .seconds(3)
+    /// The links that come within this time of the first one are ranked
+    /// together, and the best starts. Of 86 starts in the maintainer's log of
+    /// December 2026 that a better link replaced, it had come within a second
+    /// in 70.
+    var linkCollection: Duration = .seconds(1)
     /// A link whose stream has not opened by now gives way to the next one
     /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
@@ -154,13 +153,12 @@ struct GiveUpPolicy: Sendable {
         /// Fresh links from the provider first. `sameSource`: the link that
         /// was playing is fetched again and kept.
         case refreshLinks(reason: String, sameSource: Bool)
-        /// Move on to another link. `countsAgainstSource`: the failure is
-        /// learned against the source once another source plays.
-        case moveOn(countsAgainstSource: Bool)
+        /// Move on to another link.
+        case moveOn
     }
 
     /// The order in which a failed link is handled. A hand pick is never
-    /// refetched or learned from: it moves on to that source's other links
+    /// refetched: it moves on to that source's other links
     /// and then back to what was playing, which the player does on `moveOn`.
     static func afterFailure(_ facts: FailureFacts) -> FailureStep {
         if facts.isLive { return .reconnectLive }
@@ -181,10 +179,7 @@ struct GiveUpPolicy: Sendable {
                 return .refreshLinks(reason: "refused", sameSource: true)
             }
         }
-        // A busy site, a refusal and a hand pick say nothing about how the
-        // source usually does.
-        let counts = facts.kind != .rateLimited && !facts.kind.isRefusal && !facts.handPicked
-        return .moveOn(countsAgainstSource: counts)
+        return .moveOn
     }
 }
 
