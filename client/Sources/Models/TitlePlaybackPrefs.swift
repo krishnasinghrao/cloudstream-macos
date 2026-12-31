@@ -29,19 +29,33 @@ final class TitlePlaybackPrefs {
         self.itemID = itemID
     }
 
-    var snapshot: TitlePlaybackSnapshot {
-        TitlePlaybackSnapshot(
-            audioLanguage: audioLanguage,
-            audioTrackKey: audioTrackKey,
-            subtitleLanguage: subtitleLanguage,
-            subtitlesOff: subtitlesOff,
-            subtitleDelay: subtitleDelay,
-            speed: speed,
-            introStart: introStart,
-            introEnd: introEnd,
-            source: source,
-            sourceQuality: sourceQuality,
-        )
+    @Transient var snapshot: TitlePlaybackSnapshot {
+        get {
+            TitlePlaybackSnapshot(
+                audioLanguage: audioLanguage,
+                audioTrackKey: audioTrackKey,
+                subtitleLanguage: subtitleLanguage,
+                subtitlesOff: subtitlesOff,
+                subtitleDelay: subtitleDelay,
+                speed: speed,
+                introStart: introStart,
+                introEnd: introEnd,
+                source: source,
+                sourceQuality: sourceQuality,
+            )
+        }
+        set {
+            audioLanguage = newValue.audioLanguage
+            audioTrackKey = newValue.audioTrackKey
+            subtitleLanguage = newValue.subtitleLanguage
+            subtitlesOff = newValue.subtitlesOff
+            subtitleDelay = newValue.subtitleDelay
+            speed = newValue.speed
+            introStart = newValue.introStart
+            introEnd = newValue.introEnd
+            source = newValue.source
+            sourceQuality = newValue.sourceQuality
+        }
     }
 }
 

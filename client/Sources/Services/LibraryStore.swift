@@ -571,9 +571,7 @@ final class LibraryStore {
 
     /// All download records, newest first (Downloads view).
     func downloadRecords() throws -> [DownloadRecord] {
-        let context = sharedContext
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable(shared: true)
         let descriptor = FetchDescriptor<DownloadRecord>(
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)],
         )
@@ -583,8 +581,7 @@ final class LibraryStore {
     /// UUID lookup keeps local playback authorization tied to the shared
     /// completed record without materializing the entire download queue.
     func downloadRecord(id: UUID) throws -> DownloadRecord? {
-        guard let context = sharedContext else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable(shared: true)
         var descriptor = FetchDescriptor<DownloadRecord>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         return try context.fetch(descriptor).first
@@ -807,8 +804,7 @@ final class LibraryStore {
 
     /// The open library's titles, merged sources included.
     func titles() throws -> [SavedTitle] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try titles(in: context)
     }
 
@@ -1008,6 +1004,13 @@ final class LibraryStore {
         return item
     }
 
+    /// The open store, for a read.
+    private func readable(shared: Bool = false) throws -> ModelContext {
+        guard let context = shared ? sharedContext : context else { throw ImportError.storeUnavailable }
+        try persistenceFault?(.queryRead)
+        return context
+    }
+
     private func mutationItem(id: String, in context: ModelContext) throws -> StoredMediaItem? {
         try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })).first
     }
@@ -1054,8 +1057,7 @@ final class LibraryStore {
         try withMutation(shared: false) { context in
             let id = try resolvedItemID(for: details, in: context)
 
-            let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-            let existing = (try context.fetch(descriptor)).first
+            let existing = try mutationItem(id: id, in: context)
 
             if let existing {
                 bindLegacyOwner(existing, to: details)
@@ -1080,8 +1082,7 @@ final class LibraryStore {
     func setWatchType(details: DetailsDto, watchType: WatchType?) throws {
         try withMutation(shared: false) { context in
             let id = try resolvedItemID(for: details, in: context)
-            let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-            guard let existing = (try context.fetch(descriptor)).first else { return }
+            guard let existing = try mutationItem(id: id, in: context) else { return }
             bindLegacyOwner(existing, to: details)
             let title = try titleEntry(existing, in: context)
             title.watchType = watchType
@@ -1117,12 +1118,9 @@ final class LibraryStore {
     }
 
     func watchType(details: DetailsDto) throws -> WatchType? {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let id = try resolvedItemID(for: details, in: context)
-        let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-        guard let existing = (try context.fetch(descriptor)).first else { return nil }
+        guard let existing = try mutationItem(id: id, in: context) else { return nil }
         return try titleEntry(existing, in: context).watchType
     }
 
@@ -1296,8 +1294,7 @@ final class LibraryStore {
         try withMutation(in: context) { context in
             let id = try resolvedItemID(for: details, in: context)
 
-            let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-            let existing = (try context.fetch(descriptor)).first
+            let existing = try mutationItem(id: id, in: context)
 
             if let existing {
                 bindLegacyOwner(existing, to: details)
@@ -1362,17 +1359,7 @@ final class LibraryStore {
     /// Lightweight DTO for context-menu operations on library entries
     /// (upsert/remove take DetailsDto).
     func detailsPreview(for item: StoredMediaItem) -> DetailsDto {
-        var details = DetailsDto(
-            provider: item.providerName,
-            providerId: item.providerID,
-            url: item.providerURL,
-            name: item.title,
-            type: item.mediaType,
-            posterUrl: item.posterURL,
-            backgroundPosterUrl: item.bannerURL
-        )
-        details.localDownloadID = item.downloadRecordID
-        return details
+        detailsPreview(for: SavedTitle(item))
     }
 
     /// The same from the values the library keeps, without reading the row.
@@ -1407,12 +1394,9 @@ final class LibraryStore {
 
     func resumeItem(for details: DetailsDto) throws -> StoredMediaItem? {
         if PlaybackKind.catalogue(details.type) == .live { return nil }
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let id = try resolvedItemID(for: details, in: context)
-        let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-        return (try context.fetch(descriptor)).first
+        return try mutationItem(id: id, in: context)
     }
 
     // MARK: - Library queries
@@ -1448,9 +1432,7 @@ final class LibraryStore {
     }
 
     func counts() throws -> LibraryCounts {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         func count(_ type: WatchType) throws -> Int {
             let raw = type.rawValue
             return try context.fetchCount(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.watchTypeRaw == raw && $0.mergedIntoID == nil }))
@@ -1472,12 +1454,9 @@ final class LibraryStore {
     }
 
     func isFavorite(details: DetailsDto) throws -> Bool {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let id = try resolvedItemID(for: details, in: context)
-        let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-        guard let existing = (try context.fetch(descriptor)).first else { return false }
+        guard let existing = try mutationItem(id: id, in: context) else { return false }
         return try titleEntry(existing, in: context).isFavorite
     }
 
@@ -1495,8 +1474,7 @@ final class LibraryStore {
     private func changeFavorite(details: DetailsDto, to wanted: Bool?) throws {
         try withMutation(shared: false) { context in
             let id = try resolvedItemID(for: details, in: context)
-            let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-            let existing = (try context.fetch(descriptor)).first
+            let existing = try mutationItem(id: id, in: context)
 
             if let existing {
                 let title = try titleEntry(existing, in: context)
@@ -1534,10 +1512,7 @@ final class LibraryStore {
 
     func removeProgress(id: String) throws {
         try withMutation(shared: false) { context in
-            let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-            for item in (try context.fetch(descriptor)) {
-                item.progressSeconds = 0
-            }
+            try mutationItem(id: id, in: context)?.progressSeconds = 0
             try save(context: context)
         }
     }
@@ -1872,8 +1847,7 @@ final class LibraryStore {
     ///   under older data, or played at another source of the title, are then
     ///   found by season and number (`EpisodeHistory`).
     func episodeProgress(itemID: String, episodes: [EpisodeDto] = []) throws -> [String: EpisodeProgressSnapshot] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try episodeProgress(itemID: itemID, episodes: episodes, in: context)
     }
 
@@ -2015,8 +1989,7 @@ final class LibraryStore {
     /// Chronological history (most recent first) for the History view, each
     /// episode of a title once.
     func watchHistory(limit: Int = 500) throws -> [EpisodeProgress] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let liveIDs = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate {
             $0.mediaType == "Live" || $0.mediaType == "LiveStream" || $0.mediaType == "live" || $0.mediaType == "livestream"
         })).map(\.id)
@@ -2029,8 +2002,7 @@ final class LibraryStore {
     }
 
     func item(id: String) throws -> StoredMediaItem? {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         if let current = try mutationItem(id: id, in: context) { return current }
         let migrationName = "provider-identity-v2"
         if let marker = try context.fetch(FetchDescriptor<LibraryMigrationRecord>(predicate: #Predicate { $0.name == migrationName })).first,
@@ -2127,8 +2099,7 @@ final class LibraryStore {
 
     /// Counts the same rows History shows: played or watched, with a title.
     func watchStats() throws -> WatchStats {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         var stats = WatchStats()
         let played = try context.fetch(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.positionSeconds > 0 || $0.watched }))
         let titles = Set(try self.titles(in: context).map(\.id))
@@ -2248,8 +2219,7 @@ final class LibraryStore {
     @discardableResult
     func reassignProvider(itemIDs: [String], providerID: String,
                           providers: [LibraryIdentityMigration.Provider]) throws -> LibraryIdentityMigration.Report {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let unavailable = ImportError.identityConflict("This title or selected provider is no longer available for reassignment.")
         guard !itemIDs.isEmpty, Set(itemIDs).count == itemIDs.count,
               let selected = providers.first(where: { $0.id == providerID && !$0.id.isEmpty }) else { throw unavailable }
@@ -2292,8 +2262,7 @@ final class LibraryStore {
     }
 
     func reassignmentGroup(itemID: String, providers: [LibraryIdentityMigration.Provider]) throws -> ReassignmentGroup {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         guard let row = try mutationItem(id: itemID, in: context) else {
             throw ImportError.identityConflict("This title is no longer available for reassignment.")
         }
@@ -2312,8 +2281,7 @@ final class LibraryStore {
     /// title already saved under its identity for `providerID` is merged
     /// into that title rather than left behind or failing the others (#66).
     func reassignableBatch(itemID: String, siblings: [String], providerID: String) throws -> [String] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let known = try Set(titles(in: context).map(\.id))
         var batch: [String] = []
         for id in [itemID] + siblings where known.contains(id) && !batch.contains(id) {
@@ -2617,16 +2585,7 @@ final class LibraryStore {
     }
 
     static func copyPlaybackPrefs(from source: TitlePlaybackPrefs, to kept: TitlePlaybackPrefs) {
-        kept.audioLanguage = source.audioLanguage
-        kept.audioTrackKey = source.audioTrackKey
-        kept.subtitleLanguage = source.subtitleLanguage
-        kept.subtitlesOff = source.subtitlesOff
-        kept.subtitleDelay = source.subtitleDelay
-        kept.speed = source.speed
-        kept.introStart = source.introStart
-        kept.introEnd = source.introEnd
-        kept.source = source.source
-        kept.sourceQuality = source.sourceQuality
+        kept.snapshot = source.snapshot
         kept.updatedAt = source.updatedAt
     }
 
@@ -2691,8 +2650,7 @@ final class LibraryStore {
     }
 
     func persistedItemID(for details: DetailsDto) throws -> String {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try resolvedItemID(for: details, in: context)
     }
 
@@ -2710,8 +2668,7 @@ final class LibraryStore {
 
     private func ensureItem(for details: DetailsDto, in context: ModelContext) throws -> StoredMediaItem {
         let id = try resolvedItemID(for: details, in: context)
-        let descriptor = FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == id })
-        if let existing = (try context.fetch(descriptor)).first {
+        if let existing = try mutationItem(id: id, in: context) {
             bindLegacyOwner(existing, to: details)
             absorbMetadata(existing, from: details)
             return existing
@@ -2797,8 +2754,7 @@ final class LibraryStore {
     }
 
     func learnedSources(itemID: String) throws -> [SourceLearning.Record] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try context.fetch(FetchDescriptor<LearnedSource>(predicate: #Predicate { $0.itemID == itemID })).map(\.record)
     }
 
@@ -2812,8 +2768,7 @@ final class LibraryStore {
     /// The same extension's learned sources in its other titles: the head
     /// start a source gets in a show it has not played in yet.
     func learnedSources(providerKey: String, excludingItemID itemID: String) throws -> [SourceLearning.Record] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let rows = try context.fetch(FetchDescriptor<LearnedSource>(
             predicate: #Predicate { $0.providerKey == providerKey && $0.itemID != itemID }))
         return rows.map(\.record)
@@ -2860,8 +2815,7 @@ final class LibraryStore {
     // MARK: - Per-title playback memory
 
     func playbackPrefs(itemID: String) throws -> TitlePlaybackSnapshot? {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let descriptor = FetchDescriptor<TitlePlaybackPrefs>(predicate: #Predicate { $0.itemID == itemID })
         return (try context.fetch(descriptor)).first?.snapshot
     }
@@ -2879,18 +2833,7 @@ final class LibraryStore {
                 row.updatedAt = .distantPast
                 context.insert(row)
             }
-            var snapshot = row.snapshot
-            mutate(&snapshot)
-            row.audioLanguage = snapshot.audioLanguage
-            row.audioTrackKey = snapshot.audioTrackKey
-            row.subtitleLanguage = snapshot.subtitleLanguage
-            row.subtitlesOff = snapshot.subtitlesOff
-            row.subtitleDelay = snapshot.subtitleDelay
-            row.speed = snapshot.speed
-            row.introStart = snapshot.introStart
-            row.introEnd = snapshot.introEnd
-            row.source = snapshot.source
-            row.sourceQuality = snapshot.sourceQuality
+            mutate(&row.snapshot)
             row.updatedAt = min(.distantFuture, max(mutationClock(), row.updatedAt.addingTimeInterval(0.001)))
             try save(context: context, notify: false)
         }
@@ -3002,8 +2945,7 @@ final class LibraryStore {
     /// on a page, and, for `TitleFacts` alone, titles that were played. `priority` IDs come first in that order, then the
     /// most recently used.
     func titlesNeedingMetadata(includeTMDb: Bool, priority: [String] = [], now: Date? = nil) throws -> [MetadataCandidate] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let now = now ?? mutationClock()
         let onPages = Set(try context.fetch(FetchDescriptor<LibraryPageEntry>()).map(\.itemID))
         // Titles still without a poster ask their provider again once a week
@@ -3050,9 +2992,8 @@ final class LibraryStore {
     /// - Parameter hasEpisodes: what the title's page said, when it was just
     ///   loaded; otherwise what the library knows, if anything.
     func tmdbQuery(itemID: String, hasEpisodes: Bool? = nil) throws -> TMDbTitleQuery? {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
-        guard let item = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == itemID })).first else {
+        let context = try readable()
+        guard let item = try mutationItem(id: itemID, in: context) else {
             return nil
         }
         var hasEpisodes = hasEpisodes
@@ -3886,27 +3827,19 @@ final class LibraryStore {
             let itemID = importedItemIDs[entry.itemID] ?? entry.itemID
             if !owners.contains(itemID) { report.unownedEntries += 1 }
             let incomingDate = snapshot.formatVersion >= 2 ? entry.updatedAt : nil
+            var incoming = TitlePlaybackSnapshot(audioLanguage: entry.audioLanguage, audioTrackKey: entry.audioTrackKey, subtitleLanguage: entry.subtitleLanguage,
+                subtitlesOff: entry.subtitlesOff, subtitleDelay: entry.subtitleDelay, speed: entry.speed,
+                introStart: entry.introStart, introEnd: entry.introEnd,
+                source: entry.source, sourceQuality: entry.sourceQuality)
             if let existing = existingPrefs[itemID] {
-                let incoming = TitlePlaybackSnapshot(audioLanguage: entry.audioLanguage, audioTrackKey: entry.audioTrackKey, subtitleLanguage: entry.subtitleLanguage,
-                    subtitlesOff: entry.subtitlesOff, subtitleDelay: entry.subtitleDelay, speed: entry.speed,
-                    introStart: entry.introStart, introEnd: entry.introEnd,
-                    source: entry.source, sourceQuality: entry.sourceQuality)
                 guard Self.shouldMerge(incoming, over: existing.snapshot, updatedAt: incomingDate,
                     localUpdatedAt: existing.updatedAt == .distantPast ? nil : existing.updatedAt,
                     report: &report) else { continue }
             }
             let row = existingPrefs[itemID] ?? TitlePlaybackPrefs(itemID: itemID)
             if row.modelContext == nil { context.insert(row); existingPrefs[itemID] = row }
-            row.audioLanguage = entry.audioLanguage
-            row.audioTrackKey = entry.audioTrackKey
-            row.subtitleLanguage = entry.subtitleLanguage
-            row.subtitlesOff = entry.subtitlesOff
-            row.subtitleDelay = entry.subtitleDelay
-            row.speed = entry.speed
-            row.introStart = entry.introStart
-            row.introEnd = entry.introEnd
-            row.source = entry.source.map(LinkRanker.sourceKey)
-            row.sourceQuality = entry.sourceQuality
+            incoming.source = entry.source.map(LinkRanker.sourceKey)
+            row.snapshot = incoming
             row.updatedAt = incomingDate ?? .distantPast
         }
 
@@ -3943,9 +3876,7 @@ extension LibraryStore {
 
     /// Every source of the title [itemID] belongs to, its primary first.
     func titleSources(itemID: String) throws -> [StoredMediaItem] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         guard let item = try mutationItem(id: itemID, in: context) else { return [] }
         let primary = try titleEntry(item, in: context)
         let primaryID = primary.id
@@ -3978,8 +3909,7 @@ extension LibraryStore {
     /// The title that `mergeTitles` would keep in front, without merging;
     /// nil when these are one title already.
     func mergePrimary(itemIDs: [String]) throws -> StoredMediaItem? {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let titles = try mergeableTitles(itemIDs, in: context)
         return titles.count > 1 ? primary(of: titles, plays: try lastPlays(of: titles, in: context)) : nil
     }
@@ -4348,8 +4278,7 @@ extension LibraryStore {
     }
 
     func duplicateGroups() throws -> [DuplicateGroup] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let rows = try context.fetch(FetchDescriptor<StoredMediaItem>(sortBy: [SortDescriptor(\.title), SortDescriptor(\.id)]))
         let ids = Set(rows.map(\.id))
         let titles = rows.filter { row in
@@ -4474,25 +4403,19 @@ extension LibraryStore {
 
     /// Pages in sidebar order, with how many titles and episodes each holds.
     func pages() throws -> [LibraryPageSummary] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try context.fetch(Self.pageOrder).map { try summary(of: $0, in: context) }
     }
 
     func page(id: String) throws -> LibraryPageSummary? {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try pageRow(id: id, in: context).map { try summary(of: $0, in: context) }
     }
 
     /// A page's entries in its order: entries added since it was arranged
     /// by hand first, newest first, then the arranged ones in their order.
     func pageEntries(pageID: String) throws -> [LibraryPageEntry] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return Self.ordered(try context.fetch(FetchDescriptor<LibraryPageEntry>(
             predicate: #Predicate { $0.pageID == pageID },
             sortBy: [SortDescriptor(\.addedAt, order: .reverse), SortDescriptor(\.id)],
@@ -4587,9 +4510,7 @@ extension LibraryStore {
 
     /// IDs of the pages that hold this title (`episode` nil) or this episode.
     func pageIDs(containing details: DetailsDto, episode: EpisodeDto? = nil) throws -> Set<String> {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let entries = try pageEntries(of: resolvedItemID(for: details, in: context), episode: episode, in: context)
         return Set(entries.map(\.pageID))
     }
@@ -4805,9 +4726,7 @@ extension LibraryStore {
 
     /// Every still, and the stills on no board.
     func galleryCounts() throws -> (all: Int, unsorted: Int) {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let ids = try context.fetch(FetchDescriptor<GalleryStill>()).map(\.id)
         let filed = Set(try context.fetch(FetchDescriptor<GalleryBoardEntry>()).map(\.stillID))
         return (ids.count, ids.filter { !filed.contains($0) }.count)
@@ -4815,18 +4734,14 @@ extension LibraryStore {
 
     /// Boards directly inside `parentID` (nil: the top level), in their order.
     func galleryBoards(parentID: String?) throws -> [GalleryBoardSummary] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try boardRows(parentID: parentID, in: context).map { try boardSummary(of: $0, in: context) }
     }
 
     /// Every board, each followed by the boards inside it, with its depth:
     /// the order menus list them in.
     func galleryBoardTree() throws -> [GalleryBoardSummary] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let all = try context.fetch(Self.boardOrder)
         let children = Dictionary(grouping: all, by: { $0.parentID ?? "" })
         var result: [GalleryBoardSummary] = []
@@ -4845,25 +4760,19 @@ extension LibraryStore {
     }
 
     func galleryBoard(id: String) throws -> GalleryBoardSummary? {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try boardRow(id: id, in: context).map { try boardSummary(of: $0, in: context) }
     }
 
     /// The board and the boards it sits in, top level first.
     func galleryBoardPath(id: String) throws -> [GalleryBoardSummary] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try ancestry(of: id, in: context).reversed().map { try boardSummary(of: $0, in: context) }
     }
 
     /// The stills a screen shows, newest first (on a board: most recently added first).
     func galleryStills(in scope: GalleryScope) throws -> [GalleryStillSummary] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let newest = FetchDescriptor<GalleryStill>(sortBy: [SortDescriptor(\.capturedAt, order: .reverse), SortDescriptor(\.id)])
         switch scope {
         case .all:
@@ -4883,17 +4792,13 @@ extension LibraryStore {
     }
 
     func galleryStill(id: String) throws -> GalleryStillSummary? {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try stillRow(id: id, in: context).map(GalleryStillSummary.init)
     }
 
     /// IDs of the stills on any board.
     func galleryFiledStillIDs() throws -> Set<String> {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return Set(try context.fetch(FetchDescriptor<GalleryBoardEntry>()).map(\.stillID))
     }
 
@@ -4916,9 +4821,7 @@ extension LibraryStore {
 
     /// IDs of the boards a still is on.
     func galleryBoardIDs(containingStill stillID: String) throws -> Set<String> {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return Set(try context.fetch(FetchDescriptor<GalleryBoardEntry>(predicate: #Predicate { $0.stillID == stillID })).map(\.boardID))
     }
 
@@ -5109,9 +5012,7 @@ extension LibraryStore {
     /// Every tag in the profile's gallery, each once (ignoring case), in
     /// name order: suggestions and the Tag filter.
     func galleryTags() throws -> [String] {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         var seen = Set<String>()
         var tags: [String] = []
         for still in try context.fetch(FetchDescriptor<GalleryStill>(sortBy: [SortDescriptor(\.capturedAt), SortDescriptor(\.id)])) {
@@ -5261,9 +5162,7 @@ extension LibraryStore {
     /// folder, unfiled stills in "Unsorted"). Reads every still, board and
     /// filing once, so a large gallery costs one pass, not one per board.
     func galleryExportPlan(_ scope: GalleryScope) throws -> GalleryTransfer.Plan {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         let stills = Dictionary(try context.fetch(FetchDescriptor<GalleryStill>()).map { ($0.id, GalleryStillSummary($0)) },
                                 uniquingKeysWith: { first, _ in first })
         // Each board's stills, most recently added first (as `galleryStills(in: .board)`).
@@ -5540,9 +5439,7 @@ extension LibraryStore {
     /// The TMDB question for a still: its title, with the IDs of the
     /// library's copy of the title when there is one.
     func galleryCreditsQuery(stillID: String) throws -> TMDbTitleQuery? {
-        let context = context
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         guard let still = try stillRow(id: stillID, in: context) else { return nil }
         let url = still.providerURL
         let name = still.providerName
@@ -6125,8 +6022,7 @@ extension LibraryStore {
 
     /// What TMDB answered about the title's logo, and when (`TitleLogos`).
     func tmdbLogo(itemID: String) throws -> (path: String, checkedAt: Date)? {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         guard let row = try facts(itemID: itemID, in: context), let path = row.tmdbLogoPath, let date = row.tmdbLogoAt else { return nil }
         return (path, date)
     }
@@ -6150,8 +6046,7 @@ extension LibraryStore {
 
     /// Plots still without a vector, the most recently used titles first.
     func plotsWithoutVector(limit: Int) throws -> [(itemID: String, plot: String)] {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         var descriptor = FetchDescriptor<TitleFacts>(predicate: #Predicate { $0.plot != nil && $0.plotVector == nil },
                                                      sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
         descriptor.fetchLimit = limit
@@ -6174,8 +6069,7 @@ extension LibraryStore {
 
     /// Nothing saved, played or put on a page yet.
     func isEmptyLibrary() throws -> Bool {
-        guard let context else { throw ImportError.storeUnavailable }
-        try persistenceFault?(.queryRead)
+        let context = try readable()
         return try context.fetchCount(FetchDescriptor<StoredMediaItem>()) == 0
             // A title can sit on a page without being saved.
             && context.fetchCount(FetchDescriptor<LibraryPageEntry>()) == 0
