@@ -87,7 +87,7 @@ Residual: a compromised extension can still use the network as its own origin, a
 | SEC-07 extension integrity + authenticity | Receipts (`InstallationManager`) are the only execution authority. Exact byte SHA-256 + declared length; signed catalogs: signed root → list digests → artifact digests with revision/expiry and durable anchors, shown as **Verified** only when an organization pinned the key and as **Signed** (with the key fingerprint, first-time consent required) otherwise; community tier: explicit consent + exact list bytes + publisher digest when provided, otherwise an explicitly named local observation proof (ADR 0018). Translated JARs are hash-bound to the receipt and loaded from verified in-memory bytes (`VerifiedClassLoader`) |
 | SEC-08 Android stub isolation | `android.*` stubs match Android descriptors (`AndroidStubConformanceTest`, d8-built fixture) |
 | SEC-09 lifecycle integrity | Per-installation serialized operations, durable commit before publication, staged registration, rollback generation (under the same policy and revocation checks as an install), crash quarantine, safe mode (installs and updates are verified and stored; the extension first runs outside safe mode) |
-| SEC-10 audit | Hash-chained append-only log (`AuditLog`) of repository, consent, trust, install/update/rollback/uninstall, enable/disable, revoke, quarantine and provider-configuration events; identifiers and digests only |
+| SEC-10 audit | Append-only log (`AuditLog`), its events in the engine's log too, of repository, consent, trust, install/update/rollback/uninstall, enable/disable, revoke, quarantine and provider-configuration events; identifiers and digests only |
 
 ## Split-stream relay
 
@@ -214,5 +214,4 @@ Noted by the October 2026 audit and kept on purpose:
 - Isolation: `WorkerIsolationTest` (real worker JVMs: deadlines, OOM, crash budget, sandbox denials including Unix sockets, loopback, other processes' arguments, file probing and the inherited environment); `EngineHandshakeTest` / `EngineHandshakeTests` (port announcement, HMAC proof, no-store); `WorkerCredentialTest` (credential set/clear in a real worker); `MediaRelayTest` (relay boundary).
 - Dependencies: `scripts/dependency_report.py advisories|licenses` on the daemon SBOM.
 - Client: `EngineDataRootTests`, `ExtensionsStoreTests`.
-- `GET /extensions/audit` returns recent audit entries and whether the chain verifies.
 - The complete client run: `make test-client-full`.

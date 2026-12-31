@@ -808,14 +808,13 @@ class InstallationLifecycleTest {
         assertEquals(before.withoutAttempts(), DaemonState.snapshot().withoutAttempts())
     }
 
-    @Test fun `audit log is hash chained and detects edits`() = runBlocking<Unit> {
+    @Test fun `audit events stand in their own file and in the engine's log`() = runBlocking<Unit> {
+        DaemonLog.init()
         publish(v1, 1)
-        manager().install(repo.url, "Ext")
-        assertTrue(AuditLog.verify())
-        val file = File(CloudDirs.stateDir, "audit.log")
-        val lines = file.readLines()
-        assertTrue(lines.size >= 2)
-        file.writeText((listOf(lines.first().replace("\"actor\":\"", "\"actor\":\"forged-")) + lines.drop(1)).joinToString("\n") + "\n")
-        assertFalse(AuditLog.verify())
+        val record = manager().install(repo.url, "Ext")
+        for (file in listOf(File(CloudDirs.stateDir, "audit.log"), File(CloudDirs.logDir, "daemon.log"))) {
+            val line = file.readLines().last { "\"extension.install\"" in it }
+            assertTrue(record.id in line && "\"actor\":\"user\"" in line, line)
+        }
     }
 }

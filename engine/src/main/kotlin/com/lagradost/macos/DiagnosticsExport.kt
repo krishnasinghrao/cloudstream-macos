@@ -137,10 +137,7 @@ internal object DiagnosticsExport {
                 }
             })
             put("disabledProviders", JsonArray(state.disabledProviders.sorted().map(::JsonPrimitive)))
-            put("audit", buildJsonObject {
-                put("chainVerified", AuditLog.verify())
-                put("entries", JsonArray(AuditLog.recent(200).map(::JsonPrimitive)))
-            })
+            put("audit", JsonArray(AuditLog.recent(200).map(::JsonPrimitive)))
             put("log", JsonArray(recentLogLines().map { JsonPrimitive(redactLogText(it)) }))
         }
         return redact(raw) as JsonObject

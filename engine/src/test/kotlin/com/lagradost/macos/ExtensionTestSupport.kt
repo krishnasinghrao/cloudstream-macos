@@ -17,7 +17,6 @@ internal object ExtensionTestSupport {
         CloudDirs.home.deleteRecursively()
         CloudDirs.home.mkdirs()
         DaemonState.load()
-        AuditLog.resetForTest()
         DaemonRuntime.resetForTest()
         ProviderOverrides.clearForTest()
         ProviderExecutor.invalidateCaches()
