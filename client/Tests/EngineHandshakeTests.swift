@@ -22,8 +22,8 @@ final class EngineHandshakeTests: XCTestCase {
         XCTAssertTrue(EngineHealthProbe.matches(proof, expected: proof))
         XCTAssertFalse(EngineHealthProbe.matches(nil, expected: proof))
         XCTAssertFalse(EngineHealthProbe.matches(String(proof.dropLast()), expected: proof))
-        XCTAssertEqual(EngineHealthProbe.makeNonce().count, 64)
-        XCTAssertNotEqual(EngineHealthProbe.makeNonce(), EngineHealthProbe.makeNonce())
+        XCTAssertEqual(SecurityVault.makeToken().count, 64)
+        XCTAssertNotEqual(SecurityVault.makeToken(), SecurityVault.makeToken())
     }
 
     func testOnlyAListenerThatProvesTheTokenIsHealthyAndTheTokenIsNeverSent() async throws {

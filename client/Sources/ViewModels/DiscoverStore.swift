@@ -485,8 +485,7 @@ final class HomePageStore: Sendable {
         lists.map { list in
             HomePageListDto(name: list.name, isHorizontal: list.isHorizontal, items: list.items.map { item in
                 var item = item
-                let referer = item.posterHeaders?.filter { $0.key.caseInsensitiveCompare("Referer") == .orderedSame }
-                item.posterHeaders = (referer?.isEmpty ?? true) ? nil : referer
+                item.posterHeaders = DetailsPageStore.refererOnly(item.posterHeaders)
                 return item
             })
         }

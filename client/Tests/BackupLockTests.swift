@@ -7,6 +7,12 @@ final class BackupLockTests: XCTestCase {
         let preferences = UserPreferences.shared
         let wasRequired = preferences.requireUnlock
         let oldAuthenticator = AppLock.shared.authenticator
+        addTeardownBlock { @MainActor in
+            AppLock.shared.authenticator = { _ in .success(()) }
+            await AppLock.shared.unlock()
+            AppLock.shared.authenticator = oldAuthenticator
+            preferences.requireUnlock = wasRequired
+        }
         preferences.requireUnlock = true
         AppLock.shared.lockIfEnabled(reason: "test")
         let service = BackupService()
@@ -32,10 +38,6 @@ final class BackupLockTests: XCTestCase {
             XCTAssertEqual(error as? BackupService.RestoreError, .locked)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-        AppLock.shared.authenticator = { _ in .success(()) }
-        await AppLock.shared.unlock()
-        AppLock.shared.authenticator = oldAuthenticator
-        preferences.requireUnlock = wasRequired
     }
 
     // MARK: Idle time-out in the background

@@ -161,7 +161,7 @@ final class MCPBridgeService {
     /// Replaces the client token; every configured client must be updated. Nil when the Keychain refused it.
     @discardableResult
     func rotateToken() -> String? {
-        let token = MCPTokenStore.generateToken()
+        let token = SecurityVault.makeToken()
         if activeTokenOverride != nil {
             activeTokenOverride = token
         } else {

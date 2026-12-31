@@ -227,8 +227,9 @@ final class ExtensionsStore {
         }
     }
 
-    func update(_ plugin: PluginDto) async {
-        await perform(key: plugin.id, activity: "Updating…") { _ = try await self.api.updatePlugin(plugin.id) }
+    /// Downloads an extension again; the engine keeps the installed version when the file is unchanged.
+    func update(_ plugin: PluginDto, activity: String = "Updating…") async {
+        await perform(key: plugin.id, activity: activity) { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
     /// User-requested diagnostic: runs every stage for this extension's providers. Each stage's
@@ -244,11 +245,6 @@ final class ExtensionsStore {
             }
             if !failed.isEmpty { self.operationError = "Test found problems: " + failed.joined(separator: " · ") }
         }
-    }
-
-    /// Downloads a hashless extension again; the engine keeps the installed version when the file is unchanged.
-    func recheck(_ plugin: PluginDto) async {
-        await perform(key: plugin.id, activity: "Checking for changes…") { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
     /// One notification per engine refresh that updated extensions automatically.

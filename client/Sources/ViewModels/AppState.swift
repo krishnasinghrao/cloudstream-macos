@@ -619,75 +619,72 @@ final class AppState {
     /// idle app and engine do not wake each other every few seconds.
     private func startSolvePolling() {
         solvePollTask?.cancel()
-        solvePollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.isEngineReady else {
-                    try? await Task.sleep(for: .seconds(2))
+        solvePollTask = poll { () -> (askedAt: Date, pending: [SolvePendingDto]) in
+            // While attempts run, the list is asked for without holding
+            // the request, so a withdrawn task is noticed within a second
+            // even when it was the last one.
+            let waitMs = WebViewSolverService.shared.isSolving ? 0 : AppState.longPollMilliseconds
+            let askedAt = Date()
+            let pending = try await DaemonClient.shared.pendingSolves(waitMs: waitMs)
+            return (askedAt: askedAt, pending: pending)
+        } handle: { answer in
+            let pending = answer.pending
+            WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: answer.askedAt)
+            var started = false
+            // Up to the solver's limit at once, never one task twice. A
+            // task for a site being solved already joins that attempt.
+            for task in pending where !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
+                if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
+                    DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
                     continue
                 }
-                let generation = self.engineGeneration
-                let pending: [SolvePendingDto]
-                // While attempts run, the list is asked for without holding
-                // the request, so a withdrawn task is noticed within a second
-                // even when it was the last one.
-                let solving = WebViewSolverService.shared.isSolving
-                let askedAt = Date()
-                do { pending = try await DaemonClient.shared.pendingSolves(waitMs: solving ? 0 : Self.longPollMilliseconds) }
-                catch { try? await Task.sleep(for: .seconds(2)); continue }
-                guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
-                WebViewSolverService.shared.withdraw(notListedIn: Set(pending.map(\.taskId)), askedAt: askedAt)
-                var started = false
-                // Up to the solver's limit at once, never one task twice. A
-                // task for a site being solved already joins that attempt.
-                for task in pending where !WebViewSolverService.shared.isSolving(taskId: task.taskId) {
-                    if !WebViewSolverService.shared.canSolve(targetUrl: task.targetUrl) {
-                        DaemonLog.client("solve.rejected_target", fields: ["taskId": task.taskId])
-                        continue
-                    }
-                    if WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent) { started = true }
-                }
-                // Tasks stay listed while they are being solved: do not spin.
-                // Short, because a request parked meanwhile waits this long before it begins.
-                if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .milliseconds(500)) }
+                if WebViewSolverService.shared.solve(taskId: task.taskId, targetUrl: task.targetUrl, userAgent: task.userAgent) { started = true }
             }
+            // Tasks stay listed while they are being solved: do not spin.
+            // Short, because a request parked meanwhile waits this long before it begins.
+            if (!pending.isEmpty || WebViewSolverService.shared.isSolving) && !started { try? await Task.sleep(for: .milliseconds(500)) }
         }
         mediaPollTask?.cancel()
-        mediaPollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.isEngineReady else {
-                    try? await Task.sleep(for: .seconds(2))
-                    continue
-                }
-                let generation = self.engineGeneration
-                let pending: [MediaPendingDto]
-                do { pending = try await DaemonClient.shared.pendingMedia(waitMs: Self.longPollMilliseconds) }
-                catch { try? await Task.sleep(for: .seconds(2)); continue }
-                guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
-                let active = MediaResolverService.shared.activeTaskIds
-                let fresh = pending.filter { !active.contains($0.taskId) }
-                for task in fresh { MediaResolverService.shared.start(task) }
-                // Enforce an unconditional >=250ms sleep on every polling iteration to prevent busy-spinning.
-                try? await Task.sleep(for: .milliseconds(max(250, !pending.isEmpty && fresh.isEmpty ? 500 : 250)))
-            }
+        mediaPollTask = poll {
+            try await DaemonClient.shared.pendingMedia(waitMs: AppState.longPollMilliseconds)
+        } handle: { pending in
+            let active = MediaResolverService.shared.activeTaskIds
+            let fresh = pending.filter { !active.contains($0.taskId) }
+            for task in fresh { MediaResolverService.shared.start(task) }
+            // Always a pause: tasks stay listed while they are worked on.
+            try? await Task.sleep(for: .milliseconds(!pending.isEmpty && fresh.isEmpty ? 500 : 250))
         }
     }
 
     /// Extension-created WebViews: each command runs in the app's WebKit.
     private func startWebViewPolling() {
         webViewPollTask?.cancel()
-        webViewPollTask = Task { [weak self] in
+        webViewPollTask = poll {
+            try await DaemonClient.shared.pendingWebViewCommands(waitMs: AppState.longPollMilliseconds)
+        } handle: { commands in
+            // Each command is handed out once by the engine.
+            for command in commands { WebViewSessionService.shared.handle(command) }
+        }
+    }
+
+    /// Asks again and again while the engine is ready; an answer from an
+    /// engine that was replaced meanwhile is dropped.
+    private func poll<Answer: Sendable>(
+        _ ask: @escaping @MainActor () async throws -> Answer, handle: @escaping @MainActor (Answer) async -> Void
+    ) -> Task<Void, Never> {
+        Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.isEngineReady else {
                     try? await Task.sleep(for: .seconds(2))
                     continue
                 }
                 let generation = self.engineGeneration
-                let commands: [WebViewCommandDto]
-                do { commands = try await DaemonClient.shared.pendingWebViewCommands(waitMs: Self.longPollMilliseconds) }
-                catch { try? await Task.sleep(for: .seconds(2)); continue }
+                guard let answer = try? await ask() else {
+                    try? await Task.sleep(for: .seconds(2))
+                    continue
+                }
                 guard !Task.isCancelled, self.engineGeneration == generation, self.isEngineReady else { continue }
-                // Each command is handed out once by the engine.
-                for command in commands { WebViewSessionService.shared.handle(command) }
+                await handle(answer)
             }
         }
     }
@@ -929,7 +926,7 @@ final class DetailsPageStore: Sendable {
         return details
     }
 
-    private static func refererOnly(_ headers: [String: String]?) -> [String: String]? {
+    static func refererOnly(_ headers: [String: String]?) -> [String: String]? {
         let referer = headers?.filter { $0.key.caseInsensitiveCompare("Referer") == .orderedSame }
         return (referer?.isEmpty ?? true) ? nil : referer
     }

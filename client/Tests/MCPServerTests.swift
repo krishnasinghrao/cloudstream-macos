@@ -264,9 +264,9 @@ final class MCPSecurityTests: XCTestCase {
     }
 
     func testConstantTimeTokenCheckAndFingerprint() {
-        let token = MCPTokenStore.generateToken()
+        let token = SecurityVault.makeToken()
         XCTAssertEqual(token.count, 64)
-        XCTAssertNotEqual(token, MCPTokenStore.generateToken())
+        XCTAssertNotEqual(token, SecurityVault.makeToken())
         XCTAssertTrue(MCPTokenStore.constantTimeEqual(token, token))
         XCTAssertFalse(MCPTokenStore.constantTimeEqual(token, String(token.dropLast()) + "x"))
         XCTAssertFalse(MCPTokenStore.constantTimeEqual("", ""))
@@ -436,7 +436,7 @@ final class MCPBridgeToolTests: XCTestCase {
         defaults.set(autoApproveTier2, forKey: MCPBridgeService.autoApproveTier2Key)
         let discoveryURL = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-bridge-\(UUID().uuidString).json")
         let store = LibraryStore(inMemory: true)
-        let token = MCPTokenStore.generateToken()
+        let token = SecurityVault.makeToken()
         let repoURL = Self.repoURL
         let repo = RepositoryDto(name: "Test Repo", url: repoURL, description: nil, iconUrl: nil,
                                  pluginCount: 2, status: "ok", error: nil, verified: false, keyFingerprint: "AB:CD", installedCount: 1)
@@ -2113,7 +2113,7 @@ extension MCPBridgeToolTests {
         XCTAssertEqual(state.savedTokens.count, 1, "with nothing saved the first token is made")
         XCTAssertNil(first.tokenError)
 
-        let kept = MCPTokenStore.generateToken()
+        let kept = SecurityVault.makeToken()
         let later = MCPBridgeService(defaults: defaults, discoveryURL: discovery, readToken: { .found(kept) },
                                      saveToken: { state.savedTokens.append($0); return true })
         later.startIfEnabled()
@@ -2133,7 +2133,7 @@ extension MCPBridgeToolTests {
         defaults.set(holder.port, forKey: MCPBridgeService.portKey)
         let discovery = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-bridge-\(UUID().uuidString).json")
         func makeBridge() -> MCPBridgeService {
-            MCPBridgeService(defaults: defaults, discoveryURL: discovery, tokenOverride: MCPTokenStore.generateToken())
+            MCPBridgeService(defaults: defaults, discoveryURL: discovery, tokenOverride: SecurityVault.makeToken())
         }
         let bridge = makeBridge()
         XCTAssertFalse(bridge.rememberedPortWasTaken)

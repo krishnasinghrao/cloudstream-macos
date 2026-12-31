@@ -88,7 +88,7 @@ actor DaemonClient {
         guard let endpoint else { throw DaemonError.notReady }
         let query = untilRestored ? [URLQueryItem(name: "untilRestored", value: "1")] : []
         guard let url = Self.requestURL(port: endpoint.port, path: "health", queryItems: query) else { throw DaemonError.badURL("health") }
-        let nonce = EngineHealthProbe.makeNonce()
+        let nonce = SecurityVault.makeToken()
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         request.setValue(nonce, forHTTPHeaderField: EngineHealthProbe.nonceHeader)

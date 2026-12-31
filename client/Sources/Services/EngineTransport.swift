@@ -74,16 +74,6 @@ enum EngineHealthProbe {
         var isHealthy: Bool { if case .healthy = self { true } else { false } }
     }
 
-    static func makeNonce() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
-            // SystemRandomNumberGenerator is also cryptographically secure on Darwin.
-            var generator = SystemRandomNumberGenerator()
-            bytes = bytes.map { _ in UInt8.random(in: .min ... .max, using: &generator) }
-        }
-        return bytes.hexString
-    }
-
     static func proof(token: String, nonce: String) -> String {
         let mac = HMAC<SHA256>.authenticationCode(for: Data("cloudstream-health-v1:\(nonce)".utf8),
                                                   using: SymmetricKey(data: Data(token.utf8)))
@@ -97,7 +87,7 @@ enum EngineHealthProbe {
     }
 
     static func probe(port: Int, token: String, session: URLSession = EngineTransport.healthSession,
-                      nonce: String = makeNonce()) async -> Outcome {
+                      nonce: String = SecurityVault.makeToken()) async -> Outcome {
         guard (1...65_535).contains(port), let url = URL(string: "http://127.0.0.1:\(port)/health") else { return .unavailable }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -247,10 +237,10 @@ final class EnginePortAnnouncement: @unchecked Sendable {
         continuation?.resume(returning: nil)
     }
 
-    /// Stops reading; called when the launch is released.
+    /// Stops reading; called when the launch is released. The pipe closes its
+    /// handle itself: closed here, a read under way would raise an exception.
     func close() {
         pipe.fileHandleForReading.readabilityHandler = nil
-        try? pipe.fileHandleForReading.close()
         finish()
     }
 }

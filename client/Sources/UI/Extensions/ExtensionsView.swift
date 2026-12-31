@@ -533,7 +533,7 @@ private struct InstalledExtensionRow: View {
         }
         if plugin.canRecheck {
             // No publisher digest: only downloading again shows whether the file changed.
-            Button("Check for Changes") { Task { await store.recheck(plugin) } }
+            Button("Check for Changes") { Task { await store.update(plugin, activity: "Checking for changes…") } }
         }
         Text(plugin.verificationLabel)
         if let hash = plugin.sha256 {
