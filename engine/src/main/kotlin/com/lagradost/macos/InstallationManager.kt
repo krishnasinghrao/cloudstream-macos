@@ -234,7 +234,7 @@ internal class InstallationManager(
      * provides more, gets a fresh try.
      */
     fun updateError(record: DaemonState.InstalledExtension, entry: RepositoryService.SitePlugin): String? =
-        listOfNotNull(failedUpdates[record.id], record.failedUpdate).firstOrNull { it.isAbout(entry) }?.message
+        listOfNotNull(failedUpdates[record.id], record.failedUpdate).firstOrNull { !it.declined && it.isAbout(entry) }?.message
 
     /**
      * The new version did not start, so [old] stays. Kept for the Extensions
@@ -315,7 +315,8 @@ internal class InstallationManager(
             jarHashes = previous.jarHashes, providerDescriptors = previous.providerDescriptors,
             extractorDescriptors = previous.extractorDescriptors,
             verificationMode = previous.verificationMode, publisherHash = previous.publisherHash, proofFormatVersion = previous.proofFormatVersion,
-            previous = old.asPrevious(), revokedReason = null, quarantinedReason = null)
+            previous = old.asPrevious(), revokedReason = null, quarantinedReason = null,
+            failedUpdate = DaemonState.FailedUpdate(old.metadata.version, RepositoryService.normalizedHash(old.metadata.fileHash), message = "", declined = true))
         val anchor = read().repositoryTrust[old.repositoryUrl]
         try { proofs.verify(candidate, anchor) } catch (failure: Exception) {
             throw ExtensionException(ExtensionException.Code.UNTRUSTED, "The earlier version is no longer trusted.", failure)
@@ -667,9 +668,10 @@ internal class InstallationManager(
      * Applies available updates. Automatic runs are conservative for hashless
      * entries: only a higher catalog version is applied; an
      * always-update (-1) or republished entry stays offered to the user. So
-     * does one this engine can't run: it is not downloaded again and again.
-     */
-    /** @param defer an update this answers true for waits: the background refresh holds back extensions in use. */
+     * does one this engine can't run, which is not downloaded again and again,
+     * and one the user went back from.
+     *
+     * @param defer an update this answers true for waits: the background refresh holds back extensions in use. */
     suspend fun updateAll(repoUrl: String? = null, actor: String = "user",
         defer: (DaemonState.InstalledExtension) -> Boolean = { false }): List<UpdateResult> =
         availableUpdates(repoUrl).filter { record -> actor != AUTO_UPDATE_ACTOR || automaticallyUpdatable(record) }.map { record ->
@@ -683,7 +685,7 @@ internal class InstallationManager(
 
     private fun automaticallyUpdatable(record: DaemonState.InstalledExtension): Boolean {
         val entry = RepositoryService.CatalogCache(read()).entry(record.repositoryUrl, record.internalName) ?: return false
-        if (record.failedUpdate?.let { it.incompatible && it.isAbout(entry) } == true) return false
+        if (record.failedUpdate?.let { (it.incompatible || it.declined) && it.isAbout(entry) } == true) return false
         if (RepositoryService.normalizedHash(entry.fileHash) != null) return true
         return entry.version >= 0 && record.metadata.version >= 0 && entry.version > record.metadata.version
     }

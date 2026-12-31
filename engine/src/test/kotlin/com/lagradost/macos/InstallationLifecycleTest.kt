@@ -300,6 +300,37 @@ class InstallationLifecycleTest {
         assertFalse(RepositoryService.installedPlugin(id)!!.updateAvailable)
     }
 
+    @Test fun `a version the user went back from is not installed again by itself`() = runBlocking<Unit> {
+        publish(v1, 1, version = 1)
+        val manager = manager()
+        val first = manager.install(repo.url, "Ext")
+        publish(v2, 2, version = 2)
+        manager.update(id)
+        manager.rollback(id)
+        assertEquals(emptyList(), manager.updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR))
+        // Nor after an update of the app, which gives a version that didn't fit another try.
+        DaemonState.update { state ->
+            val record = state.installations.getValue(id)
+            state.copy(installations = state.installations + (id to record.copy(failedUpdate = record.failedUpdate?.copy(profile = "older"))))
+        }
+        DaemonState.load()
+        assertEquals(emptyList(), manager().updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR))
+        assertEquals(first.artifactHash, DaemonState.snapshot().installations.getValue(id).artifactHash)
+        val shown = RepositoryService.installedPlugin(id)!!
+        assertTrue(shown.updateAvailable, "still offered")
+        assertNull(shown.updateError, "going back is no failure")
+
+        // The user's own click installs it and takes the refusal back.
+        assertEquals(2, manager().update(id).metadata.version)
+        assertNull(DaemonState.snapshot().installations.getValue(id).failedUpdate)
+
+        // A newer version is applied as ever.
+        manager().rollback(id)
+        publish("extension version three".toByteArray(), 3, version = 3)
+        assertNull(manager().updateAll(actor = InstallationManager.AUTO_UPDATE_ACTOR).single().error)
+        assertEquals(3, DaemonState.snapshot().installations.getValue(id).metadata.version)
+    }
+
     @Test fun `an update that only failed this once is shown and tried again`() = runBlocking<Unit> {
         publish(v1, 1, version = 1)
         val manager = manager()
