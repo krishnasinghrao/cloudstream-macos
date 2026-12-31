@@ -143,6 +143,13 @@ final class AppState {
     func providerSettingsChanged() {
         providerSettingsGeneration &+= 1
         RecentSearchResults.shared.removeAll()
+        rememberExtensionSetup()
+    }
+
+    /// Backups don't wait for the engine: they hold the repositories and the
+    /// switched-off providers as of the last change.
+    private func rememberExtensionSetup() {
+        Task { await BackupService.shared.refreshExtensionSetup(appState: self) }
     }
 
     /// True when the details shown for `coordinate` come from an earlier
@@ -262,6 +269,7 @@ final class AppState {
             guard let self, self.isEngineBootstrapped, LibraryStore.shared.profileStoreHealth == .available else { return }
             self.reconcileLibraryIdentities()
         }
+        extensions.onRefreshed = { [weak self] in self?.rememberExtensionSetup() }
         extensions.onExtensionsRemoved = { [weak self] removed, installed in
             self?.preferences.pruneSources(removedProviders: removed, installedProviders: installed)
         }
@@ -533,8 +541,7 @@ final class AppState {
                     await self.extensions.refresh()
                 }
             }
-            // Remember the extension setup for backups, which no longer wait
-            // for the engine.
+            // The refresh above came before the engine counted as usable.
             await BackupService.shared.refreshExtensionSetup(appState: self)
             // Provider capabilities (homepage, VPN) for Discover and Extensions.
             await DiscoverStore.shared.refreshProviders(preferences: preferences)

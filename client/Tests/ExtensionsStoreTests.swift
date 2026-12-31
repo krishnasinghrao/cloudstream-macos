@@ -259,6 +259,19 @@ final class ExtensionsStoreTests: XCTestCase {
         XCTAssertEqual(synced, ["https://page.invalid", "https://orphan.invalid"], "a child refreshes through its page")
     }
 
+    func testEveryChangeAnnouncesTheNewSetup() async {
+        let api = ExtensionAPIFixture()
+        let store = ExtensionsStore(api: api)
+        var announced: [[String]] = []
+        store.onRefreshed = { announced.append(store.repositories.map(\.url)) }
+        await store.addRepository("https://added.invalid")
+        await store.removeRepository(repository("https://added.invalid"))
+        XCTAssertEqual(announced, [["https://added.invalid"], []])
+        await api.configure(repositories: [], failReads: true)
+        await store.refresh()
+        XCTAssertEqual(announced.count, 2, "an unread list is no setup")
+    }
+
     func testARepositoryRemovedDuringSyncAllStaysAway() async {
         let api = ExtensionAPIFixture()
         let store = ExtensionsStore(api: api)

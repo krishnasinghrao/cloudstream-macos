@@ -67,6 +67,8 @@ final class ExtensionsStore {
     @ObservationIgnored private var providerFingerprint: [String] = []
     /// Called after `plugins` holds a changed provider set.
     @ObservationIgnored var onProvidersChanged: (@MainActor () -> Void)?
+    /// Called after a refresh that read everything, so after each change made here.
+    @ObservationIgnored var onRefreshed: (@MainActor () -> Void)?
     /// Called after an uninstall or a repository removal took extensions
     /// away, with the provider IDs and names they registered and those of
     /// the extensions still installed.
@@ -137,6 +139,7 @@ final class ExtensionsStore {
             announceBackgroundUpdates(loadedSettings.lastBackgroundRefresh)
         }
         refreshError = errors.isEmpty ? nil : "Couldn't refresh saved extensions: " + errors.joined(separator: "; ")
+        if errors.isEmpty { onRefreshed?() }
         return errors.isEmpty
     }
 
