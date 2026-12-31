@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.network
 
+import com.lagradost.macos.MediaResourcePolicy
 import com.lagradost.macos.SolveBridge
 import com.lagradost.macos.SolveInterceptor
 import okhttp3.Headers
@@ -22,7 +23,7 @@ class CloudflareKiller : Interceptor {
     private val delegate = SolveInterceptor()
 
     fun getCookieHeaders(url: String): Headers {
-        val host = URI(url).host ?: throw IllegalArgumentException("Cookie target has no host")
+        val host = MediaResourcePolicy.host(URI(url)) ?: throw IllegalArgumentException("Cookie target has no host")
         SolveBridge.cookieHeaderFor(url)?.let { savedCookies[host] = parseCookieMap(it) }
         return Headers.Builder().apply {
             savedCookies[host]?.takeIf { it.isNotEmpty() }?.let { cookies ->

@@ -37,7 +37,7 @@ final class LiveEngine: @unchecked Sendable {
         }
         let lookup = Process()
         lookup.executableURL = URL(fileURLWithPath: "/usr/libexec/java_home")
-        lookup.arguments = ["-v", "17"] // not newer: the engine's foreign-function module is in 17 alone
+        lookup.arguments = ["-v", "17"] // the version the app ships
         let output = Pipe()
         lookup.standardOutput = output
         lookup.standardError = FileHandle.nullDevice
@@ -77,8 +77,7 @@ final class LiveEngine: @unchecked Sendable {
         stderrLog = home.appendingPathExtension("stderr.log")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         process.executableURL = URL(fileURLWithPath: java)
-        process.arguments = ["--add-modules=jdk.incubator.foreign", "--enable-native-access=ALL-UNNAMED",
-                             "-Xmx192m", "-Dcs.test.relayAllowsLoopback=true", "-Dcs.cloudstream.home=\(home.path)",
+        process.arguments = ["-Xmx192m", "-Dcs.test.relayAllowsLoopback=true", "-Dcs.cloudstream.home=\(home.path)",
                              "-Djava.io.tmpdir=\(home.path)", "-cp", jar.path, "com.lagradost.macos.MainKt", "0"]
         process.environment = DaemonSupervisor.engineEnvironment(temporary: home)
         process.standardInput = input

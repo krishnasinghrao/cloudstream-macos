@@ -26,10 +26,15 @@ struct TMDbTitleQuery: Equatable, Sendable {
     let imdbID: String?
 
     /// nil for media TMDB does not catalogue (live TV, music, torrents…).
-    init?(title: String, mediaType: String, year: Int?, tmdbID: Int?, imdbID: String?) {
+    /// - Parameter hasEpisodes: false when the title's page is known to list
+    ///   none. A documentary, cartoon or anime is then a film; its type alone
+    ///   doesn't say.
+    init?(title: String, mediaType: String, year: Int?, tmdbID: Int?, imdbID: String?, hasEpisodes: Bool? = nil) {
         switch LibraryStore.typeFamily(mediaType) {
         case "movie": kind = .movie
-        case "series": kind = .tv
+        case "series":
+            let canBeFilm = ["documentary", "cartoon", "anime", "ova"].contains(mediaType.lowercased())
+            kind = hasEpisodes == false && canBeFilm ? .movie : .tv
         default: return nil
         }
         self.title = title
@@ -256,14 +261,8 @@ extension TMDbMetadataClient {
     /// first (ADR-0025). Empty when TMDB has no certain match.
     func posters(_ query: TMDbTitleQuery) async throws -> [TMDbPosterOption] {
         guard isEnabled else { return [] }
-        let id: Int
-        if let known = query.tmdbID, known > 0 {
-            id = known
-        } else if let facts = try await lookup(query) {
-            id = facts.tmdbID
-        } else {
-            return []
-        }
+        // The provider's own number is checked against its year there too.
+        guard let id = try await lookup(query)?.tmdbID else { return [] }
         let path = query.kind == .movie ? "movie/\(id)/images" : "tv/\(id)/images"
         guard let json = try await get(path, []) else { return [] }
         return TMDbPosterOption.options(fromImages: json)

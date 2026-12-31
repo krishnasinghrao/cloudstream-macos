@@ -31,7 +31,7 @@ internal object ExtensionPreflight {
     private const val MAX_CLASSES = 20_000
     private const val MAX_GRAPHICS_REFS = 64
     private const val MAX_OVERSIZED_LIST = 16
-    /** PluginBridge loads at most this many `classesN.dex` files. */
+    /** More `classesN.dex` files than this are refused here; an install has no such limit. */
     private const val MAX_DEX_FILES = 64
     /** Every entry, read or skipped; skipping one still inflates it. */
     private const val MAX_ZIP_ENTRIES = 20_000
@@ -55,7 +55,7 @@ internal object ExtensionPreflight {
 
     fun inspectFile(rawPath: String): ExtensionPreflightDto = inspectBytes(readFile(rawPath))
 
-    /** The `.cs3` file's bytes after the path, type and size checks; the engine reads, the preflight process parses. */
+    /** The `.cs3` file's bytes after the path, type and size checks; the engine reads, another process parses. */
     fun readFile(rawPath: String): ByteArray {
         require(rawPath.isNotBlank() && rawPath.length <= 4_096 && '\u0000' !in rawPath) {
             "Choose an absolute path to a .cs3 extension file."

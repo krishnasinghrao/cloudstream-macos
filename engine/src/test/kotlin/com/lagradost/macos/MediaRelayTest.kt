@@ -42,7 +42,9 @@ class MediaRelayTest {
         assertEquals("unknown", MediaRelay.inspect(MediaRelay.Resource(url("/inspect/oversized.m3u8"), emptyMap())).kind)
     }
 
-    @Test fun `revoking a session cancels an upstream call still waiting for headers`() = RouteHarness().use { harness ->
+    @Test fun `revoking a session cancels an upstream call still waiting for headers, and that is no failure`() = RouteHarness().use { harness ->
+        val logs = java.nio.file.Files.createTempDirectory("relay-log-").toFile()
+        DaemonLog.init(logs)
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
         origin.createContext("/blocked") { exchange ->
@@ -57,8 +59,26 @@ class MediaRelayTest {
             assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
             MediaRelay.revoke(session)
             assertEquals(502, result.get(2, java.util.concurrent.TimeUnit.SECONDS))
-        } finally { release.countDown(); reader.shutdownNow() }
+            DaemonLog.info("relay.test_end")
+            val log = java.io.File(logs, "daemon.log").readText()
+            assertTrue("relay.test_end" in log)
+            assertFalse("relay.upstream_failed" in log)
+        } finally { release.countDown(); reader.shutdownNow(); DaemonLog.init(); logs.deleteRecursively() }
     }
+
+    @Test fun `a manifest that comes compressed when it is fetched whole is refused`() = RouteHarness().use { harness ->
+        origin.createContext("/late-type") { exchange ->
+            val whole = exchange.requestHeaders.getFirst("Range") == null
+            exchange.responseHeaders.add("Content-Type", "application/vnd.apple.mpegurl")
+            if (whole) exchange.responseHeaders.add("Content-Encoding", "br")
+            val body = "#EXTM3U\n".toByteArray()
+            exchange.sendResponseHeaders(if (whole) 200 else 206, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val (_, paths) = register(harness, url("/late-type") to emptyMap())
+        assertEquals(502, harness.raw(paths.single(), headers = mapOf("Range" to "bytes=0-")).status)
+    }
+
     @Test fun `root reload controls preserve signatures and reject unscoped input`() {
         val signed = "https://cdn.invalid/live.m3u8?sig=a%2Fb&expiry=100"
         assertEquals("$signed&_HLS_msn=200&_HLS_part=2", MediaRelay.reloadURL(signed, "_HLS_msn=200&_HLS_part=2"))
@@ -237,19 +257,6 @@ class MediaRelayTest {
         assertEquals(200, response.status, response.body)
         val json = response.json.jsonObject
         return json["sessionId"]!!.jsonPrimitive.content to json["paths"]!!.jsonArray.map { it.jsonPrimitive.content }
-    }
-
-    /** A burst of link requests doesn't refuse the player its relay. */
-    @Test fun `exhausting the links bucket does not refuse relay registration`() {
-        RouteHarness().use { harness ->
-            try {
-                var calls = 0
-                while (RateLimiter.check("links")) check(++calls < 10_000)
-                register(harness, url("/video") to emptyMap())
-            } finally {
-                RateLimiter.resetForTest()
-            }
-        }
     }
 
     @Test fun `each resource is fetched with its own headers and the player's are ignored`() = RouteHarness().use { harness ->
@@ -488,6 +495,21 @@ class MediaRelayTest {
         val foreign = seen.last { it.first == "/cdn/v1/chunk_00001.m4s" }.second
         assertNull(foreign["cookie"], "credentials stay on the manifest's origin")
         assertEquals("https://site.example/", foreign["referer"])
+    }
+
+    @Test fun `DASH addresses that begin at the host or at the path are relayed too`() {
+        val number = "${'$'}Number${'$'}"
+        val mpd = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><BaseURL>/video/</BaseURL>""" +
+            """<BaseURL>//cdn.example/video/</BaseURL><Representation><SegmentTemplate media="/seg/$number.m4s" initialization="/init.mp4"/></Representation>""" +
+            """<Representation><SegmentTemplate media="//cdn.example/seg/$number.m4s" initialization="//cdn.example/init.mp4"/></Representation>""" +
+            """<Representation><SegmentTemplate media="/$number.m4s" initialization="init.mp4"/></Representation></AdaptationSet></Period></MPD>"""
+        val rewritten = ManifestRewriter.rewrite(ManifestRewriter.Kind.DASH, mpd, "https://site.example:8443/dash/a.mpd") { "relay($it" }
+        fun attributes(name: String) = Regex("$name=\"([^\"]+)\"").findAll(rewritten).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("relay(https://site.example:8443/seg/$number.m4s", "relay(https://cdn.example/seg/$number.m4s",
+            "relay(https://site.example:8443/$number.m4s"), attributes("media"))
+        assertEquals(listOf("relay(https://site.example:8443/init.mp4", "relay(https://cdn.example/init.mp4", "init.mp4"), attributes("initialization"))
+        val bases = Regex("<BaseURL>([^<]+)</BaseURL>").findAll(rewritten).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("relay(https://site.example:8443/dash/", "relay(https://site.example:8443/video/", "relay(https://cdn.example/video/"), bases)
     }
 
     @Test fun `a template identifier inside a host name is refused`() = RouteHarness().use { harness ->

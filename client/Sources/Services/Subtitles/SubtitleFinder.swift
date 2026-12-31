@@ -13,7 +13,9 @@ final class SubtitleFinder {
 
     @ObservationIgnored let client: OpenSubtitlesClient
     @ObservationIgnored let account: OpenSubtitlesAccount
-    @ObservationIgnored let files: SubtitleFiles
+    /// The open profile's, unless a test brought its own.
+    var files: SubtitleFiles { ownFiles ?? .forProfile(storeName: LibraryStore.shared.galleryStoreName) }
+    @ObservationIgnored private let ownFiles: SubtitleFiles?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let log: @MainActor (String, [String: String]) -> Void
     /// Addresses already paid for with a download but not fetched yet: trying
@@ -32,11 +34,11 @@ final class SubtitleFinder {
     @ObservationIgnored var automaticDelay: Duration = .seconds(10)
 
     init(client: OpenSubtitlesClient = .live, loginStore: OpenSubtitlesLoginStore = .live,
-         files: SubtitleFiles = SubtitleFiles(root: SubtitleFiles.defaultRoot), defaults: UserDefaults = AppEnvironment.defaults,
+         files: SubtitleFiles? = nil, defaults: UserDefaults = AppEnvironment.defaults,
          log: @escaping @MainActor (String, [String: String]) -> Void = { DaemonLog.client($0, fields: $1) }) {
         self.client = client
         account = OpenSubtitlesAccount(client: client, store: loginStore)
-        self.files = files
+        ownFiles = files
         self.defaults = defaults
         self.log = log
         username = defaults.string(forKey: Self.usernameKey)
@@ -80,6 +82,8 @@ final class SubtitleFinder {
     /// a downloaded video it is the copy beside it.
     func fetch(_ subtitle: FoundSubtitle, for target: SubtitleTarget) async throws -> URL {
         let file: URL
+        // The profile may change during the download.
+        let files = files
         if let saved = files.saved(fileID: subtitle.fileID, for: target.key) {
             file = saved
         } else {

@@ -1,6 +1,6 @@
 import Foundation
 
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v6).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 /// A repository a discovery page lists that a sync could not take over.
 struct SkippedRepositoryDto: Codable, Sendable, Hashable {
@@ -13,7 +13,6 @@ struct RepositoryDto: Codable, Sendable, Identifiable, Hashable {
     let url: String
     let description: String?
     let iconUrl: String?
-    let manifestVersion: Int
     let pluginCount: Int
     let status: String
     let error: String?
@@ -27,69 +26,13 @@ struct RepositoryDto: Codable, Sendable, Identifiable, Hashable {
     /// Installing needs the user's first-time consent (every repository whose key policy has not pinned).
     var consentRequired: Bool = true
     var lastSyncedAt: Int? = nil
-    var lastAttemptAt: Int? = nil
     var installedCount: Int = 0
     var discoveredVia: String? = nil
     var allowedByPolicy: Bool = true
-    /// Only in the answer to a sync; nil from an older engine.
+    /// Filled only in the answer to a sync.
     var skippedRepositories: [SkippedRepositoryDto]? = nil
 
     var id: String { url }
-
-    enum CodingKeys: String, CodingKey {
-        case name, url, description, iconUrl, manifestVersion, pluginCount, status, error, verified, keyFingerprint
-        case tier, consented, consentRequired, lastSyncedAt, lastAttemptAt, installedCount, discoveredVia, allowedByPolicy
-        case skippedRepositories
-    }
-
-    init(name: String, url: String, description: String?, iconUrl: String?, manifestVersion: Int, pluginCount: Int,
-         status: String, error: String?, verified: Bool, keyFingerprint: String?, tier: String = "community",
-         consented: Bool = false, consentRequired: Bool? = nil, lastSyncedAt: Int? = nil, lastAttemptAt: Int? = nil,
-         installedCount: Int = 0, discoveredVia: String? = nil, allowedByPolicy: Bool = true,
-         skippedRepositories: [SkippedRepositoryDto]? = nil) {
-        self.name = name
-        self.url = url
-        self.description = description
-        self.iconUrl = iconUrl
-        self.manifestVersion = manifestVersion
-        self.pluginCount = pluginCount
-        self.status = status
-        self.error = error
-        self.verified = verified
-        self.keyFingerprint = keyFingerprint
-        self.tier = tier
-        self.consented = consented
-        self.consentRequired = consentRequired ?? (tier != "verified")
-        self.lastSyncedAt = lastSyncedAt
-        self.lastAttemptAt = lastAttemptAt
-        self.installedCount = installedCount
-        self.discoveredVia = discoveredVia
-        self.allowedByPolicy = allowedByPolicy
-        self.skippedRepositories = skippedRepositories
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        name = try container.decode(String.self, forKey: .name)
-        url = try container.decode(String.self, forKey: .url)
-        description = try container.decodeIfPresent(String.self, forKey: .description)
-        iconUrl = try container.decodeIfPresent(String.self, forKey: .iconUrl)
-        manifestVersion = try container.decodeIfPresent(Int.self, forKey: .manifestVersion) ?? 0
-        pluginCount = try container.decodeIfPresent(Int.self, forKey: .pluginCount) ?? 0
-        status = try container.decode(String.self, forKey: .status)
-        error = try container.decodeIfPresent(String.self, forKey: .error)
-        verified = try container.decodeIfPresent(Bool.self, forKey: .verified) ?? false
-        keyFingerprint = try container.decodeIfPresent(String.self, forKey: .keyFingerprint)
-        tier = try container.decodeIfPresent(String.self, forKey: .tier) ?? (verified ? "verified" : "community")
-        consented = try container.decodeIfPresent(Bool.self, forKey: .consented) ?? false
-        consentRequired = try container.decodeIfPresent(Bool.self, forKey: .consentRequired) ?? (tier != "verified")
-        lastSyncedAt = try container.decodeIfPresent(Int.self, forKey: .lastSyncedAt)
-        lastAttemptAt = try container.decodeIfPresent(Int.self, forKey: .lastAttemptAt)
-        installedCount = try container.decodeIfPresent(Int.self, forKey: .installedCount) ?? 0
-        discoveredVia = try container.decodeIfPresent(String.self, forKey: .discoveredVia)
-        allowedByPolicy = try container.decodeIfPresent(Bool.self, forKey: .allowedByPolicy) ?? true
-        skippedRepositories = try container.decodeIfPresent([SkippedRepositoryDto].self, forKey: .skippedRepositories)
-    }
 }
 
 struct RepoPluginDto: Codable, Sendable, Identifiable, Hashable {
@@ -118,7 +61,6 @@ struct RepoPluginDto: Codable, Sendable, Identifiable, Hashable {
     /// "none", "update" or "older_in_catalog".
     var updateState: String? = nil
     var requiresConsent: Bool? = nil
-    var verificationMode: String? = nil
 
     var catalogID: String { "\(repositoryUrl.utf8.count):\(repositoryUrl)\(internalName)" }
 }
@@ -157,7 +99,6 @@ struct ExtensionSettingsDto: Codable, Sendable, Hashable {
     var allowUserRepositories: Bool = true
     var policyManaged: Bool = false
     var safeMode: Bool = false
-    var legacyArtifactsPending: Int = 0
     /// Outcome of the engine's last periodic catalog refresh.
     var lastBackgroundRefresh: BackgroundRefreshDto?
     /// Local `.cs3` imports are enabled.
@@ -173,7 +114,6 @@ struct DeveloperInstallRequestDto: Encodable, Sendable {
 struct BackgroundRefreshDto: Codable, Sendable, Hashable {
     let at: Int64
     let repositories: Int
-    let syncFailures: Int
     var updated: [String] = []
 }
 
@@ -244,7 +184,6 @@ struct RepoRemoveRequestDto: Encodable, Sendable {
 
 struct ReposSyncRequestDto: Encodable, Sendable {
     let repoUrl: String
-    let installAll: Bool
 }
 
 struct CompatibilityDto: Codable, Sendable, Hashable {
@@ -365,7 +304,7 @@ struct PluginEnabledRequestDto: Encodable, Sendable {
 
 struct ProviderInfoDto: Codable, Sendable, Hashable, Identifiable {
     let name: String
-    /// Stable provider identity (IPC v4); nil from older daemons.
+    /// Stable provider identity (IPC v4).
     var providerId: String? = nil
     var enabled: Bool? = nil
     let plugin: String?
@@ -373,7 +312,6 @@ struct ProviderInfoDto: Codable, Sendable, Hashable, Identifiable {
     let language: String
     let tvTypes: [String]
     let hasMainPage: Bool
-    let hasQuickSearch: Bool
     let vpnStatus: String
     var id: String { providerId ?? name }
 
@@ -419,53 +357,3 @@ struct ExtensionPreferenceUpdateDto: Codable, Sendable, Hashable {
 struct ExtensionPreflightRequestDto: Encodable, Sendable {
     let path: String
 }
-
-struct PreflightMissingTypeDto: Codable, Sendable, Hashable {
-    let type: String
-    let role: String
-    var isMember: Bool = false
-}
-
-struct ExtensionPreflightDto: Codable, Sendable, Hashable {
-    let runtimeProfile: String
-    let sha256: String
-    let fileSizeBytes: Int64
-    var name: String? = nil
-    var internalName: String? = nil
-    var pluginClassName: String? = nil
-    var version: Int? = nil
-    var apiVersion: Int? = nil
-    var language: String? = nil
-    var tvTypes: [String] = []
-    var dexCount: Int = 0
-    var assetCount: Int = 0
-    var requiresResources: Bool = false
-    var hasResourceTable: Bool = false
-    var hasAndroidUi: Bool = false
-    var usesWebView: Bool = false
-    var androidGraphicsRefs: [String] = []
-    var missingHostClassCount: Int = 0
-    var missingHostMemberCount: Int = 0
-    var missingStartupCount: Int = 0
-    var missingProviderCount: Int = 0
-    var missingOtherCount: Int = 0
-    var missing: [PreflightMissingTypeDto] = []
-    var truncated: Bool = false
-    var oversizedMethodCount: Int = 0
-    var oversizedMethods: [String] = []
-    var impossibleReason: String? = nil
-    var verdict: String = "compatible"
-    var warnings: [String] = []
-}
-
-struct WorkerLimitsDto: Codable, Sendable, Hashable {
-    let maxRunning: Int
-    let overflow: Int
-    let runningWorkers: Int
-    let keepWarm: Int
-    var physicalMemoryBytes: Int64? = nil
-    let maxIdleResidentBytes: Int64
-    let idleStopMs: Int64
-    let warmIdleStopMs: Int64
-}
-

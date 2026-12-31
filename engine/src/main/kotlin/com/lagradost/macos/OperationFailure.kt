@@ -25,7 +25,9 @@ internal class WorkerCapacityException : RuntimeException()
 internal object OperationFailures {
     fun capture(provider: MainAPI?, operation: String, thrown: Throwable, elapsedMs: Long = 0): OperationException {
         if (thrown is OperationException) return thrown
-        if (thrown is WorkerFailure && thrown.failure != null) return OperationException(thrown.failure, thrown)
+        if (thrown is WorkerFailure && thrown.failure != null) return OperationException(thrown.failure.copy(
+            installationId = provider?.sourcePlugin ?: thrown.failure.installationId,
+            providerId = provider?.let(PluginBridge::providerId) ?: thrown.failure.providerId), thrown)
         if (thrown is CancellationException && thrown !is TimeoutCancellationException) throw thrown
         if (thrown is VirtualMachineError && thrown !is StackOverflowError) throw thrown
         val causes = generateSequence(thrown) { it.cause }.take(12).toList()
@@ -57,36 +59,50 @@ internal object OperationFailures {
         val partMissing = causes.any(TranslationGuard::isUntranslated) ||
             (code == "provider_no_data" && operation in setOf("load", "loadLinks") &&
                 PluginBridge.partsTooLarge(provider?.let(PluginBridge::ownerOf)?.unsupportedFeatures.orEmpty()).isNotEmpty())
-        val message = if (partMissing) PART_MISSING_MESSAGE else when (code) {
-            "rejected_media_resource" -> "The provider returned an unsupported or invalid media resource."
-            "missing_host_class" -> "This extension needs part of Android or the CloudStream app that the Mac version does not provide."
-            "missing_host_member" -> "This extension calls a function the Mac version of CloudStream does not provide."
-            "translation_rejected" -> "This extension's code could not be converted to run on Mac."
-            "host_abi_mismatch" -> "This extension was built against a different version of the CloudStream API."
-            "unsupported_capability" -> "This extension requires a capability that is unavailable for this operation."
-            "timeout" -> "The extension did not finish this operation in time."
-            "worker_terminated" -> "The extension process stopped while handling this operation."
-            "worker_out_of_memory" -> "The extension ran out of memory while handling this operation."
-            "provider_no_data" -> "The provider returned no data for this operation."
-            "capacity" -> "Too many extensions are busy right now. Try again shortly."
-            "remote_http_failure" -> "The provider's server returned HTTP ${remote!!.status}."
-            "dns_failure" -> DNS_FAILURE_MESSAGE
-            "tls_failure" -> "A secure connection to the provider's server could not be established. The site's certificate may be invalid, or your network may be blocking it; try another DNS server in Settings ▸ Network, or a VPN."
-            "network_timeout" -> "The provider's server did not respond in time."
-            "connection_refused" -> "The provider's server refused the connection. The site may be down."
-            "connection_reset" -> "The connection to the provider's server was cut off. The site may be blocking this network; a VPN may help."
-            "network_failure" -> "The provider could not connect to its server."
-            "worker_storage_error" -> "The extension's files on this Mac were missing or could not be read. Try again."
-            else -> "The extension failed during $stage."
-        }
+        val message = if (partMissing) PART_MISSING_MESSAGE
+            else if (causes.any { it.message == NEEDS_SCREEN_MESSAGE }) NEEDS_SCREEN_MESSAGE
+            else messageFor(code, stage, remote?.status)
         val symbol = linkage?.let(::missingSymbol) ?: missingPart?.part?.take(240)
         val providerId = provider?.let(PluginBridge::providerId)
         return OperationException(OperationFailureDto(code, stage, UUID.randomUUID().toString(), message,
-            retryable = code in RETRYABLE || remote?.status?.let { it == 429 || it >= 500 } == true,
+            retryable = isRetryable(code, remote?.status),
             installationId = provider?.sourcePlugin, providerId = providerId,
             redactedCause = symbol ?: (if (code == "tls_failure") tlsCause(causes) else null) ?: thrown.javaClass.simpleName.take(80),
             remoteStatus = remote?.status, elapsedMs = elapsedMs.coerceAtLeast(0),
             redactedDetail = if (linkage != null) null else redactedDetail(causes)), thrown)
+    }
+
+    /** What the user reads for [code]: always the engine's own words, whoever reported the failure. */
+    private fun messageFor(code: String, stage: String, status: Int?): String = MESSAGES[code] ?: when (code) {
+        "remote_http_failure" -> "The provider's server returned " + (status?.let { "HTTP $it." } ?: "an error.")
+        else -> "The extension failed during $stage."
+    }
+
+    private fun isRetryable(code: String, status: Int?) = code in RETRYABLE || status != null && (status == 429 || status >= 500)
+
+    /**
+     * A failure as an extension's process reported it, which is the extension's
+     * word: the sentence, the IDs and the shape are the engine's, and only a
+     * known code and stage, the bounded cause and the redacted detail are taken
+     * over.
+     */
+    fun fromWorker(raw: OperationFailureDto, installationId: String?, providerId: String?): OperationFailureDto {
+        val code = raw.code.takeIf { it in MESSAGES || it in OTHER_CODES } ?: "provider_failure"
+        val stage = raw.stage.takeIf { it in STAGES } ?: "this operation"
+        val status = raw.remoteStatus?.takeIf { it in 100..599 }
+        val skipped = if (code == "unsupported_sources") raw.redactedCause.orEmpty().split(',').filter { it in SKIP_REASONS }.toSet() else emptySet()
+        return OperationFailureDto(code, stage,
+            requestId = (runCatching { UUID.fromString(raw.requestId) }.getOrNull() ?: UUID.randomUUID()).toString(),
+            publicMessage = when {
+                raw.publicMessage == PART_MISSING_MESSAGE || raw.publicMessage == NEEDS_SCREEN_MESSAGE -> raw.publicMessage
+                code == "unsupported_sources" -> unsupportedMessage(skipped)
+                else -> messageFor(code, stage, status)
+            },
+            retryable = isRetryable(code, status), installationId = installationId, providerId = providerId,
+            redactedCause = if (code == "unsupported_sources") skipped.sorted().joinToString(",")
+                else raw.redactedCause?.let { plainLine(it.take(2_000), MAX_CAUSE_CHARS) },
+            remoteStatus = status, elapsedMs = raw.elapsedMs.coerceAtLeast(0),
+            redactedDetail = raw.redactedDetail?.let { sanitizedLine(it.take(2_000), MAX_DETAIL_CHARS) })
     }
 
     /**
@@ -101,15 +117,18 @@ internal object OperationFailures {
     }
 
     /** [text] redacted like a log line, on one line, without control characters, at most [limit] characters. */
-    internal fun sanitizedLine(text: String, limit: Int): String? {
-        val redacted = DiagnosticsExport.redactLogText(text)
-            .map { if (it == '\n' || it == '\r' || it == '\t') ' ' else it }
+    internal fun sanitizedLine(text: String, limit: Int): String? = plainLine(DiagnosticsExport.redactLogText(text), limit)
+
+    /** [text] on one line, without control characters, at most [limit] characters; null when nothing is left. */
+    internal fun plainLine(text: String, limit: Int): String? =
+        text.map { if (it == '\n' || it == '\r' || it == '\t') ' ' else it }
             .filter { !it.isISOControl() && Character.getType(it) != Character.FORMAT.toInt() }
-            .joinToString("").trim()
-        return redacted.take(limit).ifEmpty { null }
-    }
+            .joinToString("").trim().take(limit).ifEmpty { null }
 
     private const val MAX_DETAIL_CHARS = 300
+    private const val MAX_CAUSE_CHARS = 240
+    internal const val NEEDS_SCREEN_MESSAGE =
+        "This extension needs an Android screen while it starts, which the Mac doesn't have. Try another extension."
     private const val PART_MISSING_MESSAGE =
         "Part of this extension is too large to convert for the Mac, so it can't do everything it does on Android. Try another provider."
 
@@ -151,16 +170,20 @@ internal object OperationFailures {
             // Only malformed links: the provider's bug, reported as before.
             return capture(provider, "loadLinks", RejectedMediaResourceException("url")).failure
         }
+        return OperationFailureDto("unsupported_sources", "extraction", UUID.randomUUID().toString(),
+            unsupportedMessage(reasons), retryable = false,
+            installationId = provider?.sourcePlugin, providerId = provider?.let(PluginBridge::providerId),
+            redactedCause = reasons.sorted().joinToString(","), remoteStatus = null, elapsedMs = 0)
+    }
+
+    private fun unsupportedMessage(reasons: Set<String>): String {
         val what = when {
             reasons == setOf("torrent") -> "torrent sources, which aren't supported on Mac"
             reasons == setOf("drm") -> "DRM-protected sources, which can't be played on Mac"
-            reasons.all { it == "torrent" || it == "drm" } -> "torrent or DRM-protected sources, which aren't supported on Mac"
+            reasons == setOf("torrent", "drm") -> "torrent or DRM-protected sources, which aren't supported on Mac"
             else -> "sources the Mac app can't play"
         }
-        return OperationFailureDto("unsupported_sources", "extraction", UUID.randomUUID().toString(),
-            "This provider only offered $what.", retryable = false,
-            installationId = provider?.sourcePlugin, providerId = provider?.let(PluginBridge::providerId),
-            redactedCause = reasons.sorted().joinToString(","), remoteStatus = null, elapsedMs = 0)
+        return "This provider only offered $what."
     }
 
     /**
@@ -175,6 +198,7 @@ internal object OperationFailures {
         else failure.copy(code = "dns_failure", publicMessage = DNS_FAILURE_MESSAGE, retryable = true, remoteStatus = null)
 
     private val UNRESOLVED_OVERRIDES = setOf("provider_no_data", "provider_failure", "network_failure")
+    private val SKIP_REASONS = setOf("torrent", "drm", "invalid")
     private const val DNS_FAILURE_MESSAGE = "The provider's site address couldn't be found. The site may be down, or blocked by your DNS; try another DNS server in Settings ▸ Network, or a VPN."
 
     /** The engine was quitting and stopped the extension itself: that says nothing about the provider. */
@@ -194,6 +218,32 @@ internal object OperationFailures {
     val INCOMPATIBLE = setOf("missing_host_class", "missing_host_member", "translation_rejected", "host_abi_mismatch")
     private val RETRYABLE = setOf("timeout", "worker_terminated", "worker_out_of_memory", "capacity", "worker_storage_error", "network_failure",
         "dns_failure", "network_timeout", "connection_refused", "connection_reset")
+
+    private val MESSAGES = mapOf(
+        "rejected_media_resource" to "The provider returned an unsupported or invalid media resource.",
+        "missing_host_class" to "This extension needs part of Android or the CloudStream app that the Mac version does not provide.",
+        "missing_host_member" to "This extension calls a function the Mac version of CloudStream does not provide.",
+        "translation_rejected" to "This extension's code could not be converted to run on Mac.",
+        "host_abi_mismatch" to "This extension was built against a different version of the CloudStream API.",
+        "unsupported_capability" to "This extension requires a capability that is unavailable for this operation.",
+        "timeout" to "The extension did not finish this operation in time.",
+        "worker_terminated" to "The extension process stopped while handling this operation.",
+        "worker_out_of_memory" to "The extension ran out of memory while handling this operation.",
+        "provider_no_data" to "The provider returned no data for this operation.",
+        "capacity" to "Too many extensions are busy right now. Try again shortly.",
+        "dns_failure" to DNS_FAILURE_MESSAGE,
+        "tls_failure" to "A secure connection to the provider's server could not be established. The site's certificate may be invalid, or your network may be blocking it; try another DNS server in Settings ▸ Network, or a VPN.",
+        "network_timeout" to "The provider's server did not respond in time.",
+        "connection_refused" to "The provider's server refused the connection. The site may be down.",
+        "connection_reset" to "The connection to the provider's server was cut off. The site may be blocking this network; a VPN may help.",
+        "network_failure" to "The provider could not connect to its server.",
+        "worker_storage_error" to "The extension's files on this Mac were missing or could not be read. Try again.",
+    )
+    /** Known codes whose sentence depends on more than the code. */
+    private val OTHER_CODES = setOf("provider_failure", "remote_http_failure", "unsupported_sources")
+    /** What [capture] calls a stage, the worker's own requests included. */
+    private val STAGES = setOf("search", "home", "details", "extraction", "initialization", "links", "extract", "init",
+        "verify", "configure", "prefs_get", "prefs_set", "network", "http_cache_clear")
 
     /**
      * Linkage errors that describe this host's API surface. An extension's own

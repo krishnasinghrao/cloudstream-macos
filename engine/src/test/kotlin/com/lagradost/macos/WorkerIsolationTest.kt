@@ -80,6 +80,17 @@ class WorkerIsolationTest {
         home.deleteRecursively()
     }
 
+    @Test fun `a worker is told neither the account's name nor the user's DNS server`() {
+        val home = java.nio.file.Files.createTempDirectory("worker-cmd").toFile()
+        val command = WorkerLauncher(sandboxed = false).command(home, File(home, "x.cs3"))
+        val main = command.indexOf("com.lagradost.macos.MainKt")
+        assertTrue(command.indexOf("-Duser.name=cloudstream") in 0 until main)
+        assertTrue(command.indexOf("-Duser.home=${home.canonicalPath}") in 0 until main)
+        home.deleteRecursively()
+        val chosen = DaemonState.NetworkSettings(dns = "custom", customDohUrl = "https://dns.example/my-profile", httpCacheMb = 20)
+        assertEquals(DaemonState.NetworkSettings(httpCacheMb = 20), WorkerHandle.forWorker(chosen))
+    }
+
     @Test fun `extension code runs in its own worker process and serves the engine's calls`() = runBlocking<Unit> {
         val (record, _) = install()
         val provider = provider(record)
@@ -194,6 +205,30 @@ class WorkerIsolationTest {
             assertFailsWith<IllegalArgumentException> { WorkerLauncher(sandboxed = false).command(link, File(link, "x.cs3")) }
             assertTrue(WorkerLauncher(sandboxed = false).command(real, File(real, "x.cs3")).isNotEmpty())
         } finally { SafeFiles.deleteTree(folder) }
+    }
+
+    @Test fun `a start empties the temporary folder and a cache folder that grew too large`() {
+        val outside = Files.createTempDirectory("worker-outside-").toFile()
+        val home = Files.createTempDirectory("worker-home-").toFile()
+        val data = File(home, "extension-data/one")
+        fun file(path: String, bytes: Long) = File(home, path).also { it.parentFile.mkdirs(); java.io.RandomAccessFile(it, "rw").use { file -> file.setLength(bytes) } }
+        try {
+            val mine = File(outside, "cache/mine.txt").also { it.parentFile.mkdirs(); it.writeText("mine") }
+            val left = file("tmp/folder/left", 10)
+            val small = file("extension-data/one/cache/small", 10)
+            plant(File(home, "tmp/link"), outside)
+            plant(File(data, "external"), outside)
+            WorkerHandle.clearTemporary(home, data)
+            assertTrue(!left.exists() && SafeFiles.isRealDirectory(File(home, "tmp")))
+            assertTrue(small.exists(), "a small cache stays")
+
+            val large = file("extension-data/one/cache/large", 101L * 1024 * 1024)
+            val kept = file("extension-data/one/files/large", 101L * 1024 * 1024)
+            WorkerHandle.clearTemporary(home, data)
+            assertFalse(large.exists())
+            assertTrue(kept.exists(), "its files are never touched")
+            assertTrue(mine.isFile, "no link was followed")
+        } finally { listOf(home, outside).forEach(SafeFiles::deleteTree) }
     }
 
     /** The receipt a handle was made from has no translation yet right after an install or update. */

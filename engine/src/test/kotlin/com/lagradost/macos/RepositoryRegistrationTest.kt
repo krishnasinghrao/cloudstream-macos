@@ -5,44 +5,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.*
 
-class RepositoryMigrationTest {
+class RepositoryRegistrationTest {
     @BeforeTest fun before() = ExtensionTestSupport.resetHome()
 
-    @Test fun `legacy migration is offline idempotent and cannot resurrect a removed repository`() {
-        val url = "https://migration.invalid/repo.json"
-        RepositoryService.importLegacyRepositories(listOf(url, url))
-        assertEquals(listOf(url), DaemonState.snapshot().repos.map { it.url })
-        assertEquals(0L, DaemonState.snapshot().repos.single().lastSyncedAt)
-        assertTrue(ExtensionTestSupport.removeRepository(url))
-        DaemonState.load()
-        // Client lost its migration acknowledgement and retries after removal.
-        RepositoryService.importLegacyRepositories(listOf(url))
-        assertTrue(DaemonState.snapshot().repos.isEmpty())
-    }
-
-    @Test fun `invalid migration leaves marker and existing repositories unchanged`() {
-        assertFailsWith<IllegalArgumentException> {
-            RepositoryService.importLegacyRepositories(listOf("https://valid.invalid/repo.json", "http://insecure.invalid/repo.json"))
-        }
-        assertTrue(DaemonState.snapshot().repos.isEmpty())
-        assertTrue(DaemonState.snapshot().completedMigrations.isEmpty())
-        assertFailsWith<IllegalArgumentException> {
-            RepositoryService.importLegacyRepositories(listOf("https://invalid host/repo.json"))
-        }
-    }
-
-    @Test fun `policy filters imported repositories`() {
-        DaemonRuntime.resetForTest(LaunchOptions(ExtensionPolicy(blockedRepositories = listOf("https://blocked.invalid/repo.json"))))
-        RepositoryService.importLegacyRepositories(listOf("https://blocked.invalid/repo.json", "https://ok.invalid/repo.json"))
-        assertEquals(listOf("https://ok.invalid/repo.json"), DaemonState.snapshot().repos.map { it.url })
-    }
-
-    @Test fun `ordinary registration is repeatable after the migration and reports each address`() {
-        // The one-time migration has already run, as it has after any normal launch.
-        RepositoryService.importLegacyRepositories(listOf("https://first.invalid/repo.json"))
-        RepositoryService.importLegacyRepositories(listOf("https://ignored.invalid/repo.json"))
-        assertTrue(DaemonState.snapshot().repos.none { it.url == "https://ignored.invalid/repo.json" }, "the migration API stays one-time")
-
+    @Test fun `registration is repeatable and reports each address`() {
+        DaemonState.update { it.copy(repos = listOf(DaemonState.PersistedRepository(url = "https://first.invalid/repo.json"))) }
         val first = RepositoryService.registerRepositories(listOf(
             "https://first.invalid/repo.json", "https://backup.invalid/repo.json", "https://backup.invalid/repo.json",
             "http://insecure.invalid/repo.json", "https://user:pw@creds.invalid/repo.json", "not a url"))

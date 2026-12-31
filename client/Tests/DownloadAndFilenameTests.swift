@@ -178,14 +178,6 @@ final class QualityLabelTests: XCTestCase {
 @MainActor
 final class DownloadQueueAndCancellationTests: XCTestCase {
     func testFFmpegArgumentsIncludeStreamCopyAndReconnectFlags() throws {
-        let item = DownloadService.QueueItem(
-            title: "Test Movie",
-            episodeLabel: "Movie",
-            provider: "SampleProvider",
-            episodeData: "data_123",
-            destinationURL: URL(fileURLWithPath: "/tmp/movie.mp4"),
-            durationSeconds: 3600,
-        )
         let link = StreamLinkDto(
             url: "https://cdn.example.com/master.m3u8",
             name: "1080p",
@@ -204,7 +196,7 @@ final class DownloadQueueAndCancellationTests: XCTestCase {
             audioTracks: [],
         )
 
-        let args = try DownloadService.ffmpegArguments(for: item, link: link)
+        let args = try DownloadService.ffmpegArguments(link: link, outputPath: "/tmp/movie.mp4", format: "mp4")
 
         // Verify reconnect flags
         XCTAssertTrue(args.contains("-reconnect"))

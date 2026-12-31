@@ -26,7 +26,7 @@ The first lookup reported advisories against nine packed components.
 | jackson-databind, jackson-core | — | 2.13.5 | **Mitigated: 10 advisories** are fixed only in 2.15/2.18+. Triaged as `mitigated-by-isolation` (SEC-09): isolated worker sandboxes, call deadlines, memory limits, and non-reliance by the daemon control plane prevent denial-of-service escalation. |
 | jackson-databind | — | 2.13.5 | 3 advisories not applicable: they concern polymorphic type validators / default typing, which engine code does not enable (checked by search) |
 | jsoup | 1.22.2 | 1.22.2 | Not applicable: the advisory is in jsoup's `Cleaner`; neither the engine nor the shared library calls `Jsoup.clean`, `Cleaner` or `Safelist`. Fixed in 1.23.1, which belongs to the shared catalog |
-| jsoup | 1.22.2 | 1.22.2 | **Mitigated** (GHSA-65r4-943x-97jj, reviewed 2026-10-09): memory exhaustion in jsoup's XML tree builder. The engine parses HTML with jsoup only for `POST /extract` (trailers), never as XML, and the shared library never selects the XML parser; only an extension parsing hostile XML itself can reach it, inside a memory-capped sandboxed worker. Fixed in 1.23.2, which belongs to the shared catalog |
+| jsoup | 1.22.2 | 1.22.2 | **Mitigated** (GHSA-65r4-943x-97jj, reviewed 2026-10-09): memory exhaustion in jsoup's XML tree builder. The engine parses no HTML itself, and the shared library never selects the XML parser; only an extension parsing hostile XML itself can reach it, inside a memory-capped sandboxed worker. Fixed in 1.23.2, which belongs to the shared catalog |
 
 After these changes the full daemon suite passed (337 tests, 3 skipped).
 
@@ -82,9 +82,9 @@ Under the SEC-09 architectural audit, these advisories are triaged as
    client requests via `kotlinx.serialization.json`.
 2. Extension parsing runs in an isolated, sandboxed child worker process
    (`com.lagradost.macos.MainKt --worker`).
-3. Workers run under strict memory limits (`-Xmx256m`, `-Xss8m`) and call
-   deadlines (`timeoutMs`). Any recursion crash fails only that specific
-   call and is quarantined without impacting the daemon or native UI.
+3. Workers run under strict memory limits (`-Xmx256m`, 512 MB after running
+   out once, and `-Xss8m`) and call deadlines (`timeoutMs`). Any recursion
+   crash fails only that specific call and is quarantined without impacting the daemon or native UI.
 
 ## Licences
 
@@ -136,9 +136,8 @@ Measured on the development Mac (Gradle 9.4.1, Kotlin 2.3.0, Homebrew OpenJDK
   (19,493 entries) and SBOM.
 - A jar from an incremental compile differs from a clean one in 20 class
   files (same entries, order and timestamps): Kotlin's incremental compiler
-  emits equivalent but not identical bytecode. `package_app.sh --distribution`
-  therefore runs `:engine:clean` first; a fresh CI checkout is clean by
-  construction.
+  emits equivalent but not identical bytecode. Releases are built from a fresh
+  CI checkout, which is clean by construction.
 - A version that drifts from the lock fails the build (`gradle.lockfile`).
 
 Not measured: the jlink runtime and the native media stack (not built here),

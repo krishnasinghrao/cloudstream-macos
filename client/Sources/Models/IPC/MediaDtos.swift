@@ -1,6 +1,6 @@
 import Foundation
 
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v7).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 struct SearchResultDto: Codable, Sendable, Identifiable, Hashable {
     let name: String
@@ -78,7 +78,6 @@ struct DetailsDto: Codable, Sendable, Identifiable {
     /// Cross-site identifiers, stored for future sync — never called.
     var syncIds: [String: String]? = nil
     var posterHeaders: [String: String]? = nil
-    var uniqueUrl: String? = nil
 
     /// Application-owned downloaded media; absent from remote provider details.
     var localDownloadID: UUID? = nil
@@ -121,60 +120,15 @@ struct StreamLinkDto: Codable, Sendable, Identifiable, Hashable {
     let source: String
     let quality: Int
     let type: String
-    let headers: [String: String]
-    let extractorData: String?
-    let isPlaylist: Bool
-    let playlist: [String]
-    let audioTracks: [AudioTrackDto]
+    var headers: [String: String] = [:]
+    var extractorData: String? = nil
+    var isPlaylist = false
+    var playlist: [String] = []
+    var audioTracks: [AudioTrackDto] = []
     /// ClearKey content key for an encrypted stream; nil when unencrypted.
-    let drm: ClearKeyDto?
+    var drm: ClearKeyDto? = nil
 
     var id: String { "\(source)|\(url)" }
-
-    enum CodingKeys: String, CodingKey {
-        case url, name, source, quality, type, headers, extractorData, isPlaylist, playlist, audioTracks, drm
-    }
-
-    init(
-        url: String,
-        name: String,
-        source: String,
-        quality: Int,
-        type: String,
-        headers: [String: String] = [:],
-        extractorData: String? = nil,
-        isPlaylist: Bool = false,
-        playlist: [String] = [],
-        audioTracks: [AudioTrackDto] = [],
-        drm: ClearKeyDto? = nil
-    ) {
-        self.url = url
-        self.name = name
-        self.source = source
-        self.quality = quality
-        self.type = type
-        self.headers = headers
-        self.extractorData = extractorData
-        self.isPlaylist = isPlaylist
-        self.playlist = playlist
-        self.audioTracks = audioTracks
-        self.drm = drm
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        url = try container.decode(String.self, forKey: .url)
-        name = try container.decode(String.self, forKey: .name)
-        source = try container.decode(String.self, forKey: .source)
-        quality = try container.decode(Int.self, forKey: .quality)
-        type = try container.decode(String.self, forKey: .type)
-        headers = try container.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
-        extractorData = try container.decodeIfPresent(String.self, forKey: .extractorData)
-        isPlaylist = try container.decodeIfPresent(Bool.self, forKey: .isPlaylist) ?? false
-        playlist = try container.decodeIfPresent([String].self, forKey: .playlist) ?? []
-        audioTracks = try container.decodeIfPresent([AudioTrackDto].self, forKey: .audioTracks) ?? []
-        drm = try container.decodeIfPresent(ClearKeyDto.self, forKey: .drm)
-    }
 
     /// Human-readable quality label — Android `Qualities` mapping parity
     /// (Implementation-Plan WS: exact buckets, no invented ranges).
@@ -231,6 +185,7 @@ struct LinksRequestDto: Encodable, Sendable {
 
 /// POST /extract (IPC v3): extractor-only resolution for a single URL.
 struct ExtractRequestDto: Encodable, Sendable {
+    let plugin: String
     let url: String
     let referer: String?
 }
@@ -252,11 +207,6 @@ struct VerifierStopRequestDto: Encodable, Sendable {
 
 /// POST /workers/pin — keeps the provider's extension worker running while
 /// the player uses it.
-/// POST /workers/library — library titles by provider name.
-struct WorkerLibraryRequestDto: Encodable, Sendable {
-    let titles: [String: Int]
-}
-
 struct WorkerPinRequestDto: Encodable, Sendable {
     let provider: String
 }
@@ -287,24 +237,6 @@ struct MediaManifestDto: Decodable, Sendable {
     var event = false
     var dynamic = false
     var windowSeconds: Double? = nil
-
-    init(kind: String = "unknown", sequence: Int64? = nil, ended: Bool = false, event: Bool = false,
-         dynamic: Bool = false, windowSeconds: Double? = nil) {
-        (self.kind, self.sequence, self.ended, self.event, self.dynamic, self.windowSeconds) = (kind, sequence, ended, event, dynamic, windowSeconds)
-    }
-
-    private enum CodingKeys: String, CodingKey { case kind, sequence, ended, event, dynamic, windowSeconds }
-
-    /// A field the engine leaves out reads as "not known", never as a failure.
-    init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try values.decodeIfPresent(String.self, forKey: .kind) ?? "unknown"
-        sequence = try values.decodeIfPresent(Int64.self, forKey: .sequence)
-        ended = try values.decodeIfPresent(Bool.self, forKey: .ended) ?? false
-        event = try values.decodeIfPresent(Bool.self, forKey: .event) ?? false
-        dynamic = try values.decodeIfPresent(Bool.self, forKey: .dynamic) ?? false
-        windowSeconds = try values.decodeIfPresent(Double.self, forKey: .windowSeconds)
-    }
 }
 
 struct MediaRelayRequestDto: Encodable, Sendable {

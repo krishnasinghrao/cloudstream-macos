@@ -40,7 +40,7 @@ interface UnsupportedFeatureSink {
  */
 object PluginBridge {
     /** Bump whenever dex2jar options, the translator or the android.* stub ABI change. */
-    const val TRANSLATION_PROFILE = "d2j-2.4/reuse-topo-sync-nodebug/stubs-7/host-abi-2/repro-1/guard-3/frames-1/standins-1"
+    const val TRANSLATION_PROFILE = "d2j-2.4/reuse-topo-sync-nodebug/stubs-7/host-abi-3/repro-1/guard-3/frames-1/standins-1"
     private const val RETIRE_DRAIN_MS = 30_000L
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -67,7 +67,7 @@ object PluginBridge {
         val extractorCount: Int get() = extractors.size
     }
 
-    class UnsupportedExtensionException(message: String) : IllegalStateException(message)
+    class UnsupportedExtensionException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
     /** installation ID → published generation. */
     private val loaded = ConcurrentHashMap<String, LoadedPlugin>()
@@ -165,6 +165,11 @@ object PluginBridge {
                 }
                 if (withContext != null) withContext.invoke(instance, context) else instance.load()
             }
+            runCatching { com.lagradost.cloudstream3.MainActivity.afterPluginsLoadedEvent(true) }
+            registration.seal(LATE_REGISTRATION_MS)
+        } catch (failure: Exception) {
+            if (needsScreen(failure)) throw UnsupportedExtensionException(OperationFailures.NEEDS_SCREEN_MESSAGE, failure)
+            throw failure
         } finally { registration.seal() }
         ProviderOverrides.apply(registration.providers)
         return LoadedPlugin(record.id, record.generation, record.artifactHash, manifestName, instance,
@@ -183,6 +188,14 @@ object PluginBridge {
     }
 
     private const val TOO_LARGE = " (too large to translate)"
+    /** How long an extension that has registered nothing yet may take, such as one that fetches its list of sites first. */
+    private const val LATE_REGISTRATION_MS = 3_000L
+    private const val REGISTRATION_PAUSE_MS = 200L
+
+    /** Whether [failure] is the extension taking the context it was given for the app's screen, which is what Android passes. */
+    internal fun needsScreen(failure: Throwable): Boolean = generateSequence(failure) { it.cause }.take(8).any { cause ->
+        cause is ClassCastException && Regex("""cannot be cast to class (androidx?|com\.lagradost\.cloudstream3)\.[\w.]*Activity\b""").containsMatchIn(cause.message.orEmpty())
+    }
 
     /** Of an extension's [unsupportedFeatures], the methods left out for their size, as `Class.method`. */
     internal fun partsTooLarge(unsupportedFeatures: List<String>): List<String> =
@@ -260,7 +273,7 @@ object PluginBridge {
         runCatching {
             val text = oversizedJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(OversizedRecord.serializer()),
                 oversized.map(OversizedRecord::of))
-            AtomicFiles.write(file, text.toByteArray())
+            AtomicFiles.write(file, text.toByteArray(), durable = false)
         }
     }
 
@@ -292,21 +305,47 @@ object PluginBridge {
         return out.toByteArray()
     }
 
-    private class StagedRegistration(val owner: String) : PluginRegistrationTarget, UnsupportedFeatureSink {
+    internal class StagedRegistration(val owner: String) : PluginRegistrationTarget, UnsupportedFeatureSink {
         val providers = mutableListOf<MainAPI>()
         val extractors = mutableListOf<ExtractorApi>()
         val unsupported = linkedSetOf<String>()
         private var sealed = false
-        @Synchronized fun seal() { sealed = true }
+
+        /**
+         * Takes no more registrations. With none yet, first waits up to [waitMs]
+         * for one, and then until no further one follows for a moment.
+         */
+        @Synchronized fun seal(waitMs: Long = 0) {
+            if (providers.isEmpty() && extractors.isEmpty()) {
+                val end = System.nanoTime() + waitMs * 1_000_000
+                var count = 0
+                while (true) {
+                    val left = (end - System.nanoTime()) / 1_000_000
+                    if (left <= 0) break
+                    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+                    (this as Object).wait(if (count == 0) left else minOf(left, REGISTRATION_PAUSE_MS))
+                    val now = providers.size + extractors.size
+                    if (now > 0 && now == count) break
+                    count = now
+                }
+            }
+            sealed = true
+        }
+
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+        private fun registered() = (this as Object).notifyAll()
+
         @Synchronized override fun registerMainAPI(element: MainAPI) {
             check(!sealed && providers.size < 128) { "Registration is closed or exceeds provider limit" }
             element.sourcePlugin = owner
             providers.add(element)
+            registered()
         }
         @Synchronized override fun registerExtractorAPI(element: ExtractorApi) {
             check(!sealed && extractors.size < 256) { "Registration is closed or exceeds extractor limit" }
             element.sourcePlugin = owner
             extractors.add(element)
+            registered()
         }
         @Synchronized override fun unsupported(feature: String) {
             unsupported.add(feature)
@@ -417,12 +456,20 @@ object PluginBridge {
     /** Stable provider identity: `<installationId>:<name>`; built-ins use their name. */
     fun providerId(api: MainAPI): String = api.sourcePlugin?.let { "$it:${api.name}" } ?: api.name
 
+    /** Whether [text] is written like an ID, which begins with an installation's: then it is never a provider's name. */
+    internal fun isProviderId(text: String): Boolean =
+        text.substringBefore(':').let { RepositoryService.normalizedHash(it) == it }
+
+    /** Whether [idOrName] means [api]: an ID only by its ID, anything else also by its name. */
+    internal fun names(idOrName: String, api: MainAPI): Boolean =
+        providerId(api) == idOrName || (!isProviderId(idOrName) && api.name == idOrName)
+
     /** Resolves an exact provider ID, else a provider name only when unambiguous. */
     fun findProvider(idOrName: String): MainAPI? {
         val needle = idOrName.trim()
         if (needle.isEmpty()) return null
         val all = allProviders()
-        return all.firstOrNull { providerId(it) == needle } ?: all.singleOrNull { it.name == needle }
+        return all.firstOrNull { providerId(it) == needle } ?: all.singleOrNull { names(needle, it) }
     }
 
     fun allProviders(): List<MainAPI> = APIHolder.allProviders.withLock { APIHolder.allProviders.toList() }
@@ -435,9 +482,6 @@ object PluginBridge {
      */
     fun selfTest(): String {
         // Exercise the actual APIs on the reduced image, not only a full JDK.
-        val memory = android.app.ActivityManager.MemoryInfo()
-        android.app.ActivityManager().getMemoryInfo(memory)
-        require(memory.totalMem > 0 && memory.availMem >= 0) { "Management memory APIs unavailable" }
         android.os.SystemClock.currentThreadTimeMillis()
         val archive = requireNotNull(PluginBridge::class.java.getResourceAsStream("/self-test/extension.cs3")) { "Missing self-test extension" }.readBytes()
         val dex = sortedMapOf<Int, ByteArray>()
@@ -509,8 +553,8 @@ object PluginBridge {
                     phases = init.phasesMs.entries.joinToString(" ") { (name, ms) -> "$name=${ms}ms" }
                     // Building the HTTP clients takes well under a second; 8 s meant the sandbox hid
                     // /dev/random and the JDK seeded SecureRandom from thread timing instead.
-                    val clientsMs = listOf("app", "insecureApp", "insecureTls", "clients").sumOf { init.phasesMs[it] ?: 0L }
-                    require(clientsMs < SLOW_CLIENT_SETUP_MS) { "The worker took $clientsMs ms to build its HTTP clients ($phases)" }
+                    val networkMs = init.phasesMs["network"] ?: 0L
+                    require(networkMs < SLOW_CLIENT_SETUP_MS) { "The worker took $networkMs ms to build its HTTP clients ($phases)" }
                     val provider = requireNotNull(init.providers.singleOrNull()?.name) { "Self-test extension registered ${init.providers.size} providers" }
                     require(init.compatibility?.missing.orEmpty().isEmpty()) { "Self-test extension needs missing host APIs: ${init.compatibility?.missing?.map { it.type }}" }
                     val search = json.decodeFromJsonElement(com.lagradost.macos.worker.SearchResponsePayload.serializer(), client.call(

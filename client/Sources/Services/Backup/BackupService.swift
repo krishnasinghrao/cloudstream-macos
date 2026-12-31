@@ -27,8 +27,8 @@ final class BackupService {
         }
     }
 
-    static let retainedAutoBackups = 7
-    static let retainedSafetyBackups = 5
+    nonisolated static let retainedAutoBackups = 7
+    nonisolated static let retainedSafetyBackups = 5
     static let autoBackupInterval: TimeInterval = 24 * 60 * 60
 
     /// How often the running app looks for profiles whose daily backup is due.
@@ -37,6 +37,7 @@ final class BackupService {
     /// Test seam.
     @ObservationIgnored var backupsDirectoryOverride: URL?
     @ObservationIgnored private var schedule: Task<Void, Never>?
+    @ObservationIgnored private var isBackingUp = false
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private weak var scheduledAppState: AppState?
     /// Automatic-backup failures in a row, per profile; the user is told once
@@ -53,34 +54,27 @@ final class BackupService {
         registerRepositories = { try await DaemonClient.shared.registerRepositories($0) }
         listProviders = { try await DaemonClient.shared.allProviders() }
         setProviderEnabled = { try await DaemonClient.shared.setProviderEnabled(providerId: $0, enabled: $1) }
-        loadPendingExternalRestore()
+        pendingExternalRestore = setup(forKey: Self.pendingSetupKey)
+        adoptPendingRestoreFile()
     }
 
-    private var pendingExternalRestoreURL: URL {
-        backupsDirectory.appendingPathComponent("pending-external-restore.json")
-    }
-
-    private func savePendingExternalRestore(_ document: BackupDocument?) {
-        pendingExternalRestore = document
-        guard !AppEnvironment.isIsolated() else { return }
-        let file = pendingExternalRestoreURL
-        if let document {
-            try? FileManager.default.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(document) {
-                try? data.write(to: file, options: .atomic)
-            }
-        } else {
-            try? FileManager.default.removeItem(at: file)
+    /// Up to 1.7.2 an unfinished setup was kept with the whole backup, library
+    /// and history included, in a file of its own.
+    private func adoptPendingRestoreFile() {
+        struct Lists: Decodable { let repositories: [String]; let disabledProviders: [String]; let disabledProviderIDs: [String]? }
+        let file = backupsDirectory.appendingPathComponent("pending-external-restore.json")
+        guard let data = try? Data(contentsOf: file) else { return }
+        if pendingExternalRestore == nil, let lists = try? JSONDecoder().decode(Lists.self, from: data) {
+            setPendingExternalRestore(ExtensionSetup(repositories: lists.repositories, disabledProviderIDs: lists.disabledProviderIDs ?? [],
+                                                     disabledProviderNames: lists.disabledProviderIDs == nil ? lists.disabledProviders : [],
+                                                     capturedAt: Date()))
         }
+        try? FileManager.default.removeItem(at: file)
     }
 
-    private func loadPendingExternalRestore() {
-        guard !AppEnvironment.isIsolated() else { return }
-        let file = pendingExternalRestoreURL
-        if let data = try? Data(contentsOf: file),
-           let doc = try? JSONDecoder().decode(BackupDocument.self, from: data) {
-            pendingExternalRestore = doc
-        }
+    private func setPendingExternalRestore(_ setup: ExtensionSetup?) {
+        pendingExternalRestore = setup
+        remember(setup, forKey: Self.pendingSetupKey)
     }
 
     // MARK: Extension setup (repositories, disabled providers)
@@ -96,8 +90,18 @@ final class BackupService {
     }
 
     private(set) var extensionSetup: ExtensionSetup? {
-        get { defaults.data(forKey: "backup.extensionSetup.v1").flatMap { try? JSONDecoder().decode(ExtensionSetup.self, from: $0) } }
-        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: "backup.extensionSetup.v1") }
+        get { setup(forKey: "backup.extensionSetup.v1") }
+        set { remember(newValue, forKey: "backup.extensionSetup.v1") }
+    }
+
+    private static let pendingSetupKey = "backup.pendingExtensionSetup.v1"
+
+    private func setup(forKey key: String) -> ExtensionSetup? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(ExtensionSetup.self, from: $0) }
+    }
+
+    private func remember(_ setup: ExtensionSetup?, forKey key: String) {
+        defaults.set(setup.flatMap { try? JSONEncoder().encode($0) }, forKey: key)
     }
 
     func rememberExtensionSetup(repositories: [String], providers: [ProviderInfoDto], at date: Date = Date()) {
@@ -114,38 +118,30 @@ final class BackupService {
     }
 
     var backupsDirectory: URL {
-        if let backupsDirectoryOverride { return backupsDirectoryOverride }
-        if let isolated = AppEnvironment.directory("Backups") { return isolated }
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("CloudStream/Backups", isDirectory: true)
+        backupsDirectoryOverride ?? AppEnvironment.supportDirectory("Backups")
     }
 
     // MARK: Build & write
 
     func makeDocument(appState: AppState?, store: LibraryStore = .shared, preferences: UserPreferences = .shared) throws -> BackupDocument {
         try requireUnlocked()
-        return try snapshotDocument(appState: appState, store: store, preferences: preferences)
+        return Self.document(snapshot: try store.exportSnapshot(), setup: extensionSetup, preferences: preferences.backupValues(),
+                             profileID: ProfileStore.shared.activeID)
     }
 
-    /// Internal protection may run while locked; this never exposes a document
-    /// through a user-facing export entry point.
-    private func snapshotDocument(appState: AppState?, store: LibraryStore = .shared, preferences: UserPreferences = .shared) throws -> BackupDocument {
-        document(snapshot: try store.exportSnapshot(), profileID: ProfileStore.shared.activeID, preferences: preferences)
-    }
-
-    private func document(snapshot: LibraryStore.LibrarySnapshot, profileID: UUID, preferences: UserPreferences = .shared) -> BackupDocument {
-        let setup = extensionSetup
+    nonisolated private static func document(snapshot: LibraryStore.LibrarySnapshot, setup: ExtensionSetup?, preferences: [String: BackupValue],
+                                             profileID: UUID, reason: String? = nil) -> BackupDocument {
         var document = BackupDocument(
             createdAt: Date(),
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
             items: snapshot.items,
             episodes: snapshot.episodes,
             playback: snapshot.playback,
-            preferences: preferences.backupValues(),
+            preferences: preferences,
             repositories: setup?.repositories ?? [],
             disabledProviders: setup?.disabledProviderNames ?? [],
             profileID: profileID,
+            reason: reason,
             disabledProviderIDs: setup?.disabledProviderIDs,
             extensionSetupCapturedAt: setup?.capturedAt,
             pages: snapshot.pages,
@@ -237,7 +233,7 @@ final class BackupService {
 
     /// Extension setup of the last restore that could not be finished (engine
     /// not ready, or a request failed). `retryExternalRestore` applies only it.
-    private(set) var pendingExternalRestore: BackupDocument?
+    private(set) var pendingExternalRestore: ExtensionSetup?
     /// True while a restore is being applied; the app stays usable meanwhile.
     private(set) var isRestoring = false
 
@@ -255,19 +251,20 @@ final class BackupService {
         defer { isRestoring = false }
         // Validate both the snapshot actually applied and every external
         // phase before even creating the safety copy or mutating the library.
-        try validate(pending.snapshot)
-        if let document = pending.document { try document.validate() }
+        if let document = pending.document { try document.validate() } else { try validate(pending.snapshot) }
         var result = RestoreResult()
         // Safety net: snapshot the current state first. Replace wipes the
         // library, so it never proceeds without one; Merge only adds and
         // updates, so a failed snapshot is logged and the merge continues.
         do {
-            _ = try writeAutoBackup(appState: appState, reason: "before-restore", store: store)
+            _ = try await writeAutoBackup(reason: "before-restore", store: store)
         } catch {
             DaemonLog.client("backup.safety_failed", fields: ["error": error.localizedDescription])
             if mode == .replace { throw BackupService.RestoreError.safetyBackupFailed(error.localizedDescription) }
             result.warnings.append("A safety copy couldn’t be saved before merging: \(error.localizedDescription)")
         }
+        // The library may have been switched while its copy was written.
+        if let owner = pending.owner, !store.owns(owner) { throw RestoreError.profileChanged }
         // Off the main thread; the store refuses a profile change meanwhile,
         // so what follows still belongs to the profile checked above. A lock
         // during it postpones the extension setup (applyExternalPhases).
@@ -291,7 +288,11 @@ final class BackupService {
            document.repositories.isEmpty, document.disabledProviders.isEmpty {
             result.warnings.append("This backup was made while the extension setup was unavailable, so repositories and disabled providers were not part of it.")
         }
-        await applyExternalPhases(document, appState: appState, into: &result)
+        await applyExternalPhases(ExtensionSetup(repositories: document.repositories, disabledProviderIDs: document.disabledProviderIDs ?? [],
+                                                 // Names are only for backups that predate stable IDs.
+                                                 disabledProviderNames: document.disabledProviderIDs == nil ? document.disabledProviders : [],
+                                                 capturedAt: document.extensionSetupCapturedAt ?? document.createdAt),
+                                  appState: appState, into: &result)
         return result
     }
 
@@ -301,23 +302,21 @@ final class BackupService {
     func retryExternalRestore(appState: AppState?) async throws -> RestoreResult {
         try requireUnlocked()
         var result = RestoreResult()
-        guard let document = pendingExternalRestore else { return result }
-        await applyExternalPhases(document, appState: appState, into: &result)
+        guard let setup = pendingExternalRestore else { return result }
+        await applyExternalPhases(setup, appState: appState, into: &result)
         return result
     }
 
     /// Repositories, then disabled providers. Both are idempotent in the
     /// engine, so repeating them after a failure is safe.
-    private func applyExternalPhases(_ document: BackupDocument, appState: AppState?, into result: inout RestoreResult) async {
-        let providerIDs = document.disabledProviderIDs ?? []
-        // Names are only for backups that predate stable IDs.
-        let legacyNames = document.disabledProviderIDs == nil ? document.disabledProviders : []
-        guard !document.repositories.isEmpty || !providerIDs.isEmpty || !legacyNames.isEmpty else {
-            savePendingExternalRestore(nil)
+    private func applyExternalPhases(_ setup: ExtensionSetup, appState: AppState?, into result: inout RestoreResult) async {
+        let (providerIDs, legacyNames) = (setup.disabledProviderIDs, setup.disabledProviderNames)
+        guard !setup.repositories.isEmpty || !providerIDs.isEmpty || !legacyNames.isEmpty else {
+            setPendingExternalRestore(nil)
             return
         }
         func postpone(_ reason: String) {
-            savePendingExternalRestore(document)
+            setPendingExternalRestore(setup)
             result.externalPhasesPending = true
             result.warnings.append("Your library was restored, but the extension setup wasn’t: \(reason) Use Finish Restoring Extensions in Settings to try again.")
         }
@@ -325,8 +324,8 @@ final class BackupService {
         let engine = access.generation()
         func stillValid() -> Bool { !AppLock.shared.isLocked && access.isUsable() && access.generation() == engine }
 
-        if !document.repositories.isEmpty {
-            do { result.repositories = try await registerRepositories(document.repositories) }
+        if !setup.repositories.isEmpty {
+            do { result.repositories = try await registerRepositories(setup.repositories) }
             catch { return postpone("repositories couldn’t be added (\(error.localizedDescription)).") }
             guard stillValid() else { return postpone("CloudStream was locked or the engine restarted.") }
             let rejected = result.repositories.filter { $0.status == "rejected" }
@@ -365,7 +364,7 @@ final class BackupService {
             }
             if !failed.isEmpty { return postpone("these providers couldn’t be disabled: \(failed.joined(separator: ", ")).") }
         }
-        savePendingExternalRestore(nil)
+        setPendingExternalRestore(nil)
         await access.refresh()
     }
 
@@ -386,7 +385,6 @@ final class BackupService {
         init(_ appState: AppState) {
             self.init(isUsable: { appState.isEngineBootstrapped }, generation: { appState.connection.generation }, refresh: {
                 _ = await appState.extensions.refresh()
-                await BackupService.shared.refreshExtensionSetup(appState: appState)
             })
         }
     }
@@ -408,12 +406,12 @@ final class BackupService {
         scheduledAppState = appState
         schedule = Task { [weak self] in
             while !Task.isCancelled {
-                self?.runDueBackups()
+                await self?.runDueBackups()
                 do { try await Task.sleep(for: Self.scheduleCheckInterval) } catch { return }
             }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.runDueBackups() }
+            Task { @MainActor in await self?.runDueBackups() }
         }
     }
 
@@ -427,28 +425,31 @@ final class BackupService {
     /// A profile was just activated: back it up now if it is due.
     func checkSchedule() {
         guard schedule != nil else { return }
-        runDueBackups()
+        Task { await runDueBackups() }
     }
 
     /// Backs up every profile whose own last successful backup is older than
     /// a day. Inactive profiles are read through their own store; the visible
-    /// profile is not switched. A profile that fails stays due.
+    /// profile is not switched. A profile that fails stays due. Reading and
+    /// writing happen off the main thread, one run at a time.
     @discardableResult
     func runDueBackups(now: Date = Date(), store: LibraryStore = .shared, profiles: ProfileStore = .shared,
-                       preferences: UserPreferences = .shared) -> [UUID] {
-        guard preferences.autoBackupEnabled else { return [] }
+                       preferences: UserPreferences = .shared) async -> [UUID] {
+        guard preferences.autoBackupEnabled, !isBackingUp else { return [] }
+        isBackingUp = true
+        defer { isBackingUp = false }
         var written: [UUID] = []
-        for profile in profiles.profiles {
+        // Whether it was deleted while another was written, and which is
+        // selected, is asked again for each.
+        for profile in profiles.profiles where profiles.profiles.contains(where: { $0.id == profile.id }) && !store.isImporting {
             if let last = preferences.lastAutoBackup(for: profile.id), now.timeIntervalSince(last) < Self.autoBackupInterval, now >= last { continue }
             // Never opened: it has no library yet, so nothing is missing.
             if profile.id != profiles.activeID, !store.hasProfileStore(named: profile.storeName) { continue }
             do {
-                let snapshot = try profile.id == profiles.activeID ? store.exportSnapshot()
-                    : store.exportSnapshot(profileStoreName: profile.storeName)
-                var document = document(snapshot: snapshot, profileID: profile.id, preferences: preferences)
-                document.reason = "daily"
+                let snapshot = try await store.exportSnapshotInBackground(profileStoreName: profile.id == profiles.activeID ? nil : profile.storeName)
                 // An empty library has nothing to protect and is not a backup.
-                guard try writeBackup(document, profileID: profile.id, reason: "daily") != nil else { continue }
+                guard try await writeBackup(snapshot, profileID: profile.id, reason: "daily", preferences: preferences) != nil,
+                      profiles.profiles.contains(where: { $0.id == profile.id }) else { continue }
                 preferences.setLastAutoBackup(now, for: profile.id)
                 autoBackupFailures[profile.id] = nil
                 autoBackupFailureReported.remove(profile.id)
@@ -479,30 +480,33 @@ final class BackupService {
     /// writing — when the library is empty: there is nothing to protect, and
     /// an empty file would push a real backup out of the rotation.
     @discardableResult
-    func writeAutoBackup(appState: AppState?, reason: String, store: LibraryStore = .shared) throws -> URL? {
-        var document = try snapshotDocument(appState: appState, store: store)
-        document.reason = reason
-        return try writeBackup(document, profileID: ProfileStore.shared.activeID, reason: reason)
+    func writeAutoBackup(reason: String, store: LibraryStore = .shared) async throws -> URL? {
+        let profileID = ProfileStore.shared.activeID
+        return try await writeBackup(try await store.exportSnapshotInBackground(), profileID: profileID, reason: reason, preferences: .shared)
     }
 
-    private func writeBackup(_ document: BackupDocument, profileID: UUID, reason: String) throws -> URL? {
-        guard !document.items.isEmpty || !document.episodes.isEmpty || !(document.pages ?? []).isEmpty else { return nil }
-        let directory = backupsDirectory.appendingPathComponent(profileID.uuidString, isDirectory: true)
-            .appendingPathComponent(reason == "daily" ? "Daily" : "Safety", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(BackupFilePolicy.automaticName(profileID: profileID, reason: reason))
-        let file = try document.encodedWithin()
-        try BackupFilePolicy.writeUnique(file.data, to: url)
-        if file.postersLeftOut > 0 {
-            DaemonLog.client("backup.posters_left_out", fields: ["count": String(file.postersLeftOut)])
-        }
-        if reason == "daily" {
-            pruneAutoBackups(in: directory, keep: Self.retainedAutoBackups)
-        } else {
-            pruneSafetyBackups(in: directory, keep: Self.retainedSafetyBackups)
-        }
-        DaemonLog.client("backup.auto_written", fields: ["reason": reason, "items": String(document.items.count)])
-        return url
+    private func writeBackup(_ snapshot: LibraryStore.LibrarySnapshot, profileID: UUID, reason: String,
+                             preferences: UserPreferences) async throws -> URL? {
+        guard !snapshot.items.isEmpty || !snapshot.episodes.isEmpty || !(snapshot.pages ?? []).isEmpty else { return nil }
+        let directory = automaticBackups(profileID: profileID, daily: reason == "daily")
+        let (setup, values) = (extensionSetup, preferences.backupValues())
+        return try await Task.detached(priority: .utility) {
+            let file = try Self.document(snapshot: snapshot, setup: setup, preferences: values, profileID: profileID, reason: reason).encodedWithin()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent(BackupFilePolicy.automaticName(profileID: profileID, reason: reason))
+            try BackupFilePolicy.writeUnique(file.data, to: url)
+            if file.postersLeftOut > 0 {
+                DaemonLog.client("backup.posters_left_out", fields: ["count": String(file.postersLeftOut)])
+            }
+            Self.pruneBackups(in: directory, keep: reason == "daily" ? Self.retainedAutoBackups : Self.retainedSafetyBackups)
+            DaemonLog.client("backup.auto_written", fields: ["reason": reason, "items": String(snapshot.items.count)])
+            return url
+        }.value
+    }
+
+    private func automaticBackups(profileID: UUID, daily: Bool) -> URL {
+        backupsDirectory.appendingPathComponent(profileID.uuidString, isDirectory: true)
+            .appendingPathComponent(daily ? "Daily" : "Safety", isDirectory: true)
     }
 
     nonisolated static func autoBackupFiles(in directory: URL) -> [URL] {
@@ -519,17 +523,8 @@ final class BackupService {
             }
     }
 
-    nonisolated func pruneAutoBackups(in directory: URL, keep: Int) {
-        // Legacy safety copies in a flat directory are also protected.
-        for url in Self.autoBackupFiles(in: directory).filter({ $0.lastPathComponent.hasSuffix(".daily.json") }).dropFirst(max(0, keep)) {
-            try? FileManager.default.removeItem(at: url)
-        }
-    }
-
-    nonisolated func pruneSafetyBackups(in directory: URL, keep: Int) {
-        for url in Self.autoBackupFiles(in: directory).filter({ !$0.lastPathComponent.hasSuffix(".daily.json") }).dropFirst(max(0, keep)) {
-            try? FileManager.default.removeItem(at: url)
-        }
+    nonisolated static func pruneBackups(in directory: URL, keep: Int) {
+        for url in autoBackupFiles(in: directory).dropFirst(max(0, keep)) { try? FileManager.default.removeItem(at: url) }
     }
 
     // MARK: UI flows (File menu / Settings)
@@ -566,6 +561,10 @@ final class BackupService {
         panel.message = "Choose a CloudStream backup from this Mac or from CloudStream for Android."
         panel.allowedContentTypes = [.json, UTType(filenameExtension: "txt") ?? .plainText]
         panel.allowsMultipleSelection = false
+        // A library that is empty, or was set aside, is filled from the daily
+        // backups, in a folder that the Finder doesn't show.
+        let daily = automaticBackups(profileID: ProfileStore.shared.activeID, daily: true)
+        if (try? LibraryStore.shared.isEmptyLibrary()) == true, !Self.autoBackupFiles(in: daily).isEmpty { panel.directoryURL = daily }
         let lock = AppLock.shared.generation
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
@@ -618,13 +617,6 @@ final class BackupService {
         }
 
         let response = alert.runModal()
-        if accounts.count > 1, accountPicker.indexOfSelectedItem > 0, let data = pending.androidData {
-            let owner = pending.owner
-            do {
-                pending = try androidPending(data, account: accounts[accountPicker.indexOfSelectedItem - 1])
-                pending.owner = owner
-            } catch { appState.presentError(error.localizedDescription); return }
-        }
         let mode: LibraryStore.ImportMode
         switch response {
         case .alertFirstButtonReturn: mode = .merge
@@ -641,6 +633,13 @@ final class BackupService {
             return
         }
 
+        if accounts.count > 1, accountPicker.indexOfSelectedItem > 0, let data = pending.androidData {
+            let owner = pending.owner
+            do {
+                pending = try androidPending(data, account: accounts[accountPicker.indexOfSelectedItem - 1])
+                pending.owner = owner
+            } catch { appState.presentError(error.localizedDescription); return }
+        }
         let includePreferences = preferencesBox.state == .on
         Task {
             do {

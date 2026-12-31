@@ -59,6 +59,8 @@ enum BoundedHTTPResource {
             try await withCheckedThrowingContinuation { continuation in
                 receiver.start(continuation)
                 task.resume()
+                // Cancelled before `start`, the task's end may have found nobody to tell.
+                if Task.isCancelled { receiver.cancelled() }
             }
         } onCancel: {
             task.cancel()
@@ -91,6 +93,14 @@ enum BoundedHTTPResource {
 
         func start(_ continuation: CheckedContinuation<Data, Error>) {
             state.withLock { $0.continuation = continuation }
+        }
+
+        func cancelled() {
+            let waiting: CheckedContinuation<Data, Error>? = state.withLock { state in
+                defer { state.continuation = nil }
+                return state.continuation
+            }
+            waiting?.resume(throwing: CancellationError())
         }
 
         private func reject(_ failure: Failure, _ task: URLSessionTask) {

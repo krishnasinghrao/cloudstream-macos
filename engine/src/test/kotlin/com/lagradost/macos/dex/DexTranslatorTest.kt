@@ -50,6 +50,25 @@ class DexTranslatorTest {
         assertEquals(5, type.getMethod("same", Int::class.javaPrimitiveType).invoke(null, 5))
     }
 
+    /** The estimate takes each of these jumps for 8 bytes; written they need 3. */
+    @Test fun `a method that fits as written is translated though its estimate is over the limit`() {
+        val result = DexTranslator.translate(classWith { code ->
+            code.visitRegister(2)
+            repeat(4_200) {
+                val next = DexLabel()
+                code.visitConstStmt(Op.CONST, 0, 100_000 + it)
+                code.visitJumpStmt(Op.IF_EQ, 1, 0, next)
+                code.visitMethodStmt(Op.INVOKE_STATIC, intArrayOf(1), Method("Ljava/lang/Math;", "abs", arrayOf("I"), "I"))
+                code.visitLabel(next)
+            }
+            code.visitStmt1R(Op.RETURN, 1)
+            code.visitEnd()
+        }, { _, _ -> "java/lang/Object" }) { "${it.name} is too large" }
+        assertEquals(emptyList(), result.failed)
+        val run = load(result.jar)
+        for (seed in listOf(7, 100_005)) assertEquals(seed, run(seed))
+    }
+
     @Test fun `joining copies never overwrites a value that is still needed`() {
         val check = SlotCheck(CompactRegisters(0))
         translateFixtures(check)
@@ -167,30 +186,32 @@ internal class LargeMethod(val blocks: Int, private val padding: Int, private va
         code.visitEnd()
     }
 
-    /** The class as dex2jar reads it from a file. */
-    fun reader() = object : BaseDexFileReader {
-        override fun getDexVersion() = 35
-        override fun getClassNames() = listOf("Lgen/Big;")
-        override fun accept(visitor: DexFileVisitor) = accept(visitor, 0)
-        override fun accept(visitor: DexFileVisitor, config: Int) {
-            visitor.visitDexFileVersion(dexVersion)
-            accept(visitor, 0, config)
+    fun reader() = classWith(::body)
+}
+
+/** A class with `static int run(int)` of the code [run] writes, as dex2jar reads it from a file. */
+private fun classWith(run: (DexCodeVisitor) -> Unit): BaseDexFileReader = object : BaseDexFileReader {
+    override fun getDexVersion() = 35
+    override fun getClassNames() = listOf("Lgen/Big;")
+    override fun accept(visitor: DexFileVisitor) = accept(visitor, 0)
+    override fun accept(visitor: DexFileVisitor, config: Int) {
+        visitor.visitDexFileVersion(dexVersion)
+        accept(visitor, 0, config)
+    }
+    override fun accept(visitor: DexFileVisitor, classIdx: Int, config: Int) {
+        val type = visitor.visit(1, "Lgen/Big;", "Ljava/lang/Object;", null) ?: return
+        type.visitMethod(9, Method("Lgen/Big;", "run", arrayOf("I"), "I"))?.let { method ->
+            method.visitCode()?.let(run)
+            method.visitEnd()
         }
-        override fun accept(visitor: DexFileVisitor, classIdx: Int, config: Int) {
-            val type = visitor.visit(1, "Lgen/Big;", "Ljava/lang/Object;", null) ?: return
-            type.visitMethod(9, Method("Lgen/Big;", "run", arrayOf("I"), "I"))?.let { method ->
-                method.visitCode()?.let(::body)
-                method.visitEnd()
+        type.visitMethod(9, Method("Lgen/Big;", "same", arrayOf("I"), "I"))?.let { method ->
+            method.visitCode()?.let { code ->
+                code.visitRegister(1)
+                code.visitStmt1R(Op.RETURN, 0)
+                code.visitEnd()
             }
-            type.visitMethod(9, Method("Lgen/Big;", "same", arrayOf("I"), "I"))?.let { method ->
-                method.visitCode()?.let { code ->
-                    code.visitRegister(1)
-                    code.visitStmt1R(Op.RETURN, 0)
-                    code.visitEnd()
-                }
-                method.visitEnd()
-            }
-            type.visitEnd()
+            method.visitEnd()
         }
+        type.visitEnd()
     }
 }

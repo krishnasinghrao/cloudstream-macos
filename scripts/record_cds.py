@@ -111,8 +111,6 @@ def record(java: Path, jar: Path, archive: Path, *, base: Path | None = None,
                 process = subprocess.Popen(
                     [
                         str(java.resolve()),
-                        "--add-modules=jdk.incubator.foreign",
-                        "--enable-native-access=ALL-UNNAMED",
                         "-XX:TieredStopAtLevel=1",
                         "-Xms16m",
                         "-Xmx128m",
@@ -221,7 +219,8 @@ def main() -> None:
     args = parser.parse_args()
     try:
         success = record(args.java, args.jar, args.archive, base=args.base)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"warning: {error}", file=sys.stderr)
         success = False
     print("AppCDS recorded with isolated safe-mode engine" if success else
           "warning: AppCDS unavailable; the runtime remains usable without it")

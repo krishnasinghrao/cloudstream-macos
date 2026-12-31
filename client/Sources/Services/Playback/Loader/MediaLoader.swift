@@ -59,7 +59,7 @@ final class MediaLoader: @unchecked Sendable {
         var openingWait: TimeInterval = 4
         /// Once the player has run dry, a source that keeps failing gets this long.
         var starving: TimeInterval = 15
-        /// The start and the index of the file, kept for the timeline previews.
+        /// The start and the index of the file, kept for the timeline previews and the next opening.
         var kept: Int64 = 16 << 20
     }
 
@@ -95,6 +95,7 @@ final class MediaLoader: @unchecked Sendable {
     private let limits: Limits
     private let hosts: MediaHosts
     private let transport: MediaTransport
+    private let opened: OpenedFiles
     private let allowsMoreConnections: Bool
     private let condition = NSCondition()
 
@@ -149,18 +150,24 @@ final class MediaLoader: @unchecked Sendable {
     /// The player jumped and has had nothing from there yet.
     private var dryAfterJump: Date?
 
-    // Previews
+    /// The start and the index, as far as the player read them to open the file.
     private var kept: [ByteRun] = []
     private var keptBytes: Int64 = 0
+    /// Whether this file was opened before is known.
+    private var recalled = false
+
+    // Previews
     private var side: SideFetch?
     private var sideRuns: [ByteRun] = []
     private var sideNotBefore = Date.distantPast
     private var sideEnd: Int64 = -1
     private var sideLength: Int64 = 0
 
-    init(source: Source, hosts: MediaHosts = .shared, allowsMoreConnections: Bool = true, limits: Limits = Limits(), transport: MediaTransport) {
+    init(source: Source, hosts: MediaHosts = .shared, opened: OpenedFiles = .shared, allowsMoreConnections: Bool = true,
+         limits: Limits = Limits(), transport: MediaTransport) {
         self.source = source
         self.hosts = hosts
+        self.opened = opened
         self.allowsMoreConnections = allowsMoreConnections
         self.limits = limits
         self.transport = transport
@@ -198,7 +205,12 @@ final class MediaLoader: @unchecked Sendable {
     }
 
     /// The player opened the file: from here on it is one long read.
-    func noteLoaded() { withLock { loaded = true } }
+    func noteLoaded() {
+        withLock {
+            loaded = true
+            if let size { opened.remember(size: size, parts: kept.map { (start: $0.base, data: $0.data) }) }
+        }
+    }
 
     /// The player stopped to wait for data, or goes on.
     func noteStarving(_ starving: Bool) {
@@ -324,8 +336,9 @@ final class MediaLoader: @unchecked Sendable {
                 position = reader.position
                 if let size, position >= size { return 0 }
                 let now = Date()
-                if let index = chainIndex(covering: position) {
-                    let run = chain[index].run
+                let covering = chainIndex(covering: position)
+                if let covering {
+                    let run = chain[covering].run
                     let count = run.copy(from: position, into: buffer)
                     if count > 0 {
                         if !loaded { keep(position, buffer, count) }
@@ -337,13 +350,14 @@ final class MediaLoader: @unchecked Sendable {
                         fill(now: now)
                         return count
                     }
-                } else if let count = copyKept(position, buffer) {
-                    // The start or the index once more, after a jump.
+                }
+                // The start or the index once more, after a jump. Not while a request
+                // brings the same: reading ahead of it would need another one.
+                if covering.map({ !chain[$0].delivered }) ?? true, let count = copyKept(position, buffer) {
                     reader.position += Int64(count)
                     return count
-                } else {
-                    jump(now: now)
                 }
+                if covering == nil { jump(now: now) }
                 // Also wakes a request that was held just short of here.
                 balance(now: now)
                 fill(now: now)
@@ -603,6 +617,7 @@ final class MediaLoader: @unchecked Sendable {
         guard let index = chain.firstIndex(where: { $0 === span }) else {
             // Parked: what was on its way still counts.
             span.run.append(data)
+            recall(span)
             return
         }
         if !span.delivered {
@@ -618,6 +633,7 @@ final class MediaLoader: @unchecked Sendable {
         let room = max(0, limit(of: index) - span.edge)
         let fits = Int64(data.count) <= room ? data : data.prefix(Int(room))
         span.run.append(fits)
+        recall(span)
         summary.bytes += Int64(fits.count)
         if sampleStart == nil { sampleStart = now } else { sampleBytes += Int64(fits.count) }
         if failures + crowded > 0, span.edge - span.openedAt > 256 << 10 {
@@ -936,6 +952,8 @@ final class MediaLoader: @unchecked Sendable {
                         guard fetch.transfer === transfer else { return }
                         fetch.lastSign = .now
                         fetch.run.append(data)
+                        // Some servers send all of the file, whatever part was asked for.
+                        if fetch.run.edge > fetch.through + 1 { self.cancelSide() }
                         self.condition.broadcast()
                     }
                 },
@@ -958,6 +976,22 @@ final class MediaLoader: @unchecked Sendable {
         guard old.run.held > 0 else { return }
         sideRuns.append(old.run)
         while sideRuns.reduce(0, { $0 + $1.held }) > Self.sideRunLimit { sideRuns.removeFirst() }
+    }
+
+    /// The same file was opened not long ago: its index needn't come again.
+    private func recall(_ span: Span) {
+        guard !recalled, !loaded, span.run.base == 0, span.edge >= OpenedFiles.beginning, let size else { return }
+        recalled = true
+        var beginning = Data(count: OpenedFiles.beginning)
+        beginning.withUnsafeMutableBytes { _ = span.run.copy(from: 0, into: $0) }
+        guard let parts = opened.parts(size: size, beginning: beginning) else { return }
+        kept = parts.map { part in
+            let run = ByteRun(at: part.start)
+            run.append(part.data)
+            return run
+        }
+        keptBytes = kept.reduce(0) { $0 + $1.held }
+        condition.broadcast()
     }
 
     /// While the player opens the file it reads the start and the index,

@@ -261,11 +261,6 @@ struct ExtensionsView: View {
         if store.settings.policyManaged {
             InfoBanner(systemImage: "building.2", text: "Some extension settings are managed by your organization.")
         }
-        if store.settings.legacyArtifactsPending > 0 {
-            InfoBanner(systemImage: "clock.arrow.circlepath",
-                       text: "\(store.settings.legacyArtifactsPending) extension\(store.settings.legacyArtifactsPending == 1 ? "" : "s") from an earlier version will be restored after its repository syncs. Sync your repositories, or reinstall them from the catalog.",
-                       actionTitle: "Dismiss") { Task { await store.dismissLegacyExtensions() } }
-        }
         if let error = store.operationError {
             ExtensionErrorBanner(message: error) { store.operationError = nil }
         }
@@ -439,7 +434,7 @@ private struct InstalledExtensionRow: View {
                             .help("This provider may require a VPN in some regions")
                     }
                 }
-                if let error = plugin.lastError, !error.isEmpty, !plugin.isOperational {
+                if let error = plugin.lastError, !error.isEmpty, !plugin.isOperational || plugin.providers.isEmpty {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.orange).lineLimit(3).help(error)
                 }
@@ -538,7 +533,7 @@ private struct InstalledExtensionRow: View {
         }
         if plugin.canRecheck {
             // No publisher digest: only downloading again shows whether the file changed.
-            Button("Check for Changes") { Task { await store.recheck(plugin) } }
+            Button("Check for Changes") { Task { await store.update(plugin, activity: "Checking for changes…") } }
         }
         Text(plugin.verificationLabel)
         if let hash = plugin.sha256 {

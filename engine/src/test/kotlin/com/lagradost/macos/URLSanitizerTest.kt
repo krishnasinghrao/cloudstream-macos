@@ -3,88 +3,21 @@ package com.lagradost.macos
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * SEC-04 gate tests: tracking parameters must be stripped while CDN auth
- * parameters survive — stripping the wrong param breaks streaming entirely.
+ * SEC-04 gate tests: marketing parameters must be stripped while CDN auth
+ * parameters survive: stripping the wrong param breaks streaming entirely.
  */
 class URLSanitizerTest {
 
     @Test
-    fun `strips utm parameters`() {
-        val out = URLSanitizer.sanitize("https://cdn.example.com/video.mp4?utm_source=x&utm_campaign=mail&id=42")
-        assertEquals("https://cdn.example.com/video.mp4?id=42", out)
-    }
-
-    @Test
-    fun `strips fbclid gclid and affiliate tokens`() {
-        val out = URLSanitizer.sanitize(
-            "https://host.example/v.mp4?fbclid=abc&gclid=def&aff_id=7&track_id=8&quality=1080",
-        )
-        assertEquals("https://host.example/v.mp4?quality=1080", out)
-    }
-
-    @Test
-    fun `strips wildcard prefixes`() {
-        val out = URLSanitizer.sanitize("https://host.example/v.m3u8?utmTerm=1&track_x=2&ok=3")
-        assertEquals("https://host.example/v.m3u8?ok=3", out)
-    }
-
-    @Test
-    fun `preserves streaming auth parameters`() {
-        val url = "https://cdn.example.com/master.m3u8?token=abc123&expires=1735689600&hmac=deadbeef&signature=sig"
-        assertEquals(url, URLSanitizer.sanitize(url))
-    }
-
-    @Test
-    fun `preserves protected prefixes even when they look like trackers`() {
-        // "token"-like names must win over tracker rules.
-        val out = URLSanitizer.sanitize("https://cdn.example.com/v.mp4?token=keep&utm_source=strip")
-        assertEquals("https://cdn.example.com/v.mp4?token=keep", out)
-    }
-
-    @Test
-    fun `preserves fragment and path`() {
-        val out = URLSanitizer.sanitize("https://example.com/a/b/c.m3u8?fbclid=x#frag")
-        assertEquals("https://example.com/a/b/c.m3u8#frag", out)
-    }
-
-    @Test
-    fun `non-http urls pass through untouched`() {
-        for (url in listOf("magnet:?xt=urn:btih:abc", "data:text/plain,hi", "", "file:///x")) {
-            assertEquals(url, URLSanitizer.sanitize(url))
+    fun `path and fragment stay, and an address that is no web address or malformed passes through`() {
+        assertEquals("https://example.com/a/b/c.m3u8#frag", URLSanitizer.sanitizeStream("https://example.com/a/b/c.m3u8?fbclid=x#frag"))
+        for (url in listOf("magnet:?xt=urn:btih:abc", "data:text/plain,hi", "", "file:///x", "https://example.com/%zz?utm_source=x&&")) {
+            assertEquals(url, URLSanitizer.sanitizeStream(url))
         }
     }
-
-    @Test
-    fun `malformed urls pass through untouched`() {
-        val out = URLSanitizer.sanitize("https://example.com/%zz?utm_source=x&&")
-        assertTrue(out.startsWith("https://example.com/"))
-    }
-
-    @Test
-    fun `isTrackingParameter classification`() {
-        assertTrue(URLSanitizer.isTrackingParameter("utm_medium"))
-        assertTrue(URLSanitizer.isTrackingParameter("fbclid"))
-        assertTrue(URLSanitizer.isTrackingParameter("aff_id"))
-        assertTrue(URLSanitizer.isTrackingParameter("TRACK_ID"))
-        assertFalse(URLSanitizer.isTrackingParameter("token"))
-        assertFalse(URLSanitizer.isTrackingParameter("expires"))
-        assertFalse(URLSanitizer.isTrackingParameter("signature"))
-        assertFalse(URLSanitizer.isTrackingParameter(""))
-    }
-
-    @Test
-    fun `idempotent sanitization`() {
-        val once = URLSanitizer.sanitize("https://host.example/v.mp4?utm_source=x&token=t")
-        val twice = URLSanitizer.sanitize(once)
-        assertEquals(once, twice)
-        assertNull(null as String?) // placeholder to keep assert count honest
-    }
-
-    // --- Stream URLs ---------------------------
 
     @Test
     fun `stream sanitizer keeps ambiguous keys that CDNs sign over`() {

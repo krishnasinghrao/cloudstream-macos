@@ -15,8 +15,9 @@ An empty list prints `true`: when the change set is unknown, test it all.
 import fnmatch
 import sys
 
-# Paths that no build step or test reads. A path not matched here counts as
-# code, so a new kind of file is tested until someone adds it to this list.
+# Paths that no build step reads, and no test but the script tests, which run
+# on every change. A path not matched here counts as code, so a new kind of
+# file is tested until someone adds it to this list.
 DOCS_ONLY = (
     "*.md",
     "docs/*",
@@ -26,13 +27,15 @@ DOCS_ONLY = (
 )
 
 # What the player test set plays through: the native player's view, the media
-# stack it is built on, and the set itself. The controls around the picture
-# and the player's model aren't part of it; the unit tests cover those.
+# stack it is built on, the model that picks and changes the source, and the
+# set itself. The controls around the picture aren't part of it; the unit
+# tests cover those.
 PLAYER = (
     "client/Sources/UI/Player/MetalVideoView.swift",
     "client/Sources/UI/Player/Mpv*.swift",
     "client/Sources/UI/Player/ScrubPreview*.swift",
     "client/Sources/PlayerSupport/*",
+    "client/Sources/ViewModels/PlayerViewModel.swift",
     "client/Sources/Services/Playback/*",
     "client/Sources/Services/Downloads/DownloadPolicy.swift",
     "client/Tests/PlayerSetTests.swift",

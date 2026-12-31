@@ -96,4 +96,71 @@ class HostAbiAdapterTest {
         assertEquals(0, type.getField("\$stable").getInt(null))
         assertIs<com.lagradost.cloudstream3.plugins.Plugin>(type.getDeclaredConstructor().newInstance())
     }
+
+    /** What an extension's own class does with Java's ciphers and patterns, after the adaptation. */
+    private fun adapted(): Class<*> {
+        val writer = ClassWriter(ClassWriter.COMPUTE_MAXS)
+        writer.visit(Opcodes.V11, Opcodes.ACC_PUBLIC, "fixture/Reader", null, "java/lang/Object", null)
+        fun method(name: String, descriptor: String, body: MethodVisitor.() -> Unit) =
+            writer.visitMethod(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, name, descriptor, null, null).run {
+                visitCode(); body(); visitInsn(Opcodes.ARETURN); visitMaxs(0, 0); visitEnd()
+            }
+        fun regex(options: String?) = method("regex", "(Ljava/lang/String;${options.orEmpty()})Lkotlin/text/Regex;") {
+            visitTypeInsn(Opcodes.NEW, "kotlin/text/Regex"); visitInsn(Opcodes.DUP); visitVarInsn(Opcodes.ALOAD, 0)
+            if (options != null) visitVarInsn(Opcodes.ALOAD, 1)
+            visitMethodInsn(Opcodes.INVOKESPECIAL, "kotlin/text/Regex", "<init>", "(Ljava/lang/String;${options.orEmpty()})V", false)
+        }
+        regex(null); regex("Lkotlin/text/RegexOption;"); regex("Ljava/util/Set;")
+        method("cipher", "(Ljava/lang/String;)Ljavax/crypto/Cipher;") {
+            visitVarInsn(Opcodes.ALOAD, 0)
+            visitMethodInsn(Opcodes.INVOKESTATIC, "javax/crypto/Cipher", "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;", false)
+        }
+        method("cipher", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/Cipher;") {
+            visitVarInsn(Opcodes.ALOAD, 0); visitVarInsn(Opcodes.ALOAD, 1)
+            visitMethodInsn(Opcodes.INVOKESTATIC, "javax/crypto/Cipher", "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/Cipher;", false)
+        }
+        method("pattern", "(Ljava/lang/String;)Ljava/util/regex/Pattern;") {
+            visitVarInsn(Opcodes.ALOAD, 0)
+            visitMethodInsn(Opcodes.INVOKESTATIC, "java/util/regex/Pattern", "compile", "(Ljava/lang/String;)Ljava/util/regex/Pattern;", false)
+        }
+        method("literal", "(Ljava/lang/String;)Ljava/util/regex/Pattern;") {
+            visitVarInsn(Opcodes.ALOAD, 0); visitIntInsn(Opcodes.BIPUSH, java.util.regex.Pattern.LITERAL)
+            visitMethodInsn(Opcodes.INVOKESTATIC, "java/util/regex/Pattern", "compile", "(Ljava/lang/String;I)Ljava/util/regex/Pattern;", false)
+        }
+        writer.visitEnd()
+        val bytes = HostAbiAdapter.adaptClass(writer.toByteArray())
+        return object : ClassLoader(javaClass.classLoader) {
+            fun define(): Class<*> = defineClass("fixture.Reader", bytes, 0, bytes.size)
+        }.define()
+    }
+
+    @Test fun `an extension decrypts with the name Android uses for the padding`() {
+        val type = adapted()
+        val key = javax.crypto.spec.SecretKeySpec(ByteArray(16) { it.toByte() }, "AES")
+        val iv = javax.crypto.spec.IvParameterSpec(ByteArray(16))
+        fun cipher(mode: Int) = (type.getMethod("cipher", String::class.java).invoke(null, "AES/CBC/PKCS7Padding") as javax.crypto.Cipher).apply { init(mode, key, iv) }
+        val secret = cipher(javax.crypto.Cipher.ENCRYPT_MODE).doFinal("a source".toByteArray())
+        assertEquals("a source", String(cipher(javax.crypto.Cipher.DECRYPT_MODE).doFinal(secret)))
+        assertNotNull(type.getMethod("cipher", String::class.java, String::class.java).invoke(null, "AES/ECB/PKCS7Padding", "BC"))
+    }
+
+    @Test fun `an extension's patterns know every script as on Android`() {
+        val type = adapted()
+        fun regex(text: String) = type.getMethod("regex", String::class.java).invoke(null, text) as Regex
+        fun regex(text: String, option: RegexOption) = type.getMethod("regex", String::class.java, RegexOption::class.java).invoke(null, text, option) as Regex
+        fun regex(text: String, options: Set<RegexOption>) = type.getMethod("regex", String::class.java, Set::class.java).invoke(null, text, options) as Regex
+        fun pattern(text: String) = type.getMethod("pattern", String::class.java).invoke(null, text) as java.util.regex.Pattern
+
+        val title = "\u0627\u0644\u062D\u0644\u0642\u0629 3 \u0130stanbul"
+        assertEquals(title, regex("[^\\w\\s]").replace("$title!", ""))
+        assertEquals(title, pattern("[^\\w\\s]").matcher("$title!").replaceAll(""))
+        assertEquals("3", regex("season\\s*(\\d+)", RegexOption.IGNORE_CASE).find("Season\u00A03")?.groupValues?.get(1))
+        assertTrue(regex("\\d+", setOf(RegexOption.MULTILINE)).matches("\u0663"))
+        assertTrue(regex("\\p{Arabic}+").containsMatchIn(title))
+        assertTrue(pattern("[\\p{Han}\\p{L}]+").matcher("\u6F22").matches())
+
+        assertTrue(regex("a\\w", RegexOption.LITERAL).matches("a\\w"), "taken as it is written")
+        assertTrue(regex("a\\w", setOf(RegexOption.LITERAL)).matches("a\\w"))
+        assertTrue((type.getMethod("literal", String::class.java).invoke(null, "a\\w") as java.util.regex.Pattern).matcher("a\\w").matches())
+    }
 }

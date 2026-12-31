@@ -40,6 +40,13 @@ import java.security.MessageDigest
 @Volatile
 private var bearerToken: String = ""
 
+/**
+ * Never read: it keeps the lock's channel from being collected, which would
+ * give the lock up. The system frees it when the process ends and not before,
+ * so another engine can't begin while this one still writes.
+ */
+private var dataRootLock: DataRootLock? = null
+
 /** Lines written by the supervisor onto our stdin: token, then launch options JSON. */
 private val tokenLatch = java.util.concurrent.CountDownLatch(1)
 private val optionsLatch = java.util.concurrent.CountDownLatch(1)
@@ -93,13 +100,12 @@ fun main(args: Array<String>) {
     }
     bearerToken = token
 
-    val dataRootLock = runCatching { DataRootLock.acquire(CloudDirs.home.toPath()) }.getOrElse { failure ->
+    dataRootLock = runCatching { DataRootLock.acquire(CloudDirs.home.toPath()) }.getOrElse { failure ->
         // Another engine (usually a second copy of the app) owns this data:
         // a distinct exit status lets the app say so instead of retrying.
         System.err.println("cloudstream: data root is in use: ${failure.message}")
         kotlin.system.exitProcess(DataRootLock.IN_USE_EXIT_STATUS)
     }
-    Runtime.getRuntime().addShutdownHook(Thread { dataRootLock.close() })
     // A shutdown hook that never returns must not leave an orphaned engine.
     ShutdownWatchdog.install()
 
@@ -107,29 +113,27 @@ fun main(args: Array<String>) {
     // Local structured logging (SEC-03) — first, so everything after is recorded.
     DaemonLog.init()
     DaemonLog.info("daemon.starting", mapOf("ipcVersion" to HealthDto.IPC_VERSION))
+    DaemonRuntime.policy.unreadableBlocks().forEach { DaemonLog.warn("policy.block_unreadable", mapOf("entry" to it)) }
+    // Older versions noted here what was used, titles' sources included, and what was being loaded; nothing reads it now.
+    for (name in listOf("worker-usage.json", "loading")) SafeFiles.deleteTree(java.io.File(CloudDirs.stateDir, name))
+    // Nothing in the engine's temporary folder outlives it, but for what tells of a recent crash.
+    val lastWeek = System.currentTimeMillis() - 7 * 24 * 3_600_000L
+    java.io.File(CloudDirs.home, "tmp").takeIf(SafeFiles::isRealDirectory)?.listFiles()
+        ?.filterNot { it.name.startsWith("hs_err_pid") && it.lastModified() > lastWeek }?.forEach(SafeFiles::deleteTree)
     Metrics.startedAtMs // initialize the uptime clock at launch, not at the first /health request
 
     // Persisted state: repositories, disabled providers, overrides, network.
     DaemonState.load()
 
-    // Extension hosting: one sandboxed worker per extension (ADR-0016), or in-process for development.
-    if (DaemonRuntime.options.isolation == LaunchOptions.ISOLATION_WORKER) {
-        val runtime = com.lagradost.macos.worker.WorkerExtensionRuntime()
-        RepositoryService.installations = InstallationManager(runtime, RepositoryService.transport)
-        com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, generation, reason -> RepositoryService.installations.quarantine(id, generation, reason) }
-        Runtime.getRuntime().addShutdownHook(Thread({
-            // A small file, written before waiting on the workers.
-            com.lagradost.macos.worker.WorkerWarmth.save()
-            com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
-        }, "worker-pool-shutdown"))
-        com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
-        com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
-        com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
-        // Extractors of one extension serve every extension's providers.
-        ExtractorRouter.install()
-        MediaResolveBridge.install()
-        DaemonLog.info("extensions.isolation", mapOf("mode" to "worker", "sandboxed" to runtime.sandboxed))
-    }
+    // Extension hosting: one sandboxed worker per extension (ADR-0016).
+    com.lagradost.macos.worker.WorkerPool.onQuarantine = { id, generation, reason -> RepositoryService.installations.quarantine(id, generation, reason) }
+    Runtime.getRuntime().addShutdownHook(Thread({
+        com.lagradost.macos.worker.WorkerPool.beginShutdown(com.lagradost.macos.worker.WorkerPool.SHUTDOWN_WAIT_MS)
+    }, "worker-pool-shutdown"))
+    com.lagradost.macos.worker.WorkerPool.onTranslation = { id, generation, hashes -> RepositoryService.installations.recordTranslation(id, generation, hashes) }
+    com.lagradost.macos.worker.WorkerPool.onAssessment = { id, generation, report -> RepositoryService.installations.recordAssessment(id, generation, report) }
+    com.lagradost.macos.worker.WorkerPool.onProvidersChanged = { id, generation, registered -> RepositoryService.installations.relearnProviders(id, generation, registered) }
+    DaemonLog.info("extensions.isolation", mapOf("mode" to "worker", "sandboxed" to isolationHealth().sandboxed))
 
     // TLS trust: the JDK's roots plus those the Mac trusts, before any client is built.
     SystemTrust.install(DaemonRuntime.options.systemTrustAnchors)
@@ -152,15 +156,11 @@ fun main(args: Array<String>) {
     Thread({
         kotlinx.coroutines.runBlocking {
             try {
-                RepositoryService.installations.migrateLegacyArtifacts()
                 val result = RepositoryService.installations.restoreAll()
                 DaemonLog.info("extensions.restored", mapOf("phase" to result.phase, "restored" to result.restored,
-                    "failed" to result.failed, "quarantined" to result.quarantined))
+                    "failed" to result.failed))
                 RepositoryService.installations.collectGarbage()
-                // The extensions used most, and those the library relies on, start ahead.
-                com.lagradost.macos.worker.WorkerWarmth.start(com.lagradost.macos.worker.WorkerPool.scope, handles = {
-                    PluginBridge.allProviders().filterIsInstance<com.lagradost.macos.worker.RemoteProvider>().map { it.handle }.distinct()
-                })
+                com.lagradost.macos.worker.StaleTranslations.start()
             } catch (failure: Throwable) {
                 if (failure is VirtualMachineError && failure !is StackOverflowError) throw failure
                 DaemonLog.error("extensions.restore_failed", mapOf("error" to failure.javaClass.simpleName))
@@ -171,6 +171,9 @@ fun main(args: Array<String>) {
     }, "extension-restore").apply { isDaemon = true }.start()
     Thread.currentThread().join()
 }
+
+/** How long `/health?untilRestored=1` waits for the extensions to be restored, under the app's own request time. */
+private const val RESTORE_WAIT_MS = 25_000L
 
 fun Application.module() {
     install(ContentNegotiation) {
@@ -196,7 +199,8 @@ fun Application.module() {
             return@intercept
         }
         val path = call.request.path()
-        if (path == "/health") return@intercept
+        // The form that waits (untilRestored) needs the token, so that no stranger can park requests here.
+        if (path == "/health" && call.request.queryParameters["untilRestored"] == null) return@intercept
         // A relayed media resource is read by the native player, which sends
         // one header set to every origin and so must not hold the token. Its
         // 256-bit id, issued to the authenticated client, is the credential.
@@ -215,6 +219,8 @@ fun Application.module() {
             finish()
             return@intercept
         }
+
+        if (path == "/health") return@intercept
 
         // SEC-08: reject data and execution requests while application is locked.
         // Downloads keep running behind the lock, so the routes they use stay open.
@@ -238,14 +244,14 @@ fun Application.module() {
 
     routing {
         get("/health") {
-            Metrics.recordRequest("health")
+            if (call.request.queryParameters["untilRestored"] == "1") RepositoryService.installations.awaitRestored(RESTORE_WAIT_MS)
             call.respond(
                 HealthDto(
                     uptimeMs = System.currentTimeMillis() - Metrics.startedAtMs,
                     providersLoaded = PluginBridge.allProviders().size,
                     recoveryError = DaemonState.recoveryError,
                     extensions = RepositoryService.installations.restoreState.let {
-                        com.lagradost.macos.models.ExtensionHealthDto(it.phase, it.restored, it.failed, it.quarantined)
+                        com.lagradost.macos.models.ExtensionHealthDto(it.phase, it.restored, it.failed)
                     },
                     safeMode = DaemonRuntime.safeMode,
                     policyManaged = DaemonRuntime.policy.managed,
@@ -253,10 +259,6 @@ fun Application.module() {
                     proof = call.request.headers[EngineHandshake.NONCE_HEADER]?.let { EngineHandshake.proof(bearerToken, it) },
                 ),
             )
-        }
-
-        get("/lock") {
-            call.respond(AppLockResponseDto(locked = DaemonLock.isLocked))
         }
 
         post("/lock") {
@@ -324,15 +326,10 @@ private fun resolveToken(args: Array<String>): Pair<String, Boolean> {
     return Pair(token, true)
 }
 
-internal fun isolationHealth(): com.lagradost.macos.models.IsolationHealthDto {
-    val runtime = RepositoryService.installations.runtimeForExtract as? com.lagradost.macos.worker.WorkerExtensionRuntime
-        ?: return com.lagradost.macos.models.IsolationHealthDto(mode = LaunchOptions.ISOLATION_IN_PROCESS, sandboxed = false)
-    return com.lagradost.macos.models.IsolationHealthDto(
-        mode = LaunchOptions.ISOLATION_WORKER,
-        sandboxed = runtime.sandboxed,
-        runningWorkers = com.lagradost.macos.worker.WorkerPool.runningCount(),
-    )
-}
+internal fun isolationHealth() = com.lagradost.macos.models.IsolationHealthDto(
+    sandboxed = (RepositoryService.installations.runtime as? com.lagradost.macos.worker.WorkerExtensionRuntime)?.sandboxed == true,
+    runningWorkers = com.lagradost.macos.worker.WorkerPool.runningCount(),
+)
 
 /**
  * The Host values the loopback listener answers (DNS-rebinding defence): the

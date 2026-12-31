@@ -1,5 +1,7 @@
 package com.lagradost.macos
 
+import com.lagradost.cloudstream3.network.WebViewHost
+import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerExtensionRuntime
 import com.lagradost.macos.worker.WorkerLauncher
@@ -58,6 +60,53 @@ class MediaResolveBridgeTest {
         assertEquals(1, outcome.additional.size)
         assertEquals(emptyList(), MediaResolveBridge.pending(), "the task is gone after its deadline")
         assertFalse(MediaResolveBridge.observe(MediaObserveRequestDto(id, emptyList())).known)
+    }
+
+    private fun resolver() = WebViewResolver(Regex("""\.m3u8"""), listOf(Regex("""/subs/[^/]+\.vtt$""")), timeout = 20_000)
+
+    /** The resolver as an extension calls it, in this process instead of a worker. */
+    private suspend fun <T> resolving(block: suspend () -> T): T {
+        WebViewHost.resolver = { request -> MediaResolveBridge.resolve(MediaResolveBridge.spec(request))?.let(MediaResolveBridge::hostResult) }
+        return try { block() } finally { WebViewHost.resolver = null }
+    }
+
+    @Test fun `a page ends when the extension says it found what it wants, with its cookies`() = runBlocking<Unit> {
+        resolving {
+            val heard = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val started = System.nanoTime()
+            val found = async(kotlinx.coroutines.Dispatchers.IO) {
+                resolver().resolveUsingWebView(okhttp3.Request.Builder().url("https://embed.invalid/e/1").build()) { heard += it.url.toString(); it.url.encodedPath.endsWith("b.vtt") }
+            }
+            withTimeout(5_000) { while (MediaResolveBridge.pending().isEmpty()) delay(20) }
+            val id = MediaResolveBridge.pending().single().taskId
+            fun observe(vararg urls: String) = MediaResolveBridge.observe(MediaObserveRequestDto(id, urls.map { MediaObservedRequestDto(it) }))
+            assertFalse(observe("https://cdn.invalid/subs/a.vtt").stop)
+            withTimeout(5_000) { while (heard.isEmpty()) delay(20) }
+            assertFalse(observe().stop, "the first wasn't the one")
+            observe("https://cdn.invalid/subs/b.vtt", "https://cdn.invalid/subs/c.vtt")
+            withTimeout(5_000) { while (!observe().stop) delay(20) }
+            assertTrue(MediaResolveBridge.complete(MediaCompleteRequestDto(id, cookies = mapOf("cdn.invalid" to "token=t"))))
+            val (intercepted, additional) = found.await()
+            assertNull(intercepted)
+            assertEquals(listOf("https://cdn.invalid/subs/a.vtt", "https://cdn.invalid/subs/b.vtt"), additional.map { it.url.toString() })
+            assertEquals("token=t", additional.last().header("Cookie"))
+            assertEquals(2, heard.size, "each is reported once")
+            assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000, "long before the page's own limit")
+        }
+    }
+
+    @Test fun `a page left to run on goes when nobody asks for it again`() = runBlocking<Unit> {
+        MediaResolveBridge.leftPageMs = 200
+        try {
+            val first = async { MediaResolveBridge.resolve(spec().copy(early = true)) }
+            withTimeout(5_000) { while (MediaResolveBridge.pending().isEmpty()) delay(20) }
+            val id = MediaResolveBridge.pending().single().taskId
+            assertTrue(MediaResolveBridge.observe(MediaObserveRequestDto(id, listOf(MediaObservedRequestDto("https://cdn.invalid/subs/a.vtt")))).known)
+            assertEquals(id, first.await()?.page)
+            delay(400)
+            assertFalse(MediaResolveBridge.observe(MediaObserveRequestDto(id, emptyList())).known)
+            assertNull(MediaResolveBridge.resolve(spec().copy(page = id)))
+        } finally { MediaResolveBridge.leftPageMs = 10_000 }
     }
 
     @Test fun `requests and patterns are bounded`() = runBlocking<Unit> {

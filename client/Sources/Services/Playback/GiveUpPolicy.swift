@@ -13,22 +13,11 @@ import Foundation
 struct GiveUpPolicy: Sendable {
     // MARK: Starting
 
-    /// A first link that should not start at once (an avoided source, above
-    /// the quality cap) waits this long for better links.
-    var betterFirstLinkWait: Duration = .milliseconds(1500)
-    /// After a start, a higher-ranked link that arrives within this time,
-    /// before the first frame, replaces the one loading.
-    var startSwitchWindow: Duration = .seconds(3)
-    /// A link whose stream has not opened by now gets company: another source
-    /// loads beside it, and whichever shows a picture first plays.
-    var companionAfter: Duration = .seconds(4)
-    /// The first source sends data, only the stream isn't open yet: loading a
-    /// second one would take from the same line. It gets this long, and so
-    /// does a stream in pieces (`silentStream`).
-    var companionAfterData: Duration = .seconds(8)
-    /// A host that has not answered at all by now gives way to a companion of
-    /// another quality too.
-    var unansweredSource: Duration = .seconds(6)
+    /// The links that come within this time of the first one are ranked
+    /// together, and the best starts. Of 86 starts in the maintainer's log of
+    /// December 2026 that a better link replaced, it had come within a second
+    /// in 70.
+    var linkCollection: Duration = .seconds(1)
     /// A link whose stream has not opened by now gives way to the next one
     /// when there is one. The last link keeps the full deadline.
     var silentSource: Duration = .seconds(10)
@@ -38,8 +27,6 @@ struct GiveUpPolicy: Sendable {
     /// of 25 to 27 December 2026 were given up at `silentSource`, and the last
     /// two that did open had needed 7.6 and 8.2 s.
     var silentStream: Duration = .seconds(20)
-    /// How many sources one start may try beside the first.
-    var companions = 3
     /// How long one load may stay without a first frame before it counts as
     /// failed. Longer than the engine's own 20 s network timeout, so that
     /// timeout normally reports first. Extended once while buffering.
@@ -72,32 +59,17 @@ struct GiveUpPolicy: Sendable {
     // MARK: While playing
 
     var stall = Stall()
-    var starvation = Starvation()
+    /// A video that waits and gets nothing at all for this long changes its
+    /// source. A slow source that still sends stays.
+    var noData: Duration = .seconds(20)
 
     /// Live streams (ADR-0022): one stall of `long`, or `count` stalls of at
-    /// least `minimum` within `window`, reconnects the stream. On-demand video
-    /// uses [Starvation] instead.
+    /// least `minimum` within `window`, reconnects the stream.
     struct Stall: Sendable {
         var minimum: Duration = .seconds(1)
         var long: Duration = .seconds(12)
         var count = 3
         var window: Duration = .seconds(90)
-    }
-
-    /// An on-demand source is left only when playback starved: stalled for
-    /// `starvedTotal` within `window`, or for `long` at once, while the
-    /// stream downloaded slower than it plays. Buffering within `settle` of a
-    /// load, seek or resume is expected and not counted. Decision D1.
-    struct Starvation: Sendable {
-        var settle: Duration = .seconds(10)
-        var starvedTotal: Duration = .seconds(30)
-        var window: Duration = .seconds(120)
-        var long: Duration = .seconds(25)
-        /// From here on the next source gets ready behind this one. It takes
-        /// over at the limits above, or sooner when it has proven faster than
-        /// the video plays while this one still stands still.
-        var prepareTotal: Duration = .seconds(8)
-        var prepareLong: Duration = .seconds(5)
     }
 
     /// How long to leave a busy site alone, which may have asked for a time.
@@ -163,7 +135,7 @@ struct GiveUpPolicy: Sendable {
         /// The user picked this link, now or for this start.
         var handPicked = false
         /// The links were fetched ahead (a prepared or prefetched episode,
-        /// the page's early search), not just now.
+        /// a search begun before Play), not just now.
         var fetchedAhead = false
     }
 
@@ -181,13 +153,12 @@ struct GiveUpPolicy: Sendable {
         /// Fresh links from the provider first. `sameSource`: the link that
         /// was playing is fetched again and kept.
         case refreshLinks(reason: String, sameSource: Bool)
-        /// Move on to another link. `countsAgainstSource`: the failure is
-        /// learned against the source once another source plays.
-        case moveOn(countsAgainstSource: Bool)
+        /// Move on to another link.
+        case moveOn
     }
 
     /// The order in which a failed link is handled. A hand pick is never
-    /// refetched or learned from: it moves on to that source's other links
+    /// refetched: it moves on to that source's other links
     /// and then back to what was playing, which the player does on `moveOn`.
     static func afterFailure(_ facts: FailureFacts) -> FailureStep {
         if facts.isLive { return .reconnectLive }
@@ -208,10 +179,7 @@ struct GiveUpPolicy: Sendable {
                 return .refreshLinks(reason: "refused", sameSource: true)
             }
         }
-        // A busy site, a refusal and a hand pick say nothing about how the
-        // source usually does.
-        let counts = facts.kind != .rateLimited && !facts.kind.isRefusal && !facts.handPicked
-        return .moveOn(countsAgainstSource: counts)
+        return .moveOn
     }
 }
 
@@ -235,6 +203,13 @@ struct EmptyLookup: Equatable, Sendable {
         mayPass = failure.retryable
     }
 
+    init(_ error: Error) {
+        detail = error.localizedDescription
+        // The engine's own sentence for a provider it can't ask, such as one
+        // whose extension is switched off.
+        if case .http(422, _?) = error as? DaemonClient.DaemonError { code = "refused" }
+    }
+
     /// Some sites turn a lookup away for a moment, and the extension then
     /// reports that it found nothing. One that said "too many requests" is
     /// left alone, and a search that took long already had its chance.
@@ -249,12 +224,14 @@ struct EmptyLookup: Equatable, Sendable {
         case "provider_no_data":
             // The engine's own words when it knows more than that.
             detail == "The provider returned no data for this operation." ? "The provider has nothing to play here right now." : detail
-        case "unsupported_sources": detail
         case "remote_http_failure": status.map { "The provider’s site answered with an error (\($0))." }
         case "timeout", "network_timeout": "The provider took too long to answer."
         case "dns_failure": "The provider’s site couldn’t be found."
         case "tls_failure", "connection_refused", "connection_reset", "network_failure": "The provider’s site couldn’t be reached."
-        default: nil
+        // Nothing a person can act on.
+        case nil, "provider_failure", "worker_terminated", "worker_out_of_memory", "worker_storage_error": nil
+        // The engine has a plain sentence for every other one.
+        default: detail
         }
     }
 }

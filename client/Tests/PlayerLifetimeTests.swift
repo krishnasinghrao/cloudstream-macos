@@ -75,4 +75,34 @@ final class PlayerLifetimeTests: XCTestCase {
         XCTAssertEqual(MpvCore.failureReason(mpvError: "unrecognized file format", httpStatus: nil), "unrecognized_file_format")
         XCTAssertEqual(MpvCore.failureReason(mpvError: nil, httpStatus: nil), "unknown")
     }
+
+    /// The exported log says what the player said, and never where from.
+    func testComplaintsAreCountedAndHoldNoAddress() {
+        var said = PlayerComplaints()
+        XCTAssertNil(said.summary)
+        for _ in 0..<3 { said.add("http: HTTP error 403 Forbidden\n") }
+        said.add("dash: Failed to open fragment of playlist")
+        said.add("tcp: Connection to tcp://cdn.example:443 failed: Connection refused")
+        said.add("Failed to open https://cdn.example/show/a.mpd?token=x9secret.")
+        said.add("tcp: Failed to resolve hostname cdn.example: nodename nor servname provided")
+        let summary = said.summary ?? ""
+        XCTAssertTrue(summary.hasPrefix("http: HTTP error 403 Forbidden ×3; dash: Failed to open fragment of playlist; "), summary)
+        for leaked in ["cdn.example", "x9secret", "a.mpd", "show"] { XCTAssertFalse(summary.contains(leaked), "\(leaked) in \(summary)") }
+        for number in 0..<50 { said.add("another one \(number)") }
+        var named = PlayerComplaints()
+        named.add("tls: certificate for edge-7.video.example does not match 203.0.113.9:8443 (mpv 0.42)")
+        XCTAssertEqual(named.summary, "tls: certificate for … does not match … (mpv 0.42)")
+        named = PlayerComplaints()
+        named.add("Cannot open file '/Users/anna/Movies/CloudStream/The Long Show/S01E02 Pilot.mkv': No such file or directory")
+        XCTAssertEqual(named.summary, "Cannot open file '…': No such file or directory")
+        XCTAssertLessThan(said.summary?.count ?? .max, 600)
+    }
+
+    /// One request brings the first picture: nothing jumps after the start.
+    func testAStreamBeginsAtTheKeyframeBeforeItsPlace() {
+        XCTAssertEqual(MetalVideoView.startOptions(at: 185.25, exactly: false), ["start=185.250", "hr-seek=no"])
+        XCTAssertEqual(MetalVideoView.startOptions(at: 185.25, exactly: true), ["start=185.250"], "a file on this Mac, or a source that takes over")
+        XCTAssertEqual(MetalVideoView.startOptions(at: 0.5, exactly: false), [])
+        XCTAssertEqual(MetalVideoView.startOptions(at: nil, exactly: false), [])
+    }
 }

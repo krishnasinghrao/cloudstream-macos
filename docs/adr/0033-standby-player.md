@@ -1,6 +1,6 @@
 # ADR-0033: a second player gets the next source or quality ready
 
-**Status:** Accepted. 2026-12-26.
+**Status:** Superseded by [ADR-0038](0038-one-source-at-a-time.md). 2026-12-31. (Accepted 2026-12-26.)
 
 ## Context
 

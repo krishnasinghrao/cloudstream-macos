@@ -26,6 +26,9 @@ final class FFmpegJob: @unchecked Sendable {
         var missingSegments = 0
         /// The input has no end, so the job stopped itself.
         var isLiveInput = false
+        /// More pieces were left out than may be missing, so the job stopped
+        /// itself: the rest of the video would be fetched for nothing.
+        var gaveUpOnGaps = false
         /// Tracks that ffmpeg set out to copy.
         var mappedStreams = 0
     }
@@ -47,17 +50,21 @@ final class FFmpegJob: @unchecked Sendable {
     private var sawInputDuration = false
     private var liveInput = false
     private var mappedStreams = 0
+    private var gaveUpOnGaps = false
 
+    private let maximumGaps: Int?
     private let stopsOnUnknownDuration: Bool
     private let onProgress: @Sendable ([String: String]) -> Void
     private let onInputDuration: @Sendable (Double) -> Void
 
     /// [stopsOnUnknownDuration]: end the job when the first input has no
     /// duration. For HLS that is a live playlist, which would never finish.
+    /// [maximumGaps]: end it once more pieces than this were never fetched.
     init(
         executableURL: URL,
         arguments: [String],
         stopsOnUnknownDuration: Bool = false,
+        maximumGaps: Int? = nil,
         onProgress: @escaping @Sendable ([String: String]) -> Void,
         onInputDuration: @escaping @Sendable (Double) -> Void,
     ) {
@@ -65,6 +72,7 @@ final class FFmpegJob: @unchecked Sendable {
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         self.stopsOnUnknownDuration = stopsOnUnknownDuration
+        self.maximumGaps = maximumGaps
         self.onProgress = onProgress
         self.onInputDuration = onInputDuration
     }
@@ -248,6 +256,9 @@ final class FFmpegJob: @unchecked Sendable {
             gaps.consume(line)
             // "  Stream #1:0 -> #0:1 (copy)"
             if line.contains(" -> #0:"), line.hasSuffix("(copy)") { mappedStreams += 1 }
+            // Only `skipped`: a piece cut short can still be taken back.
+            let givesUp = !gaveUpOnGaps && maximumGaps.map { gaps.skipped > $0 } ?? false
+            if givesUp { gaveUpOnGaps = true }
             let needsDuration = inputDurationSeconds == nil
             var isLive = false
             if !sawInputDuration, line.trimmingCharacters(in: .whitespaces).hasPrefix("Duration:") {
@@ -256,7 +267,7 @@ final class FFmpegJob: @unchecked Sendable {
                 liveInput = isLive
             }
             lock.unlock()
-            if isLive { terminate() }
+            if isLive || givesUp { terminate() }
             if needsDuration, let duration = DownloadPolicy.parseInputDuration(line) {
                 lock.lock()
                 inputDurationSeconds = duration
@@ -278,6 +289,7 @@ final class FFmpegJob: @unchecked Sendable {
             launchError: launchError,
             missingSegments: gaps.missing,
             isLiveInput: liveInput,
+            gaveUpOnGaps: gaveUpOnGaps,
             mappedStreams: mappedStreams,
         )
     }

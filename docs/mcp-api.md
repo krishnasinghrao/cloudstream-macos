@@ -109,7 +109,6 @@ The executable ignores the file when the process it names is no longer running.
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/mcp` | `POST` | Streamable HTTP MCP endpoint: one JSON-RPC message per request, answered with one JSON object (`202` with no body for a notification). No sessions and no `GET` stream (`405`). For `2026-07-28` requests, `MCP-Protocol-Version`, `Mcp-Method` and (for `tools/call`) `Mcp-Name` must match the body, or the answer is `400` with error `-32020`; an unknown method is `404` |
-| `/mcp/tools` | `GET` | Tool definitions, schemas and tiers (used by `cloudstream-mcp`) |
 | `/mcp/call` | `POST` | One call: `{"name": "...", "arguments": {...}}` (used by `cloudstream-mcp`) |
 
 Every request must carry a loopback `Host` (`127.0.0.1`, `localhost` or `[::1]`, optional port), no `Origin` header (browsers always send one) and `Authorization: Bearer <token>`. Answers: `401` wrong or revoked token, `403` another host or any origin, `423` app locked, `503` server off, `405`/`404` other methods or paths, `411`/`413`/`431`/`501` for a missing length, an oversized body or headers, or a chunked body, and `408` when a request does not arrive within 10 seconds. Every response carries `Cache-Control: no-store`.
@@ -185,7 +184,7 @@ Before the library, page, note and gallery tools added in 1.5.0 change anything 
 | `gallery_capture_frame` | `boardId?`, `tags?`, `note?`. Saves the frame the open player shows and returns `stillId` and the still with its `filePath` |
 | `library_reassign_or_merge` | `action` (`merge`, `reassign`), `itemIds`, `providerId` for `reassign`. A merge keeps the title played last in front, or the one changed last when none was played (one whose extension is gone only when all are): the preview names it, and the result carries its `itemId` |
 | `extension_set_enabled` | `installationId`, `enabled`; warns past the worker budget |
-| `player_control` | `action` (`toggle_play_pause`, `seek_by`, `seek_to`, `next_episode`, `previous_episode`, `close`), `seconds?`. `unavailable` when no player is open or there is no such episode |
+| `player_control` | `action` (`toggle_play_pause`, `seek_by`, `seek_to`, `next_episode`, `previous_episode`, `close`), `seconds?`. `unavailable` when no player is open, there is no such episode, or the video can't be moved to another position |
 
 ### Tier 3: high-trust actions
 

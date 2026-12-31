@@ -41,8 +41,6 @@ struct PlaybackSettingsView: View {
                 Toggle("Remember source, audio, subtitles and speed for each title", isOn: $preferences.rememberPlaybackPerTitle)
                 Button("Forget Remembered Sources…") { confirmForgetSources = true }
                     .help("Every title plays from the source order in Settings again")
-                Toggle("Learn which sources work for each title and try them first", isOn: $preferences.learnSourceRanking)
-                    .help("Sources that played well for a title move up; ones that kept failing move down. A source you picked for a title still comes first.")
             }
 
             Section("Controls") {
@@ -77,15 +75,10 @@ struct PlaybackSettingsView: View {
                 }
                 Toggle("Use more connections when a source is slow", isOn: $preferences.usesMoreConnections)
                     .help("Some servers limit how fast each connection is. When that is too slow for the video, CloudStream opens a few more. Servers that refuse are left at one")
-                Picker("When a source keeps buffering", selection: $preferences.stallAction) {
-                    ForEach(StallAction.allCases) { action in
-                        Text(action.label).tag(action)
-                    }
-                }
             } header: {
                 Text("Sources")
             } footer: {
-                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order. A source keeps buffering when playback waits 30 seconds within two minutes, or 25 seconds at once, while the stream downloads slower than it plays. When other sources have been faster on this connection, another source plays, sooner if it proves faster while this one stands still. When the connection itself is too slow for the stream, a lower quality of it plays instead.")
+                Text("Preferred sources play first; avoided sources are only tried when everything else fails. Downloads use the same order. A source that sends nothing any more gives way to the next one. One that is only slow stays: choose another, or a lower quality, under Quality & Sources in the player.")
                     .foregroundStyle(.secondary)
             }
 
@@ -523,10 +516,6 @@ struct SubtitleSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: appState.preferences.preferredSubtitleLanguages) { _, languages in
-            // Downloads keep reading the single legacy key.
-            if let first = languages.first { appState.preferences.subtitleLanguage = first }
-        }
     }
 
     private func styleBinding(_ keyPath: ReferenceWritableKeyPath<UserPreferences, Double?>, default fallback: Double) -> Binding<Double> {

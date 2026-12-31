@@ -6,6 +6,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** What an extension's `android.webkit.WebView` asks for. Crosses the worker protocol. */
 @Serializable
@@ -14,6 +16,8 @@ data class WebViewRequest(
     /** `load`, `eval`, `poll` or `destroy`. */
     val op: String,
     val url: String? = null,
+    /** For the first request of [url], as Android sends them. */
+    val headers: Map<String, String> = emptyMap(),
     val html: String? = null,
     val baseUrl: String? = null,
     val script: String? = null,
@@ -25,12 +29,18 @@ data class WebViewRequest(
 /** Something the page did that the extension must hear about. */
 @Serializable
 data class WebViewEvent(
-    /** `finished` (page loaded) or `call` (page script called a JavaScript interface method). */
+    /**
+     * `finished` (page loaded, or failed to), `request` (the page asked for
+     * [url] with [method]) or `call` (page script called a JavaScript interface
+     * method).
+     */
     val kind: String,
     val url: String? = null,
     val name: String? = null,
     val method: String? = null,
     val args: List<String> = emptyList(),
+    /** With `finished`: host → `Cookie` header of the page's own store. */
+    val cookies: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -49,6 +59,7 @@ data class WebViewCommandDto(
     val session: String,
     val op: String,
     val url: String? = null,
+    val headers: Map<String, String> = emptyMap(),
     val html: String? = null,
     val baseUrl: String? = null,
     val script: String? = null,
@@ -88,25 +99,33 @@ internal object WebViewSessionBridge {
     private const val MAX_RESULT = 1024 * 1024
     private const val MAX_URL = 8_192
     private const val MAX_EVENTS = 256
+    /** Of them for the page's requests, so that a busy page never pushes out what an extension waits for. */
+    private const val MAX_REQUEST_EVENTS = MAX_EVENTS - 32
     private const val MAX_ARGS = 16
     private const val MAX_ARG = 256 * 1024
     private const val MAX_COMMANDS = 64
     private val NAME = Regex("[A-Za-z_$][A-Za-z0-9_$]{0,63}")
     private val SESSION = Regex("[0-9a-f-]{36}")
+    private val METHOD = Regex("[A-Z]{3,7}")
 
     private class Session(val id: String, val owner: String) {
         @Volatile var lastUsed = System.currentTimeMillis()
+        /** The last command or page event. */
+        @Volatile var lastActive = lastUsed
         val events = Channel<WebViewEvent>(MAX_EVENTS)
+        val queued = AtomicInteger()
         @Volatile var interfaces: Set<String> = emptySet()
     }
 
     private class Command(val dto: WebViewCommandDto) {
         val done = CompletableDeferred<WebViewResultDto>()
-        @Volatile var claimed = false
+        val claimed = AtomicBoolean()
     }
 
     private val sessions = ConcurrentHashMap<String, Session>()
     private val commands = ConcurrentHashMap<String, Command>()
+    /** Installations the log has named for opening more pages than they may keep. */
+    private val crowded: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Handles one request from [owner]'s worker. Unknown or foreign sessions answer `alive = false`. */
     suspend fun handle(owner: String, request: WebViewRequest): WebViewResponse {
@@ -128,7 +147,7 @@ internal object WebViewSessionBridge {
             else -> sessions[request.session]?.takeIf { it.owner == owner } ?: return WebViewResponse(alive = false)
         }
         // Polling alone does not keep a session alive: an idle view is dropped after IDLE_MS.
-        if (request.op != "poll") session.lastUsed = System.currentTimeMillis()
+        if (request.op != "poll") System.currentTimeMillis().let { session.lastUsed = it; session.lastActive = it }
         return when (request.op) {
             "load" -> {
                 val url = request.url?.takeIf { web(it) }
@@ -136,7 +155,8 @@ internal object WebViewSessionBridge {
                 val html = request.html?.takeIf { it.length <= MAX_HTML }
                 require(url != null || html != null) { "WebView load needs a web URL or a page" }
                 session.interfaces = request.interfaces.filter { it.matches(NAME) }.take(8).toSet()
-                run(WebViewCommandDto(newId(), session.id, "load", url, html, base, userAgent = request.userAgent?.take(512)?.takeIf { it.none { c -> c < ' ' } },
+                run(WebViewCommandDto(newId(), session.id, "load", url, MediaResolveBridge.pageHeaders(request.headers).entries.take(32).associate { it.toPair() },
+                    html, base, userAgent = request.userAgent?.take(512)?.takeIf { it.none(Char::isISOControl) },
                     interfaces = session.interfaces.toList()))
                 WebViewResponse()
             }
@@ -147,11 +167,12 @@ internal object WebViewSessionBridge {
                 WebViewResponse(result = (result.result ?: "null").take(MAX_RESULT))
             }
             "poll" -> {
-                val first = withTimeoutOrNull(POLL_MS) { session.events.receive() }
+                val first = withTimeoutOrNull(POLL_MS) { session.events.receiveCatching().getOrNull() }
                 val batch = buildList {
                     first?.let(::add)
                     while (size < 32) add(session.events.tryReceive().getOrNull() ?: break)
                 }
+                session.queued.addAndGet(-batch.size)
                 WebViewResponse(events = batch, alive = sessions.containsKey(session.id))
             }
             "destroy" -> { destroy(session); WebViewResponse(alive = false) }
@@ -166,7 +187,16 @@ internal object WebViewSessionBridge {
 
     private fun create(owner: String, id: String): Session? = synchronized(sessions) {
         if (sessions.containsKey(id)) return null // another installation's id
-        if (sessions.size >= MAX_SESSIONS || sessions.values.count { installation(it.owner) == installation(owner) } >= MAX_SESSIONS_PER_INSTALLATION) return null
+        val own = sessions.values.filter { installation(it.owner) == installation(owner) }
+        // An extension that forgets to destroy its pages gives up the one it hasn't touched for longest.
+        if (own.size >= MAX_SESSIONS_PER_INSTALLATION) {
+            destroy(own.minBy { it.lastActive })
+            if (crowded.add(installation(owner))) DaemonLog.info("webview.oldest_dropped", mapOf("installation" to installation(owner)))
+        }
+        if (sessions.size >= MAX_SESSIONS) {
+            DaemonLog.warn("webview.none_free", mapOf("installation" to installation(owner)))
+            return null
+        }
         Session(id, owner).also { sessions[id] = it }
     }
 
@@ -177,7 +207,7 @@ internal object WebViewSessionBridge {
         if (commands.size >= MAX_COMMANDS) throw WorkerCapacityException()
         val command = Command(dto)
         commands[dto.commandId] = command
-        PendingSignal.parkedWebView()
+        PendingSignal.parked()
         try {
             val result = withTimeoutOrNull(COMMAND_TIMEOUT_MS) { command.done.await() }
                 ?: throw IllegalStateException("The app did not run the WebView command in time")
@@ -192,13 +222,12 @@ internal object WebViewSessionBridge {
         // Tell the app to drop the view; nobody waits for the answer.
         val dto = WebViewCommandDto(newId(), session.id, "destroy")
         if (commands.size < MAX_COMMANDS * 2) commands[dto.commandId] = Command(dto)
-        PendingSignal.parkedWebView()
+        PendingSignal.parked()
     }
 
     private fun expire() {
         val now = System.currentTimeMillis()
         sessions.values.filter { now - it.lastUsed > IDLE_MS }.forEach(::destroy)
-        commands.values.filter { it.dto.op == "destroy" && it.claimed }.forEach { commands.remove(it.dto.commandId) }
     }
 
     /** The worker process that owned them ended: drop its views. */
@@ -206,22 +235,30 @@ internal object WebViewSessionBridge {
 
     // ---- app side
 
-    /** Commands not yet handed to the app. Each is handed out once. */
+    /** Commands not yet handed to the app. Each is handed out once, and a `destroy`, which nobody waits for, is then forgotten. */
     fun pending(): List<WebViewCommandDto> {
         expire()
-        return commands.values.filter { !it.claimed }.sortedBy { it.dto.op != "load" }.onEach { it.claimed = true }.map { it.dto }
+        return commands.values.filter { it.claimed.compareAndSet(false, true) }.sortedBy { it.dto.op != "load" }.map { it.dto }
+            .onEach { if (it.op == "destroy") commands.remove(it.commandId) }
     }
 
+    /** Also true for a command that is gone: the app may confirm a `destroy`, or answer one too late. */
     fun complete(result: WebViewResultDto): Boolean {
-        val command = commands[result.commandId] ?: return false
+        val command = commands[result.commandId] ?: return result.commandId.matches(SESSION)
         return command.done.complete(result.copy(result = result.result?.take(MAX_RESULT), error = result.error?.take(300)))
     }
 
     /** A page event from the app. Only interface names the session registered are accepted. */
     fun event(dto: WebViewEventDto): Boolean {
         val session = sessions[dto.session] ?: return false
+        session.lastActive = System.currentTimeMillis()
         val event = when (dto.event.kind) {
-            "finished" -> WebViewEvent("finished", url = dto.event.url?.take(MAX_URL))
+            "finished" -> WebViewEvent("finished", url = dto.event.url?.take(MAX_URL), cookies = MediaResolveBridge.pageCookies(dto.event.cookies))
+            "request" -> {
+                val url = dto.event.url?.takeIf(::web) ?: return false
+                if (session.queued.get() >= MAX_REQUEST_EVENTS) return true
+                WebViewEvent("request", url = url, method = dto.event.method?.takeIf { it.matches(METHOD) } ?: "GET")
+            }
             "call" -> {
                 val name = dto.event.name?.takeIf { it in session.interfaces } ?: return false
                 val method = dto.event.method?.takeIf { it.matches(NAME) } ?: return false
@@ -230,13 +267,14 @@ internal object WebViewSessionBridge {
             }
             else -> return false
         }
-        return session.events.trySend(event).isSuccess
+        return session.events.trySend(event).isSuccess.also { if (it) session.queued.incrementAndGet() }
     }
 
     /** Tests only. */
     internal fun clearForTest() {
         sessions.values.toList().forEach(::destroy)
         commands.clear()
+        crowded.clear()
     }
 
     internal fun sessionCount(): Int = sessions.size

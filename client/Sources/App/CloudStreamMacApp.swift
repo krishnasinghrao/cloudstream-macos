@@ -1,21 +1,14 @@
 import SwiftUI
-import SwiftData
 import AppKit
 
 /// Application delegate: guarantees the daemon never outlives the app
 /// — `onDisappear` is unreliable on quit.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var sigtermSource: (any DispatchSourceSignal)?
-    private var sigintSource: (any DispatchSourceSignal)?
-
-    override init() {
-        signal(SIGPIPE, SIG_IGN)
-        super.init()
-    }
+    private var signalSources: [any DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
-        if MainActor.assumeIsolated({ IdentityMigrationProcessProbe.runIfRequested() || DownloadFinalizationProcessProbe.runIfRequested() }) { return }
+        if MainActor.assumeIsolated({ DownloadFinalizationProcessProbe.runIfRequested() }) { return }
         #endif
         guard !AppEnvironment.isUnitTestHost else { return }
         setupSignalHandlers()
@@ -42,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             EpisodeUpdateChecker.shared.start(appState: AppState.shared)
             LibraryMetadataHydrator.shared.start(appState: AppState.shared)
             BackupService.shared.startScheduling(appState: AppState.shared)
+            // Not from a window: every one of them can be closed.
+            LibraryStore.shared.versionChanged = { SpotlightIndexer.shared.scheduleReindex() }
             SpotlightIndexer.shared.scheduleReindex()
             SoftwareUpdater.shared.start()
             MCPBridgeService.shared.startIfEnabled()
@@ -50,38 +45,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupSignalHandlers() {
-        signal(SIGPIPE, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
-        let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        termSource.setEventHandler {
-            MainActor.assumeIsolated {
-                ApplicationShutdown.shared.begin {
-                    SoftwareUpdater.shared.installAtTermination()
-                    exit(0)
+        signalSources = [SIGTERM, SIGINT].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler {
+                MainActor.assumeIsolated {
+                    ApplicationShutdown.shared.begin {
+                        SoftwareUpdater.shared.installAtTermination()
+                        exit(0)
+                    }
                 }
             }
+            source.resume()
+            return source
         }
-        termSource.resume()
-        self.sigtermSource = termSource
-
-        signal(SIGINT, SIG_IGN)
-        let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        intSource.setEventHandler {
-            MainActor.assumeIsolated {
-                ApplicationShutdown.shared.begin {
-                    SoftwareUpdater.shared.installAtTermination()
-                    exit(0)
-                }
-            }
-        }
-        intSource.resume()
-        self.sigintSource = intSource
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if AppEnvironment.isUnitTestHost { return .terminateNow }
         return MainActor.assumeIsolated {
-            if DownloadService.shared.hasTransfersInFlight, !Self.isSystemInitiatedQuit(), !confirmQuitDuringDownloads() {
+            let gallery = GalleryTransferService.shared.progress.map { $0.verb == "Exporting" ? "export" : "import" }
+            if let question = Self.quitQuestion(downloads: DownloadService.shared.transfersInFlight, galleryTransfer: gallery),
+               !Self.isSystemInitiatedQuit(), !confirmQuit(question) {
                 SoftwareUpdater.shared.terminationCancelled()
                 return .terminateCancel
             }
@@ -121,12 +106,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || reason == kAEShowShutdownDialog || reason == kAERestart || reason == kAEShutDown
     }
 
+    /// What to ask before a quit that cuts something short; nil when nothing
+    /// is. [galleryTransfer]: "export" or "import" while one runs.
+    static func quitQuestion(downloads: Int, galleryTransfer: String?) -> (title: String, text: String)? {
+        var titles: [String] = [], texts: [String] = []
+        if downloads > 0 {
+            titles.append(downloads == 1 ? "a download" : "\(downloads) downloads")
+            texts.append("Quitting stops \(downloads == 1 ? "it" : "them"). Downloads continue the next time you open CloudStream; streamed (HLS) downloads start over.")
+        }
+        if let galleryTransfer {
+            titles.append("an \(galleryTransfer)")
+            texts.append(galleryTransfer == "export" ? "Nothing of a gallery export is kept when you quit before it is done."
+                : "A gallery import keeps only what it has added so far.")
+        }
+        guard !titles.isEmpty else { return nil }
+        let what = titles.joined(separator: " and ")
+        let isOne = titles.count == 1 && downloads < 2
+        return ("\(what.prefix(1).uppercased())\(what.dropFirst()) \(isOne ? "is" : "are") in progress", texts.joined(separator: "\n\n"))
+    }
+
     @MainActor
-    private func confirmQuitDuringDownloads() -> Bool {
-        let count = DownloadService.shared.activeCount
+    private func confirmQuit(_ question: (title: String, text: String)) -> Bool {
         let alert = NSAlert()
-        alert.messageText = count == 1 ? "A download is in progress" : "\(count) downloads are in progress"
-        alert.informativeText = "Quitting stops them. They continue the next time you open CloudStream; streamed (HLS) downloads start over."
+        alert.messageText = question.title
+        alert.informativeText = question.text
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
@@ -200,12 +203,6 @@ struct CloudStreamMacApp: App {
                 // In full screen the toolbar stays put on a solid background,
                 // like Finder; title pages start their artwork below it.
                 .windowToolbarFullScreenVisibility(.visible)
-                .onChange(of: LibraryStore.shared.version) { _, _ in
-                    SpotlightIndexer.shared.scheduleReindex()
-                }
-                .onChange(of: DownloadService.shared.totalActiveOrQueuedCount) { _, _ in
-                    DockBadge.update()
-                }
         }
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified(showsTitle: true))
@@ -443,7 +440,7 @@ private struct PlaybackCommands: View {
         }
         .disabled(!hasSession)
 
-        if let session = player.session, session.links.count > 1 {
+        if let session = player.session, player.offersSourcesOrQualities {
             Menu("Quality & Sources") {
                 PlayerMirrorPicker(session: session, player: player)
             }
@@ -468,50 +465,6 @@ private struct PlaybackCommands: View {
 }
 
 #if DEBUG
-/// A separate debug app process exercises production ModelContainer/SQLite
-/// transactions at deterministic kill points. Release builds contain no probe.
-@MainActor
-private enum IdentityMigrationProcessProbe {
-    static func runIfRequested() -> Bool {
-        let environment = ProcessInfo.processInfo.environment
-        guard let phase = environment["CS_IDENTITY_PROCESS_PHASE"] else { return false }
-        guard ["schema-snapshot", "schema-opened", "identity-commit", "identity-committed"].contains(phase),
-              AppEnvironment.isIsolated(environment),
-              let path = environment["CS_TEST_ROOT"], path.hasPrefix("/"), path != "/" else { exit(64) }
-        let root = URL(fileURLWithPath: path, isDirectory: true)
-        let profile = environment["CS_IDENTITY_PROCESS_PROFILE"]
-        guard profile == nil || profile == "CloudStreamMac-Profile-fixture" else { exit(64) }
-        let target = (profile ?? LibraryStore.defaultStoreName) + ".store"
-        do {
-            let store = LibraryStore(storeDirectory: root, containerFactory: { schema, configurations in
-                let isTarget = configurations.first?.url.lastPathComponent == target
-                if isTarget, phase == "schema-snapshot" { try stop(at: phase, root: root) }
-                let model = try ModelContainer(for: schema, configurations: configurations)
-                if isTarget, phase == "schema-opened" { try stop(at: phase, root: root) }
-                return model
-            })
-            guard store.sharedStoreHealth == .available else { exit(65) }
-            store.persistenceFault = { boundary in
-                if phase == "identity-commit", boundary == .identityCommit { try stop(at: phase, root: root) }
-            }
-            if let profile { try store.activateProfileStore(named: profile) }
-            else { try store.migrateProviderIdentities(providers: []) }
-            if phase == "identity-committed" { try stop(at: phase, root: root) }
-            exit(66)
-        } catch { exit(67) }
-    }
-
-    private static func stop(at phase: String, root: URL) throws -> Never {
-        let ready = root.appendingPathComponent("identity-process-ready")
-        try Data(phase.utf8).write(to: ready, options: .atomic)
-        let handle = try FileHandle(forWritingTo: ready)
-        try handle.synchronize()
-        try handle.close()
-        raise(SIGSTOP)
-        exit(68) // Resuming rather than killing is not an accepted fixture path.
-    }
-}
-
 /// A separate debug app process runs one real download through the
 /// production queue, store and file operations and stops at a finalization
 /// boundary to be killed. A second process, started with

@@ -203,7 +203,8 @@ struct SearchView: View {
     }
 
     private var providerShelves: some View {
-        let grouped = groupedResultsByProvider()
+        let category = Self.activeCategory(self.category, in: windowSession.searchResults)
+        let grouped = Self.groups(windowSession.searchResults.filter { category == nil || MediaCategory.of($0.type) == category })
 
         // Lazy: a search across many extensions can make dozens of shelves.
         return LazyVStack(alignment: .leading, spacing: 28) {
@@ -257,14 +258,19 @@ struct SearchView: View {
         return chosen
     }
 
-    private func groupedResultsByProvider() -> [(provider: String, results: [SearchResultDto])] {
-        let category = Self.activeCategory(self.category, in: windowSession.searchResults)
-        var groups: [String: [SearchResultDto]] = [:]
-        for result in windowSession.searchResults where category == nil || MediaCategory.of(result.type) == category {
-            groups[result.provider, default: []].append(result)
+    /// One shelf for each provider, in the order their first results came: a
+    /// late answer never pushes down a shelf the pointer is on.
+    static func groups(_ results: [SearchResultDto]) -> [(provider: String, results: [SearchResultDto])] {
+        var groups: [(provider: String, results: [SearchResultDto])] = []
+        var places: [String: Int] = [:]
+        for result in results {
+            if let place = places[result.provider] {
+                groups[place].results.append(result)
+            } else {
+                places[result.provider] = groups.count
+                groups.append((result.provider, [result]))
+            }
         }
-        return groups.keys.sorted().map { provider in
-            (provider: provider, results: groups[provider] ?? [])
-        }
+        return groups
     }
 }

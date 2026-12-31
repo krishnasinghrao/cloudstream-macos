@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Shared steps of build_dev.sh and package_app.sh. Source it; do not run it.
 #
-#   prepare_media <development|distribution>   stage or accept media binaries
+#   prepare_media <portable|local>              stage or accept media binaries
 #   record_archive <App.app>                    record the engine's AppCDS archive
 #                                               against the jar inside this bundle
-#   sign_bundle <App.app> <identity or ->       sign every nested Mach-O, app last
-#   verify_bundle <App.app> <mode>              signatures, closure, minimum macOS,
+#   sign_bundle <App.app>                       sign every nested Mach-O ad hoc, app last
+#   verify_bundle <App.app> <portable|local>    signatures, closure, minimum macOS,
 #                                               entry points; sets NATIVE_CLOSURE
 #   selftest_bundle <App.app>                   the bundle's own engine, archive and
 #                                               flags run a fixture extension in a
@@ -13,6 +13,9 @@
 #
 #   provenance_arguments <App.app>              prints --attach arguments for the
 #                                               publisher (SBOM, runtime and media records)
+#
+# `portable` is for an app that may run on another Mac: it must load only from
+# its bundle. `local` is for one that stays on this Mac, and only warns.
 #
 # Every step fails the calling script on error (callers use `set -euo pipefail`).
 
@@ -23,7 +26,7 @@ ARTIFACT_CLIENT="$(cd "$ARTIFACT_SCRIPTS/../client" && pwd)"
 # match it, or a restage from the sources that exist. An ffmpeg file that
 # merely exists is not evidence.
 prepare_media() {
-    local mode="$1"
+    local reach="$1"
     local prefix="${CS_MEDIA_PREFIX:-$ARTIFACT_CLIENT/build/media-stack}"
     local resources="$ARTIFACT_CLIENT/Resources"
     local ffmpeg="$prefix/bin/ffmpeg" mpv="$prefix/lib/libmpv.2.dylib"
@@ -39,12 +42,12 @@ prepare_media() {
         fi
         return 0
     fi
-    if [[ "$mode" == "distribution" ]]; then
+    if [[ "$reach" == "portable" ]]; then
         echo "error: no media stack at $prefix — run scripts/build_media_stack.sh first" >&2
         return 1
     fi
 
-    # 2. Development without a media stack: keep staged binaries whose
+    # 2. For this Mac, without a media stack: keep staged binaries whose
     #    closure verifies rather than replacing them with builds for this
     #    Mac's macOS. Their origin is not recorded, and we say so.
     if [[ -x "$resources/Binaries/ffmpeg" && -f "$resources/Binaries/libmpv.dylib" ]] \
@@ -55,7 +58,7 @@ prepare_media() {
         return 0
     fi
 
-    # 3. Development convenience: Homebrew builds, for this macOS only.
+    # 3. For this Mac: Homebrew builds, for this macOS only.
     ffmpeg="/opt/homebrew/bin/ffmpeg"; mpv="/opt/homebrew/opt/mpv/lib/libmpv.2.dylib"
     if [[ -x "$ffmpeg" && -f "$mpv" ]]; then
         echo "    warning: no media stack — staging Homebrew mpv/ffmpeg (runs on this macOS only)." >&2
@@ -80,16 +83,12 @@ record_archive() {
         | sed 's/^/    /'
 }
 
-# Signs inside-out. `-` is an ad-hoc development signature; anything else is a
-# Developer ID identity and also gets a timestamp. Every build gets the
-# Hardened Runtime (security audit hardening note), so a development build runs
-# under the same code-signing restrictions as a release. Load commands must be
-# final before this runs.
+# Signs inside-out, ad hoc and with the Hardened Runtime. Load commands must
+# be final before this runs.
 sign_bundle() {
-    local app="$1" identity="$2"
+    local app="$1"
     local contents="$app/Contents"
-    local -a options=(--force --sign "$identity" --options runtime)
-    if [[ "$identity" != "-" ]]; then options+=(--timestamp); fi
+    local -a options=(--force --sign - --options runtime)
 
     local -a nested=()
     if [[ -f "$contents/MacOS/cloudstream-mcp" ]]; then
@@ -104,14 +103,13 @@ sign_bundle() {
         case "$file" in
             */bin/java)
                 # java needs its own entitlements (JIT); the app's do not propagate.
-                # Under the Hardened Runtime every build needs them, ad-hoc included.
                 codesign "${options[@]}" --entitlements "$ARTIFACT_CLIENT/java.entitlements" "$file" ;;
             */MacOS/cloudstream-mcp)
                 # Pure Foundation/Darwin stdio CLI; loads no bundled libraries and needs no entitlements.
                 codesign "${options[@]}" "$file" ;;
             *)
                 # Executables that load bundled libraries (ffmpeg, jspawnhelper).
-                if [[ "$identity" == "-" ]] && file -b "$file" | grep -q "executable"; then
+                if file -b "$file" | grep -q "executable"; then
                     codesign "${options[@]}" --entitlements "$ARTIFACT_CLIENT/adhoc-tool.entitlements" "$file"
                 else
                     codesign "${options[@]}" "$file"
@@ -119,13 +117,13 @@ sign_bundle() {
         esac
     done
     codesign "${options[@]}" --entitlements "$ARTIFACT_CLIENT/CloudStreamMac.entitlements" "$app"
-    echo "    signed ${#nested[@]} nested binaries and the app ($([[ "$identity" == "-" ]] && echo ad-hoc || echo "$identity"))"
+    echo "    signed ${#nested[@]} nested binaries and the app"
 }
 
 # Verifies the finished bundle. Sets NATIVE_CLOSURE to verified/not-portable
 # and writes native-inventory.json beside the app.
 verify_bundle() {
-    local app="$1" mode="$2"
+    local app="$1" reach="$2"
     local contents="$app/Contents"
     local minimum
     minimum="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$contents/Info.plist")"
@@ -145,9 +143,9 @@ verify_bundle() {
     problems="$(mktemp "${TMPDIR:-/tmp}/cloudstream-closure.XXXXXX")"
     if ! /usr/bin/python3 "$ARTIFACT_SCRIPTS/verify_macho_closure.py" "$app" --arch arm64 --min-os "$minimum" \
             --inventory "$(dirname "$app")/native-inventory.json" 2> "$problems"; then
-        if [[ "$mode" == "distribution" ]]; then
+        if [[ "$reach" == "portable" ]]; then
             cat "$problems" >&2; rm -f "$problems"
-            echo "error: a distribution build must load only from its bundle and run on macOS $minimum" >&2
+            echo "error: the app must load only from its bundle and run on macOS $minimum; run scripts/fetch_vendor_jdk.sh and scripts/build_media_stack.sh" >&2
             return 1
         fi
         NATIVE_CLOSURE="not-portable"
@@ -157,11 +155,7 @@ verify_bundle() {
     rm -f "$problems"
 
     # Entry points really start from inside the bundle.
-    local java
-    for java in "$contents/Resources/runtime/bin/java" "$contents/Resources/runtime-"*/bin/java; do
-        [[ -x "$java" ]] || continue
-        "$java" -version > /dev/null 2>&1 || { echo "error: bundled java does not start: $java" >&2; return 1; }
-    done
+    "$contents/Resources/runtime/bin/java" -version > /dev/null 2>&1 || { echo "error: bundled java does not start" >&2; return 1; }
     "$contents/Resources/Binaries/ffmpeg" -version > /dev/null 2>&1 || { echo "error: bundled ffmpeg does not start" >&2; return 1; }
     [[ -f "$contents/Resources/Binaries/libmpv.dylib" ]] || { echo "error: bundled libmpv is missing" >&2; return 1; }
     "$contents/MacOS/cloudstream-mcp" --version > /dev/null 2>&1 || { echo "error: bundled cloudstream-mcp does not start" >&2; return 1; }
@@ -180,8 +174,7 @@ selftest_bundle() {
     mkdir -p "$home/tmp"
     # Flags mirror DaemonSupervisor.makeBundledLaunch; change both together.
     if ! output="$(cd "$resources" && env -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS -u _JAVA_OPTIONS -u CLASSPATH \
-            runtime/bin/java --add-modules=jdk.incubator.foreign --enable-native-access=ALL-UNNAMED \
-            -XX:TieredStopAtLevel=1 -Xms16m -Xmx192m -XX:MaxDirectMemorySize=64m \
+            runtime/bin/java -XX:TieredStopAtLevel=1 -Xms16m -Xmx192m -XX:MaxDirectMemorySize=64m \
             -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData \
             -XX:SharedArchiveFile="$resources/tools/daemon.jsa" -Xshare:on \
             -Djava.net.useSystemProxies=true \

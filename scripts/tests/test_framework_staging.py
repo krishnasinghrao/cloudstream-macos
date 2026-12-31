@@ -28,18 +28,6 @@ class FrameworkStagingTests(unittest.TestCase):
             self.assertFalse(source.exists())
             self.assertFalse(destination.is_symlink())
 
-    @NEEDS_DITTO
-    def test_legacy_symlink_is_migrated(self):
-        with tempfile.TemporaryDirectory() as root:
-            contents = pathlib.Path(root) / "App.app/Contents"
-            source = contents / "Resources/Frameworks"
-            source.mkdir(parents=True)
-            (source / "libmpv.dylib").write_bytes(b"native")
-            (contents / "Frameworks").symlink_to("Resources/Frameworks")
-            subprocess.run(["bash", str(SCRIPT), str(contents)], check=True)
-            self.assertEqual((contents / "Frameworks/libmpv.dylib").read_bytes(), b"native")
-            self.assertFalse((contents / "Frameworks").is_symlink())
-
     def test_unexpected_symlink_is_rejected_without_touching_target(self):
         with tempfile.TemporaryDirectory() as root:
             contents = pathlib.Path(root) / "App.app/Contents"

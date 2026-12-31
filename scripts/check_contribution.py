@@ -51,7 +51,7 @@ AI_NAMES = (r"claude|codex|chatgpt|gpt-?\d|openai|anthropic|copilot|gemini|antig
 AI_CREDIT = re.compile(
     rf"\b(generated|written|authored|created|made|coded|assisted|produced)\b.{{0,20}}\b(with|by|using|via)\b.{{0,12}}\b({AI_NAMES})\b"
     r"|\N{ROBOT FACE}|\bclaude\.(ai|com)/|\bchatgpt\.com/", re.I)
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+EMAIL = re.compile(r"[\w.+-]+@([\w-]+\.)+[A-Za-z]{2,}")  # not `tool@1.2.3`
 
 FIX_PUBLISHED = """\
 How to fix it: run `make setup` once in your clone, so that commits carry the

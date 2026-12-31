@@ -147,7 +147,7 @@ enum MCPDataOrigin: String, Codable, Sendable {
     }
 }
 
-struct MCPToolDefinition: Codable, Sendable, Equatable, Identifiable {
+struct MCPToolDefinition: Sendable, Equatable, Identifiable {
     let name: String
     let description: String
     let tier: MCPToolTier

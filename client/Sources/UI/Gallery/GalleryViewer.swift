@@ -30,7 +30,7 @@ struct StillViewer: View {
     static let barHeight: CGFloat = 56
 
     var body: some View {
-        let _ = LibraryStore.shared.version
+        let _ = LibraryStore.shared.galleryVersion
         let store = LibraryStore.shared
         let openID = windowSession.openStill?.id
         let still = openID.flatMap { id in store.readForDisplay(or: nil, { try store.galleryStill(id: id) }) }
@@ -283,7 +283,8 @@ struct StillViewer: View {
     private func prepare(_ still: GalleryStillSummary) async {
         let store = LibraryStore.shared
         let full = max(still.pixelWidth, still.pixelHeight, StillImageCache.fullDimension)
-        if let image = await StillImageCache.shared.image(at: store.stillImageURL(id: still.id), fallback: nil, maxDimension: full) {
+        if let image = await StillImageCache.shared.image(at: store.stillImageURL(id: still.id), fallback: nil, maxDimension: full),
+           !Task.isCancelled {
             loaded = LoadedStill(id: still.id, image: image)
         }
         for neighbour in [neighbour(of: still.id, by: 1), neighbour(of: still.id, by: -1)].compactMap({ $0 }) {

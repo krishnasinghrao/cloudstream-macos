@@ -17,6 +17,9 @@ import java.nio.file.StandardOpenOption.*
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 
+/** The new file may or may not have taken its place, or may not survive a power cut. */
+internal class UncertainCommitException(cause: Exception) : IOException(cause.message, cause)
+
 /** Publication on the destination filesystem; readers never see a partial file. */
 internal object AtomicFiles {
     fun privateDirectory(path: Path) {
@@ -25,14 +28,21 @@ internal object AtomicFiles {
         Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"))
     }
 
-    fun write(path: Path, bytes: ByteArray) {
+    /**
+     * Any failure but an [UncertainCommitException] leaves the old file as it
+     * was. The write waits for the drive (on macOS Java's `force` is
+     * F_FULLFSYNC, a flush of the whole drive's cache), so that it survives a
+     * power cut; one that isn't [durable] survives the end of the process,
+     * which is enough for what can be made or set again.
+     */
+    fun write(path: Path, bytes: ByteArray, durable: Boolean = true) {
         // An interrupted thread's file channels close at the next write. A commit
         // is never abandoned halfway for that: the caller hears of it afterwards.
         val interrupted = Thread.interrupted()
-        try { commit(path, bytes) } finally { if (interrupted) Thread.currentThread().interrupt() }
+        try { commit(path, bytes, durable) } finally { if (interrupted) Thread.currentThread().interrupt() }
     }
 
-    private fun commit(path: Path, bytes: ByteArray) {
+    private fun commit(path: Path, bytes: ByteArray, durable: Boolean) {
         privateDirectory(path.parent)
         require(!Files.isSymbolicLink(path)) { "Refusing symbolic-link destination: $path" }
         val temp = Files.createTempFile(path.parent, ".${path.fileName}-", ".tmp",
@@ -41,28 +51,18 @@ internal object AtomicFiles {
             FileChannel.open(temp, WRITE).use { channel ->
                 val buffer = ByteBuffer.wrap(bytes)
                 while (buffer.hasRemaining()) channel.write(buffer)
-                channel.force(true)
+                if (durable) channel.force(true)
             }
             // No non-atomic fallback: inability to publish safely is a failed operation.
-            Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
-            FileChannel.open(path.parent, READ).use { it.force(true) }
-            // fsync leaves the commit in the drive's cache on macOS; flush it to the medium.
-            fullSync(path)
+            try {
+                Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
+                if (durable) FileChannel.open(path.parent, READ).use { it.force(true) }
+            } catch (failure: Exception) {
+                throw UncertainCommitException(failure)
+            }
         } finally {
             Files.deleteIfExists(temp)
         }
-    }
-
-    @Volatile private var fullSyncUnavailableLogged = false
-
-    /** F_FULLFSYNC after the rename is durable in the file system; logged once if it cannot be issued. */
-    fun fullSync(path: Path): Boolean {
-        if (FullFsync.flush(path.toString())) return true
-        if (!fullSyncUnavailableLogged) {
-            fullSyncUnavailableLogged = true
-            DaemonLog.warn("storage.fullfsync_unavailable", mapOf("reason" to (FullFsync.unavailableReason() ?: "the call failed")))
-        }
-        return false
     }
 }
 
@@ -81,6 +81,13 @@ internal object SafeFiles {
         if (!Files.exists(path, NOFOLLOW_LINKS) || Files.isDirectory(path, NOFOLLOW_LINKS)) return false
         return Files.deleteIfExists(path)
     }
+
+    /** Bytes in [file] and everything below it, links as links; the highest number when it can't be read. */
+    fun size(file: File): Long = runCatching {
+        Files.walk(file.toPath()).use { entries ->
+            entries.mapToLong { runCatching { Files.readAttributes(it, BasicFileAttributes::class.java, NOFOLLOW_LINKS).size() }.getOrDefault(0L) }.sum()
+        }
+    }.getOrDefault(Long.MAX_VALUE)
 
     /** Deletes [file] and everything below it, links as links. False when something could not be deleted; the rest still is. */
     fun deleteTree(file: File): Boolean {

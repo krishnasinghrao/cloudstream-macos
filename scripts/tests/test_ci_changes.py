@@ -1,9 +1,11 @@
 """Docs-only changes skip the build jobs; anything else is tested."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +34,7 @@ class CIChangesTests(unittest.TestCase):
 
     def test_the_player_test_set_runs_for_the_player_alone(self):
         for path in ("client/Sources/UI/Player/MetalVideoView.swift", "client/Sources/UI/Player/MpvCore.swift",
+                     "client/Sources/ViewModels/PlayerViewModel.swift",
                      "client/Sources/Services/Playback/StreamFit.swift", "scripts/build_media_stack.sh",
                      "scripts/media-patches/mpv-delayed-audio-start.patch", "scripts/player-set/clips.json"):
             with self.subTest(path=path):
@@ -50,6 +53,48 @@ class CIChangesTests(unittest.TestCase):
         player = subprocess.run([sys.executable, str(ROOT / "scripts/ci_changes.py"), "--player"], input="engine/x.kt\n",
                                 capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(player, "false")
+
+    def test_a_release_is_compared_with_the_last_release(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("        id: filter\n", 1)[1].split("        run: |\n", 1)[1].split("\n\n", 1)[0]
+        with tempfile.TemporaryDirectory() as work:
+            repo = Path(work) / "repo"
+
+            def git(*arguments):
+                return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                       "-c", "commit.gpgsign=false", *arguments],
+                                      cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(path, text):
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+                git("add", ".")
+                git("commit", "--quiet", "-m", path)
+                return git("rev-parse", "HEAD")
+
+            def decide(ref):
+                output = Path(work) / "output"
+                output.write_text("")
+                subprocess.run(["bash", "-c", textwrap.dedent(step)], cwd=repo, check=True, capture_output=True,
+                               env={**os.environ, "EVENT": "workflow_dispatch", "BASE": "", "HEAD": git("rev-parse", "HEAD"),
+                                    "GITHUB_REF": f"refs/heads/{ref}", "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": work})
+                return dict(line.split("=", 1) for line in output.read_text().split())
+
+            repo.mkdir()
+            git("init", "--quiet")
+            released = commit("scripts/ci_changes.py", (ROOT / "scripts/ci_changes.py").read_text())
+            git("update-ref", "refs/remotes/origin/main", released)
+            engine = commit("engine/x.kt", "fun x() = 1\n")
+            git("update-ref", "refs/remotes/origin/Development", engine)
+            commit("CHANGELOG.md", "## 9.9.9\n")
+            self.assertEqual(decide("release/9.9.9"), {"code": "true", "player": "false", "base": released})
+            self.assertEqual(decide("a-branch"), {"code": "true", "player": "true", "base": engine})
+
+            git("checkout", "--quiet", "--detach", engine)
+            player = commit("client/Sources/UI/Player/MpvCore.swift", "let x = 1\n")
+            git("update-ref", "refs/remotes/origin/Development", player)
+            commit("CHANGELOG.md", "## 9.9.9\n")
+            self.assertEqual(decide("release/9.9.9"), {"code": "true", "player": "true", "base": released})
 
     def test_code_moved_into_the_docs_is_tested(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

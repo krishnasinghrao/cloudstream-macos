@@ -6,15 +6,21 @@ import com.lagradost.macos.models.HomePageDto
 import com.lagradost.macos.models.HomePageListDto
 import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.SearchResultDto
+import com.lagradost.macos.models.StreamLinkDto
+import com.lagradost.macos.models.SubtitleDto
 import com.lagradost.macos.worker.BoundedLines
 import com.lagradost.macos.worker.DetailsResponsePayload
+import com.lagradost.macos.worker.ExtractorDescriptor
 import com.lagradost.macos.worker.Frame
 import com.lagradost.macos.worker.FrameCodec
 import com.lagradost.macos.worker.FrameWriter
+import com.lagradost.macos.worker.InitResult
 import com.lagradost.macos.worker.Op
+import com.lagradost.macos.worker.ProviderDescriptor
 import com.lagradost.macos.worker.RemoteProvider
 import com.lagradost.macos.worker.WorkerClient
 import com.lagradost.macos.worker.WorkerFailure
+import com.lagradost.macos.worker.WorkerHandle
 import com.lagradost.macos.worker.WorkerLauncher
 import com.lagradost.macos.worker.WorkerPool
 import kotlinx.coroutines.CompletableDeferred
@@ -88,7 +94,39 @@ class WorkerPipeTest {
         } finally { home.deleteRecursively() }
     }
 
-    @Test fun `worker stderr is counted, not kept, unless verbose logs are enabled (L1)`() = runBlocking<Unit> {
+    @Test fun `a few known log lines of a worker reach the engine's log under its installation`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-log-").toFile()
+        val logs = Files.createTempDirectory("worker-log-out-").toFile()
+        DaemonLog.init(logs)
+        val exited = CompletableDeferred<Unit>()
+        val script = """
+            def say(event, **fields): send({'id':0,'type':'event','payload':{'event':event,'fields':fields}})
+            say('extension.missing_part', part='android.example.Part.member', installation='another', extra='mark-extra')
+            say('state.write_failed', part='mark-unknown')
+            for index in range(100): say('solve.retry')
+            send({'id':0,'type':'event','payload':'mark-text'})
+            send({'id':call['id'],'type':'result','payload':1})
+            sys.stdin.buffer.read()
+        """
+        val client = WorkerClient("log", listOf("python3", "-c", FRAMES + script.trimIndent()), home, solve = { null },
+            onExit = { _, _, _ -> exited.complete(Unit) })
+        try {
+            client.call(Op.LINKS, JsonNull, 20_000)
+            val lines = File(logs, "daemon.log").readLines()
+            val missing = lines.single { "extension.missing_part" in it }
+            assertTrue("android.example.Part.member" in missing && "\"installation\":\"log\"" in missing, missing)
+            assertEquals(WorkerClient.LOG_LINES_PER_MINUTE - 1, lines.count { "solve.retry" in it })
+            assertFalse(lines.any { "mark-" in it || "another" in it }, "nothing else is taken over")
+            assertTrue(client.alive)
+        } finally {
+            client.kill("test cleanup")
+            withTimeout(5_000) { exited.await() }
+            DaemonLog.init()
+            listOf(logs, home).forEach { it.deleteRecursively() }
+        }
+    }
+
+    @Test fun `worker stderr stays out of the log unless verbose logs are enabled (L1)`() = runBlocking<Unit> {
         val home = Files.createTempDirectory("worker-stderr-").toFile()
         val logs = Files.createTempDirectory("worker-stderr-log-").toFile()
         DaemonLog.init(logs)
@@ -111,7 +149,7 @@ class WorkerPipeTest {
             }
             val text = withTimeout(5_000) {
                 var current = ""
-                while ("mark-true" !in current || "stderr_suppressed" !in current) { delay(20); current = File(logs, "daemon.log").readText() }
+                while ("mark-true" !in current) { delay(20); current = File(logs, "daemon.log").readText() }
                 current
             }
             assertFalse("mark-false" in text, "stderr is not persisted by default")
@@ -425,6 +463,50 @@ class WorkerPipeTest {
         assertEquals(RemoteProvider.MAX_SHELVES, RemoteProvider.keptShelves(List(RemoteProvider.MAX_SHELVES + 1) { home.lists.last() }).size)
     }
 
+    @Test fun `the cards of a homepage hold no more text than an answer may`() {
+        val heavy = SearchResultDto("Card", "https://site.example/1", "Site", type = "Movie", posterUrl = "https://img.example/" + "p".repeat(30_000))
+        val light = heavy.copy(posterUrl = null)
+        val kept = RemoteProvider.keptShelves(listOf(HomePageListDto("n".repeat(5_000), false, List(200) { heavy }), HomePageListDto("Next", false, listOf(light))))
+        assertTrue(kept.first().items.size in 100..139, "${kept.first().items.size} cards")
+        assertEquals(listOf(light), kept.last().items, "one that still fits is not left out for those that don't")
+        assertEquals(500, kept.first().name.length)
+    }
+
+    @Test fun `a link of endless text is left out and the next one kept, up to a limit for the whole answer`() {
+        val link = StreamLinkDto(url = "https://cdn.example/a.mp4", name = "Server", source = "Site", quality = 720, type = "VIDEO")
+        val room = RemoteProvider.TextRoom()
+        assertFalse(room.takes(link.copy(headers = mapOf("X-Pad" to "p".repeat(600 * 1024)))))
+        assertTrue(room.takes(link))
+        assertTrue(room.takes(SubtitleDto("https://cdn.example/a.vtt", "en")))
+        val taken = List(20) { room.takes(link.copy(headers = mapOf("X-Pad" to "p".repeat(400 * 1024)))) }
+        assertEquals(10, taken.count { it })
+        assertTrue(room.takes(link), "a short one still fits")
+        assertEquals(1 + 10, room.dropped)
+        assertEquals(500, RemoteProvider.cleanLink(link.copy(name = "n".repeat(9_000))).name.length)
+    }
+
+    @Test fun `what a worker says of itself is limited before it is saved`() {
+        val provider = ProviderDescriptor("Site", "https://site.example", supportedTypes = listOf("Movie", "Movie", "NoSuchType"), lang = "l".repeat(99), vpnStatus = "v".repeat(99))
+        val said = InitResult(listOf(provider), extractorCount = 0, jarHashes = listOf("a".repeat(64)))
+        val kept = WorkerHandle.accepted(said.copy(unsupportedFeatures = List(99) { "u".repeat(999) }, phasesMs = mapOf("load" to 5L, "made-up" to 1L),
+            compatibility = CapabilityReport(missing = List(99) { MissingHostType("t".repeat(999), "other", List(99) { "r".repeat(999) }) })))
+        assertEquals(listOf("Movie"), kept.providers.single().supportedTypes)
+        assertEquals(35, kept.providers.single().lang.length)
+        assertEquals("None", kept.providers.single().vpnStatus)
+        assertEquals(32 to 300, kept.unsupportedFeatures.size to kept.unsupportedFeatures.first().length)
+        assertEquals(mapOf("load" to 5L), kept.phasesMs)
+        val report = assertNotNull(kept.compatibility)
+        assertEquals(64 to 300, report.missing.size to report.missing.first().type.length)
+        assertTrue(report.truncated)
+        assertEquals(kept, WorkerHandle.accepted(kept), "an honest answer is taken as it is")
+
+        for (refused in listOf(said.copy(providers = listOf(provider.copy(mainUrl = "https://" + "h".repeat(2_000)))),
+            said.copy(providers = listOf(provider.copy(name = "b".repeat(64) + ":Site"))), said.copy(providers = listOf(provider.copy(name = "b".repeat(64)))),
+            said.copy(jarHashes = List(65) { "a".repeat(64) }), said.copy(extractors = listOf(ExtractorDescriptor("E", "e".repeat(2_001)))))) {
+            assertFailsWith<IllegalArgumentException> { WorkerHandle.accepted(refused) }
+        }
+    }
+
     @Test fun `a very long, richly described episode list fits a frame`() {
         val episode = EpisodeDto(data = "https://site.example/watch?token=" + "d".repeat(117), name = "Episode, \"one\" of many", season = 1, episode = 1,
             posterUrl = "https://img.example/" + "p".repeat(110), description = "e".repeat(400), score = 80, date = 1_700_000_000_000, runTimeMinutes = 45, audio = "sub")
@@ -504,6 +586,15 @@ class WorkerPipeTest {
         }
     }
 
+    @Test fun `a frame nested deeper than the decoder can follow ends its worker`() = runBlocking<Unit> {
+        val reason = protocolViolation("""
+            data=b'{"id":-1,"type":"nested","payload":'+b'['*200000+b']'*200000+b',"protocolVersion":2}'
+            sys.stdout.buffer.write(b'\xfe\xc53F'+struct.pack('>i',len(data))+data)
+            sys.stdout.buffer.flush()
+        """)
+        assertTrue(reason.startsWith("Protocol error") || reason.startsWith("Unexpected frame"), reason)
+    }
+
     @Test fun `a request that can't be read or names an endless address is refused at once`() = runBlocking<Unit> {
         val home = Files.createTempDirectory("worker-address-").toFile()
         val exited = CompletableDeferred<Unit>()
@@ -557,6 +648,30 @@ class WorkerPipeTest {
             assertEquals(6, budgets.size)
             assertTrue(budgets.all { it != null && it in 1..15_000 }, "each is told the time it has left: $budgets")
         } finally {
+            client.kill("test cleanup")
+            withTimeout(5_000) { exited.await() }
+            home.deleteRecursively()
+        }
+    }
+
+    @Test fun `whether another extension names a host is answered at once while every extraction slot is taken`() = runBlocking<Unit> {
+        val home = Files.createTempDirectory("worker-unclaimed-").toFile()
+        val exited = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val script = """
+            for index in range(${WorkerClient.MAX_NESTED_EXTRACTS}): send({'id':-1-index,'type':'extract','payload':{'url':'https://host.example/%d'%index,'budgetMs':15000}})
+            send({'id':-100,'type':'extract','payload':{'url':'https://nobody.example/','budgetMs':15000,'exactOnly':True}})
+            first=read()
+            send({'id':call['id'],'type':'result','payload':[first['id'],first.get('code')]})
+            sys.stdin.buffer.read()
+        """
+        val client = WorkerClient("unclaimed", listOf("python3", "-c", FRAMES + script.trimIndent()), home, solve = { null },
+            extract = { finish.await(); LinksResponseDto(provider = "extractor") }, claimsExactly = { "nobody" !in it },
+            onExit = { _, _, _ -> exited.complete(Unit) })
+        try {
+            assertEquals(JsonArray(listOf(JsonPrimitive(-100), JsonPrimitive("unclaimed"))), client.call(Op.LINKS, JsonNull, 20_000))
+        } finally {
+            finish.complete(Unit)
             client.kill("test cleanup")
             withTimeout(5_000) { exited.await() }
             home.deleteRecursively()

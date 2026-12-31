@@ -132,6 +132,23 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(LinkRanker.rank(links, .none).map(\.source), ["B", "A", "C", "D"])
     }
 
+    /// The library says 400 when an extension gives no quality.
+    func testAnUnknownQualityComesLastWhateverTheLimit() {
+        let links = [link("Library", 400), link("None", 0), link("Low", 360), link("High", 1080)]
+        for limit in [0, 360, 480] {
+            let ranked = LinkRanker.rank(links, SourcePreferences(maxQuality: limit)).map(\.source)
+            XCTAssertEqual(ranked.suffix(2), ["Library", "None"], "limit \(limit)")
+            XCTAssertEqual(ranked.first, limit == 0 ? "High" : "Low")
+        }
+    }
+
+    func testAStreamNamedAfterItsBestQualityMayHoldTheOneWanted() {
+        let stream = StreamLinkDto(url: "https://cdn/master.m3u8", name: "Stream", source: "Stream", quality: 2160, type: "M3U8")
+        let limited = SourcePreferences(maxQuality: 720)
+        XCTAssertEqual(LinkRanker.rank([link("File", 1080), stream], limited).map(\.source), ["Stream", "File"])
+        XCTAssertEqual(LinkRanker.rank([stream, link("Fits", 480)], limited).map(\.source), ["Fits", "Stream"])
+    }
+
     func testPreferredSourcesWinOverQuality() {
         let links = [link("Fast", 1080), link("Reliable", 720), link("Other", 2160)]
         let prefs = SourcePreferences(priority: ["reliable"], avoided: [], maxQuality: 0)
@@ -642,33 +659,20 @@ final class SourceListTests: XCTestCase {
         XCTAssertTrue(named.hasPrefix("From Ext Y · last used "), named)
     }
 
-    func testTheOldListMigratesOnceAndKeepsTheRankings() {
-        let suite = AppEnvironment.scratchDefaults("cs-sources-\(UUID().uuidString)")!
-        suite.set(["Alpha", "Beta", "gamma"], forKey: "knownSources")
-        suite.set(["beta"], forKey: "sourcePriority")
-        suite.set(["gamma"], forKey: "avoidedSources")
-        let before = Date()
+    func testOneSubtitleLanguageFromBeforeBecomesTheList() throws {
+        let suite = AppEnvironment.scratchDefaults("cs-language-\(UUID().uuidString)")!
+        suite.set("de", forKey: "subtitleLanguage")
         let prefs = UserPreferences(defaults: suite)
-        XCTAssertEqual(prefs.knownSources.map(\.key), ["alpha", "beta", "gamma"])
-        XCTAssertEqual(prefs.knownSources.map(\.displayName), ["Alpha", "Beta", "gamma"])
-        XCTAssertTrue(prefs.knownSources.allSatisfy { $0.providerIDs.isEmpty && $0.lastSeen >= before })
-        XCTAssertEqual(prefs.sourcePriority, ["beta"])
-        XCTAssertEqual(prefs.avoidedSources, ["gamma"])
-        XCTAssertEqual(prefs.sourcePreferences.priority, ["beta"])
-
-        let migratedAt = prefs.knownSources[0].lastSeen
-        let reopened = UserPreferences(defaults: suite)
-        XCTAssertEqual(reopened.knownSources.map(\.key), ["alpha", "beta", "gamma"])
-        XCTAssertEqual(reopened.knownSources[0].lastSeen.timeIntervalSince1970, migratedAt.timeIntervalSince1970, accuracy: 0.001,
-                       "the migration date is kept, not renewed at every launch")
+        XCTAssertEqual(prefs.preferredSubtitleLanguages, ["de"], "from before there was a list")
+        try prefs.applyBackupValues(["subtitleLanguage": .string("fr")])
+        XCTAssertEqual(prefs.preferredSubtitleLanguages, ["fr"], "an old backup's one language")
     }
 
-    func testBackupsMergeSourceRecordsAndOldBackupsMapToNames() throws {
+    func testBackupsMergeSourceRecords() throws {
         let (exporter, _) = preferences()
         exporter.noteSources([link(source: "Alpha")], providerID: "provider-1", now: day)
         let values = exporter.backupValues()
         XCTAssertNotNil(values["knownSourceRecords"])
-        XCTAssertEqual(values["knownSources"], BackupValue.strings(["Alpha"]), "older builds still read the names")
 
         let (target, _) = preferences()
         target.noteSources([link(source: "alpha")], providerID: "provider-2", now: day.addingTimeInterval(-100))
@@ -678,10 +682,5 @@ final class SourceListTests: XCTestCase {
         XCTAssertEqual(merged.displayName, "Alpha", "the newer use names it")
         XCTAssertEqual(merged.lastSeen.timeIntervalSince1970, day.timeIntervalSince1970, accuracy: 0.001)
         XCTAssertEqual(Set(merged.providerIDs), ["provider-1", "provider-2"])
-
-        let (old, _) = preferences()
-        try old.applyBackupValues(["knownSources": .strings(["Beta"])])
-        XCTAssertEqual(old.knownSources.map(\.key), ["beta"])
-        XCTAssertEqual(old.knownSources.first?.providerIDs, [])
     }
 }

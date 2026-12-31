@@ -44,6 +44,57 @@ enum DownloadPolicy {
         )
     }
 
+    // MARK: - Destination
+
+    /// Every write stops before a drive has less room than this: on a drive
+    /// that is full to the last byte nothing else can be saved either.
+    nonisolated static let minimumFreeBytes: Int64 = 512 * 1_048_576
+
+    /// What the drives say. Tests answer in their place.
+    struct Drives: Sendable {
+        var isConnected: @Sendable (_ name: String) -> Bool = { name in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: "/Volumes/\(name)", isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        var freeBytes: @Sendable (_ directory: URL) -> Int64? = { DownloadPolicy.volumeCapacity(for: $0)?.free }
+    }
+
+    /// The drive a path under /Volumes names; nil for the startup disk.
+    nonisolated static func externalDrive(of url: URL) -> String? {
+        let components = url.standardizedFileURL.pathComponents
+        return components.count >= 3 && components[1] == "Volumes" ? components[2] : nil
+    }
+
+    /// Why nothing can be saved in `directory` now, or nil. Reads the drive,
+    /// so off the main thread. [needs]: bytes still to come, 0 when unknown.
+    nonisolated static func destinationProblem(_ directory: URL, needs: Int64, drives: Drives) -> FailureReason? {
+        // An unplugged external drive: /Volumes/<name> is gone. Don't create
+        // anything — report it.
+        if let drive = externalDrive(of: directory), !drives.isConnected(drive) { return .driveMissing(drive) }
+        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        catch { return DirectFileJob.fileSystemFailure(error) }
+        guard FileManager.default.isWritableFile(atPath: directory.path) else { return .permissionDenied }
+        // A drive that gives no number isn't in the way.
+        guard let free = drives.freeBytes(directory), free - minimumFreeBytes < needs else { return nil }
+        return .diskFull
+    }
+
+    /// Whether names can be looked up: a Mac can have a network without the
+    /// internet behind it. Both names are asked for anyway, by the update
+    /// check and by macOS itself, so nobody new learns anything.
+    nonisolated static func internetWorks() async -> Bool {
+        if AppEnvironment.isIsolated() { return true } // a test asks no real host
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: ["api.github.com", "captive.apple.com"].contains { host in
+                    var found: UnsafeMutablePointer<addrinfo>?
+                    defer { if let found { freeaddrinfo(found) } }
+                    return getaddrinfo(host, nil, nil, &found) == 0
+                })
+            }
+        }
+    }
+
     // MARK: - Failure taxonomy
 
     /// What the queue should do after a failed attempt (Android
@@ -68,6 +119,8 @@ enum DownloadPolicy {
         case diskFull
         case permissionDenied
         case destinationUnavailable(String)
+        /// The external drive with this name isn't connected.
+        case driveMissing(String)
         case incompatibleContainer
         case invalidMedia
         case truncated
@@ -104,6 +157,7 @@ enum DownloadPolicy {
             case .diskFull: return "Disk is full"
             case .permissionDenied: return "No permission to write to the download folder"
             case .destinationUnavailable(let detail): return "Download folder unavailable — \(detail)"
+            case .driveMissing(let name): return "Download folder unavailable — drive “\(name)” is not connected"
             case .incompatibleContainer: return "Stream format could not be saved"
             case .invalidMedia: return "Host did not return a playable video"
             case .truncated: return "The source left out part of the video"
@@ -123,9 +177,25 @@ enum DownloadPolicy {
             }
         }
 
+        /// The kind alone, for the log, which people attach to public issues:
+        /// the label can hold a title, a file's or an extension's name.
+        var code: String {
+            if case .httpStatus(let status) = self { return "http \(status)" }
+            return String(String(describing: self).prefix { $0 != "(" })
+        }
+
+        /// Not the item's own failure, and gone once there is room or the drive
+        /// is back: the item waits for that.
+        var isHold: Bool {
+            switch self {
+            case .diskFull, .driveMissing: true
+            default: false
+            }
+        }
+
         var disposition: Disposition {
             switch self {
-            case .diskFull, .permissionDenied, .destinationUnavailable, .providerUnavailable, .noLinks,
+            case .diskFull, .permissionDenied, .destinationUnavailable, .driveMissing, .providerUnavailable, .noLinks,
                  .encryptedOnly, .keyNotStored, .finalizeFailed:
                 return .terminal
             case .truncated, .stalled, .network, .incompatibleContainer, .relayUnavailable:
@@ -355,6 +425,17 @@ enum DownloadPolicy {
     /// first error, and the saved video has a hole there.
     nonisolated static let ffmpegHLSInputOptions = (hlsDemuxerOptions + [("seg_max_retry", "5")]).flatMap { ["-\($0.0)", $0.1] }
 
+    /// `link` cut down to the quality that is wanted (0: the best), with that
+    /// quality's sound when it is apart. ffmpeg would take the largest one, or
+    /// the first one listed when the link has sound of its own.
+    nonisolated static func oneQuality(of link: StreamLinkDto, in ladder: HLSLadder, preferred: Int) -> StreamLinkDto {
+        let quality = ladder.best(upTo: preferred)
+        let sound = link.audioTracks.isEmpty ? ladder.sound(of: quality) : nil
+        return StreamLinkDto(url: quality.address.absoluteString, name: link.name, source: link.source, quality: link.quality,
+                             type: "M3U8", headers: link.headers,
+                             audioTracks: sound.map { [AudioTrackDto(url: $0.address, label: $0.label, language: $0.language)] } ?? link.audioTracks)
+    }
+
     /// Whether ffmpeg will open this input with its HLS demuxer.
     nonisolated static func isHLS(url: String, type: String?) -> Bool {
         if type?.uppercased() == "M3U8" { return true }
@@ -370,6 +451,29 @@ enum DownloadPolicy {
     /// Case-insensitive header lookup ("Referer", "referer", "REFERER").
     nonisolated static func header(_ name: String, in headers: [(name: String, value: String)]) -> String? {
         headers.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+
+    /// Header names that may stand in ffmpeg's arguments, which any program of
+    /// this user can read: what every browser sends. Anything else, known or
+    /// not, may be a credential.
+    private nonisolated static let openHeaders: Set<String> = MediaResourcePolicy.shareableHeaders
+        .union(DirectFileJob.transferHeaders)
+        .union(["x-requested-with", "cache-control", "pragma", "dnt", "upgrade-insecure-requests", "priority"])
+
+    /// Whether ffmpeg reads this link through the engine's relay, which adds
+    /// the headers itself, instead of getting them as arguments.
+    nonisolated static func needsRelay(_ link: StreamLinkDto) -> Bool {
+        ([link.headers] + link.audioTracks.map(\.headers)).contains { headers in
+            headers.keys.contains { raw in
+                let name = raw.lowercased()
+                return !openHeaders.contains(name) && !name.hasPrefix("sec-fetch-") && !name.hasPrefix("sec-ch-ua")
+            }
+        }
+    }
+
+    /// Without those that belong to one request of the app, not to a source.
+    nonisolated static func withoutTransferHeaders(_ headers: [String: String]) -> [String: String] {
+        headers.filter { !DirectFileJob.transferHeaders.contains($0.key.lowercased()) }
     }
 
     // MARK: - File naming

@@ -129,8 +129,14 @@ CI keeps the entries of released versions as they are: it refuses one that is
 added, removed, moved or replaced, because an entry that merges in under a
 version already cut would ship in no release. Rewording an entry is fine.
 
-Never move or reuse a published tag; if a release is wrong, delete it and ship
-the next version.
+Never move or reuse a published tag. When a release is wrong, stop it first:
+mark it as a pre-release (or delete it), and the updater offers the one before
+to everyone who hasn't installed it, and drops a download that waits for the
+next quit. Then repair it with a higher version: the updater never goes back.
+People who already have it can go back by hand, as the README says, while the
+older app still reads their library. Before you tell them so, check that since
+that version no file with an `@Model` changed its stored properties and that
+the engine's saved state kept its schema number.
 
 The app icon set in `client/Resources/Assets.xcassets/AppIcon.appiconset` is
 generated from `Icons/Cloudstream MacOS icon.png`; after changing the artwork,
@@ -148,8 +154,9 @@ the commands and paths it names exist.
 `scripts/check_contribution.py` refuses what a program can recognise: another
 author or committer, a credit line, a bare `@name`, a raised version. The `rules`
 job of `ci.yml` runs it on the commits a pull request adds, on its title and on
-its description, and `ci-ok` needs that job. `make setup` installs the same
-checks as Git hooks. History before a pull request is never judged: old commits
+its description, and `ci-ok` needs that job. The script tests, which also check
+the documents, run on every change, documents alone included. `make setup`
+installs the same checks as Git hooks. History before a pull request is never judged: old commits
 keep some names and are not rewritten. Dependabot's own pull requests, the
 release workflows' branches and GitHub's merge commits pass as they are. An edit
 made on github.com doesn't, because GitHub puts the account's name on it.
@@ -188,13 +195,15 @@ unless provisioned: `CS_MPV_ENGINE_TESTS=1` (via `make test-live-player`),
 `CS_LARGE_LIBRARY_TESTS=1`, `CS_LIVE_REPO_TESTS=1` for the engine's live
 repository syncs (targets from `CS_LIVE_REPO_URL`, `CS_LIVE_EXTENSION`,
 `CS_LIVE_QUERY` and `CS_LIVE_CATALOG_URL`, which CI reads from repository
-variables; the project names no third-party repository), the identity script below, and the player benchmarks
-(`CS_MPV_BENCH`, `CS_YT_DIR`; `make test-player-bench` provisions them).
+variables; the project names no third-party repository), and the player benchmarks
+(`CS_MPV_BENCH`, `CS_SPLIT_DIR`; `make test-player-bench` provisions them).
 Live extension playback (`CS_LIVE_PLAYBACK_TESTS`) plays links exported to
-`/tmp/cs_live_links.json`. `make test-client-full`
+`/tmp/cs_live_links.json`, which `scripts/catalog_compat_run.py --installed`
+writes from a copy of your own extensions. `make test-client-full`
 (`scripts/run_full_client_tests.sh`) provisions every tier: fixtures, the
 local CDN, links from the `local-media` fixture extension in a sandboxed
-worker (`LocalMediaLinksTest`), and the identity tool. It then runs every
+worker (`LocalMediaLinksTest`), and a separate debug app process that a test
+kills in the middle of a download. It then runs every
 client and UI test in one pass and fails on any skip. `make test` uses it.
 To rerun part of it with the same provisioning, set `CS_FULL_ONLY_TESTING`
 (space-separated `Target/Class[/test]`). When a live engine fails to start, the
@@ -209,20 +218,15 @@ startup, prerequisites, playback of a small video and bounded shutdown.
 `scripts/idle_cost.py` measures the processor time and wake-ups of a built app that
 nobody uses, state by state; the package workflow runs it with `--check`. On a
 user's Mac, `app.usage` in `client.log` names the ten minutes in which the app, the
-engine or the extensions used more than 3 % of a core. After
-`make project`, use
-`scripts/tests/run_identity_migration_tests.sh /absolute/private/DerivedData`
-for the independently compiled legacy-store and process-kill fixtures.
+engine or the extensions used more than 3 % of a core.
 
 ## Durability
 
-The engine's atomic writes call `FileChannel.force` and then
-`fcntl(F_FULLFSYNC)` through the JDK 17 foreign-function API
-(`FullFsync.java`), so a committed write survives power loss, not only a
-crash. The engine (and the workers, which share its AppCDS archive) run with
-`--add-modules=jdk.incubator.foreign --enable-native-access=ALL-UNNAMED`; the
-bundled runtime includes that module. If the call is unavailable the engine
-logs `storage.fullfsync_unavailable` once and keeps the `fsync` guarantee.
+The engine's atomic writes call `FileChannel.force` on the file and on its folder.
+On macOS that is `fcntl(F_FULLFSYNC)`, which empties the drive's own cache, so a
+committed write survives a power loss, not only a crash. Settings that an
+extension saves, and notes that the engine can work out again, are replaced whole
+too, but without that wait: only a power loss can take the last change.
 
 ## Player benchmarks
 
@@ -230,7 +234,7 @@ logs `storage.fullfsync_unavailable` once and keeps the `fsync` guarantee.
 media into `/tmp/cs-bench`, serves it from two local CDN simulators (with and
 without range support, `scripts/bench_cdn.py`) and runs
 `PlayerStartupBenchmarkTests` against them, including the split-track
-YouTube-style inputs. The servers are stopped on exit.
+split-stream inputs. The servers are stopped on exit.
 
 ## Player test set
 
@@ -240,18 +244,20 @@ request that changes one of the files in `PLAYER` (`scripts/ci_changes.py`):
 one of GitHub's Macs plays the set with the app from before the change, another
 with the app from the change, and the job summary shows both numbers
 (`.github/workflows/player-tests.yml`). `ci-ok` fails when something that
-should play doesn't, or when the change is clearly worse.
+should play doesn't, or when the change is clearly worse. A release plays it
+against the last release when a player file changed in between, so many small
+losses can't add up unseen.
 
 | Part | What it measures |
 |---|---|
-| 46 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
-| 8 bad connections | A video for 45 s from servers that are slow, refuse, hang up, fail or are far away: how much played, how long it waited. Two of them stand for real sources: an HLS and a DASH stream (four qualities, two sounds) over 4 Mbit/s, with 0.2 s for a round trip and a header that the server insists on |
-| 6 changes | In the app's own window: a first source that never answers, a source that stops while it plays, a stream with two qualities on a line that is slow, gets faster or gets slower, and the far-away DASH stream with another source on the same line, which must not take its place: first picture, how long the picture stood still, the longest gap |
+| 47 clips | Picture, sound and subtitle formats, containers, HLS and DASH, damaged files: whether they play, time to the first picture and to a jump, pictures a second, processor, memory, tracks |
+| 11 bad connections | A video for 45 s from servers that are slow, refuse, hang up, fail or are far away: how much played, how long it waited. Two of them stand for real sources: an HLS and a DASH stream (four qualities, two sounds) over 4 Mbit/s, with 0.2 s for a round trip and a header that the server insists on |
+| 7 changes | In the app's own window: a first source that never answers, a source that stops while it plays, a stream with two qualities on a line that is slow, gets faster or gets slower, and the far-away DASH stream with another source on the same line, which must not take its place, and one whose pieces are refused: first picture, how long the picture stood still, the longest gap |
 | Ahead | Five minutes of 4K from a fast server: how much is held ready, the memory that takes, files left once it closes |
 | Previews | Timeline previews while a video loads, from a fast and from a slow server |
 | 5 starts | The first seconds, with the sound recorded from a loopback device: first picture, first sound, how far the picture runs ahead at first, gaps and skipped pictures |
 | Closing | Ten videos opened and closed: memory each leaves taken, players never let go |
-| Encryption | TLS 1.2, TLS 1.3 alone, and a certificate that no Mac trusts; reported, never a failure by itself |
+| Encryption | TLS 1.2 must play; TLS 1.3 alone and a certificate that no Mac trusts are only reported |
 
 `scripts/player-set/` holds it: `clips.json` says what is played and what must
 come of it, `make_clips.sh` generates every clip, `server.py` is the bad

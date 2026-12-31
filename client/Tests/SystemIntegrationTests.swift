@@ -58,21 +58,32 @@ final class SystemIntegrationTests: XCTestCase {
         let reads = Mutex<[Bool]>([])
         ProviderCredentialStore.readObserver.withLock { $0 = { let onMain = Thread.isMainThread; reads.withLock { $0.append(onMain) } } }
         defer { ProviderCredentialStore.readObserver.withLock { $0 = nil } }
-        _ = await ProviderCredentialStore.resendAll(availableProviderIds: [provider])
+        _ = await ProviderCredentialStore.resendAll(for: [installed(provider)])
         let observed = reads.withLock { $0 }
         XCTAssertGreaterThanOrEqual(observed.count, 2, "the stored IDs and the credential were read")
         XCTAssertFalse(observed.contains(true), "no Keychain read ran on the main thread")
     }
 
-    func testLegacyImportFailureIsShownOncePerEngineGeneration() {
-        // Retried silently on later bootstrap passes, shown again only for a new engine.
-        var notice = OncePerGeneration()
-        XCTAssertTrue(notice.shouldShow(generation: 4))
-        XCTAssertFalse(notice.shouldShow(generation: 4))
-        XCTAssertFalse(notice.shouldShow(generation: 4))
-        XCTAssertTrue(notice.shouldShow(generation: 5), "a restarted engine reports a failure that persists")
-        XCTAssertFalse(notice.shouldShow(generation: 5))
-        XCTAssertEqual(notice.shownGeneration, 5)
+    /// The engine keeps the credential of an extension that is off until it loads.
+    func testCredentialsAreResentForExtensionsThatAreOff() async throws {
+        let run = UUID().uuidString
+        let on = "\(run)-on:Provider", off = "\(run)-off:Provider", gone = "\(run)-gone:Provider"
+        for id in [on, off, gone] { try ProviderCredentialStore.save("secret", for: id) }
+        defer { for id in [on, off, gone] { ProviderCredentialStore.delete(for: id) } }
+        let sent = Mutex<[String]>([])
+        let failures = await ProviderCredentialStore.resendAll(for: [installed(on), installed(off, state: "disabled")]) { request in
+            sent.withLock { $0.append("\(request.providerId)=\(request.credentials ?? "")") }
+            let waits = request.providerId == off
+            return PluginConfigResponseDto(providerId: request.providerId, mainUrl: "", applied: !waits, detail: nil, pending: waits)
+        }
+        XCTAssertEqual(sent.withLock { Set($0) }, ["\(on)=secret", "\(off)=secret"], "none for an extension that isn't installed")
+        XCTAssertTrue(failures.isEmpty)
+    }
+
+    private func installed(_ providerId: String, state: String = "running") -> PluginDto {
+        PluginDto(id: providerId, name: "Ext", internalName: "Ext", version: 1, apiVersion: 1, language: nil, description: nil,
+                  authors: [], tvTypes: [], iconUrl: nil, repositoryUrl: nil, mainUrl: nil, fileSize: 0, sha256: nil,
+                  providers: ["Provider"], enabled: state != "disabled", verified: true, lastError: nil, state: state, providerIds: [providerId])
     }
 
     func testExternalPlayerArgumentsCarryHeaders() throws {
@@ -355,6 +366,59 @@ final class SystemIntegrationTests: XCTestCase {
         await indexer.retry()
         XCTAssertNil(indexer.lastFailure)
         XCTAssertTrue(client.titles.isEmpty)
+    }
+
+    func testAnEmptyIndexIsNotEmptiedAgainWithEveryChange() async throws {
+        let store = LibraryStore(inMemory: true)
+        try addSpotlightTitle("A", store: store)
+        let preferences = spotlightPreferences()
+        let client = ControlledSpotlightIndex()
+        let indexer = SpotlightIndexer(library: store, preferences: preferences, client: client, debounce: .zero)
+        store.versionChanged = { indexer.scheduleReindex() }
+        defer { store.versionChanged = nil }
+        preferences.indexInSpotlight = false
+        await waitForSpotlight { !client.events.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        let events = client.events.count
+        for name in 1...10 {
+            try addSpotlightTitle("New \(name)", store: store)
+            for _ in 0..<5 { await Task.yield() }
+        }
+        XCTAssertEqual(client.events.count, events, "nothing is there to remove")
+
+        preferences.indexInSpotlight = true
+        await waitForSpotlight { client.titles.count == 11 }
+        preferences.indexInSpotlight = false
+        await waitForSpotlight { client.titles.isEmpty }
+    }
+
+    func testAChangeOfTheLibraryReachesSpotlightWithoutAWindow() async throws {
+        let store = LibraryStore(inMemory: true)
+        let client = ControlledSpotlightIndex()
+        let indexer = SpotlightIndexer(library: store, preferences: spotlightPreferences(), client: client, debounce: .zero)
+        store.versionChanged = { indexer.scheduleReindex() }
+        defer { store.versionChanged = nil }
+        try addSpotlightTitle("A", store: store)
+        await waitForSpotlight { client.titles == ["A"] }
+    }
+
+    func testTheDockShowsDownloadsThatAreNotFinished() {
+        XCTAssertEqual(DockBadge.label(count: 3, isShown: true), "3")
+        XCTAssertNil(DockBadge.label(count: 0, isShown: true))
+        XCTAssertNil(DockBadge.label(count: 3, isShown: false))
+    }
+
+    func testWhatTheDownloadButtonOffers() {
+        typealias Control = EpisodeRow.DownloadControl
+        for state in [DownloadService.ItemState.queued, .resolving, .downloading, .paused] {
+            XCTAssertEqual(Control.of(state: state, hasFile: false), .busy, "\(state)")
+        }
+        XCTAssertEqual(Control.of(state: .downloading, hasFile: true), .busy, "it is downloaded again")
+        XCTAssertEqual(Control.of(state: .finalizing, hasFile: false), .finishing)
+        for state in [nil, DownloadService.ItemState.completed, .failed, .cancelled] {
+            XCTAssertEqual(Control.of(state: state, hasFile: false), .download, "\(String(describing: state))")
+            XCTAssertEqual(Control.of(state: state, hasFile: true), .saved, "\(String(describing: state))")
+        }
     }
 
     private func spotlightPreferences() -> UserPreferences {

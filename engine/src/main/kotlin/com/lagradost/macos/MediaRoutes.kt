@@ -1,15 +1,16 @@
 package com.lagradost.macos
 
+import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.macos.models.ConnectivityTestRequestDto
 import com.lagradost.macos.models.ErrorResponseDto
 import com.lagradost.macos.models.NetworkSettingsDto
+import com.lagradost.macos.models.OperationFailureDto
 import com.lagradost.macos.models.ProviderInfoDto
 import com.lagradost.macos.models.ProviderTestEventDto
 import com.lagradost.macos.models.ProviderTestRequestDto
 import com.lagradost.macos.models.ResolverOptionDto
 import com.lagradost.macos.models.ExtractRequestDto
 import com.lagradost.macos.models.HealthDto
-import com.lagradost.macos.models.HomePageDto
 import com.lagradost.macos.models.LinksRequestDto
 import com.lagradost.macos.models.LinksResponseDto
 import com.lagradost.macos.models.LinksStreamEventDto
@@ -20,7 +21,6 @@ import com.lagradost.macos.models.VerifierStartRequestDto
 import com.lagradost.macos.models.VerifierStartResponseDto
 import com.lagradost.macos.models.VerifierStopRequestDto
 import com.lagradost.macos.models.HomeStreamEventDto
-import com.lagradost.macos.models.WorkerLibraryRequestDto
 import com.lagradost.macos.models.WorkerPinRequestDto
 import com.lagradost.macos.models.WorkerPinResponseDto
 import com.lagradost.macos.models.WorkerUnpinRequestDto
@@ -32,7 +32,7 @@ import com.lagradost.macos.models.SolvePendingDto
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
-import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
 import io.ktor.server.request.uri
@@ -42,8 +42,6 @@ import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
 import io.ktor.server.routing.head
 import io.ktor.server.routing.post
-import com.lagradost.macos.worker.Op
-import com.lagradost.macos.worker.WorkerWarmth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -70,6 +68,24 @@ internal fun <T> ndjsonLine(json: Json, serializer: SerializationStrategy<T>, va
 }
 
 /**
+ * The provider a request names. When there is none to use (not installed, off,
+ * or a name two installations share), answers 422 with why and returns null:
+ * distinct from a malformed request, and final for downloads.
+ */
+private suspend fun ApplicationCall.provider(idOrName: String): MainAPI? = ProviderExecutor.findProvider(idOrName) ?: run {
+    respond(HttpStatusCode.UnprocessableEntity,
+        ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(idOrName)))
+    null
+}
+
+/** For the lines of the streamed answers. */
+private val streamJson = Json { encodeDefaults = true }
+
+/** Answers with a failed stage's own status and sentence. */
+private suspend fun ApplicationCall.respondFailure(failure: OperationFailureDto) =
+    respond(HttpStatusCode.fromValue(OperationFailures.status(failure)), ErrorResponseDto(failure.publicMessage, failure = failure))
+
+/**
  * Provider, media, solver, network and diagnostics routes. Handlers validate
  * input and delegate to [ProviderExecutor], [SolveBridge], [NetworkSetup] and
  * [Metrics]; extension lifecycle routes live in ExtensionRoutes.kt.
@@ -77,7 +93,6 @@ internal fun <T> ndjsonLine(json: Json, serializer: SerializationStrategy<T>, va
 internal fun Route.mediaRoutes() {
 
     get("/providers") {
-        Metrics.recordRequest("providers")
         call.respond(
             ProviderExecutor.providers().map { provider ->
                 ProviderInfoDto(
@@ -88,7 +103,6 @@ internal fun Route.mediaRoutes() {
                     language = provider.lang,
                     tvTypes = provider.supportedTypes.map { it.name }.sorted(),
                     hasMainPage = provider.hasMainPage,
-                    hasQuickSearch = provider.hasQuickSearch,
                     vpnStatus = provider.vpnStatus.name,
                 )
             }.sortedBy { it.name.lowercase() },
@@ -96,11 +110,6 @@ internal fun Route.mediaRoutes() {
     }
 
     get("/search/stream") {
-        Metrics.recordRequest("search/stream")
-        if (!RateLimiter.check("search")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val query = call.request.queryParameters["q"].orEmpty().trim()
         if (query.isEmpty()) {
             call.respond(
@@ -113,8 +122,6 @@ internal fun Route.mediaRoutes() {
             ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
 
         val providers = ProviderExecutor.providers(filter)
-        providers.forEach { WorkerWarmth.recordUse(it, Op.SEARCH) }
-        val json = Json { encodeDefaults = true }
 
         // NDJSON: one SearchStreamEventDto per line; results stream in per
         // provider as each finishes its 5 s barrier.
@@ -122,7 +129,7 @@ internal fun Route.mediaRoutes() {
             val writer = this
             call.withConnectionCancellation {
                 ProviderExecutor.searchAll(query, providers) { result ->
-                    val text = ndjsonLine(json, SearchStreamEventDto.serializer(), SearchStreamEventDto(
+                    val text = ndjsonLine(streamJson, SearchStreamEventDto.serializer(), SearchStreamEventDto(
                         type = if (result.error == null) "provider_result" else "provider_error",
                         provider = result.provider, providerId = result.providerId,
                         results = result.results, error = result.error, failure = result.failure,
@@ -134,7 +141,7 @@ internal fun Route.mediaRoutes() {
                 }
                 Unit
             }
-            val doneText = ndjsonLine(json, SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done"))
+            val doneText = ndjsonLine(streamJson, SearchStreamEventDto.serializer(), SearchStreamEventDto(type = "done"))
             synchronized(writer) {
                 writer.write(doneText)
                 writer.flush()
@@ -143,61 +150,30 @@ internal fun Route.mediaRoutes() {
     }
 
     get("/home") {
-        Metrics.recordRequest("home")
-        if (!RateLimiter.check("home")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
-        val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
-        val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null || page < 1) {
-            call.respond(
-                HttpStatusCode.BadRequest,
-                ErrorResponseDto(
-                    error = "invalid request",
-                    detail = "usage: /home?plugin=<provider>&page=<n>",
-                ),
-            )
-            return@get
-        }
+        val page = (call.request.queryParameters["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
+        val provider = call.provider(pluginId) ?: return@get
 
-        WorkerWarmth.recordUse(provider, Op.HOME)
-        val home: HomePageDto = try { ProviderExecutor.loadHome(provider, page) }
-        catch (failure: OperationException) {
-            call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
-                ErrorResponseDto(failure.failure.publicMessage, failure = failure.failure))
-            return@get
+        call.withConnectionCancellation {
+            try {
+                val home = ProviderExecutor.loadHome(provider, page)
+                val failure = home.failures.firstOrNull()
+                if (home.outcome == "failure" && failure != null) call.respondFailure(failure) else call.respond(home)
+            } catch (failure: OperationException) { call.respondFailure(failure.failure) }
         }
-        val failure = home.failures.firstOrNull()
-        if (home.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
-            ErrorResponseDto(failure.publicMessage, failure = failure))
-        else call.respond(home)
     }
 
     // GET /home/stream — the same page as /home, with each section sent as
     // soon as it loads, so a first Home shows its first shelves without
     // waiting for the slowest one.
     get("/home/stream") {
-        Metrics.recordRequest("home/stream")
-        if (!RateLimiter.check("home")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
-        val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
-        val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null || page < 1) {
-            call.respond(HttpStatusCode.BadRequest,
-                ErrorResponseDto(error = "invalid request", detail = "usage: /home/stream?plugin=<provider>&page=<n>"))
-            return@get
-        }
-        WorkerWarmth.recordUse(provider, Op.HOME)
-        val json = Json { encodeDefaults = true }
+        val page = (call.request.queryParameters["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
+        val provider = call.provider(pluginId) ?: return@get
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun send(event: HomeStreamEventDto) {
-                val text = ndjsonLine(json, HomeStreamEventDto.serializer(), event)
+                val text = ndjsonLine(streamJson, HomeStreamEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()
@@ -232,11 +208,6 @@ internal fun Route.mediaRoutes() {
     }
 
     get("/details") {
-        Metrics.recordRequest("details")
-        if (!RateLimiter.check("details")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@get
-        }
         val pluginId = call.request.queryParameters["plugin"].orEmpty()
         val url = call.request.queryParameters["url"].orEmpty()
         if (pluginId.isBlank() || url.isEmpty()) {
@@ -244,43 +215,23 @@ internal fun Route.mediaRoutes() {
                 HttpStatusCode.BadRequest,
                 ErrorResponseDto(
                     error = "invalid request",
-                    detail = "usage: /details?plugin=<provider>&url=<result url>[&refresh=1][&background=1]",
+                    detail = "usage: /details?plugin=<provider>&url=<result url>[&refresh=1]",
                 ),
             )
             return@get
         }
-        // 422, distinct from a malformed request: the provider is missing,
-        // disabled, or named by a title that two installations share.
-        val provider = ProviderExecutor.findProvider(pluginId)
-        if (provider == null) {
-            call.respond(
-                HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(pluginId)),
-            )
-            return@get
-        }
-
+        val provider = call.provider(pluginId) ?: return@get
         val refresh = call.request.queryParameters["refresh"] == "1"
-        // background=1: the app's own library fill, episode checks and pages
-        // loaded for a resting pointer, which aren't the user using the extension.
-        if (call.request.queryParameters["background"] != "1") WorkerWarmth.recordUse(provider, Op.DETAILS)
-        val details = try { ProviderExecutor.loadDetails(provider, url, refresh) }
-        catch (failure: OperationException) {
-            call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure.failure)),
-                ErrorResponseDto(failure.failure.publicMessage, failure = failure.failure))
-            return@get
+        // A page that another caller waits for goes on without this one.
+        call.withConnectionCancellation {
+            try { call.respond(ProviderExecutor.loadDetails(provider, url, refresh)) }
+            catch (failure: OperationException) { call.respondFailure(failure.failure) }
         }
-        call.respond(details)
     }
 
     // POST /links — episode data strings can be multi-KB; a GET URI cannot
     // carry them reliably (contract v2, ipc-api.md).
     post("/links") {
-        Metrics.recordRequest("links")
-        if (!RateLimiter.check("links")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<LinksRequestDto>()
         if (request.data.isEmpty()) {
             call.respond(
@@ -292,54 +243,33 @@ internal fun Route.mediaRoutes() {
             )
             return@post
         }
-        // 422, distinct from a malformed request: the provider isn't
-        // installed or is disabled. Download clients treat it as terminal.
-        val provider = ProviderExecutor.findProvider(request.plugin)
-        if (provider == null) {
-            call.respond(
-                HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(request.plugin)),
-            )
-            return@post
-        }
+        val provider = call.provider(request.plugin) ?: return@post
 
-        WorkerWarmth.recordUse(provider, Op.LINKS)
         call.withConnectionCancellation {
             val links: LinksResponseDto = ProviderExecutor.loadLinks(provider, request.data, refresh = request.refresh, budgetMs = request.budgetMs)
             val failure = links.failures.firstOrNull()
-            if (links.outcome == "failure" && failure != null) call.respond(HttpStatusCode.fromValue(OperationFailures.status(failure)),
-                ErrorResponseDto(failure.publicMessage, failure = failure))
-            else call.respond(links)
+            if (links.outcome == "failure" && failure != null) call.respondFailure(failure) else call.respond(links)
         }
     }
 
-    // POST /extract — extractor-only resolution for one URL (trailers).
+    // POST /extract — a trailer's address, resolved in the process of the extension that gave it.
     post("/extract") {
-        Metrics.recordRequest("extract")
-        if (!RateLimiter.check("links")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<ExtractRequestDto>()
         val target = request.url.trim()
         if (!(target.startsWith("https://", ignoreCase = true) || target.startsWith("http://", ignoreCase = true)) || target.length > 4096) {
             call.respond(
                 HttpStatusCode.BadRequest,
-                ErrorResponseDto(error = "invalid request", detail = "usage: POST /extract {\"url\": \"https://…\", \"referer\": null}"),
+                ErrorResponseDto(error = "invalid request", detail = "usage: POST /extract {\"plugin\": \"<provider>\", \"url\": \"https://…\", \"referer\": null}"),
             )
             return@post
         }
-        call.respond(ProviderExecutor.extract(target, request.referer))
+        val provider = call.provider(request.plugin) ?: return@post
+        call.withConnectionCancellation { call.respond(ExtractorRouter.extractFor(provider, target, request.referer)) }
     }
 
     // POST /links/stream — progressive NDJSON resolution. Each extractor result
     // is written the moment it is produced, so the client can start playback without waiting for the slowest extractor.
     post("/links/stream") {
-        Metrics.recordRequest("links/stream")
-        if (!RateLimiter.check("links")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<LinksRequestDto>()
         if (request.data.isEmpty()) {
             call.respond(
@@ -351,21 +281,12 @@ internal fun Route.mediaRoutes() {
             )
             return@post
         }
-        val provider = ProviderExecutor.findProvider(request.plugin)
-        if (provider == null) {
-            call.respond(
-                HttpStatusCode.UnprocessableEntity,
-                ErrorResponseDto(error = "provider unavailable", detail = ProviderExecutor.refuseUnavailable(request.plugin)),
-            )
-            return@post
-        }
-        WorkerWarmth.recordUse(provider, Op.LINKS)
+        val provider = call.provider(request.plugin) ?: return@post
 
-        val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: LinksStreamEventDto) {
-                val text = ndjsonLine(json, LinksStreamEventDto.serializer(), event)
+                val text = ndjsonLine(streamJson, LinksStreamEventDto.serializer(), event)
                 // Extractor callbacks fire from arbitrary threads.
                 synchronized(writer) {
                     try {
@@ -393,17 +314,11 @@ internal fun Route.mediaRoutes() {
     // POST /links/verify/start|stop — keep-alive for links that carry
     // extractorData while a download/playback uses them (VerifierJobs).
     post("/links/verify/start") {
-        Metrics.recordRequest("links/verify/start")
-        if (!RateLimiter.check("media")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<VerifierStartRequestDto>()
         call.respond(VerifierStartResponseDto(jobId = VerifierJobs.start(request.source, request.extractorData)))
     }
 
     post("/links/verify/stop") {
-        Metrics.recordRequest("links/verify/stop")
         val request = call.receive<VerifierStopRequestDto>()
         VerifierJobs.stop(request.jobId)
         call.respond(mapOf("status" to "ok"))
@@ -412,34 +327,12 @@ internal fun Route.mediaRoutes() {
     // POST /workers/pin|unpin — the player keeps its provider's worker
     // running while it is open.
     post("/workers/pin") {
-        Metrics.recordRequest("workers/pin")
         val request = call.receive<WorkerPinRequestDto>()
         val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
         call.respond(WorkerPinResponseDto(pinId = handle?.let { com.lagradost.macos.worker.WorkerPool.pin(it) }))
     }
 
-    // POST /workers/warm — starts the Home provider's worker while the app
-    // is still starting, so the first Home request finds it running.
-    post("/workers/warm") {
-        Metrics.recordRequest("workers/warm")
-        val request = call.receive<WorkerPinRequestDto>()
-        val handle = (ProviderExecutor.findProvider(request.provider) as? com.lagradost.macos.worker.RemoteProvider)?.handle
-        val warming = handle?.let { com.lagradost.macos.worker.WorkerPool.warm(it) } ?: false
-        call.respond(mapOf("status" to if (warming) "starting" else "unchanged"))
-    }
-
-    // POST /workers/library — how many library titles come from each
-    // provider; one of the things that decides which extensions stay running.
-    post("/workers/library") {
-        Metrics.recordRequest("workers/library")
-        val request = call.receive<WorkerLibraryRequestDto>()
-        com.lagradost.macos.worker.WorkerWarmth.libraryTitles = request.titles.entries
-            .filter { it.key.length <= 200 && it.value > 0 }.take(500).associate { it.key to it.value.coerceAtMost(100_000) }
-        call.respond(mapOf("status" to "ok"))
-    }
-
     post("/workers/unpin") {
-        Metrics.recordRequest("workers/unpin")
         val request = call.receive<WorkerUnpinRequestDto>()
         com.lagradost.macos.worker.WorkerPool.unpin(request.pinId)
         call.respond(mapOf("status" to "ok"))
@@ -448,20 +341,11 @@ internal fun Route.mediaRoutes() {
     // ---- Split-stream transport: per-resource headers for one playback session.
 
     post("/media/inspect") {
-        if (!RateLimiter.check("media")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val resource = call.receive<com.lagradost.macos.models.MediaRelayResourceDto>()
         call.respond(MediaRelay.inspect(MediaRelay.Resource(resource.url, resource.headers)))
     }
 
     post("/media/relay") {
-        Metrics.recordRequest("media/relay")
-        if (!RateLimiter.check("media")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<MediaRelayRequestDto>()
         val registration = try {
             MediaRelay.register(request.resources.map { MediaRelay.Resource(it.url, it.headers) })
@@ -478,7 +362,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/media/relay/revoke") {
-        Metrics.recordRequest("media/relay/revoke")
         MediaRelay.revoke(call.receive<MediaRelayRevokeRequestDto>().sessionId)
         call.respond(mapOf("status" to "ok"))
     }
@@ -492,17 +375,15 @@ internal fun Route.mediaRoutes() {
     head("/media/relay/{id}/{rest...}") { MediaRelay.serve(call, call.parameters["id"].orEmpty(), head = true, rest = relayRest(call)) }
 
     get("/solve/pending") {
-        Metrics.recordRequest("solve/pending")
         val waitMs = call.request.queryParameters["waitMs"]?.toLongOrNull() ?: 0
         call.respond(
-            PendingSignal.awaitSolve(waitMs) { SolveBridge.listPending() }.map { task ->
-                SolvePendingDto(taskId = task.taskId, targetUrl = task.targetUrl, ageMs = task.ageMs, userAgent = task.userAgent)
+            PendingSignal.awaitNonEmpty(waitMs) { SolveBridge.listPending() }.map { task ->
+                SolvePendingDto(taskId = task.taskId, targetUrl = task.targetUrl)
             },
         )
     }
 
     post("/solve-callback") {
-        Metrics.recordRequest("solve-callback")
         val request = call.receive<SolveCallbackRequestDto>()
         val completed = SolveBridge.complete(request.taskId, request.targetUrl, request.cookies)
         if (completed) {
@@ -516,7 +397,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/solve-failed") {
-        Metrics.recordRequest("solve-failed")
         val request = call.receive<SolveFailedRequestDto>()
         if (SolveBridge.fail(request.taskId)) {
             call.respond(mapOf("status" to "ok"))
@@ -529,7 +409,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/solve-passed") {
-        Metrics.recordRequest("solve-passed")
         if (SolveBridge.passedByPerson(call.receive<SolvePassedRequestDto>().targetUrl)) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.BadRequest, ErrorResponseDto(error = "invalid request", detail = "targetUrl must be an HTTPS URL"))
     }
@@ -537,18 +416,15 @@ internal fun Route.mediaRoutes() {
     // ---- Native JavaScript media resolution: the app runs pages in WebKit for WebViewResolver.
 
     get("/media/pending") {
-        Metrics.recordRequest("media/pending")
         val waitMs = call.request.queryParameters["waitMs"]?.toLongOrNull() ?: 0
-        call.respond(PendingSignal.awaitMedia(waitMs) { MediaResolveBridge.pending() })
+        call.respond(PendingSignal.awaitNonEmpty(waitMs) { MediaResolveBridge.pending() })
     }
 
     post("/media/observe") {
-        Metrics.recordRequest("media/observe")
         call.respond(MediaResolveBridge.observe(call.receive<MediaObserveRequestDto>()))
     }
 
     post("/media/complete") {
-        Metrics.recordRequest("media/complete")
         if (MediaResolveBridge.complete(call.receive<MediaCompleteRequestDto>())) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown task"))
     }
@@ -562,24 +438,20 @@ internal fun Route.mediaRoutes() {
      * refuses to load such content without it.
      */
     get("/webview/egress") {
-        Metrics.recordRequest("webview/egress")
         call.respond(com.lagradost.macos.worker.WorkerEgressProxy.webContent.settings)
     }
 
     get("/webview/pending") {
-        Metrics.recordRequest("webview/pending")
         val waitMs = call.request.queryParameters["waitMs"]?.toLongOrNull() ?: 0
-        call.respond(PendingSignal.awaitWebView(waitMs) { WebViewSessionBridge.pending() })
+        call.respond(PendingSignal.awaitNonEmpty(waitMs) { WebViewSessionBridge.pending() })
     }
 
     post("/webview/complete") {
-        Metrics.recordRequest("webview/complete")
         if (WebViewSessionBridge.complete(call.receive<WebViewResultDto>())) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown command"))
     }
 
     post("/webview/event") {
-        Metrics.recordRequest("webview/event")
         if (WebViewSessionBridge.event(call.receive<WebViewEventDto>())) call.respond(mapOf("status" to "ok"))
         else call.respond(HttpStatusCode.NotFound, ErrorResponseDto(error = "unknown session"))
     }
@@ -587,22 +459,15 @@ internal fun Route.mediaRoutes() {
     // ---- Network settings
 
     get("/settings/network") {
-        Metrics.recordRequest("settings/network")
         call.respond(networkSettingsDto())
     }
 
     post("/settings/network") {
-        Metrics.recordRequest("settings/network")
-        if (!RateLimiter.check("write")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited"))
-            return@post
-        }
         val request = call.receive<NetworkSettingsDto>()
         val requested = DaemonState.NetworkSettings(
             dns = request.dns,
             customDohUrl = request.customDohUrl,
             httpCacheMb = request.httpCacheMb,
-            retryOnNetworkError = request.retryOnNetworkError,
             // Older clients do not send it: keep what the user chose.
             githubMirror = request.githubMirror ?: NetworkSetup.current.githubMirror,
         )
@@ -622,7 +487,6 @@ internal fun Route.mediaRoutes() {
     }
 
     post("/settings/network/clearCache") {
-        Metrics.recordRequest("settings/network/clearCache")
         NetworkSetup.clearCache()
         // Every worker keeps its own cache.
         com.lagradost.macos.worker.WorkerPool.clearHttpCaches()
@@ -630,12 +494,13 @@ internal fun Route.mediaRoutes() {
         call.respond(networkSettingsDto())
     }
 
+    // The app says so when the network changed or came back, and on wake.
+    post("/network/changed") {
+        NetworkSetup.networkChanged()
+        call.respond(mapOf("status" to "ok"))
+    }
+
     post("/network/test") {
-        Metrics.recordRequest("network/test")
-        if (!RateLimiter.check("diagnose")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited", detail = "wait a few seconds between tests"))
-            return@post
-        }
         val request = call.receive<ConnectivityTestRequestDto>()
         val targets = ProviderExecutor.providers(request.providers.ifEmpty { null })
             .map { it.name to it.mainUrl }
@@ -645,41 +510,26 @@ internal fun Route.mediaRoutes() {
 
     // NDJSON: one result per provider as it finishes, then "done".
     post("/test/run") {
-        Metrics.recordRequest("test/run")
-        if (!RateLimiter.check("diagnose")) {
-            call.respond(HttpStatusCode.TooManyRequests, ErrorResponseDto(error = "rate limited", detail = "a test run just finished — wait a few seconds"))
-            return@post
-        }
         val request = call.receive<ProviderTestRequestDto>()
         val providers = ProviderExecutor.providers(request.providers.ifEmpty { null })
         val query = request.query?.trim()?.take(100)?.ifEmpty { null } ?: ProviderTester.DEFAULT_QUERY
-        val json = Json { encodeDefaults = true }
         call.respondTextWriter(contentType = ContentType("application", "x-ndjson")) {
             val writer = this
             fun emit(event: ProviderTestEventDto) {
-                val text = ndjsonLine(json, ProviderTestEventDto.serializer(), event)
+                val text = ndjsonLine(streamJson, ProviderTestEventDto.serializer(), event)
                 synchronized(writer) {
                     writer.write(text)
                     writer.flush()
                 }
             }
-            ProviderTester.runAll(providers, query) { emit(ProviderTestEventDto(type = "result", result = it)) }
+            call.withConnectionCancellation {
+                ProviderTester.runAll(providers, query) { emit(ProviderTestEventDto(type = "result", result = it)) }
+            }
             emit(ProviderTestEventDto(type = "done", total = providers.size))
         }
     }
 
-    /** Redacted support bundle; the client saves it where the user chooses. */
-    get("/diagnostics/export") {
-        Metrics.recordRequest("diagnostics/export")
-        val health = com.lagradost.macos.models.HealthDto(
-            uptimeMs = System.currentTimeMillis() - Metrics.startedAtMs,
-            providersLoaded = PluginBridge.allProviders().size,
-        )
-        call.respondText(DiagnosticsExport.build(health).toString(), ContentType.Application.Json)
-    }
-
     get("/diagnostics") {
-        Metrics.recordRequest("diagnostics")
         call.respond(Metrics.snapshot())
     }
 }
@@ -690,7 +540,6 @@ private fun networkSettingsDto(): NetworkSettingsDto {
         dns = current.dns,
         customDohUrl = current.customDohUrl,
         httpCacheMb = current.httpCacheMb,
-        retryOnNetworkError = current.retryOnNetworkError,
         githubMirror = current.githubMirror,
         resolvers = com.lagradost.macos.network.DohProvider.entries.map { ResolverOptionDto(it.id, it.label, it.filtering) },
         cacheSizeBytes = NetworkSetup.cacheSizeBytes() + com.lagradost.macos.worker.WorkerPool.httpCacheBytes(),

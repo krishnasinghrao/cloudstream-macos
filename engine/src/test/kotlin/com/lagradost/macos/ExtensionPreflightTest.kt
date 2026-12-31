@@ -15,7 +15,6 @@ import kotlin.test.*
 class ExtensionPreflightTest {
     @BeforeTest fun before() {
         ExtensionTestSupport.resetHome()
-        RateLimiter.resetForTest()
         DaemonLock.resetForTest()
         runBlocking { ExtensionTestSupport.use(InstallationManager(FakeRuntime(), SignedCatalogFixture("https://preflight.invalid/repo.json").publish(emptyMap(), 1))) }
     }

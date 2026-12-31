@@ -67,7 +67,7 @@ struct PosterCandidate: Equatable {
     }
 
     init?(data: Data, sourceURL: String?) {
-        guard let size = CustomPosterFiles.pixelSize(of: data) else { return nil }
+        guard let size = BoundedImageDecoder.pixelSize(of: data) else { return nil }
         self.data = data
         self.size = size
         self.sourceURL = sourceURL

@@ -260,12 +260,10 @@ struct SettingsView: View {
 
     // MARK: - Library
 
-    @State private var confirmClearHistory = false
     @State private var confirmResetSuggestions = false
 
     private var libraryTab: some View {
         @Bindable var preferences = appState.preferences
-        let stats = LibraryStore.shared.readForDisplay(or: LibraryStore.WatchStats(), { try LibraryStore.shared.watchStats() })
 
         return Form {
             Section {
@@ -332,22 +330,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Watch History") {
-                LabeledContent("Titles", value: stats.titles.formatted())
-                LabeledContent("Episodes watched", value: stats.episodesWatched.formatted())
-                LabeledContent("Movies watched", value: stats.moviesWatched.formatted())
-                LabeledContent("Time watched", value: Duration.seconds(stats.secondsWatched)
-                    .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
-                if stats.unownedEntries > 0 {
-                    Text("\(stats.unownedEntries) more entries belong to titles that are no longer stored. Clearing history removes them.")
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("Clear History") {
-                    Button("Clear…", role: .destructive) { confirmClearHistory = true }
-                        .disabled(stats.titles == 0 && stats.unownedEntries == 0)
-                }
-                .help("Removes every resume position and watched mark. Library lists and favorites are kept.")
-            }
+            WatchHistorySection()
         }
         .formStyle(.grouped)
         .confirmationDialog("Reset suggestions?", isPresented: $confirmResetSuggestions) {
@@ -355,15 +338,7 @@ struct SettingsView: View {
         } message: {
             Text("Titles marked Not Interested can be suggested again, and CloudStream forgets which title pages you opened. Your library and history stay.")
         }
-        .confirmationDialog("Clear all watch history?", isPresented: $confirmClearHistory) {
-            Button("Clear History", role: .destructive) { LibraryStore.shared.perform { try LibraryStore.shared.clearAllWatchHistory() } }
-        } message: {
-            Text("Resume positions and watched marks for every title are removed. This can't be undone.")
-        }
-        .onLock {
-            confirmResetSuggestions = false
-            confirmClearHistory = false
-        }
+        .onLock { confirmResetSuggestions = false }
     }
 
     // MARK: - Downloads
@@ -417,7 +392,8 @@ struct SettingsView: View {
             } header: {
                 Text("Transfers")
             } footer: {
-                Text("Subtitles in your subtitle language (\(appState.preferences.subtitleLanguage)) are saved next to each download.")
+                Text(appState.preferences.preferredSubtitleLanguages.first.map { "Subtitles in your first subtitle language (\($0)) are saved next to each download." }
+                    ?? "No subtitles are saved with downloads: your list of subtitle languages is empty.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -461,17 +437,6 @@ struct SettingsView: View {
                     .disabled(!appState.isEngineReady)
                     .help("Adds Install from File… to Extensions. Local extensions are not verified by any repository, start disabled, and stop loading when this is turned off.")
                 }
-
-                LabeledContent("Diagnostics") {
-                    Button("Export Diagnostics…") {
-                        Task {
-                            if let message = await DiagnosticsExporter.export(appState: appState) {
-                                appState.presentError(message)
-                            }
-                        }
-                    }
-                }
-                .help("Saves a support file with your extension setup and recent engine events. Passwords, cookies and tokens are removed.")
             }
 
             MCPSettingsSection()
@@ -639,5 +604,40 @@ struct StorageSettingsView: View {
         await refresh()
         try? await Task.sleep(for: .seconds(2))
         clearedAll = false
+    }
+}
+
+/// A view of its own: it reads the whole history, which a switch or a slider
+/// elsewhere in Settings must not do again.
+private struct WatchHistorySection: View {
+    @State private var stats = LibraryStore.WatchStats()
+    @State private var confirmClear = false
+
+    var body: some View {
+        Section("Watch History") {
+            LabeledContent("Titles", value: stats.titles.formatted())
+                .task(id: LibraryStore.shared.version) {
+                    stats = LibraryStore.shared.readForDisplay(or: LibraryStore.WatchStats(), { try LibraryStore.shared.watchStats() })
+                }
+            LabeledContent("Episodes watched", value: stats.episodesWatched.formatted())
+            LabeledContent("Movies watched", value: stats.moviesWatched.formatted())
+            LabeledContent("Time watched", value: Duration.seconds(stats.secondsWatched)
+                .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
+            if stats.unownedEntries > 0 {
+                Text("\(stats.unownedEntries) more entries belong to titles that are no longer stored. Clearing history removes them.")
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("Clear History") {
+                Button("Clear…", role: .destructive) { confirmClear = true }
+                    .disabled(stats.titles == 0 && stats.unownedEntries == 0)
+            }
+            .help("Removes every resume position and watched mark. Library lists and favorites are kept.")
+            .confirmationDialog("Clear all watch history?", isPresented: $confirmClear) {
+                Button("Clear History", role: .destructive) { LibraryStore.shared.perform { try LibraryStore.shared.clearAllWatchHistory() } }
+            } message: {
+                Text("Resume positions and watched marks for every title are removed. This can't be undone.")
+            }
+            .onLock { confirmClear = false }
+        }
     }
 }

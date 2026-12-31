@@ -963,13 +963,6 @@ final class StillImageCache {
         cache.totalCostLimit = Self.byteLimit
     }
 
-    /// Bytes of the decoded pixels.
-    static func cost(of image: NSImage) -> Int {
-        let pixels = image.representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
-        let points = Int(image.size.width * image.size.height)
-        return max(1, pixels, points) * 4
-    }
-
     func cached(at url: URL) -> NSImage? {
         cache.object(forKey: url as NSURL)
     }
@@ -980,7 +973,7 @@ final class StillImageCache {
         if let cached = cache.object(forKey: url as NSURL) { return cached }
         var image = await GalleryFiles.load(url, maxDimension: maxDimension)
         if image == nil, let fallback { image = await GalleryFiles.load(fallback, maxDimension: maxDimension) }
-        if let image { cache.setObject(image, forKey: url as NSURL, cost: Self.cost(of: image)) }
+        if let image { cache.setObject(image, forKey: url as NSURL, cost: ImageMemoryBox.decodedCost(of: image)) }
         return image
     }
 }

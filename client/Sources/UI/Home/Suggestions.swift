@@ -587,7 +587,7 @@ private struct HeroBackdrop: View {
         .frame(height: size.height)
         .clipped()
         .accessibilityHidden(true)
-        .task(id: request) { await loader.load(request, urgent: true) }
+        .loadsArtwork(request, with: loader, urgent: true)
     }
 
     /// Cut, when it has to be, at the bottom: faces are in the upper half.

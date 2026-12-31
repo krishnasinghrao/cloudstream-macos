@@ -96,15 +96,58 @@ class FactCheckRegressionTest {
         DaemonState.update { it.copy(extensionSettings = it.extensionSettings.copy(autoUpdate = true)) }
 
         val synced = mutableListOf<String>()
-        val result = assertNotNull(BackgroundRefresh.runOnce { synced += it })
+        val result = assertNotNull(BackgroundRefresh.runOnce(sevenHoursLater) { synced += it })
         assertEquals(listOf(repo.url), synced)
         assertEquals(listOf("Ext"), result.updated)
         assertEquals(ArtifactDigest.sha256(newer), DaemonState.snapshot().installations[record.id]?.artifactHash)
         assertEquals(result.at, effectiveSettings().lastBackgroundRefresh?.at)
 
         DaemonRuntime.resetForTest(LaunchOptions(safeMode = true))
-        assertNull(BackgroundRefresh.runOnce { error("must not sync in safe mode") })
+        assertNull(BackgroundRefresh.runOnce(sevenHoursLater) { error("must not sync in safe mode") })
         BackgroundRefresh.resetForTest()
+    }
+
+    private val sevenHoursLater = System.currentTimeMillis() + 7 * 60 * 60_000L
+
+    @Test fun `an update that waited is applied and named without another sync`() = runBlocking<Unit> {
+        repo.publish(mapOf("Ext" to artifact), revision = 1, version = 1)
+        manager().install(repo.url, "Ext")
+        val fetch = repo.publish(mapOf("Ext" to "fact check extension v2".toByteArray()), revision = 2, version = 2)
+        ExtensionTestSupport.use(InstallationManager(FakeRuntime(), fetch))
+        DaemonState.update { it.copy(extensionSettings = it.extensionSettings.copy(autoUpdate = true)) }
+        try {
+            BackgroundRefresh.inUse = { true }
+            val first = assertNotNull(BackgroundRefresh.runOnce(sevenHoursLater) {
+                DaemonState.update { state -> state.copy(repos = state.repos.map { it.copy(lastSyncedAt = sevenHoursLater, lastAttemptAt = sevenHoursLater) }) }
+            })
+            assertEquals(listOf("Ext"), first.deferred)
+            assertNull(BackgroundRefresh.runOnce(sevenHoursLater + 20 * 60_000L) { error("nothing is due") }, "still in use")
+            BackgroundRefresh.inUse = { false }
+            val second = assertNotNull(BackgroundRefresh.runOnce(sevenHoursLater + 40 * 60_000L) { error("nothing is due") })
+            assertEquals(listOf("Ext"), second.updated)
+            assertEquals(listOf("Ext"), effectiveSettings().lastBackgroundRefresh?.updated, "the app can say so")
+            assertNull(BackgroundRefresh.runOnce(sevenHoursLater + 60 * 60_000L) { error("nothing is due") })
+            assertNotNull(BackgroundRefresh.runOnce(sevenHoursLater + 8 * 60 * 60_000L) { throw java.io.IOException("unreachable") })
+            assertEquals(listOf("Ext"), effectiveSettings().lastBackgroundRefresh?.updated, "a run without updates hides none")
+        } finally { BackgroundRefresh.resetForTest() }
+    }
+
+    @Test fun `a repository is asked again when its catalog is old, and after a failure not for twenty minutes`() = runBlocking<Unit> {
+        val now = 1_800_000_000_000L
+        val hour = 60 * 60_000L
+        val repos = mapOf("fresh" to DaemonState.PersistedRepository("https://fresh.invalid/r.json", lastSyncedAt = now - hour),
+            "old" to DaemonState.PersistedRepository("https://old.invalid/r.json", lastSyncedAt = now - 7 * hour, lastAttemptAt = now - 7 * hour),
+            "failed" to DaemonState.PersistedRepository("https://failed.invalid/r.json", lastSyncedAt = now - 7 * hour, lastAttemptAt = now - 19 * 60_000L),
+            "ahead" to DaemonState.PersistedRepository("https://ahead.invalid/r.json", lastSyncedAt = now + hour, lastAttemptAt = now + hour))
+        DaemonState.update { state -> state.copy(repos = repos.values.toList()) }
+        val visited = mutableListOf<String>()
+        try {
+            BackgroundRefresh.runOnce(now) { visited += it }
+            assertEquals(listOf("old", "ahead").map { repos.getValue(it).url }, visited, "a time ahead of the clock says nothing")
+            visited.clear()
+            BackgroundRefresh.runOnce(now + 2 * 60_000L) { visited += it }
+            assertTrue(repos.getValue("failed").url in visited)
+        } finally { BackgroundRefresh.resetForTest() }
     }
 
     @Test fun `a repository that times out is one failure and only cancellation ends the refresh`() = runBlocking<Unit> {

@@ -39,6 +39,9 @@ for DASH nobody can tell, so it always counts.
 **A second source leaves the line alone** while the first still sends half of what
 it plays ([ADR-0033](0033-standby-player.md)).
 
+*Amended 2026-12-31:* no second source loads any more ([ADR-0038](0038-one-source-at-a-time.md)).
+The 20 seconds for a stream on its way stay.
+
 **The player test set has such a server**: far away, 4 Mbit/s, with a header it
 insists on.
 

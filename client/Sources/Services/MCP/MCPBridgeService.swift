@@ -161,7 +161,7 @@ final class MCPBridgeService {
     /// Replaces the client token; every configured client must be updated. Nil when the Keychain refused it.
     @discardableResult
     func rotateToken() -> String? {
-        let token = MCPTokenStore.generateToken()
+        let token = SecurityVault.makeToken()
         if activeTokenOverride != nil {
             activeTokenOverride = token
         } else {
@@ -215,7 +215,10 @@ final class MCPBridgeService {
             tokenError = nil
             tokenFingerprint = MCPTokenStore.clientFingerprint(token)
         } else {
-            rotateToken()
+            // Without a saved token every request would be refused: the server
+            // waits, and starts once one can be made in Settings.
+            isWaitingForToken = true
+            return rotateToken() != nil
         }
         return true
     }
@@ -312,7 +315,7 @@ final class MCPBridgeService {
             if listenerUsesRememberedPort {
                 // Another program took the remembered port: any free one will do.
                 listenerUsesRememberedPort = false
-                rememberedPortWasTaken = true
+                if case .posix(.EADDRINUSE) = error { rememberedPortWasTaken = true }
                 DaemonLog.client("mcp.port_taken", fields: ["error": error.localizedDescription])
                 startListener(port: nil)
                 return
@@ -380,8 +383,6 @@ final class MCPBridgeService {
         }
 
         switch (request.method, request.path) {
-        case ("GET", "/mcp/tools"):
-            return .json(200, "OK", toolHandler.definitions)
         case ("POST", "/mcp/call"):
             guard request.body.count <= MCPLimits.maxBridgeRequestBytes else {
                 return .error(413, "Payload Too Large", "Request body exceeds 256 KiB.")
@@ -390,14 +391,23 @@ final class MCPBridgeService {
                   !call.name.isEmpty else {
                 return .error(400, "Bad Request", "Malformed tool call payload.")
             }
-            return await handleToolCall(call, clientId: clientId, token: providedToken, isCallerPresent: isCallerPresent)
+            let response = await handleToolCall(call, clientId: clientId, token: providedToken, isCallerPresent: isCallerPresent)
+            let answer = HTTPResponse.json(200, "OK", response)
+            guard answer.body.count <= MCPLimits.maxBridgeResponseBytes else {
+                return .json(200, "OK", MCPToolCallResponse(
+                    ok: false, tool: response.tool, tier: response.tier, outcome: "response_too_large",
+                    payload: .object(["maxBytes": .int(MCPLimits.maxBridgeResponseBytes)]),
+                    error: "The result was larger than 2 MiB; ask for fewer items with limit."
+                ))
+            }
+            return answer
         case ("POST", Self.streamableHTTPPath):
             return await handleStreamableHTTP(request, clientId: clientId, token: providedToken, isCallerPresent: isCallerPresent)
         case (_, Self.streamableHTTPPath):
             // No standalone event stream and no sessions to end: every message is its own POST.
             return .error(405, "Method Not Allowed", "Send MCP messages with POST.")
-        case (_, "/mcp/tools"), (_, "/mcp/call"):
-            return .error(405, "Method Not Allowed", "Use GET /mcp/tools or POST /mcp/call.")
+        case (_, "/mcp/call"):
+            return .error(405, "Method Not Allowed", "Use POST /mcp/call.")
         default:
             return .error(404, "Not Found", "Unknown MCP bridge endpoint.")
         }
@@ -466,20 +476,14 @@ final class MCPBridgeService {
         }
         defer { httpCalls[callID] = nil }
 
-        let tools = toolHandler.definitions
         let backend = MCPInProcessBackend(
-            tools: tools,
             call: { [weak self] name, arguments in
                 guard let self else { throw MCPBackendError.bridgeUnavailable }
-                let response = await self.handleToolCall(MCPToolCallRequest(name: name, arguments: arguments), clientId: clientId, token: token,
-                                                         isCallerPresent: { isCallerPresent() && !cancelled.isSet })
-                guard let decoded = try? JSONDecoder().decode(MCPToolCallResponse.self, from: response.body) else {
-                    throw MCPBackendError.badResponse
-                }
-                return decoded
+                return await self.handleToolCall(MCPToolCallRequest(name: name, arguments: arguments), clientId: clientId, token: token,
+                                                 isCallerPresent: { isCallerPresent() && !cancelled.isSet })
             }
         )
-        let server = MCPJSONRPCServer(backend: backend, fallbackTools: tools, inlineToolCalls: true) { _ in }
+        let server = MCPJSONRPCServer(backend: backend, inlineToolCalls: true) { _ in }
         guard let answer = await server.handleLine(request.body) else {
             // A notification or a client's response: accepted, nothing to say.
             return HTTPResponse(status: 202, reason: "Accepted", body: Data())
@@ -525,7 +529,7 @@ final class MCPBridgeService {
 
     private func handleToolCall(
         _ call: MCPToolCallRequest, clientId: String, token: String, isCallerPresent: @escaping @Sendable () -> Bool
-    ) async -> HTTPResponse {
+    ) async -> MCPToolCallResponse {
         let start = ContinuousClock.now
         func elapsedMs() -> Int {
             let d = start.duration(to: ContinuousClock.now)
@@ -535,20 +539,20 @@ final class MCPBridgeService {
         guard let definition = toolHandler.definition(named: call.name) else {
             let name = MCPAuditLog.sanitize(call.name)
             auditLog.record(tool: name, tier: .readOnly, outcome: "unknown_tool", clientId: clientId, durationMs: elapsedMs())
-            return .json(200, "OK", MCPToolCallResponse(
+            return MCPToolCallResponse(
                 ok: false, tool: name, tier: .readOnly, outcome: "unknown_tool",
                 payload: .object([:]), error: "Unknown tool: \(name)"
-            ))
+            )
         }
 
         var buckets = [definition.tier.label]
         if definition.openWorld { buckets.append(MCPRateLimiter.networkBucket) }
         guard await rateLimiter.tryAcquire(buckets: buckets) else {
             auditLog.record(tool: definition.name, tier: definition.tier, outcome: "rate_limited", clientId: clientId, durationMs: elapsedMs())
-            return .json(200, "OK", MCPToolCallResponse(
+            return MCPToolCallResponse(
                 ok: false, tool: definition.name, tier: definition.tier, outcome: "rate_limited",
                 payload: .object([:]), error: "Too many \(definition.tier.displayName.lowercased()) calls; wait a few seconds and try again."
-            ))
+            )
         }
 
         let generation = lockGeneration()
@@ -564,7 +568,7 @@ final class MCPBridgeService {
             confirm: { request in await prompt(request, stillAuthorized) },
             stillAuthorized: stillAuthorized
         )
-        var response = await toolHandler.dispatch(call: call, context: context)
+        var response = await toolHandler.dispatch(definition, arguments: call.arguments ?? [:], context: context)
         if definition.tier == .readOnly || response.outcome == "dry_run", response.ok, !stillAuthorized() {
             // What was read while the engine answered isn't shown to a client that may no longer see it;
             // a preview quotes the library as well.
@@ -581,22 +585,7 @@ final class MCPBridgeService {
             clientId: clientId,
             durationMs: elapsedMs()
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let encoded = try? encoder.encode(response) else {
-            return .json(200, "OK", MCPToolCallResponse(
-                ok: false, tool: definition.name, tier: definition.tier, outcome: "error",
-                payload: .object([:]), error: "CloudStream couldn't encode this result."
-            ))
-        }
-        guard encoded.count <= MCPLimits.maxBridgeResponseBytes else {
-            return .json(200, "OK", MCPToolCallResponse(
-                ok: false, tool: definition.name, tier: definition.tier, outcome: "response_too_large",
-                payload: .object(["maxBytes": .int(MCPLimits.maxBridgeResponseBytes)]),
-                error: "The result was larger than 2 MiB; ask for fewer items with limit."
-            ))
-        }
-        return HTTPResponse(status: 200, reason: "OK", body: encoded)
+        return response
     }
 
     private static func headerValue(_ lowercasedName: String, in headers: [String: String]) -> String? {
@@ -843,10 +832,7 @@ final class MCPBridgeConnection: @unchecked Sendable {
 
 /// The app's own tools behind a JSON-RPC server, for `POST /mcp`.
 struct MCPInProcessBackend: MCPBackendClient {
-    let tools: [MCPToolDefinition]
     let call: @Sendable (String, [String: MCPJSONValue]?) async throws -> MCPToolCallResponse
-
-    func listTools() async throws -> [MCPToolDefinition] { tools }
 
     func callTool(name: String, arguments: [String: MCPJSONValue]?) async throws -> MCPToolCallResponse {
         try await call(name, arguments)

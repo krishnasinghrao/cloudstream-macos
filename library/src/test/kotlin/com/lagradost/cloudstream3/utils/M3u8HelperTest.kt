@@ -60,6 +60,34 @@ class M3u8HelperTest {
         appendLine("#EXT-X-ENDLIST")
     }
 
+    private fun resource(name: String) = requireNotNull(javaClass.getResourceAsStream("/$name")).use { it.readBytes() }
+
+    /** The app's tests read the same file: what comes out here is what its player gets. */
+    @Test
+    fun aStreamWithSeveralQualitiesStaysWhole() = runBlocking {
+        routes["/show/master.m3u8"] = resource("several-qualities.m3u8")
+        val address = "http://$host/show/master.m3u8"
+        val links = M3u8Helper.generateM3u8("site", address, "http://$host/", headers = mapOf("X-Own" to "1"))
+        assertEquals(listOf(address to 1080), links.map { it.url to it.quality })
+        assertEquals("1", links.single().headers["X-Own"])
+
+        // One by one only those that have their sound, and here that is apart.
+        val stream = M3u8Helper.M3u8Stream(address)
+        assertEquals(listOf(address), M3u8Helper2.m3u8Generation(stream, returnThis = false).map { it.streamUrl })
+        routes["/show/muxed.m3u8"] = String(resource("several-qualities.m3u8")).replace(Regex("#EXT-X-MEDIA:.*\n|,AUDIO=\"sound\""), "").encodeToByteArray()
+        val muxed = M3u8Helper2.m3u8Generation(M3u8Helper.M3u8Stream("http://$host/show/muxed.m3u8"), returnThis = false)
+        assertEquals(setOf(360, 720, 1080), muxed.map { it.quality }.toSet())
+        assertTrue(muxed.all { it.streamUrl.endsWith("/index.m3u8") })
+    }
+
+    @Test
+    fun aPlaylistOfPiecesKeepsItsQualityAndAnythingElseIsLeftOut() = runBlocking {
+        val pieces = M3u8Helper.M3u8Stream("http://$host/a/b/index.m3u8", quality = 720)
+        assertEquals(listOf(pieces), M3u8Helper2.m3u8Generation(pieces))
+        routes["/page.html"] = "<html></html>".encodeToByteArray()
+        assertEquals(emptyList(), M3u8Helper2.m3u8Generation(M3u8Helper.M3u8Stream("http://$host/page.html")))
+    }
+
     @Test
     fun hslLazyResolvesSegmentUrlsAgainstPlaylistUrl() = runBlocking {
         val data = M3u8Helper2.hslLazy(

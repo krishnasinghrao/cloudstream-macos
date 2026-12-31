@@ -2,6 +2,7 @@ package com.lagradost.macos
 
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.runBlocking
@@ -105,6 +106,28 @@ class LinkIntakeTest {
         assertNull(other?.headers?.get("Cookie"), "another host never receives them, even with that site as referer")
         val plain = LinkIntake().link(newExtractorLink("Src", "Name", "http://site.example/v.m3u8", ExtractorLinkType.M3U8))
         assertFalse(plain?.headers?.get("Cookie").orEmpty().contains("cf_clearance"), "clearance is never sent without HTTPS")
+    }
+
+    @Test fun `a link or an answer with too much text is refused, the next link kept`() = runBlocking<Unit> {
+        val intake = LinkIntake()
+        fun data(length: Int) = "https://example.com/v.m3u8?data=" + "a".repeat(length)
+        assertNull(intake.link(newExtractorLink("Src", "Name", data(AnswerText.MAX_LINK_CHARS), ExtractorLinkType.M3U8)))
+        assertEquals("invalid", intake.skipped.single().reason)
+        val long = intake.link(newExtractorLink("S".repeat(900), "N".repeat(900), data(300_000), ExtractorLinkType.M3U8))
+        assertEquals(500, long?.name?.length)
+        assertEquals(500, long?.source?.length)
+
+        val kept = (1..20).count { intake.link(newExtractorLink("Src", "Name", data(500_000), ExtractorLinkType.M3U8)) != null }
+        assertEquals((AnswerText.MAX_ANSWER_CHARS - 300_000) / 500_100, kept)
+        assertNotNull(intake.link(newExtractorLink("Src", "Name", "https://example.com/v.m3u8", ExtractorLinkType.M3U8)))
+    }
+
+    @Test fun `a subtitle keeps the headers its host needs, both ways`() = runBlocking<Unit> {
+        val headers = mapOf("Referer" to "https://site.example/")
+        val dto = assertNotNull(LinkIntake().subtitle(newSubtitleFile("English", "https://subs.example/en.vtt") { this.headers = headers }))
+        assertEquals(headers, dto.headers)
+        assertEquals(headers, ExtractorRouter.toSubtitleFile(dto).headers)
+        assertEquals(emptyMap(), LinkIntake().subtitle(newSubtitleFile("English", "https://subs.example/en.vtt"))?.headers)
     }
 
     @Test fun `a jar that throws never loses the link`() = runBlocking<Unit> {

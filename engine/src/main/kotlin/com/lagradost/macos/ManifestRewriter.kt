@@ -81,7 +81,7 @@ internal object ManifestRewriter {
     private fun absolute(base: URI, reference: String): String {
         val clean = MediaResourcePolicy.normalizedReference(reference)
         val resolved = runCatching { base.resolve(clean) }.getOrNull() ?: throw Unsupported("reference")
-        if (resolved.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || resolved.host == null) throw Unsupported("scheme")
+        if (resolved.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || MediaResourcePolicy.host(resolved) == null) throw Unsupported("scheme")
         return resolved.toString()
     }
 
@@ -104,6 +104,10 @@ internal object ManifestRewriter {
     /** Attributes that may hold a segment URL (or a SegmentTemplate pattern). */
     private val segmentAttributes = listOf("media", "initialization", "sourceURL", "href", "index")
 
+    /** Whether [value] would leave the relay's own directory: a whole URL, or one that starts at its host (`//cdn…`) or path (`/video…`). */
+    private fun leavesDirectory(value: String): Boolean =
+        value.startsWith("http://", true) || value.startsWith("https://", true) || value.startsWith("/")
+
     /**
      * An absolute segment URL or template as a relay path. A template's
      * identifiers (`$Number$`, `$RepresentationID$`, `$Number%05d$`…) are not
@@ -112,7 +116,12 @@ internal object ManifestRewriter {
      * player still expands the template, and the relay serves only paths
      * below that directory (credentials only on the manifest's own origin).
      */
-    private fun absoluteSegment(value: String, base: URI, map: (String) -> String): String {
+    private fun absoluteSegment(reference: String, base: URI, map: (String) -> String): String {
+        val value = when {
+            reference.startsWith("//") -> "${base.scheme}:$reference"
+            reference.startsWith("/") -> "${base.scheme}://${base.rawAuthority}$reference"
+            else -> reference
+        }
         val firstIdentifier = value.indexOf('$')
         if (firstIdentifier < 0) return map(absolute(base, value))
         val schemeEnd = value.indexOf("://") + 3
@@ -168,7 +177,7 @@ internal object ManifestRewriter {
         for (element in elements) {
             for (attribute in segmentAttributes) {
                 val value = element.getAttribute(attribute)
-                if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
+                if (leavesDirectory(value)) {
                     element.setAttribute(attribute, absoluteSegment(value, base, map))
                 }
             }
@@ -181,10 +190,9 @@ internal object ManifestRewriter {
         var topLevel = false
         for (element in elements.filter { it.localName == "BaseURL" || it.localName == "Location" }) {
             val value = element.textContent.trim()
-            val absoluteValue = value.startsWith("http://", true) || value.startsWith("https://", true)
             val atTop = element.parentNode === mpd
             if (atTop && element.localName == "BaseURL") topLevel = true
-            if (absoluteValue || atTop) element.textContent = map(absolute(base, value))
+            if (atTop || leavesDirectory(value)) element.textContent = map(absolute(base, value))
         }
         if (!topLevel) {
             val baseUrl = document.createElementNS(mpd.namespaceURI, mpd.prefix?.let { "$it:BaseURL" } ?: "BaseURL")

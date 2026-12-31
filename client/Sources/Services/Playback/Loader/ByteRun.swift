@@ -53,13 +53,8 @@ final class ByteRun {
         }
     }
 
-    /// A run that arrived at `start` drops what another already covers.
-    func skip(to position: Int64) {
-        guard position > base else { return }
-        trim(before: position)
-        if edge < position { chunks = []; first = 0; edge = position }
-        base = max(base, position)
-    }
+    /// All that is held, in one piece.
+    var data: Data { chunks[first...].reduce(into: Data(capacity: Int(held))) { $0.append($1.data) } }
 
     private func chunkIndex(of position: Int64) -> Int {
         var low = first, high = chunks.count - 1

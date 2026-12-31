@@ -91,15 +91,7 @@ application {
     mainClass.set("com.lagradost.macos.MainKt")
 }
 
-// F_FULLFSYNC through JDK 17's foreign-function API (FullFsync.java); the
-// engine is launched with the same flags (EngineJvmOptions in the app).
-val foreignFunctionModule = "jdk.incubator.foreign"
-tasks.withType<JavaCompile>().configureEach {
-    options.compilerArgs.addAll(listOf("--add-modules", foreignFunctionModule))
-}
-
 tasks.withType<Test> {
-    jvmArgs("--add-modules=$foreignFunctionModule", "--enable-native-access=ALL-UNNAMED")
     // Isolated filesystem root for tests (CloudDirs); never touches real ~/.cloudstream-macos.
     systemProperty("cs.cloudstream.home", layout.buildDirectory.dir("tmp/test-home").get().asFile.absolutePath)
     // Unit tests serve fixtures on loopback through the provider clients;

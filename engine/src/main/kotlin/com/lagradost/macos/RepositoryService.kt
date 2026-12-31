@@ -34,8 +34,7 @@ object RepositoryService {
     private val json = Json { ignoreUnknownKeys = true }
     internal val transport: RepositoryFetcher = RepositoryContentFetcher(RepositoryTransport())
     /** The single lifecycle authority (replaceable only by tests). */
-    @Volatile internal var installations = InstallationManager(BridgeExtensionRuntime, transport)
-    internal fun defaultInstallations() = InstallationManager(BridgeExtensionRuntime, transport)
+    @Volatile internal var installations = InstallationManager(com.lagradost.macos.worker.WorkerExtensionRuntime(), transport)
 
     /** Managed cache location; OS-enforced worker confinement is a separate requirement. */
     val pluginCacheDir: File get() = CloudDirs.pluginCacheDir
@@ -97,16 +96,15 @@ object RepositoryService {
     }
 
     private fun repositoryDto(state: DaemonState.PersistedState, repo: DaemonState.PersistedRepository): RepositoryDto {
-        val plugins = decodePersistedPlugins(repo)
         val manifest = repo.manifestJson?.let { runCatching { json.decodeFromString<RepositoryManifest>(it) }.getOrNull() }
         val catalog = runCatching { CatalogTrust.restoreCatalog(repo, state.repositoryTrust[repo.url], requireFresh = false) }
+        val plugins = listed(repo, catalog)
         val verified = catalog.getOrNull()?.tier == DaemonState.TrustTier.VERIFIED
         val integrityError = if (repo.lastSyncedAt > 0 && catalog.isFailure) "Saved catalog evidence is incomplete. Sync this repository again." else null
         val policy = DaemonRuntime.policy
         return RepositoryDto(
             name = manifest?.name ?: repo.url.substringAfterLast('/'), url = repo.url,
             description = manifest?.description, iconUrl = manifest?.iconUrl,
-            manifestVersion = manifest?.manifestVersion ?: 0,
             pluginCount = plugins.count { isInstallable(it.status) },
             status = when {
                 integrityError != null -> "needs_sync"
@@ -121,7 +119,6 @@ object RepositoryService {
             consented = repo.consent != null,
             consentRequired = policy.needsConsent(if (repo.signed) DaemonState.TrustTier.VERIFIED else DaemonState.TrustTier.COMMUNITY, repo.url),
             lastSyncedAt = repo.lastSyncedAt.takeIf { it > 0 },
-            lastAttemptAt = repo.lastAttemptAt.takeIf { it > 0 },
             installedCount = state.installations.values.count { it.repositoryUrl == repo.url },
             discoveredVia = repo.discoveredVia,
             allowedByPolicy = policy.repositoryAllowed(repo.url) &&
@@ -151,38 +148,14 @@ object RepositoryService {
             if (it.url != repoUrl) it else it.copy(consent = if (allow) it.consent ?: DaemonState.RepositoryConsent(System.currentTimeMillis()) else null)
         }) }
         AuditLog.record(if (allow) "repository.consent" else "repository.consent_revoked", mapOf("repository" to repoUrl), actor)
-        return repositoryDto(DaemonState.snapshot(), DaemonState.snapshot().repos.single { it.url == repoUrl })
-    }
-
-    /** One-time offline migration. The durable marker makes retries safe even
-     * if a prior response was lost and a user subsequently removes a repository. */
-    fun importLegacyRepositories(urls: List<String>) {
-        val migration = "swift-repositories-v1"
-        DaemonState.requireHealthy()
-        if (migration in DaemonState.snapshot().completedMigrations) return
-        require(urls.size <= 64) { "Too many legacy repositories" }
-        val normalized = urls.map { raw ->
-            val uri = try { URI(raw.trim()) } catch (failure: java.net.URISyntaxException) {
-                throw IllegalArgumentException("Invalid saved repository URL", failure)
-            }
-            require(uri.scheme.equals("https", ignoreCase = true) && uri.host != null && uri.userInfo == null && uri.fragment == null) {
-                "Saved repository must be an HTTPS URL without credentials or a fragment"
-            }
-            uri.toASCIIString()
-        }.distinct().filter { DaemonRuntime.policy.repositoryAllowed(it) }
-        DaemonState.update { state ->
-            if (migration in state.completedMigrations) state else state.copy(
-                completedMigrations = state.completedMigrations + migration,
-                repos = state.repos + normalized.filter { url -> state.repos.none { it.url == url } }
-                    .map { DaemonState.PersistedRepository(url = it) },
-            )
-        }
+        val saved = DaemonState.snapshot()
+        return repositoryDto(saved, saved.repos.singleOrNull { it.url == repoUrl }
+            ?: throw ExtensionException(ExtensionException.Code.UNKNOWN_REPOSITORY, "This repository is not added."))
     }
 
     /**
      * Ordinary, repeatable registration of saved repository addresses (backup
-     * restore). Unlike [importLegacyRepositories] it has no one-time marker.
-     * It only records the address: nothing is fetched, installed or trusted,
+     * restore). It only records the address: nothing is fetched, installed or trusted,
      * and no community consent is created. Each address gets its own outcome.
      */
     fun registerRepositories(urls: List<String>): List<com.lagradost.macos.models.RepoRegistrationDto> {
@@ -334,7 +307,6 @@ object RepositoryService {
             "tier" to (if (outcome.verified) "verified" else "community"), "key" to outcome.keyFingerprint,
             "catalogVersion" to outcome.manifest.catalogVersion))
         for (url in outcome.committedRepositories) installations.reconcile(url)
-        installations.migrateLegacyArtifacts()
         return outcome
     }
 
@@ -378,15 +350,8 @@ object RepositoryService {
         val manifestBody = document.text()
         val manifestBase = document.effectiveUrl
 
-        // Check if fetched content is an HTML web page that lists repositories
-        val isHtml = manifestBody.trimStart().let {
-            it.startsWith("<!DOCTYPE", ignoreCase = true) ||
-            it.startsWith("<html", ignoreCase = true) ||
-            it.contains("<head", ignoreCase = true) ||
-            it.contains("<body", ignoreCase = true)
-        }
-
-        if (isHtml) {
+        // A web page that lists repositories; JSON never begins like this, whatever its texts hold.
+        if (manifestBody.trimStart().startsWith("<")) {
             if (persisted?.pinnedPublicKey != null || anchor != null || rotateKey || policyKey != null) {
                 throw SecurityException("A trusted repository cannot downgrade to an HTML catalog")
             }
@@ -482,7 +447,6 @@ object RepositoryService {
                     pinnedKeyFingerprint = null,
                     signed = false,
                     manifestJson = json.encodeToString(syntheticManifest),
-                    pluginListsJson = emptyList(),
                     pluginsJson = json.encodeToString(enabledPlugins),
                     lastSyncedAt = now,
                     lastAttemptAt = now,
@@ -502,7 +466,6 @@ object RepositoryService {
                     url = repoUrl,
                     description = syntheticManifest.description,
                     iconUrl = null,
-                    manifestVersion = 1,
                     pluginCount = enabledPlugins.size,
                     status = "ok",
                     error = null,
@@ -567,10 +530,6 @@ object RepositoryService {
                 pinnedKeyFingerprint = fingerprint,
                 signed = signed,
                 manifestJson = manifestBody,
-                pluginListsJson = manifest.pluginLists.map { listUrl ->
-                    resolveUrl(manifestBase, listUrl)
-                },
-                pluginsJson = json.encodeToString(catalog),
                 lastSyncedAt = System.currentTimeMillis(),
                 authenticatedLists = authenticatedLists,
                 // Consent was given to this publisher as it was then: it does not
@@ -595,7 +554,6 @@ object RepositoryService {
                 url = repoUrl,
                 description = manifest.description,
                 iconUrl = manifest.iconUrl,
-                manifestVersion = manifest.manifestVersion,
                 pluginCount = enabledPlugins.size,
                 status = "ok",
                 error = null,
@@ -617,9 +575,11 @@ object RepositoryService {
     fun getRepoPlugins(repoUrl: String): List<RepoPluginDto> {
         val state = DaemonState.snapshot()
         val repo = state.repos.firstOrNull { it.url == repoUrl.trim() } ?: return emptyList()
-        val plugins = decodePersistedPlugins(repo)
         val evidence = mutableMapOf<String, Result<CatalogTrust.TrustedCatalog>>()
+        val current = HashMap<String, Set<SitePlugin>>()
         val policy = DaemonRuntime.policy
+        // An expired catalog is still shown; only installing from it is refused.
+        val plugins = listed(repo, runCatching { CatalogTrust.restoreCatalog(repo, state.repositoryTrust[repo.url], requireFresh = false) })
         return plugins.map { plugin ->
             val source = plugin.repositoryUrl ?: repo.url
             val sourceRepo = state.repos.singleOrNull { it.url == source }
@@ -634,7 +594,7 @@ object RepositoryService {
                 !policy.repositoryAllowed(source) -> "Your organization does not allow this repository."
                 tier != null && runCatching { policy.requireTier(tier, source) }.isFailure -> "Your organization allows only repositories it has approved."
                 catalog.isFailure -> "Sync this repository to obtain a current catalog."
-                plugin !in catalog.getOrThrow().plugins -> "Catalog metadata changed. Sync this repository before installing."
+                plugin !in current.getOrPut(source) { catalog.getOrThrow().plugins.toHashSet() } -> "Catalog metadata changed. Sync this repository before installing."
                 !plugin.fileHash.isNullOrBlank() && normalizedHash(plugin.fileHash) == null -> "The publisher provided an invalid SHA-256 digest."
                 plugin.fileHash.isNullOrBlank() && !policy.allowLocalObservation -> "Your organization requires publisher verification of extension downloads."
                 tier != null && policy.needsConsent(tier, source) && sourceRepo.consent == null -> CONSENT_REQUIRED_REASON
@@ -668,8 +628,6 @@ object RepositoryService {
                 installedVersion = installed?.metadata?.version,
                 updateState = updateState.name.lowercase(),
                 requiresConsent = blocked == CONSENT_REQUIRED_REASON,
-                verificationMode = if (tier == DaemonState.TrustTier.VERIFIED) "signed_catalog"
-                    else if (normalizedHash(plugin.fileHash) != null) "publisher_digest" else "local_observation",
             )
         }
     }
@@ -715,8 +673,7 @@ object RepositoryService {
         // Registration is not a running process: a worker starts on first use.
         val handle = (loaded?.plugin as? com.lagradost.macos.worker.WorkerPlugin)?.handle
         val process = when {
-            loaded == null -> null
-            handle == null -> "in_process"
+            handle == null -> null
             handle.running -> "running"
             else -> "not_started"
         }
@@ -734,10 +691,10 @@ object RepositoryService {
             description = plugin.description, authors = plugin.authors, tvTypes = plugin.tvTypes.orEmpty(),
             iconUrl = plugin.iconUrl, repositoryUrl = record.repositoryUrl, mainUrl = loaded?.providers?.firstOrNull()?.mainUrl,
             fileSize = plugin.fileSize ?: 0, sha256 = record.artifactHash, providers = record.providerNames,
-            verificationMode = record.verificationMode.name.lowercase(), publisherHash = record.publisherHash, proofFormatVersion = record.proofFormatVersion,
+            verificationMode = record.verificationMode.name.lowercase(), publisherHash = record.publisherHash,
             enabled = record.enabled, verified = record.tier == DaemonState.TrustTier.VERIFIED && DaemonRuntime.policy.keyPinned(record.repositoryUrl),
             lastError = record.revokedReason ?: record.quarantinedReason ?: error,
-            state = runState, tier = record.tier.wire(record.repositoryUrl), installedAt = record.installedAt,
+            state = runState, tier = record.tier.wire(record.repositoryUrl),
             availableVersion = latest?.version?.takeIf { updateState != UpdatePolicy.State.NONE },
             updateAvailable = updateState == UpdatePolicy.State.UPDATE,
             updateError = latest?.takeIf { updateState == UpdatePolicy.State.UPDATE }?.let { installations.updateError(record, it) },
@@ -745,7 +702,6 @@ object RepositoryService {
             missingFromCatalog = record.missingFromCatalog,
             // Developer imports never had a repository; "repository removed" would be misleading.
             repositoryPresent = repo != null || record.tier == DaemonState.TrustTier.DEVELOPER,
-            extractorCount = record.extractorCount,
             providerIds = loaded?.providers?.map(PluginBridge::providerId) ?: record.providerNames.map { "${record.id}:$it" },
             unsupportedFeatures = loaded?.unsupportedFeatures.orEmpty(),
             process = process,
@@ -793,15 +749,9 @@ object RepositoryService {
 
     /**
      * SEC-07 gate: downloads the plugin and verifies its SHA-256 against the
-     * repository catalog digest.
+     * repository catalog digest. Without one it is only taken when
+     * [allowLocalObservation] is set, and its own digest is what counts from then on.
      */
-    suspend fun fetchVerifiedCs3(plugin: SitePlugin): File = fetchVerifiedCs3(plugin, transport)
-
-    internal suspend fun fetchVerifiedCs3(plugin: SitePlugin, fetcher: RepositoryFetcher): File =
-        fetchArtifact(plugin, fetcher, allowLocalObservation = false).file
-
-    internal data class DownloadedArtifact(val file: File, val hash: String, val effectiveUrl: String)
-
     internal suspend fun fetchArtifact(plugin: SitePlugin, fetcher: RepositoryFetcher, allowLocalObservation: Boolean): DownloadedArtifact {
         val expected = normalizedHash(plugin.fileHash)
         if (!plugin.fileHash.isNullOrBlank() && expected == null) throw SecurityException("Invalid publisher SHA-256 digest")
@@ -821,6 +771,8 @@ object RepositoryService {
         return DownloadedArtifact(file, hash, effectiveUrl)
     }
 
+    internal data class DownloadedArtifact(val file: File, val hash: String, val effectiveUrl: String)
+
     internal fun normalizedHash(raw: String?): String? {
         val value = raw?.trim()?.lowercase()?.removePrefix("sha256-") ?: return null
         return value.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
@@ -828,7 +780,9 @@ object RepositoryService {
 
     // ------------------------------------------------------------------
 
-    private fun decodePersistedPlugins(repo: DaemonState.PersistedRepository): List<SitePlugin> {
+    /** What [repo] lists: its saved [catalog], or for a page that lists repositories the entries saved from those. */
+    private fun listed(repo: DaemonState.PersistedRepository, catalog: Result<CatalogTrust.TrustedCatalog>): List<SitePlugin> {
+        catalog.getOrNull()?.let { return it.plugins }
         val persisted = repo.pluginsJson ?: return emptyList()
         return runCatching { json.decodeFromString<List<SitePlugin>>(persisted) }
             .getOrElse {

@@ -22,11 +22,6 @@ class SolveInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
 
-        // One retry per request; never re-park a retried request (loop guard).
-        if (request.header(RETRY_HEADER) != null) {
-            return chain.proceed(request)
-        }
-
         // 1. Pre-inject previously solved cookies for this origin. A cookie
         // the provider set itself (its login) keeps its own value. The
         // clearance only holds for the browser that earned it, so the request
@@ -53,10 +48,9 @@ class SolveInterceptor : Interceptor {
         // again for a few minutes.
         if (SolveBridge.remoteSolver == null && SolveBridge.recentlyFailed(prepared.url.toString())) return response
 
-        // 2. Park the request and wait for the WebKit solver.
-        val challengeStatus = response.code
-        response.close()
-
+        // 2. Park the request and wait for the WebKit solver. The answer stays
+        // open until there is a clearance to ask again with: it is the one the
+        // caller gets otherwise.
         val remoteSolver = SolveBridge.remoteSolver
         // The app's WebKit solves as the browser it is, never as the
         // extension's Chrome (or OkHttp's own) agent: Cloudflare does not
@@ -87,6 +81,7 @@ class SolveInterceptor : Interceptor {
         }
 
         return if (cookieHeader != null) {
+            response.close()
             DaemonLog.info("solve.retry")
             val retried = chain.proceed(
                 prepared.newBuilder()
@@ -94,7 +89,6 @@ class SolveInterceptor : Interceptor {
                     // stay; only the cookies the solver returned are replaced.
                     .header("Cookie", mergeCookies(prepared.header("Cookie"), cookieHeader, overlayWins = true))
                     .header("User-Agent", SolveBridge.SOLVER_USER_AGENT)
-                    .header(RETRY_HEADER, "1")
                     .build(),
             )
             if (isChallenge(retried)) {
@@ -103,13 +97,10 @@ class SolveInterceptor : Interceptor {
             }
             retried
         } else {
-            // Solver unavailable/timed out — proceed without clearance; the
-            // caller sees the challenge page and the provider barrier reports it.
-            DaemonLog.warn(
-                "solve.unavailable",
-                mapOf("status" to challengeStatus),
-            )
-            chain.proceed(prepared)
+            // Solver unavailable/timed out: the caller sees the challenge page
+            // and the provider barrier reports it.
+            DaemonLog.warn("solve.unavailable", mapOf("status" to response.code))
+            response
         }
     }
 
@@ -120,15 +111,13 @@ class SolveInterceptor : Interceptor {
         if ("cloudflare" !in server && "cloudflare" !in via) return false
         return try {
             val body = response.peekBody(128 * 1024).string()
-            CHALLENGE_MARKERS.any { it in body }
+            CHALLENGE_MARKERS.any { body.contains(it, ignoreCase = true) }
         } catch (_: Exception) {
             true // status + server markers alone are enough to try solving
         }
     }
 
     companion object {
-        private const val RETRY_HEADER = "X-CS-Solve-Retry"
-
         /**
          * Merges two Cookie headers by cookie name, keeping [base] order. A
          * name present in both takes the [overlay] value when [overlayWins].

@@ -1,0 +1,74 @@
+ffmpeg: a DASH stream survives a jump, a refused piece and one-file qualities
+
+- A jump interrupts the read that is under way. FFmpeg then answered "here is a
+  packet" without one, and its reader asked again without end: one processor
+  core busy until the app quit, no picture, and no other video in that player.
+  FFmpeg's master branch answers like this file does.
+- When pieces are refused, FFmpeg went on through the next 100 without a word to
+  the player. Three in a row now end the stream, with the server's reason, and
+  one is enough when the server says "not allowed" (401, 403).
+- In a manifest that gives each quality as one whole file, a jump read the
+  file from its start up to the place. It asks for that place now.
+
+Not in FFmpeg as of 9.1. Applied after ffmpeg-dash-starts-sooner.patch. Remove
+this file with the first pinned release that does all three.
+
+diff --git a/libavformat/dashdec.c b/libavformat/dashdec.c
+--- a/libavformat/dashdec.c
++++ b/libavformat/dashdec.c
+@@ -121,6 +121,7 @@
+     int64_t cur_seg_size;
+     struct fragment *cur_seg;
+     int n_open_failures;            /* consecutive open_input failures since last good read */
++    int n_refused;                  /* the same, for a stream with an end */
+ 
+     /* Currently active Media Initialization Section */
+     struct fragment *init_section;
+@@ -1964,6 +1965,8 @@
+ {
+     struct representation *v = opaque;
+     if (v->n_fragments && !v->init_sec_data_len) {
++        if (whence == AVSEEK_SIZE)
++            return avio_size(v->input);
+         return avio_seek(v->input, offset, whence);
+     }
+ 
+@@ -1997,6 +2000,10 @@
+                 goto end;
+             }
+             av_log(v->parent, AV_LOG_WARNING, "Failed to open fragment of playlist\n");
++            /* With the reason: 100 more requests would not change it, and after
++             * "not allowed" not even one. */
++            if (!c->is_live && (++v->n_refused > 2 || ret == AVERROR_HTTP_FORBIDDEN || ret == AVERROR_HTTP_UNAUTHORIZED))
++                goto end;
+             if (++v->n_open_failures > c->max_reload) {
+                 av_log(v->parent, AV_LOG_ERROR,
+                        "Reached max consecutive fragment open failures (%d), giving up\n",
+@@ -2008,6 +2015,7 @@
+             goto restart;
+         }
+         v->n_open_failures = 0;
++        v->n_refused = 0;
+     }
+ 
+     if (v->init_sec_buf_read_offset < v->init_sec_data_len) {
+@@ -2093,7 +2101,8 @@
+     av_freep(&pls->pb.pub.buffer);
+     ffio_init_context(&pls->pb, avio_ctx_buffer, INITIAL_BUFFER_SIZE, 0,
+                       pls, read_data, NULL, c->is_live ? NULL : seek_data);
+-    pls->pb.pub.seekable = 0;
++    /* A quality that is one whole file is read from any place in it. */
++    pls->pb.pub.seekable = !c->is_live && pls->n_fragments == 1 && !pls->init_section ? AVIO_SEEKABLE_NORMAL : 0;
+ 
+     if ((ret = ff_copy_whiteblacklists(pls->ctx, s)) < 0) {
+         avformat_free_context(pls->ctx);
+@@ -2540,7 +2549,8 @@
+             return FFERROR_REDO;
+         }
+     }
+-    return ret;
++    /* Interrupted: there is no packet, and 0 would say that there is one. */
++    return ret ? ret : AVERROR_EXIT;
+ }
+ 
+ static int dash_close(AVFormatContext *s)

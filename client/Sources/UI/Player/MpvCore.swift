@@ -265,6 +265,9 @@ final class MpvCore: @unchecked Sendable {
     /// The last HTTP error status ffmpeg logged for the current file, for
     /// `player.mirror_failed` (OBS-01).
     private var lastHTTPStatus: Int?
+    /// What mpv and FFmpeg complained about since the current file began.
+    private let said = Mutex(PlayerComplaints())
+    var complaints: String? { said.withLock { $0.summary } }
 
     init(handle: OpaquePointer, queue: DispatchQueue, sink: MpvEventSink) {
         self.handle = handle
@@ -397,10 +400,12 @@ final class MpvCore: @unchecked Sendable {
                     let level = msg.level.map { String(cString: $0) } ?? ""
                     NSLog("%@", Self.logLine(level: level, prefix: prefix, text: text))
                     if let status = Self.httpStatus(inLog: text) { lastHTTPStatus = status }
+                    said.withLock { $0.add(text) }
                 }
             case MPV_EVENT_START_FILE:
                 awaitingStartFile = false
                 lastHTTPStatus = nil
+                said.withLock { $0 = PlayerComplaints() }
                 lastForwardedRangesAt = nil
                 heldCacheState = nil
                 if let data = event.pointee.data {
@@ -535,6 +540,35 @@ final class MpvCore: @unchecked Sendable {
                 continue
             }
         }
+    }
+}
+
+/// What mpv and FFmpeg said was wrong with the loading file, for the app's own
+/// log. It used to go to macOS's log only, so an exported log said "silent
+/// source" where FFmpeg had said "HTTP error 403". No address stays in it.
+struct PlayerComplaints: Equatable, Sendable {
+    private struct Line: Equatable { let text: String; var count: Int }
+    private var lines: [Line] = []
+    private static let most = 5, length = 90
+
+    mutating func add(_ message: String) {
+        let text = String(LogRedactor.redact(message)
+            // A file on this Mac, spaces included: the account and the title.
+            .replacingOccurrences(of: #"(?<![:/\w])(/[^/'"\n:]+){2,}"#, with: "…", options: .regularExpression)
+            .replacingOccurrences(of: #"[A-Za-z][A-Za-z0-9+.-]*:(//|base64,|[a-z]+/)[^\s'"]*"#, with: "…", options: .regularExpression)
+            // A name or number that stands alone, as in "Failed to resolve hostname …".
+            .replacingOccurrences(of: #"\b(([\w-]+\.)+[a-zA-Z][\w-]+|([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*)(:[0-9]+)?\b"#, with: "…", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.length))
+        guard !text.isEmpty else { return }
+        if let index = lines.firstIndex(where: { $0.text == text }) { lines[index].count += 1; return }
+        // The first ones tell the cause.
+        guard lines.count < Self.most else { return }
+        lines.append(Line(text: text, count: 1))
+    }
+
+    /// nil when nothing was wrong.
+    var summary: String? {
+        lines.isEmpty ? nil : lines.map { $0.count > 1 ? "\($0.text) ×\($0.count)" : $0.text }.joined(separator: "; ")
     }
 }
 

@@ -92,13 +92,14 @@ final class CustomPosterTests: XCTestCase {
 
     func testTMDbPosterListUsesTheMatchedTitle() async throws {
         let stub = PosterTMDbStub([
+            "/3/movie/329865": #"{"release_date":"2016-11-10","runtime":116}"#,
             "/3/movie/329865/images": #"{"posters":[{"file_path":"/a.jpg","iso_639_1":"en","vote_average":5,"vote_count":1}]}"#,
         ])
         let client = TMDbMetadataClient(apiKey: "k", fetch: stub.fetch)
         let query = try XCTUnwrap(TMDbTitleQuery(title: "Arrival", mediaType: "Movie", year: 2016, tmdbID: 329865, imdbID: nil))
         let options = try await client.posters(query)
         XCTAssertEqual(options.map(\.path), ["/a.jpg"])
-        XCTAssertEqual(stub.paths, ["/3/movie/329865/images"])
+        XCTAssertEqual(stub.paths, ["/3/movie/329865", "/3/movie/329865/images"])
         let none = try await TMDbMetadataClient(apiKey: "").posters(query)
         XCTAssertEqual(none, [], "no key, no request")
     }
@@ -107,13 +108,54 @@ final class CustomPosterTests: XCTestCase {
         let data = GalleryFixture.png(width: 300, height: 100)
         let crop = PosterCrop().rect(imageWidth: 300, imageHeight: 100)
         let rendered = try XCTUnwrap(CustomPosterFiles.render(data, crop: crop, maxDimension: 2000, quality: 0.9))
-        let size = try XCTUnwrap(CustomPosterFiles.pixelSize(of: rendered))
+        let size = try XCTUnwrap(BoundedImageDecoder.pixelSize(of: rendered))
         XCTAssertEqual(size.width / size.height, 2.0 / 3.0, accuracy: 0.05)
         XCTAssertEqual(Array(rendered.prefix(2)), [0xFF, 0xD8], "a JPEG")
         XCTAssertNil(CustomPosterFiles.render(Data("not an image".utf8), crop: nil, maxDimension: 100, quality: 0.9))
     }
 
     // MARK: Library
+
+    func testAChosenPosterStaysWhenTheProviderMovesToAnotherMirror() async throws {
+        let (store, _) = try diskStore()
+        let source = "https://image.tmdb.org/t/p/original/a.jpg"
+        try store.upsertLibraryEntry(details: film(poster: "https://p.invalid/default.jpg"), watchType: .watching)
+        try await store.setCustomPoster(GalleryFixture.png(width: 200, height: 300), crop: nil, sourceURL: source, for: film(),
+                                        owner: store.captureProfileOperation())
+        try store.absorbTMDb(TMDbFacts(tmdbID: 329_865, releaseDate: nil, runtimeMinutes: nil, imdbID: "tt2543164"), itemID: film().id)
+        let moved = film(url: "https://p-two.invalid/Arrival")
+        XCTAssertNotNil(store.customPoster(for: moved))
+        XCTAssertEqual(store.customPoster(for: moved), store.customPoster(for: film()))
+        XCTAssertEqual(store.customPosterSource(for: moved), source)
+        XCTAssertEqual(store.posterQuery(for: moved)?.tmdbID, 329_865)
+        XCTAssertEqual(store.sourceArtwork(for: moved), ["https://p.invalid/default.jpg"])
+        XCTAssertNil(store.customPoster(for: film("Other")))
+        try store.resetCustomPoster(for: moved)
+        XCTAssertNil(store.customPoster(for: film()))
+    }
+
+    func testWhatIsKnownOfEpisodesTellsAFilmFromASeries() throws {
+        let store = LibraryStore(inMemory: true)
+        func page(_ name: String, episodes: Int = 0, movieData: String? = nil) -> DetailsDto {
+            var page = DetailsDto(provider: "P", url: "https://p.invalid/\(name)", name: name, type: "Documentary", year: 2020)
+            page.episodes = (0..<episodes).map {
+                EpisodeDto(data: "e\($0)", name: nil, season: 1, episode: $0 + 1, posterUrl: nil, description: nil, score: nil, date: nil,
+                           runTimeMinutes: nil, audio: nil)
+            }
+            page.movieData = movieData
+            return page
+        }
+        let film = page("Film", movieData: "film"), show = page("Show", episodes: 2), preview = page("Preview")
+        XCTAssertEqual([film, show, preview].map { store.posterQuery(for: $0)?.kind }, [.movie, .tv, .tv], "a preview says nothing")
+        for title in [film, show, preview] { try store.upsertLibraryEntry(details: title, watchType: .watching) }
+        XCTAssertEqual(try store.tmdbQuery(itemID: film.id)?.kind, .tv, "not known yet")
+        XCTAssertEqual(try store.tmdbQuery(itemID: film.id, hasEpisodes: false)?.kind, .movie, "its page was just loaded")
+        try store.recordProgress(details: film, episode: nil, progressSeconds: 60, totalDurationSeconds: 6000)
+        XCTAssertEqual(try store.tmdbQuery(itemID: film.id)?.kind, .movie)
+        try store.acknowledgeEpisodes(details: show)
+        XCTAssertEqual(try store.tmdbQuery(itemID: show.id)?.kind, .tv)
+        XCTAssertEqual(try store.tmdbQuery(itemID: preview.id)?.kind, .tv)
+    }
 
     func testAChosenPosterShowsEverywhereAndResets() async throws {
         let (store, _) = try diskStore()
@@ -230,7 +272,7 @@ final class CustomPosterTests: XCTestCase {
         XCTAssertEqual(fromTMDb?.imageURL, "https://image.tmdb.org/t/p/w500/a.jpg")
         // Offline, the kept copy is used.
         let offline = try await store.chosenPosterForGallery(details, fetch: noFetch)
-        XCTAssertEqual(CustomPosterFiles.pixelSize(of: try XCTUnwrap(offline?.data))?.height, 300)
+        XCTAssertEqual(BoundedImageDecoder.pixelSize(of: try XCTUnwrap(offline?.data))?.height, 300)
     }
 
     func testACroppedPosterKeepsNoAddressToFetchAgain() async throws {

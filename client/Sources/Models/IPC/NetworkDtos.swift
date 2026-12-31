@@ -1,21 +1,18 @@
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v6).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 struct ResolverOptionDto: Codable, Sendable, Hashable, Identifiable {
     let id: String
     let label: String
     /// The resolver blocks some names, which can include streaming sites.
-    /// Nil from an older engine.
-    var filtering: Bool? = nil
+    let filtering: Bool
 }
 
 struct NetworkSettingsDto: Codable, Sendable, Equatable {
     var dns: String
     var customDohUrl: String?
     var httpCacheMb: Int
-    var retryOnNetworkError: Bool
-    /// Download GitHub-hosted repositories through jsDelivr. Nil from an
-    /// older engine, which then keeps its own value when this is sent back.
-    var githubMirror: Bool? = nil
+    /// Download GitHub-hosted repositories through jsDelivr.
+    var githubMirror: Bool
     /// Response only.
     var resolvers: [ResolverOptionDto] = []
     /// Response only.

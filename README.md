@@ -73,7 +73,7 @@ Add a repository by its address, choose extensions, and set how videos play. Eve
 
 ## System Requirements
 
-* **Architecture:** Apple Silicon Mac (M1 / M2 / M3 / M4 / Pro / Max / Ultra) — arm64 native.
+* **Architecture:** Any Mac with Apple silicon (M1 or newer).
 * **Operating System:** macOS 15.0 Sequoia or newer.
 
 ---
@@ -97,7 +97,9 @@ Add a repository by its address, choose extensions, and set how videos play. Eve
 
 ### Updates
 
-From the release after 1.0.0, CloudStream updates itself. When a new version is published, a small **Update Available** row appears at the bottom of the sidebar, above your profile: choose **Download**, then **Restart** once it is ready (it also installs the next time you quit). Every download is checked against the release's checksum and code signature before it is installed. You can also use **CloudStream ▸ Check for Updates…**, or **Settings ▸ General ▸ Software Update**, where automatic checks can be turned off. Copies of 1.0.0 need to be updated by hand once.
+CloudStream updates itself. When a new version is published, a small **Update Available** row appears at the bottom of the sidebar, above your profile: choose **Download**, then **Restart** once it is ready (it also installs the next time you quit). Every download is checked against the release's checksum and code signature before it is installed. You can also use **CloudStream ▸ Check for Updates…**, or **Settings ▸ General ▸ Software Update**, where automatic checks can be turned off.
+
+To go back to an earlier version, quit CloudStream, download its disk image under [Releases](../../releases) and replace the app in Applications. Your library, history and extensions stay. Export a backup first (**File ▸ Export Backup…**).
 
 ### Uninstalling
 

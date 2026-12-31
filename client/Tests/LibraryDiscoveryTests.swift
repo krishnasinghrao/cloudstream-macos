@@ -21,24 +21,6 @@ final class LibraryDiscoveryTests: XCTestCase {
 
     // MARK: Discover
 
-    /// The Home provider's worker is started at launch only when Home
-    /// shows Discover, a provider is chosen and the app is unlocked.
-    func testTheHomeWorkerIsWarmedOnlyWhenHomeShowsDiscover() throws {
-        let suiteName = "warm-" + UUID().uuidString
-        let suite = try XCTUnwrap(AppEnvironment.scratchDefaults(suiteName))
-        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
-        let preferences = UserPreferences(defaults: suite)
-        preferences.discoverProvider = "P"
-        preferences.showDiscoverOnHome = true
-        XCTAssertEqual(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "P")
-        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: true), "never while locked")
-        preferences.showDiscoverOnHome = false
-        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false), "Discover hidden: nothing asks for it")
-        preferences.showDiscoverOnHome = true
-        preferences.discoverProvider = ""
-        XCTAssertNil(AppState.homeWorkerToWarm(preferences: preferences, locked: false))
-    }
-
     func testMergeAppendsPagesIntoSameShelfWithoutDuplicates() {
         let page1 = [HomePageListDto(name: "Trending", isHorizontal: false, items: [result("A"), result("B")])]
         let page2 = [
@@ -85,6 +67,9 @@ final class LibraryDiscoveryTests: XCTestCase {
         continuation?.yield(HomeStreamEventDto(type: "shelf", index: 1, lists: [fast]))
         await settle { store.rows.map(\.name) == ["Fast"] }
         XCTAssertEqual(store.state, .loading, "shown while the rest still loads")
+        // Home left and opened again.
+        store.load(provider: "P")
+        XCTAssertEqual(store.rows.map(\.name), ["Fast"], "the load goes on")
         continuation?.yield(HomeStreamEventDto(type: "shelf", index: 0, lists: [slow]))
         await settle { store.rows.map(\.name) == ["Slow", "Fast"] }
         continuation?.yield(HomeStreamEventDto(type: "done", home: HomePageDto(provider: "P", page: 1, hasNext: false, lists: [slow, fast])))
@@ -159,6 +144,10 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(store.state, .loaded, "a fresh copy for the same configuration is reused")
         store.load(provider: "P", configuration: [2, 1, 0])
         XCTAssertEqual(store.state, .loading, "an engine or provider change reloads the homepage")
+        await settle { gate.isWaiting("P", 1) }
+        store.load(provider: "P", configuration: [3, 1, 0])
+        gate.finish("P", 1, home("P", page: 1, ["LATE"]))
+        for _ in 0..<8 { await Task.yield() }
         XCTAssertEqual(store.rows.flatMap(\.items).map(\.name), ["A"], "the same provider's rows stay visible while reloading")
         await settle { gate.isWaiting("P", 1) }
         gate.finish("P", 1, home("P", page: 1, ["B"]))
@@ -178,7 +167,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         let preferences = UserPreferences(defaults: suite)
         func provider(_ name: String) -> ProviderInfoDto {
             ProviderInfoDto(name: name, providerId: "id-" + name, plugin: nil, mainUrl: "", language: "en", tvTypes: [],
-                            hasMainPage: true, hasQuickSearch: false, vpnStatus: "None")
+                            hasMainPage: true, vpnStatus: "None")
         }
         let list = ProviderList()
         let store = DiscoverStore(savedPages: HomePageStore(file: nil), loadProviders: { await list.value })
@@ -532,7 +521,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         try store.activateProfileStore(named: nil)
         XCTAssertFalse(store.owns(original), "Returning to the same owner must not revive an operation")
         pending?.resume(returning: series([episode(1), episode(2)]))
-        await run.value
+        _ = await run.value
         XCTAssertNil(try store.resumeItem(for: initial)?.lastEpisodeCheck)
         XCTAssertFalse(checker.isRunning)
     }
@@ -558,7 +547,7 @@ final class LibraryDiscoveryTests: XCTestCase {
             default: checker.cancelCurrentRun()
             }
             pending?.resume(returning: series([episode(1), episode(2)]))
-            await run.value
+            _ = await run.value
             XCTAssertNil(try store.resumeItem(for: initial)?.lastEpisodeCheck)
             XCTAssertFalse(checker.isRunning)
         }
@@ -584,7 +573,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         await waitForEpisodeRequest { permission != nil }
         try store.activateProfileStore(named: "fixture-other")
         permission?.resume(returning: true)
-        await run.value
+        _ = await run.value
         XCTAssertEqual(delivered, 0)
     }
 
@@ -605,7 +594,7 @@ final class LibraryDiscoveryTests: XCTestCase {
         await waitForEpisodeRequest { pending != nil }
         await checker.runOnce(canCheck: { true }, engineGeneration: { 1 }, reportError: { XCTFail($0) })
         pending?.resume(returning: series([episode(1), episode(2)], url: "u/other"))
-        await run.value
+        _ = await run.value
         XCTAssertEqual(requests, 1)
         XCTAssertEqual(try store.resumeItem(for: initial)?.knownEpisodeCount, 2)
         XCTAssertNil(try store.resumeItem(for: series([], url: "u/other")))
@@ -815,7 +804,7 @@ final class LibraryDiscoveryTests: XCTestCase {
             app.player.close()
             app.transientError = previousError
             store.cancelProfileOperations()
-            try? store.removeDownloadedEntry(downloadID: id, provider: "P", url: file.path)
+            try? store.removeDownloadedEntry(downloadID: id)
             try? store.deleteDownloadRecord(id: id)
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
         }
@@ -978,40 +967,6 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertFalse(first.isRunning)
     }
 
-    func testLibraryTitlesAreCountedByProviderForTheEngine() throws {
-        let store = LibraryStore(inMemory: true)
-        try store.upsertLibraryEntry(details: movie("u/a", year: 2001, provider: "Alpha"), watchType: .watching)
-        try store.upsertLibraryEntry(details: movie("u/b", year: 2002, provider: "Alpha"), watchType: .completed)
-        try store.upsertLibraryEntry(details: movie("u/c", year: 2003, provider: "Beta"), watchType: .planToWatch)
-        XCTAssertEqual(try store.libraryTitlesByProvider(), ["Alpha": 2, "Beta": 1])
-    }
-
-    func testLibraryCountsAreMarkedSentOnlyOnceTheEngineTakesThem() async throws {
-        let store = LibraryStore(inMemory: true)
-        let details = movie("u/a", year: 2001, provider: "Alpha")
-        try store.upsertLibraryEntry(details: details, watchType: .watching)
-        WorkerWarmthReport.engineStarted()
-        var sent: [[String: Int]] = []
-        var accepts = false
-        let send: ([String: Int]) async -> Bool = { counts in sent.append(counts); return accepts }
-
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        XCTAssertEqual(sent, [["Alpha": 1], ["Alpha": 1]], "a send the engine didn't take is tried again")
-
-        accepts = true
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        XCTAssertEqual(sent.count, 3, "unchanged counts the engine has are not sent again")
-
-        try store.removeFromLibrary(details: details)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        await WorkerWarmthReport.sendIfChanged(library: store, send: send)
-        XCTAssertEqual(sent.last, [:], "an emptied library is sent, so the engine forgets the old counts")
-        XCTAssertEqual(sent.count, 4)
-        WorkerWarmthReport.engineStarted()
-    }
-
     func testHydratorShowsWhatOneRunLearnedTogether() async throws {
         let store = LibraryStore(inMemory: true)
         for index in 0..<5 {
@@ -1131,9 +1086,9 @@ final class LibraryDiscoveryTests: XCTestCase {
     // MARK: Background back-off after DNS failures
 
     private func dnsFailure() -> DaemonClient.DaemonError {
-        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details", requestId: "r-1",
+        .operationFailure(OperationFailureDto(code: "dns_failure", stage: "details",
             publicMessage: "The provider's site address couldn't be found.", retryable: true, installationId: nil,
-            providerId: "P", redactedCause: nil, remoteStatus: nil, elapsedMs: 0))
+            providerId: "P", redactedCause: nil, remoteStatus: nil))
     }
 
     func testProviderBackoffIsOneHourThenSixThenTwentyFour() {
@@ -1178,6 +1133,41 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertTrue(backoff.isPaused("P"))
         XCTAssertTrue(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).isEmpty,
                       "both titles wait for the next check instead of crowding out others")
+    }
+
+    /// Asleep, offline or playing: nothing is asked, or held against a title or site.
+    func testAnEpisodeCheckThatCannotRunLeavesEverythingDue() async throws {
+        let store = LibraryStore(inMemory: true)
+        try store.upsertLibraryEntry(details: series([episode(1)], url: "u/a"), watchType: .watching)
+        let preferences = UserPreferences(defaults: AppEnvironment.scratchDefaults(UUID().uuidString)!)
+        preferences.checkForNewEpisodes = true
+        let backoff = ProviderBackoff()
+        let state = EpisodeCheckAuthorization()
+        var requests = 0
+        let checker = EpisodeUpdateChecker(library: store, preferences: preferences, backoff: backoff, spacing: .zero,
+            authorization: { 0 }, loadDetails: { _, _ in
+                requests += 1
+                if requests == 1 {
+                    state.authorization = nil // the Mac went to sleep meanwhile
+                    throw self.dnsFailure()
+                }
+                return self.series([self.episode(1), self.episode(2)], url: "u/a")
+            })
+        func run() async -> Bool {
+            await checker.runOnce(canCheck: { state.authorization != nil }, engineGeneration: { 1 }, reportError: { XCTFail($0) })
+        }
+        let cutOff = await run()
+        XCTAssertFalse(cutOff)
+        XCTAssertFalse(backoff.isPaused("P"))
+        XCTAssertEqual(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).count, 1)
+        let refused = await run()
+        XCTAssertFalse(refused)
+        XCTAssertEqual(requests, 1)
+        state.authorization = 0
+        let ran = await run()
+        XCTAssertTrue(ran)
+        XCTAssertEqual(requests, 2)
+        XCTAssertTrue(try store.titlesDueForEpisodeCheck(olderThan: 60, limit: 10).isEmpty)
     }
 
     func testHydratorLeavesAProviderAloneAfterADNSFailure() async throws {
@@ -1311,9 +1301,9 @@ final class LibraryDiscoveryTests: XCTestCase {
         XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .collection(.favorites))
         reloaded.homeShelf = .page(id: "P1")
         XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .page(id: "P1"))
-        // Earlier versions stored a WatchType raw value; unknown values fall back.
+        // Values no version since 1.0 stored fall back.
         suite.set(WatchType.onHold.rawValue, forKey: "homeShelf")
-        XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .collection(.onHold))
+        XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .default)
         suite.set("page:", forKey: "homeShelf")
         XCTAssertEqual(UserPreferences(defaults: suite).homeShelf, .default)
         XCTAssertEqual(reloaded.libraryViewOptions[LibraryCollection.watching.rawValue], options)

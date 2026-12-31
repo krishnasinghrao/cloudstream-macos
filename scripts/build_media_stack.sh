@@ -248,6 +248,8 @@ pathlib.Path(output).write_text(json.dumps({
     "minimumOS": minimum,
     "architecture": arch,
     "buildScriptSha256": hashlib.sha256(pathlib.Path(script).read_bytes()).hexdigest(),
+    "patches": {patch.name: hashlib.sha256(patch.read_bytes()).hexdigest()
+                for patch in sorted((pathlib.Path(script).resolve().parent / "media-patches").glob("*.patch"))},
     "flags": {key: os.environ.get(key) for key in ("CFLAGS", "LDFLAGS", "MACOSX_DEPLOYMENT_TARGET")},
     "tools": {"meson": first_line("meson", "--version"), "ninja": first_line("ninja", "--version"),
               "compiler": first_line("cc", "--version"), "git": first_line("git", "--version")},

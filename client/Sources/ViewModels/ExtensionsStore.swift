@@ -6,7 +6,7 @@ protocol ExtensionsAPI: Sendable {
     func repos() async throws -> [RepositoryDto]
     func plugins() async throws -> [PluginDto]
     func repoPlugins(_ repoUrl: String) async throws -> [RepoPluginDto]
-    func syncRepo(_ repoUrl: String, installAll: Bool) async throws -> RepositoryDto
+    func syncRepo(_ repoUrl: String) async throws -> RepositoryDto
     func removeRepo(_ repoUrl: String, deleteDownloadedPlugins: Bool) async throws
     func installPlugin(repoUrl: String, internalName: String, pluginUrl: String, fileHash: String?) async throws -> PluginDto
     func uninstallPlugin(_ installationId: String) async throws
@@ -21,7 +21,6 @@ protocol ExtensionsAPI: Sendable {
     func setAutoUpdate(_ enabled: Bool) async throws -> ExtensionSettingsDto
     func setDeveloperMode(_ enabled: Bool) async throws -> ExtensionSettingsDto
     func installExtensionFile(path: String) async throws -> PluginDto
-    func dismissLegacyExtensions() async throws -> ExtensionSettingsDto
     /// Runs home → search → details → links for these providers.
     func testProviders(_ providerIds: [String]) async throws -> [ProviderTestResultDto]
 }
@@ -53,7 +52,6 @@ final class ExtensionsStore {
     private(set) var repositoryActivities: [String: String] = [:]
     private(set) var pendingEnabled: [String: Bool] = [:]
     private(set) var catalogRevision: UInt64 = 0
-    private(set) var lastUpdateResults: [UpdateResultDto] = []
     var operationError: String?
     var refreshError: String?
 
@@ -68,6 +66,8 @@ final class ExtensionsStore {
     @ObservationIgnored private var providerFingerprint: [String] = []
     /// Called after `plugins` holds a changed provider set.
     @ObservationIgnored var onProvidersChanged: (@MainActor () -> Void)?
+    /// Called after a refresh that read everything, so after each change made here.
+    @ObservationIgnored var onRefreshed: (@MainActor () -> Void)?
     /// Called after an uninstall or a repository removal took extensions
     /// away, with the provider IDs and names they registered and those of
     /// the extensions still installed.
@@ -138,6 +138,7 @@ final class ExtensionsStore {
             announceBackgroundUpdates(loadedSettings.lastBackgroundRefresh)
         }
         refreshError = errors.isEmpty ? nil : "Couldn't refresh saved extensions: " + errors.joined(separator: "; ")
+        if errors.isEmpty { onRefreshed?() }
         return errors.isEmpty
     }
 
@@ -146,14 +147,14 @@ final class ExtensionsStore {
     @discardableResult
     func addRepository(_ url: String) async -> Bool {
         await perform(key: "add:\(url)", activity: "Adding…", repository: url, adding: true) {
-            let added = try await self.api.syncRepo(url, installAll: false)
+            let added = try await self.api.syncRepo(url)
             self.reportSkipped(in: added, after: "Added")
         }
     }
 
     func syncRepository(_ repo: RepositoryDto) async {
         await perform(key: "repo:\(repo.url)", activity: "Syncing…", repository: repo.url) {
-            let synced = try await self.api.syncRepo(repo.url, installAll: false)
+            let synced = try await self.api.syncRepo(repo.url)
             self.reportSkipped(in: synced, after: "Synced")
         }
     }
@@ -174,30 +175,14 @@ final class ExtensionsStore {
         let targets = repositories.filter { repo in repo.discoveredVia.map { !known.contains($0) } ?? true }
         await perform(key: "sync-all", activity: "Syncing…", activityKey: "sync-all") {
             var failed: [String] = []
-            for repo in targets where !(await self.syncPaced(repo.url)) {
-                failed.append(repo.name.isEmpty ? repo.url : repo.name)
+            // One removed meanwhile would be added again by its sync.
+            for repo in targets where self.repositories.contains(where: { $0.url == repo.url }) {
+                do { _ = try await self.api.syncRepo(repo.url) }
+                catch { failed.append(repo.name.isEmpty ? repo.url : repo.name) }
             }
             if !failed.isEmpty { throw SyncAllFailure(repositories: failed) }
         }
     }
-
-    /// The engine admits a few syncs at once and then one every two seconds;
-    /// a refused sync waits its turn instead of being skipped.
-    private func syncPaced(_ url: String) async -> Bool {
-        for attempt in 0..<Self.syncAttempts {
-            do {
-                _ = try await api.syncRepo(url, installAll: false)
-                return true
-            } catch let error as DaemonClient.DaemonError where error.code == "rate_limited" && attempt + 1 < Self.syncAttempts {
-                try? await Task.sleep(for: .seconds(2.5))
-            } catch {
-                return false
-            }
-        }
-        return false
-    }
-
-    private static let syncAttempts = 4
 
     private struct SyncAllFailure: LocalizedError {
         let repositories: [String]
@@ -242,8 +227,9 @@ final class ExtensionsStore {
         }
     }
 
-    func update(_ plugin: PluginDto) async {
-        await perform(key: plugin.id, activity: "Updating…") { _ = try await self.api.updatePlugin(plugin.id) }
+    /// Downloads an extension again; the engine keeps the installed version when the file is unchanged.
+    func update(_ plugin: PluginDto, activity: String = "Updating…") async {
+        await perform(key: plugin.id, activity: activity) { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
     /// User-requested diagnostic: runs every stage for this extension's providers. Each stage's
@@ -259,11 +245,6 @@ final class ExtensionsStore {
             }
             if !failed.isEmpty { self.operationError = "Test found problems: " + failed.joined(separator: " · ") }
         }
-    }
-
-    /// Downloads a hashless extension again; the engine keeps the installed version when the file is unchanged.
-    func recheck(_ plugin: PluginDto) async {
-        await perform(key: plugin.id, activity: "Checking for changes…") { _ = try await self.api.updatePlugin(plugin.id) }
     }
 
     /// One notification per engine refresh that updated extensions automatically.
@@ -290,7 +271,6 @@ final class ExtensionsStore {
     func updateAll() async {
         await perform(key: "update-all", activity: "Updating…", activityKey: "update-all") {
             let results = try await self.api.updateAllPlugins(repoUrl: nil)
-            self.lastUpdateResults = results
             let failed = results.filter { $0.error != nil }
             if !failed.isEmpty {
                 self.operationError = failed.map { "\($0.name): \($0.error ?? "failed")" }.joined(separator: "\n")
@@ -360,26 +340,12 @@ final class ExtensionsStore {
             for plugin in targets {
                 guard self.epoch == engine, !Task.isCancelled else { return }
                 do {
-                    try await self.disablePaced(plugin.id, engine: engine)
+                    _ = try await self.api.setPluginEnabled(plugin.id, enabled: false)
                 } catch {
                     failures.append("\(plugin.name): \(Self.message(for: error))")
                 }
             }
             if !failures.isEmpty { throw DisableAllFailure(failures: failures) }
-        }
-    }
-
-    /// Large batches can exhaust the daemon's write bucket. Wait for it to
-    /// refill instead of leaving the remaining extensions enabled.
-    private func disablePaced(_ id: String, engine: UInt64) async throws {
-        for attempt in 0..<4 {
-            guard epoch == engine, !Task.isCancelled else { throw CancellationError() }
-            do {
-                _ = try await api.setPluginEnabled(id, enabled: false)
-                return
-            } catch let error as DaemonClient.DaemonError where error.code == "rate_limited" && attempt < 3 {
-                try await Task.sleep(for: .milliseconds(250))
-            }
         }
     }
 
@@ -408,12 +374,6 @@ final class ExtensionsStore {
     func installExtensionFile(_ url: URL) async {
         await perform(key: "developer-install", activity: "Installing…", activityKey: "developer-install") {
             _ = try await self.api.installExtensionFile(path: url.path)
-        }
-    }
-
-    func dismissLegacyExtensions() async {
-        await perform(key: "settings", activity: "Saving…", activityKey: "settings") {
-            self.settings = try await self.api.dismissLegacyExtensions()
         }
     }
 
@@ -481,14 +441,7 @@ final class RepositoryCatalogStore {
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var repositoryURL: String?
 
-    /// Posts the automatic-update summary; replaceable in tests.
-    @ObservationIgnored var notifyAutoUpdates: @MainActor ([String]) -> Void = ExtensionsStore.postAutoUpdateNotification
-    @ObservationIgnored private let defaults: UserDefaults
-
-    init(api: any ExtensionsAPI = DaemonClient.shared, defaults: UserDefaults = AppEnvironment.defaults) {
-        self.api = api
-        self.defaults = defaults
-    }
+    init(api: any ExtensionsAPI = DaemonClient.shared) { self.api = api }
 
     func load(repoURL: String) async {
         generation &+= 1

@@ -2,8 +2,9 @@ name: ci
 
 # Runs on every pull request into Development or main and on every push to
 # them, so each change is tested on the way in. Docs-only changes skip the
-# engine and Mac jobs. Branch rules require only the final `ci-ok` check,
-# which always reports, so a skipped job never leaves a pull request waiting.
+# engine and Mac jobs, but not the script tests, which check the documents too.
+# Branch rules require only the final `ci-ok` check, which always reports, so a
+# skipped job never leaves a pull request waiting.
 # The player test set runs only for changes to the player (player-tests.yml).
 # "Run workflow" in the Actions tab runs everything, including the live
 # repository check. Packaging and releases are separate workflows
@@ -54,11 +55,20 @@ jobs:
           if [[ "$EVENT" == "workflow_dispatch" || -z "$BASE" || "$BASE" =~ ^0+$ ]] \
               || ! base="$(git merge-base "$BASE" "$HEAD" 2>/dev/null)"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
-            # The player test set compares with the branch's start, if it has one.
-            base="$(git merge-base origin/Development "$HEAD" 2>/dev/null || true)"
+            # The player test set compares a release with the last one, and any
+            # other branch with its start, if it has one.
+            from=origin/Development
+            if [[ "$GITHUB_REF" == refs/heads/release/* ]]; then from=origin/main; fi
+            base="$(git merge-base "$from" "$HEAD" 2>/dev/null || true)"
             [[ "$base" != "$HEAD" ]] || base=""
-            echo "player=$([[ "$EVENT" == workflow_dispatch ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-            echo "base=$base" >> "$GITHUB_OUTPUT"
+            player=false
+            if [[ "$EVENT" == workflow_dispatch ]]; then
+              player=true
+              if [[ -n "$base" && "$from" == origin/main ]]; then
+                player="$(git diff --no-renames --name-only "$base" "$HEAD" | python3 scripts/ci_changes.py --player)"
+              fi
+            fi
+            { echo "player=$player"; echo "base=$base"; } >> "$GITHUB_OUTPUT"
             echo "Testing everything ($EVENT)"
             exit 0
           fi
@@ -125,6 +135,17 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" > "$RUNNER_TEMP/pull.json"
           python3 scripts/check_contribution.py pull-request < "$RUNNER_TEMP/pull.json"
+
+  # On every change: some of them check the documents.
+  scripts:
+    name: Script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/tests
 
   engine:
     name: Engine — ABI, tests + fat jar
@@ -198,7 +219,7 @@ jobs:
           [[ -f "$CS_MEDIA_PREFIX/media-provenance.json" ]] || { echo "::error::The media stack has no provenance record"; exit 1; }
           scripts/check_min_os.sh --min "$target" "$CS_MEDIA_PREFIX/lib" "$CS_MEDIA_PREFIX/bin/ffmpeg"
           ./gradlew :engine:jar :engine:sbom --console=plain
-          CS_DISTRIBUTION=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
+          CS_PORTABLE=1 scripts/bundle_runtime.sh engine/build/libs/daemon.jar
           CS_MEDIA_MIN_OS="$target" scripts/bundle_media.sh
           python3 scripts/stage_media.py check "$CS_MEDIA_PREFIX/bin/ffmpeg" "$CS_MEDIA_PREFIX/lib/libmpv.2.dylib" client/Resources
           if otool -L client/Resources/Binaries/* client/Resources/Frameworks/*.dylib | grep -E '/opt/homebrew|/usr/local/'; then
@@ -207,6 +228,7 @@ jobs:
       - name: Generate Xcode project
         working-directory: client
         run: xcodegen generate
+      # Again on a Mac: a fifth of them need its tools.
       - name: Build, staging, publication and smoke-check regression tests
         run: python3 -m unittest discover -s scripts/tests
       # The engine job runs on Linux, which has no sandbox-exec: the tests of
@@ -295,7 +317,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, rules, engine, client, player]
+    needs: [changes, changelog, rules, scripts, engine, client, player]
     runs-on: ubuntu-latest
     steps:
       - name: Every build and test job passed
@@ -304,6 +326,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CHANGELOG: ${{ needs.changelog.result }}
           RULES: ${{ needs.rules.result }}
+          SCRIPTS: ${{ needs.scripts.result }}
           ENGINE: ${{ needs.engine.result }}
           CLIENT: ${{ needs.client.result }}
           PLAYER: ${{ needs.player.result }}
@@ -314,6 +337,7 @@ jobs:
           [[ "$CHANGES" == success ]] || { echo "::error::Could not tell what changed"; exit 1; }
           [[ "$CHANGELOG" == success ]] || { echo "::error::The changelog check did not pass ($CHANGELOG)"; exit 1; }
           [[ "$RULES" == success ]] || { echo "::error::A rule of AGENTS.md is broken; the rules job says which ($RULES)"; exit 1; }
+          [[ "$SCRIPTS" == success ]] || { echo "::error::The script tests did not pass ($SCRIPTS)"; exit 1; }
           for job in "engine:$ENGINE" "client:$CLIENT"; do
             result="${job#*:}"
             if [[ "$result" == success ]]; then continue; fi

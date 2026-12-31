@@ -22,7 +22,7 @@ if [[ -f "$VENDOR_JDK_POINTER" ]]; then
     VENDOR_JDK="$(head -1 "$VENDOR_JDK_POINTER")"
     [[ -x "$VENDOR_JDK/bin/jlink" ]] && codesign --verify --strict "$VENDOR_JDK/bin/java" 2>/dev/null || VENDOR_JDK=""
 fi
-JDK_DIR="${CS_RUNTIME_JDK:-${VENDOR_JDK:-${JAVA_HOME:-$(/usr/libexec/java_home -v 17 2>/dev/null)}}}"
+JDK_DIR="${CS_RUNTIME_JDK:-${VENDOR_JDK:-${JAVA_HOME:-$(/usr/libexec/java_home -v 17 2>/dev/null || true)}}}"
 echo "==> JDK: $JDK_DIR"
 JLINK="$JDK_DIR/bin/jlink"
 if [[ ! -x "$JLINK" ]]; then
@@ -33,8 +33,7 @@ fi
 # jdk.zipfs: extensions may open archives through the zip filesystem.
 # jdk.charsets: providers decode pages in legacy (non-UTF) encodings.
 # Management modules preserve SystemClock CPU time and ActivityManager memory APIs.
-# jdk.incubator.foreign: F_FULLFSYNC for durable commits (engine FullFsync.java).
-REQUIRED_MODULES="java.base,java.logging,java.naming,java.net.http,java.sql,java.xml,java.desktop,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,jdk.charsets,java.management,jdk.management,jdk.incubator.foreign"
+REQUIRED_MODULES="java.base,java.logging,java.naming,java.net.http,java.sql,java.xml,java.desktop,jdk.unsupported,jdk.crypto.ec,jdk.zipfs,jdk.charsets,java.management,jdk.management"
 
 echo "==> Assembling minimal OpenJDK runtime (~35 MB) via jlink"
 rm -rf "$OUTPUT_DIR"
@@ -56,15 +55,15 @@ lipo -archs "$JAVA_BIN" | tr ' ' '\n' | grep -qx "$RUNTIME_ARCH" || { echo "erro
 
 # Native closure: a JDK built against a package manager's libraries (Homebrew
 # OpenJDK links java.desktop against /opt/homebrew) produces an image that
-# only runs on Macs with those libraries. That is allowed for a development
-# build on this Mac and refused for a distribution build (CS_DISTRIBUTION=1).
+# only runs on Macs with those libraries. That is allowed for a build that
+# stays on this Mac and refused for one that must be portable (CS_PORTABLE=1).
 RUNTIME_PORTABLE=true
 RUNTIME_PROBLEMS="$(mktemp "${TMPDIR:-/tmp}/cloudstream-runtime-closure.XXXXXX")"
 if ! python3 "$REPO_ROOT/scripts/verify_macho_closure.py" "$OUTPUT_DIR" --arch "$RUNTIME_ARCH" > /dev/null 2> "$RUNTIME_PROBLEMS"; then
     RUNTIME_PORTABLE=false
-    if [[ "${CS_DISTRIBUTION:-0}" == "1" ]]; then
+    if [[ "${CS_PORTABLE:-0}" == "1" ]]; then
         cat "$RUNTIME_PROBLEMS" >&2
-        echo "error: the JDK at $JDK_DIR is not self-contained; use a vendor JDK 17 (for example Temurin) for distribution builds" >&2
+        echo "error: the JDK at $JDK_DIR is not self-contained; use a vendor JDK 17 (for example Temurin)" >&2
         rm -f "$RUNTIME_PROBLEMS"
         exit 1
     fi

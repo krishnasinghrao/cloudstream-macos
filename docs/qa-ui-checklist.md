@@ -25,6 +25,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Settings ▸ Subtitles: signing in to OpenSubtitles.com shows the downloads left today; signing out clears it.
 - [ ] Subtitle color Yellow/Cyan/Green render visibly and correctly.
 - [ ] No PiP button in the HUD.
+- [ ] Subtitle Appearance stays open while a video plays and the pointer rests in it for some seconds.
 - [ ] Continuous Playback OFF (Settings ▸ Playback): episode end closes the player. ON: next episode auto-starts.
 - [ ] Up Next: let the stream buffer during the countdown (throttle the network): the countdown waits, and the next episode starts only after this one's video has run out.
 - [ ] 4K source on a 4K or 5K display: Show Stream Info reports the source size and fine detail and subtitle edges are sharp, not a stretched 1080p picture.
@@ -33,14 +34,15 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Live reconnect: cut the network for a few seconds, then for a minute. The first reconnects by itself; the second ends in an error with **Try Again**. Pausing during a reconnect stops it; play resumes it.
 - [ ] Live history: the channel is in History with no percentage and not in Continue Watching.
 - [ ] Error card: one plain line, which names the reason when a search for sources found none (a site that answers with an error or can't be reached), **Try Again** and **Close**. Try Again plays a source that has not failed yet, else the same one again; Close closes the player.
-- [ ] Quiet player: while a video loads or re-buffers only the spinner shows; a failed source, fresh links or a reconnect put no note on screen; a source that keeps buffering is left without a question.
+- [ ] Quiet player: while a video loads or re-buffers only the spinner shows; a failed source, fresh links or a reconnect put no note on screen; a source that sends nothing any more is left without a question, a slow one stays.
+- [ ] Quality of This Source: picking one opens the stream again at the same place, with the same sound and subtitles; Automatic goes back.
 
 ## Library & Home
 
 - [ ] Add a title to any of the five watch states; each appears under its sidebar collection (incl. On Hold and Dropped — nothing vanishes).
 - [ ] Home updates within ~a beat of any library mutation without scroll jumps.
 - [ ] "0m left" never appears; unknown-duration items show position only; <1 min shows "<1m".
-- [ ] "Mark as Watched" moves the title to Completed and clears its resume position.
+- [ ] "Mark as Watched" on a card moves a film to Completed; of a series it ticks the episode in progress and leaves the list alone. Either way the card goes, and Play on a series goes on with the next episode.
 - [ ] Library "Date Added" differs from "Recent Activity" for old entries; "Release Date" orders titles of one year by day, then name, and keeps titles with no date or year last in both directions; Pages offer the same sort.
 - [ ] Library sort, direction and type/provider filters survive leaving the page and relaunching, separately per collection.
 - [ ] Dragging a library card rearranges smoothly, switches the sort to "Custom Order", and the order survives relaunch; releasing outside the window leaves no hidden card. "Move to Beginning/End" in the card menu does the same without the mouse.
@@ -113,7 +115,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Sync shows a spinner while running.
 - [ ] Settings ▸ Storage ▸ Clear All clears disk *and* memory cache (posters reload); each cache's own Clear empties only that cache and its size drops to zero.
 
-## Watch history & playback (Offline-Features Phases 1, 4, 5)
+## Watch history & playback
 
 - [ ] Detail page: watched episodes show a tick, part-watched ones a progress bar; context menu marks watched/unwatched and "all previous".
 - [ ] Reopening a part-watched episode offers Resume / Start Over.
@@ -125,13 +127,13 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] Player ▸ tools ▸ Open In lists only installed players; IINA/mpv open with the right position and title.
 - [ ] Sleep timer stops playback; screenshot lands in the chosen folder.
 
-## Network & metadata (Phases 2, 3)
+## Network & metadata
 
 - [ ] Settings ▸ Network: switching DNS applies without restart; Test Connection reports each provider.
 - [ ] Wi-Fi off: offline banner appears, downloads pause; Wi-Fi on: they resume on their own.
 - [ ] Detail page shows recommendations, trailer, airing status/next episode where the provider has them; ⌘R reloads.
 
-## Library, discovery & history (Phase 6)
+## Library, discovery & history
 
 - [ ] Home ▸ Discover shows the selected provider's homepage; providers without one are not offered.
 - [ ] Search type filters (Movies/Series/Anime…) narrow results.
@@ -139,7 +141,7 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] "N NEW" badge appears on a followed show after a new episode; notification fires once.
 - [ ] History (⌘Y) lists recent episodes; stats are plausible; notes and personal rating persist.
 
-## Backup, profiles & lock (Phase 7)
+## Backup, profiles & lock
 
 - [ ] File ▸ Export Backup, then Import (Merge) on a fresh profile restores library, ticks and per-show settings.
 - [ ] Import (Replace) asks twice and writes a safety backup first.
@@ -149,13 +151,13 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] While locked: Settings window is covered, menu bar shows "CloudStream is locked", Dock menu is empty, a `cloudstreamapp://continue` link does nothing.
 - [ ] Open a title page, a sheet (Change Poster, Extension Settings), a question (Clear History) or leave an Undo notice up, then lock with ⌃⌘L: only the lock screen shows, without a toolbar, and the window (and its tab, and Mission Control) is called "CloudStream". Go menu items are disabled, and VoiceOver reads only the lock screen. The same in full screen. After unlocking the toolbar is back and the layout doesn't jump.
 
-## Diagnostics (Phase 8)
+## Diagnostics
 
 - [ ] Settings ▸ Diagnostics ▸ Test All Providers streams results; Stop cancels; Copy Report copies text.
 - [ ] "Disable N Failing" disables only failing providers.
 - [ ] Log viewer switches Engine/App, filters, "Problems only" works; exported file contains no tokens or cookies.
 
-## macOS integration (Phase 9)
+## macOS integration
 
 - [ ] Spotlight: typing a library title shows it; choosing it opens its page. Turning the setting off removes results.
 - [ ] Menu bar extra lists Continue Watching and download status; can be hidden in Settings.
@@ -179,21 +181,25 @@ Manual regression pass. Run before each release cut and after any player/setting
 - [ ] VoiceOver: poster cards announce title; scrubber is adjustable (±10 s); all icon buttons have labels.
 - [ ] Full Keyboard Access: Tab reaches sidebar, cards, and HUD controls.
 
-## Extensions (plan T7.8)
+## Extensions: keyboard and VoiceOver
 
 - [ ] VoiceOver reads every extension row as name, version, state chip and tier ("Verified repository" / "Community repository"); decorative icons are skipped.
 - [ ] Icon-only buttons announce their action with the target's name ("Sync <repository>", "More actions for <extension>", "Details for <extension>", "Dismiss error").
 - [ ] The per-extension switch announces "Enable <name>" and its state.
 - [ ] Keyboard only: Tab reaches the section picker, filter field, Sync All, Update All, Refresh and Add Repository; every row menu opens with Space; sheets close with Esc and confirm with Return.
 - [ ] Consent, re-trust (fingerprints shown and read aloud) and uninstall confirmations are reachable and dismissible from the keyboard.
-- [ ] Safe-mode, sandbox-fallback, managed-policy and legacy-extension banners are read before the list.
-- [ ] Settings → Advanced: Restart in Safe Mode and Export Diagnostics… are reachable and announce their purpose.
+- [ ] Safe-mode, sandbox-fallback and managed-policy banners are read before the list.
+- [ ] Settings → Advanced: Restart in Safe Mode is reachable and announces its purpose.
 
 
-## Audit remediation — interactive gates (2026-10-02)
+## Whole flows
 
 These need a person at the running, packaged app. Automated tests cover the
-logic behind each; none of the items below has been performed yet.
+logic behind each.
+
+- [ ] Player: pick another quality of a stream while it plays — it opens at the same place after a short pause, with the same sound and subtitles.
+- [ ] Downloads: queue a season to an external drive and pull it out — the items wait with one notice and go on once it is back.
+- [ ] Extensions: search, leave the app alone for six minutes, search again — the extensions have stopped meanwhile (Activity Monitor) and answer again.
 
 - [ ] Lock: with a file panel for Export or Import open, lock the app (sleep, or switch user) — the panel result is refused and nothing is read or written.
 - [ ] Profiles: start Continue Watching, switch profile before it loads — nothing plays and the new profile's history is untouched.
@@ -216,6 +222,9 @@ logic behind each; none of the items below has been performed yet.
 - [ ] Restore: import a large backup and keep using the app meanwhile — the app stays responsive, Settings shows "Restoring…", library edits are refused with "A restore is still being applied", and a video playing during the restore keeps its position afterwards.
 - [ ] Library: uninstall the extension a saved title came from and reinstall it from another repository — the title offers "Choose Provider…"; choosing the new provider keeps its note, history and playback settings. While the engine is still starting, no title offers it.
 - [ ] Library: with an old title whose provider was never recorded, install the only extension that provides it — the title opens without a relaunch.
-- [ ] Profiles: make the selected profile's store unreadable, play something, restore access and press Retry Library — the position played meanwhile appears in that profile only.
+- [ ] Profiles: make the selected profile's store unreadable, play something, restore access and retry in the banner — the position played meanwhile appears in that profile only.
+- [ ] Library: quit, overwrite the library file (a copy of it!) with other bytes, start — the banner offers to set it aside; doing so opens an empty library and the Import Backup panel on the daily backups, and the old files lie in Application Support/CloudStream/Damaged Library ….
+- [ ] Library: remove the extension a merged title was last played from — the title stays in Continue Watching with its position and plays from its other source.
+- [ ] Continue Watching, a saved episode and Home's Play in the first seconds after launch: the player opens with its spinner and plays once the engine is ready.
 - [ ] Home with many large backdrops (a provider with 4K artwork): scrolling stays smooth and memory in Activity Monitor settles instead of climbing.
 - [ ] Minimum OS: every item above on macOS 15.0.

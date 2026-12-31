@@ -177,6 +177,17 @@ class SolveBridgeTest {
         assertFalse(SolveBridge.passedByPerson("not a url"))
     }
 
+    @Test fun `a failed check counts for the extension that asked, a passed one for all`() {
+        val url = "https://shared-site.example/a"
+        val (one, other) = listOf("a".repeat(64), "b".repeat(64))
+        assertTrue(SolveBridge.fail(SolveBridge.newTask(url, shared = false, installation = one).taskId))
+        assertTrue(SolveBridge.recentlyFailed(url, one))
+        assertFalse(SolveBridge.recentlyFailed(url, other))
+        assertFalse(SolveBridge.recentlyFailed(url), "nor the engine's own requests")
+        assertTrue(SolveBridge.complete(SolveBridge.newTask(url, shared = false, installation = other).taskId, url, "cf_clearance=fixture"))
+        assertFalse(SolveBridge.recentlyFailed(url, one))
+    }
+
     @Test fun `cancelled waits immediately release pending tasks`() = runBlocking {
         val task = SolveBridge.newTask("https://cancel.example/")
         kotlinx.coroutines.withTimeoutOrNull(10) { SolveBridge.awaitSolution(task) }

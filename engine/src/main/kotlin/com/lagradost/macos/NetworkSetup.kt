@@ -4,20 +4,23 @@ import com.lagradost.cloudstream3.UnsafeSSL
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.insecureApp
 import com.lagradost.macos.DaemonState.NetworkSettings
+import com.lagradost.macos.network.CachingDns
 import com.lagradost.macos.network.DnsResolverFactory
 import com.lagradost.macos.network.DohProvider
 import com.lagradost.macos.network.LocalDestinationGuard
-import com.lagradost.macos.network.RetryInterceptor
+import com.lagradost.macos.worker.WorkerEgressProxy
 import com.lagradost.nicehttp.ignoreAllSSLErrors
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Builds the HTTP stack every provider uses (Android `buildDefaultClient`
  * parity): DNS-over-HTTPS resolver, on-disk response cache, the anti-bot
- * [SolveInterceptor], a transport-level [RetryInterceptor] and the
- * [LocalDestinationGuard] that keeps provider traffic off the local network.
+ * [SolveInterceptor] and the [LocalDestinationGuard] that keeps provider
+ * traffic off the local network. A failed request isn't repeated: OkHttp does
+ * that itself where it helps, for a kept connection that turns out dead.
  *
  * Both global clients (`app` for verified TLS, `insecureApp` for broken-host
  * TLS) expose a settable `baseClient`. The clients as the library created
@@ -34,6 +37,10 @@ object NetworkSetup {
 
     /** Immutable trusted configuration, independent of extension-mutated app clients. */
     internal fun repositoryClient(): OkHttpClient = repositorySnapshot
+
+    /** The DNS-over-HTTPS resolver in use, if any, and its connections. */
+    @Volatile private var resolver: CachingDns? = null
+    private val resolverPool = okhttp3.ConnectionPool()
 
     @Volatile
     var current: NetworkSettings = NetworkSettings()
@@ -54,12 +61,11 @@ object NetworkSetup {
     /**
      * Normalises [settings] (unknown resolver → system, cache clamped) and
      * rebuilds both clients. Throws [IllegalArgumentException] for a custom
-     * resolver without a valid https URL. [step] is told when each part of
-     * the build is done (`clients`, `cache`, `dns`), so a worker can time them.
+     * resolver without a valid https URL.
      */
     @Synchronized
-    @OptIn(UnsafeSSL::class) // the engine owns the insecure client and applies the same DNS/cache/retry stack to it
-    fun apply(settings: NetworkSettings, step: (String) -> Unit = {}): NetworkSettings {
+    @OptIn(UnsafeSSL::class) // the engine owns the insecure client and applies the same DNS/cache stack to it
+    fun apply(settings: NetworkSettings): NetworkSettings {
         val normalized = normalize(settings)
         // Android parity (upstream #2655, stable since 4.8.0): `app` verifies
         // certificates and `insecureApp` does not. Extensions opt into the
@@ -69,11 +75,8 @@ object NetworkSetup {
         // never use it: both are built from `verified`.
         val (pristineVerified, insecure) = pristine ?: run {
             val verifiedBase = app.baseClient
-            step("app")
             val insecureBuilder = insecureApp.baseClient.newBuilder()
-            step("insecureApp")
             insecureBuilder.ignoreAllSSLErrors()
-            step("insecureTls")
             (verifiedBase to insecureBuilder.build()).also { pristine = it }
         }
         // Verified traffic also trusts the roots the Mac trusts (SystemTrust):
@@ -82,36 +85,50 @@ object NetworkSetup {
         val verified = SystemTrust.current?.let { trust ->
             pristineVerified.newBuilder().sslSocketFactory(trust.sslContext.socketFactory, trust.trustManager).build()
         } ?: pristineVerified
-        step("clients")
 
         val cacheBytes = normalized.httpCacheMb * MB
         if (cache?.maxSize() != cacheBytes) {
             runCatching { cache?.close() }
             cache = if (cacheBytes > 0) Cache(cacheDir.apply { mkdirs() }, cacheBytes) else null
         }
-        step("cache")
 
         // The resolver's own queries go over the pristine client: no cache, no
         // interceptors, and no recursion through the DoH resolver itself.
         val dns = DnsResolverFactory.build(
             DohProvider.fromId(normalized.dns) ?: DohProvider.SYSTEM,
             normalized.customDohUrl,
-            verified,
+            // Its own pool, and short limits: every name waits for this one server.
+            verified.newBuilder().connectionPool(resolverPool)
+                .connectTimeout(2, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build(),
         )
-        step("dns")
+        resolver = dns as? CachingDns
 
-        app.baseClient = rebuild(verified, dns, normalized)
-        insecureApp.baseClient = rebuild(insecure, dns, normalized)
+        app.baseClient = rebuild(verified, dns)
+        insecureApp.baseClient = rebuild(insecure, dns)
         repositorySnapshot = verified.newBuilder().apply {
             interceptors().clear()
             networkInterceptors().clear()
             cache(null)
             dns(dns ?: okhttp3.Dns.SYSTEM)
-            retryOnConnectionFailure(false)
-            if (normalized.retryOnNetworkError) addInterceptor(RetryInterceptor())
         }.build()
         current = normalized
         return normalized
+    }
+
+    /**
+     * The Mac's network changed, came back or the Mac woke up: what was opened
+     * over the old one is dead without knowing it, so it goes now instead of
+     * after each request's own time limit. The workers see their connections
+     * closed and open new ones.
+     */
+    fun networkChanged() {
+        resolverPool.evictAll()
+        resolver?.forget()
+        connectionPool.evictAll()
+        RepositoryTransport.dropConnections()
+        WorkerEgressProxy.active.dropQuiet()
+        WorkerEgressProxy.webContent.dropQuiet()
+        DaemonLog.info("network.changed")
     }
 
     /**
@@ -119,22 +136,19 @@ object NetworkSetup {
      * quickly: scrapers touch many hosts once, and each idle socket is a file
      * descriptor the (sandboxed, bounded) worker keeps.
      */
-    internal val connectionPool = okhttp3.ConnectionPool(MAX_IDLE_CONNECTIONS, KEEP_ALIVE_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+    internal val connectionPool = okhttp3.ConnectionPool(MAX_IDLE_CONNECTIONS, KEEP_ALIVE_SECONDS, TimeUnit.SECONDS)
     const val MAX_IDLE_CONNECTIONS = 5
     const val KEEP_ALIVE_SECONDS = 30L
 
-    private fun rebuild(base: OkHttpClient, dns: okhttp3.Dns?, settings: NetworkSettings): OkHttpClient =
+    private fun rebuild(base: OkHttpClient, dns: okhttp3.Dns?): OkHttpClient =
         base.newBuilder().apply {
-            // Outermost: sees the final response, after challenges and retries,
+            // Outermost: sees the final response, after challenges,
             // and reclaims its body if the extension never closes it.
             interceptors().add(0, com.lagradost.macos.network.ResponseTracker.interceptor)
             connectionPool(connectionPool)
             cache(cache)
             dns?.let { dns(it) }
-            // Order: challenge handling wraps transport retries, so a request
-            // retried after a reset still gets its clearance cookies.
             addInterceptor(SolveInterceptor())
-            if (settings.retryOnNetworkError) addInterceptor(RetryInterceptor())
             // Per connection, redirects included: never this Mac or the local network.
             addNetworkInterceptor(LocalDestinationGuard)
         }.build()

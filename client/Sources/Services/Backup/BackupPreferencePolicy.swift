@@ -16,8 +16,8 @@ enum BackupPreferencePolicy {
 
     private static let schema: [String: Kind] = {
         var result: [String: Kind] = [:]
-        for key in ["continuousPlayback", "videoFillsScreen", "autoAddDownloadsToLibrary",
-                    "autoUpdateLibraryStatus", "rememberPlaybackPerTitle", "learnSourceRanking", "usesMoreConnections", "showScrubPreviews", "autoSelectSubtitles", "findSubtitlesAutomatically",
+        for key in ["continuousPlayback", "videoFillsScreen",
+                    "autoUpdateLibraryStatus", "rememberPlaybackPerTitle", "usesMoreConnections", "showScrubPreviews", "autoSelectSubtitles", "findSubtitlesAutomatically",
                     "subtitleBold", "showDiscoverOnHome", "showSuggestions", "showPostersOnly", "checkForNewEpisodes", "notifyNewEpisodes",
                     "autoBackupEnabled", "indexInSpotlight", "showMenuBarExtra", "showDockBadge"] {
             result[key] = .bool
@@ -42,7 +42,6 @@ enum BackupPreferencePolicy {
         result["seekStepSeconds"] = .number(Double.leastNonzeroMagnitude...300)
         result["manualSkipSeconds"] = .number(Double.leastNonzeroMagnitude...600)
         result["resumeBehavior"] = .choice(["ask", "alwaysResume", "alwaysStartOver"])
-        result["stallAction"] = .choice(Set(StallAction.allCases.map(\.rawValue)))
         return result
     }()
 

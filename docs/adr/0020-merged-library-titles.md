@@ -81,3 +81,12 @@ lightweight migration). The row it points to is the title's **primary**.
   the title's sources so the user can open either.
 - Automatic merging misses titles whose provider reports no year; those are
   merged by hand.
+
+## Which source leads (2026-12-31)
+
+Titles that match strongly are merged once the engine has listed the installed
+extensions, no longer when the library opens: without the list, a source whose
+extension is gone could be put in front. The same pass hands a title whose
+leading extension was removed to a source that still works, together with the
+place it was left at when that is the newer one. The source without its
+extension keeps its own history.

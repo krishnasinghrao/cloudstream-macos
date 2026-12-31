@@ -118,7 +118,7 @@ final class ProfileStore {
         guard profile.id != activeID else { throw ProfileError.cannotDeleteActive }
         profiles.removeAll { $0.id == profile.id }
         persist()
-        LibraryStore.deleteProfileStore(named: profile.storeName)
+        LibraryStore.shared.deleteProfileStore(named: profile.storeName)
     }
 
     /// Switches the library to `profile`. Unlock (if required) is the

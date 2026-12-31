@@ -687,15 +687,16 @@ struct BackupDocument: Codable, Sendable, Equatable {
     /// Decodes and validates a macOS backup.
     static func decode(_ data: Data) throws -> BackupDocument {
         guard data.count <= maxFileBytes else { throw ValidationError.tooLarge }
-        struct Header: Decodable { let format: String?; let version: Int? }
-        guard let header = try? decoder.decode(Header.self, from: data), header.format == formatIdentifier else {
-            throw ValidationError.notABackup
-        }
-        if let version = header.version, version > currentVersion { throw ValidationError.newerVersion(version) }
         let document: BackupDocument
         do {
             document = try decoder.decode(BackupDocument.self, from: data)
         } catch {
+            // Another file, a backup of a newer version, or a damaged one.
+            struct Header: Decodable { let format: String?; let version: Int? }
+            guard let header = try? decoder.decode(Header.self, from: data), header.format == formatIdentifier else {
+                throw ValidationError.notABackup
+            }
+            if let version = header.version, version > currentVersion { throw ValidationError.newerVersion(version) }
             throw ValidationError.corrupt(error.localizedDescription)
         }
         try document.validate()

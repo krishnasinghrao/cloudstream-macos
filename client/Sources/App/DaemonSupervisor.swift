@@ -316,7 +316,8 @@ final class DaemonSupervisor {
 
     private func dataRootInUse(_ outcome: StaleEngineReaper.Outcome) {
         guard wantsEngine, launch == nil else { return }
-        if case .reaped = outcome {
+        // Stopped, or gone by itself just now: the data is free again.
+        if outcome != .heldByAnotherOwner {
             requestTransition()
             return
         }
@@ -392,7 +393,8 @@ final class DaemonSupervisor {
                 // Credentials and the token reach the engine only after it proved itself.
                 await DaemonClient.shared.updateEndpoint(.init(port: current.endpoint.port, token: current.endpoint.token))
                 if await MainActor.run(body: { AppLock.shared.isLocked }) {
-                    _ = try? await DaemonClient.shared.setAppLock(locked: true)
+                    // In line with the app's other lock messages, so that an unlock can't be overtaken.
+                    await AppLock.shared.syncDaemonLockState()
                 }
                 guard !Task.isCancelled, isCurrent(current) else { return }
                 endpoint = current.endpoint
@@ -498,10 +500,7 @@ final class DaemonSupervisor {
             && resources.standardizedFileURL.path == Bundle.main.resourceURL?.standardizedFileURL.path
         process.currentDirectoryURL = bundledJar ? resources : root
         // Mirrors scripts/lib_artifact.sh selftest_bundle; change both together.
-        // F_FULLFSYNC for durable commits goes through JDK 17's foreign-function
-        // module (engine FullFsync.java); the CDS archive is recorded with it too.
-        var arguments = ["--add-modules=jdk.incubator.foreign", "--enable-native-access=ALL-UNNAMED",
-                         "-XX:TieredStopAtLevel=1", "-Xms16m", "-Xmx192m", "-XX:MaxDirectMemorySize=64m", "-XX:+UseSerialGC", "-XX:+ExitOnOutOfMemoryError",
+        var arguments = ["-XX:TieredStopAtLevel=1", "-Xms16m", "-Xmx192m", "-XX:MaxDirectMemorySize=64m", "-XX:+UseSerialGC", "-XX:+ExitOnOutOfMemoryError",
                          // Without it the JVM samples its own counters every 50 ms and writes them to a
                          // shared file: 12 of an idle engine's 30 wakeups a second. Workers have it too.
                          "-XX:-UsePerfData",
@@ -555,13 +554,8 @@ final class DaemonSupervisor {
     // MARK: - Bundle layout
 
     private var bundledJavaPath: String? {
-        // Universal layout: Contents/Resources/runtime-<arch>/bin/java, with
-        // plain "runtime" as the single-arch fallback (ADR-0005).
-        let arch = Self.hostArchitecture
-        for candidate in ["runtime-\(arch)", "runtime"] {
-            if let path = Bundle.main.path(forResource: "java", ofType: nil, inDirectory: "\(candidate)/bin") {
-                return path
-            }
+        if let path = Bundle.main.path(forResource: "java", ofType: nil, inDirectory: "runtime/bin") {
+            return path
         }
         // Development fallback: system JDK 17+.
         return ProcessInfo.processInfo.environment["CS_DAEMON_JAVA"]
@@ -582,14 +576,6 @@ final class DaemonSupervisor {
 
     private var bundledCDSArchivePath: String? {
         Bundle.main.path(forResource: "daemon", ofType: "jsa", inDirectory: "tools")
-    }
-
-    nonisolated static var hostArchitecture: String {
-        var systemInfo = utsname()
-        uname(&systemInfo)
-        let mirror = Mirror(reflecting: systemInfo.machine)
-        let bytes = mirror.children.compactMap { $0.value as? UInt8 }.filter { $0 != 0 }
-        return String(bytes: bytes, encoding: .utf8) ?? "arm64"
     }
 
     nonisolated static func logDirectory() -> URL {

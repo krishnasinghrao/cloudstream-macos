@@ -40,6 +40,28 @@ final class ConnectivityTests: XCTestCase {
         XCTAssertNil(ConnectionSpeed.shared.rate(of: "cdn.example"), "the Mac may have woken somewhere else")
     }
 
+    func testAChangeAReturnAndAWakeTogetherTellTheEngineOnce() async throws {
+        let monitor = ConnectivityMonitor()
+        defer { monitor.stop(); ConnectionSpeed.shared.reset() }
+        var told = 0
+        monitor.tellEngine = { told += 1 }
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,192.168.1.1")
+        try await Task.sleep(for: ConnectivityMonitor.engineNoticeDelay + .milliseconds(300))
+        XCTAssertEqual(told, 0, "the network found at launch is no change")
+
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,10.0.0.1")
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,utun4,10.0.0.1")
+        monitor.noteWake()
+        try await Task.sleep(for: ConnectivityMonitor.engineNoticeDelay + .milliseconds(300))
+        XCTAssertEqual(told, 1, "one call for all three")
+
+        monitor.handle(online: false, expensive: false, constrained: false, debounce: .milliseconds(10))
+        try await Task.sleep(for: .milliseconds(100))
+        monitor.handle(online: true, expensive: false, constrained: false, network: "en0,utun4,10.0.0.1")
+        try await Task.sleep(for: ConnectivityMonitor.engineNoticeDelay + .milliseconds(300))
+        XCTAssertEqual(told, 2, "the network came back")
+    }
+
     func testDoHURLValidation() {
         XCTAssertTrue(NetworkSettingsView.isValidDoHURL("https://dns.example/dns-query"))
         XCTAssertFalse(NetworkSettingsView.isValidDoHURL("http://dns.example/dns-query"))
@@ -47,11 +69,11 @@ final class ConnectivityTests: XCTestCase {
     }
 
     func testNetworkSettingsDecodes() throws {
-        let json = #"{"dns":"quad9","customDohUrl":null,"httpCacheMb":50,"retryOnNetworkError":true,"resolvers":[{"id":"system","label":"System"}],"cacheSizeBytes":1024}"#
+        let json = #"{"dns":"quad9","customDohUrl":null,"httpCacheMb":50,"githubMirror":true,"resolvers":[{"id":"system","label":"System","filtering":false}],"cacheSizeBytes":1024}"#
         let settings = try JSONDecoder().decode(NetworkSettingsDto.self, from: Data(json.utf8))
         XCTAssertEqual(settings.dns, "quad9")
         XCTAssertEqual(settings.resolvers.first?.id, "system")
-        XCTAssertNil(settings.resolvers.first?.filtering, "an older engine sends no filtering flag")
+        XCTAssertTrue(settings.githubMirror)
         XCTAssertEqual(settings.cacheSizeBytes, 1024)
     }
 

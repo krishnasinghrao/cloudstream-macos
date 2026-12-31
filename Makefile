@@ -22,7 +22,7 @@ SHELL := /bin/bash
 # Linux the engine and library build with the shell's JDK 17.
 ifeq ($(CI)$(CS_KEEP_JAVA_HOME)$(filter-out Darwin,$(shell uname -s)),)
 ifneq ($(filter-out help doctor setup media test-scripts clean info,$(or $(MAKECMDGOALS),all)),)
-export JAVA_HOME := $(shell ./scripts/fetch_vendor_jdk.sh >&2 && head -1 client/build/vendor-jdk/java-home.txt)
+export JAVA_HOME := $(or $(shell ./scripts/fetch_vendor_jdk.sh >&2 && head -1 client/build/vendor-jdk/java-home.txt),$(error the project's JDK could not be fetched, see above))
 endif
 endif
 

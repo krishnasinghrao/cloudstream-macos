@@ -131,7 +131,7 @@ object JwPlayerHelper {
 
         extractedLinks.forEach { callback.invoke(it) }
         subtitleFiles.forEach { subtitleCallback.invoke(it) }
-        return sourceMatches.isNotEmpty() || subtitleFiles.isNotEmpty()
+        return extractedLinks.isNotEmpty() || subtitleFiles.isNotEmpty()
     }
 
     fun canParseJwScript(script: String): Boolean {
@@ -140,6 +140,7 @@ object JwPlayerHelper {
 
     private fun fixUrl(url: String, mainUrl: String): String {
         return when {
+            url.startsWith("//") -> "https:$url"
             url.startsWith("/") -> mainUrl + url
             url.startsWith("http") -> url
             else -> "$mainUrl/$url"

@@ -1,9 +1,8 @@
-// IPC JSON values mirrored by the engine (ipc-api.md, contract v6).
+// IPC JSON values mirrored by the engine (ipc-api.md).
 
 struct SolvePendingDto: Codable, Sendable, Identifiable {
     let taskId: String
     let targetUrl: String
-    let ageMs: Int
     /// The challenged request's User-Agent; clearance only works with it.
     var userAgent: String? = nil
 
@@ -17,6 +16,8 @@ struct WebViewCommandDto: Codable, Sendable, Hashable {
     /// `load`, `eval` or `destroy`.
     let op: String
     var url: String? = nil
+    /// Sent with the page's first request only, as on Android.
+    var headers: [String: String] = [:]
     var html: String? = nil
     var baseUrl: String? = nil
     var script: String? = nil
@@ -31,12 +32,15 @@ struct WebViewResultDto: Codable, Sendable, Hashable {
 }
 
 struct WebViewEventPayload: Codable, Sendable, Hashable {
-    /// `finished` or `call`.
+    /// `finished`, `request` or `call`.
     let kind: String
     var url: String? = nil
     var name: String? = nil
+    /// The interface method called, or the request's HTTP method.
     var method: String? = nil
     var args: [String] = []
+    /// With `finished`: a `Cookie` header for each host the page used.
+    var cookies: [String: String]? = nil
 }
 
 struct WebViewEventDto: Codable, Sendable, Hashable {
@@ -52,7 +56,6 @@ struct MediaPendingDto: Codable, Sendable, Hashable {
     var userAgent: String? = nil
     var script: String? = nil
     let timeoutMs: Int64
-    let ageMs: Int64
 }
 
 struct MediaObservedRequestDto: Codable, Sendable, Hashable {
