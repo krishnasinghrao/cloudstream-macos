@@ -2,6 +2,7 @@ package com.lagradost.macos
 
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CoroutineScope
@@ -98,10 +99,15 @@ class WebViewSessionTest {
         WebViewSessionBridge.handle("owner-a", WebViewRequest(id, "load", url = "https://a.example/"))
         assertFalse(WebViewSessionBridge.handle("owner-b", WebViewRequest(id, "eval", script = "1")).alive, "another installation cannot use it")
         assertFalse(WebViewSessionBridge.handle("owner-b", WebViewRequest(id, "load", url = "https://b.example/")).alive)
+        delay(100) // The app's events for the first page have come.
         repeat(WebViewSessionBridge.MAX_SESSIONS_PER_INSTALLATION - 1) {
             WebViewSessionBridge.handle("owner-a", WebViewRequest(java.util.UUID.randomUUID().toString(), "load", url = "https://a.example/"))
         }
-        assertFalse(WebViewSessionBridge.handle("owner-a", WebViewRequest(java.util.UUID.randomUUID().toString(), "load", url = "https://a.example/")).alive)
+        val fifth = java.util.UUID.randomUUID().toString()
+        assertTrue(WebViewSessionBridge.handle("owner-a", WebViewRequest(fifth, "load", url = "https://a.example/")).alive)
+        assertFalse(WebViewSessionBridge.handle("owner-a", WebViewRequest(id, "eval", script = "1")).alive, "the page left alone for longest gave way")
+        assertTrue(WebViewSessionBridge.handle("owner-a", WebViewRequest(fifth, "eval", script = "1")).alive)
+        assertEquals(WebViewSessionBridge.MAX_SESSIONS_PER_INSTALLATION, WebViewSessionBridge.sessionCount())
         assertFailsWith<IllegalArgumentException> {
             WebViewSessionBridge.handle("owner-c", WebViewRequest(java.util.UUID.randomUUID().toString(), "load", url = "file:///etc/hosts"))
         }
@@ -112,16 +118,83 @@ class WebViewSessionTest {
     @Test fun `an old worker process ending leaves its successor's sessions, and both count towards the installation's limit`() = runBlocking<Unit> {
         suspend fun load(owner: String, id: String = java.util.UUID.randomUUID().toString()) =
             WebViewSessionBridge.handle(owner, WebViewRequest(id, "load", url = "https://a.example/")).alive
+        suspend fun alive(owner: String, id: String) = WebViewSessionBridge.handle(owner, WebViewRequest(id, "eval", script = "1")).alive
         val successor = java.util.UUID.randomUUID().toString()
         assertTrue(load("owner-a:1"))
         assertTrue(load("owner-a:2", successor))
         repeat(WebViewSessionBridge.MAX_SESSIONS_PER_INSTALLATION - 2) { assertTrue(load("owner-a:2")) }
-        assertFalse(load("owner-a:2"), "a restart brings no further sessions")
         assertTrue(load("owner-b:1"), "another installation has its own limit")
-        assertFalse(WebViewSessionBridge.handle("owner-a:1", WebViewRequest(successor, "eval", script = "1")).alive, "nor does a process reach another's")
+        assertFalse(alive("owner-a:1", successor), "nor does a process reach another's")
         WebViewSessionBridge.release("owner-a:1")
-        assertTrue(WebViewSessionBridge.handle("owner-a:2", WebViewRequest(successor, "eval", script = "1")).alive)
+        assertTrue(alive("owner-a:2", successor))
         assertEquals(WebViewSessionBridge.MAX_SESSIONS_PER_INSTALLATION, WebViewSessionBridge.sessionCount(), "only the old process's session is gone")
+        delay(100)
+        repeat(4) { assertTrue(load("owner-a:3")) }
+        assertEquals(WebViewSessionBridge.MAX_SESSIONS_PER_INSTALLATION + 1, WebViewSessionBridge.sessionCount(), "a restart brings no further sessions")
+        assertFalse(alive("owner-a:2", successor))
+    }
+
+    @Test fun `a page's requests, cookies and headers reach the extension and the app`() {
+        val view = WebView(null)
+        val asked = CopyOnWriteArrayList<String>()
+        val loaded = CopyOnWriteArrayList<String>()
+        val finished = CountDownLatch(1)
+        view.setWebViewClient(object : WebViewClient() {
+            @Suppress("unused") fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): Any? { asked += request!!.getUrl().toString(); return null }
+            override fun onLoadResource(view: WebView?, url: String?) { loaded += url.orEmpty() }
+            override fun onPageFinished(view: WebView?, url: String?) { finished.countDown() }
+        })
+        view.loadUrl("https://site.example/page", mapOf("Referer" to "https://home.example/", "Host" to "other.example"))
+        assertTrue(finished.await(10, TimeUnit.SECONDS))
+        val load = commands.first { it.op == "load" }
+        assertEquals(mapOf("Referer" to "https://home.example/"), load.headers)
+        assertTrue("\"headers\":{}" in com.lagradost.macos.worker.FrameCodec.json.encodeToString(WebViewCommandDto.serializer(), load.copy(headers = emptyMap())))
+
+        assertTrue(WebViewSessionBridge.event(WebViewEventDto(load.session, WebViewEvent("request", url = "https://cdn.example/v.m3u8", method = "GET"))))
+        assertFalse(WebViewSessionBridge.event(WebViewEventDto(load.session, WebViewEvent("request", url = "file:///etc/hosts"))))
+        assertTrue(WebViewSessionBridge.event(WebViewEventDto(load.session, WebViewEvent("finished", url = "https://site.example/page",
+            cookies = mapOf("site.example" to "a=1; b=2")))))
+        runBlocking { repeat(50) { if (android.webkit.CookieManager.getInstance().getCookie("https://site.example/x") == null || loaded.isEmpty()) delay(100) } }
+        assertEquals(listOf("https://cdn.example/v.m3u8"), asked)
+        assertEquals(listOf("https://cdn.example/v.m3u8"), loaded)
+        assertEquals("a=1; b=2", android.webkit.CookieManager.getInstance().getCookie("https://site.example/x"))
+        assertNull(android.webkit.CookieManager.getInstance().getCookie("https://elsewhere.example/"))
+    }
+
+    @Test fun `a flood of requests leaves room for the page's end`() = runBlocking<Unit> {
+        val id = java.util.UUID.randomUUID().toString()
+        WebViewSessionBridge.handle("owner-a", WebViewRequest(id, "load", url = "https://a.example/"))
+        repeat(1_000) { assertTrue(WebViewSessionBridge.event(WebViewEventDto(id, WebViewEvent("request", url = "https://a.example/$it")))) }
+        assertTrue(WebViewSessionBridge.event(WebViewEventDto(id, WebViewEvent("finished", url = "https://a.example/end"))))
+        val seen = mutableListOf<WebViewEvent>()
+        while (seen.none { it.url == "https://a.example/end" }) seen += WebViewSessionBridge.handle("owner-a", WebViewRequest(id, "poll")).events
+    }
+
+    @Test fun `a page that can't be opened is reported as failed and finished`() {
+        WebViewSessions.transport = { WebViewResponse(alive = false) }
+        val heard = CopyOnWriteArrayList<String>()
+        val finished = CountDownLatch(1)
+        val view = WebView(null)
+        view.setWebViewClient(object : WebViewClient() {
+            @Deprecated("as in Android") override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) { heard += "error $failingUrl" }
+            override fun onPageFinished(view: WebView?, url: String?) { heard += "finished $url"; finished.countDown() }
+        })
+        view.loadUrl("https://site.example/page")
+        assertTrue(finished.await(10, TimeUnit.SECONDS))
+        assertEquals(listOf("error https://site.example/page", "finished https://site.example/page"), heard)
+    }
+
+    @Test fun `destroy is handed out once, and confirming it is no error`() = runBlocking<Unit> {
+        app.cancel()
+        val id = java.util.UUID.randomUUID().toString()
+        val loading = launch(Dispatchers.IO) { WebViewSessionBridge.handle("owner-a", WebViewRequest(id, "load", url = "https://a.example/")) }
+        while (WebViewSessionBridge.pending().onEach { WebViewSessionBridge.complete(WebViewResultDto(it.commandId)) }.isEmpty()) delay(10)
+        loading.join()
+        WebViewSessionBridge.release("owner-a")
+        val destroy = WebViewSessionBridge.pending().single()
+        assertEquals("destroy", destroy.op)
+        assertEquals(emptyList(), WebViewSessionBridge.pending())
+        assertTrue(WebViewSessionBridge.complete(WebViewResultDto(destroy.commandId)))
     }
 
     /** End to end: a Kotlin-compiled extension's WebView, in its own worker, served by the "app". */

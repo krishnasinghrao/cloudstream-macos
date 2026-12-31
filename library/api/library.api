@@ -8102,14 +8102,20 @@ public final class com/lagradost/cloudstream3/network/WebViewHostRequest {
 	public static synthetic fun copy$default (Lcom/lagradost/cloudstream3/network/WebViewHostRequest;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Lkotlin/text/Regex;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;JILjava/lang/Object;)Lcom/lagradost/cloudstream3/network/WebViewHostRequest;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAdditionalUrls ()Ljava/util/List;
+	public final fun getEarly ()Z
 	public final fun getHeaders ()Ljava/util/Map;
 	public final fun getInterceptUrl ()Lkotlin/text/Regex;
 	public final fun getMethod ()Ljava/lang/String;
+	public final fun getPage ()Ljava/lang/String;
 	public final fun getScript ()Ljava/lang/String;
+	public final fun getStop ()Z
 	public final fun getTimeoutMs ()J
 	public final fun getUrl ()Ljava/lang/String;
 	public final fun getUserAgent ()Ljava/lang/String;
 	public fun hashCode ()I
+	public final fun setEarly (Z)V
+	public final fun setPage (Ljava/lang/String;)V
+	public final fun setStop (Z)V
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -8123,8 +8129,10 @@ public final class com/lagradost/cloudstream3/network/WebViewHostResult {
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAdditional ()Ljava/util/List;
 	public final fun getIntercepted ()Lcom/lagradost/cloudstream3/network/WebViewHostMatch;
+	public final fun getPage ()Ljava/lang/String;
 	public final fun getScriptResult ()Ljava/lang/String;
 	public fun hashCode ()I
+	public final fun setPage (Ljava/lang/String;)V
 	public fun toString ()Ljava/lang/String;
 }
 

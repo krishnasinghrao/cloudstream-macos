@@ -4,6 +4,7 @@ import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.mvvm.debugException
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.nicehttp.requestCreator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.Interceptor
@@ -25,7 +26,16 @@ data class WebViewHostRequest(
     val userAgent: String?,
     val script: String?,
     val timeoutMs: Long,
-)
+) {
+    /** Answer at each new match of [additionalUrls] too, while the page runs on: see [WebViewHostResult.page]. */
+    var early: Boolean = false
+
+    /** The running page to go on with, as [WebViewHostResult.page] named it, instead of loading [url]. */
+    var page: String? = null
+
+    /** End [page] and answer with all it did, its cookies included. */
+    var stop: Boolean = false
+}
 
 /** One request the page made that matched a pattern, with the headers a client needs to repeat it. */
 data class WebViewHostMatch(val url: String, val method: String, val headers: Map<String, String>)
@@ -36,7 +46,10 @@ data class WebViewHostResult(
     /** Requests matching `additionalUrls`, in the order the page made them. */
     val additional: List<WebViewHostMatch>,
     val scriptResult: String?,
-)
+) {
+    /** Set while the page still runs: [additional] is what it did so far. */
+    var page: String? = null
+}
 
 /**
  * JVM hosts with a browser engine (the macOS app's WebKit) resolve pages
@@ -79,13 +92,14 @@ class WebViewResolver(
     companion object {
         val DEFAULT_TIMEOUT: Long = 60_000L
         var webViewUserAgent: String? = null
+        private val noCallBack: (Request) -> Boolean = { false }
     }
 
     suspend fun resolveUsingWebView(
         url: String,
         referer: String? = null,
         method: String = "GET",
-        requestCallBack: (Request) -> Boolean = { false },
+        requestCallBack: (Request) -> Boolean = noCallBack,
     ): Pair<Request?, List<Request>> =
         resolveUsingWebView(url, referer, emptyMap(), method, requestCallBack)
 
@@ -94,7 +108,7 @@ class WebViewResolver(
         referer: String? = null,
         headers: Map<String, String> = emptyMap(),
         method: String = "GET",
-        requestCallBack: (Request) -> Boolean = { false },
+        requestCallBack: (Request) -> Boolean = noCallBack,
     ): Pair<Request?, List<Request>> {
         return try {
             resolveUsingWebView(
@@ -109,32 +123,54 @@ class WebViewResolver(
 
     suspend fun resolveUsingWebView(
         request: Request,
-        requestCallBack: (Request) -> Boolean = { false }
+        requestCallBack: (Request) -> Boolean = noCallBack
     ): Pair<Request?, List<Request>> {
         val host = WebViewHost.resolver ?: return null to emptyList()
-        val result = host(
-            WebViewHostRequest(
-                url = request.url.toString(),
-                method = request.method,
-                headers = request.headers.toMap(),
-                interceptUrl = interceptUrl,
-                additionalUrls = additionalUrls,
-                userAgent = userAgent,
-                script = script,
-                timeoutMs = timeout,
+        suspend fun ask(page: String?, stop: Boolean = false): WebViewHostResult? = try {
+            host(
+                WebViewHostRequest(
+                    url = request.url.toString(),
+                    method = request.method,
+                    headers = request.headers.toMap(),
+                    interceptUrl = interceptUrl,
+                    additionalUrls = additionalUrls,
+                    userAgent = userAgent,
+                    script = script,
+                    timeoutMs = timeout,
+                ).also {
+                    it.early = requestCallBack !== noCallBack
+                    it.page = page
+                    it.stop = stop
+                }
             )
-        ) ?: return null to emptyList()
-        result.scriptResult?.let { scriptCallback?.invoke(it) }
-        // Android reports matches to requestCallBack as they happen and stops when it returns true.
-        val extra = mutableListOf<Request>()
-        for (match in result.additional) {
-            val built = match.toRequest() ?: continue
-            extra += built
-            if (requestCallBack(built)) return null to extra
+        } catch (e: Exception) {
+            // What a page did before it was lost still counts.
+            if (page == null || e is CancellationException) throw e
+            null
         }
-        val fixed = result.intercepted?.toRequest()?.also { requestCallBack(it) }
-        return fixed to extra
+        // Android reports matches to requestCallBack as they happen and stops when it returns true.
+        var found = emptyList<WebViewHostMatch>()
+        var page: String? = null
+        while (true) {
+            val result = ask(page) ?: return null to found.toRequests()
+            page = result.page
+            if (page == null) result.scriptResult?.let { scriptCallback?.invoke(it) }
+            val before = found.size
+            found = result.additional
+            for (at in before until found.size) {
+                if (found[at].toRequest()?.let(requestCallBack) != true) continue
+                val end = page?.let { ask(it, stop = true) }
+                end?.scriptResult?.let { scriptCallback?.invoke(it) }
+                return null to (end ?: result).additional.take(at + 1).toRequests()
+            }
+            if (page == null) {
+                val fixed = result.intercepted?.toRequest()?.also { requestCallBack(it) }
+                return fixed to found.toRequests()
+            }
+        }
     }
+
+    private fun List<WebViewHostMatch>.toRequests(): List<Request> = mapNotNull { it.toRequest() }
 
     private fun WebViewHostMatch.toRequest(): Request? = try {
         val verb = method.uppercase()
