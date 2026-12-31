@@ -262,7 +262,7 @@ internal class InstallationManager(
         DaemonRuntime.policy.requireRepository(DaemonState.DEVELOPER_SOURCE, userInitiated = false)
         DaemonRuntime.policy.requireTier(DaemonState.TrustTier.DEVELOPER)
         require(bytes.isNotEmpty() && bytes.size <= RepositoryTransport.MAX_ARTIFACT_BYTES) { "The file is empty or larger than 32 MiB." }
-        val internalName = fileName.substringAfterLast('/').removeSuffix(".cs3")
+        val internalName = fileName.substringAfterLast('/').let { if (it.endsWith(".cs3", ignoreCase = true)) it.dropLast(4) else it }
         require(internalName.matches(Regex("[A-Za-z0-9._-]{1,128}")) && !internalName.startsWith(".")) {
             "Use a file name made of letters, digits, dots, dashes or underscores."
         }

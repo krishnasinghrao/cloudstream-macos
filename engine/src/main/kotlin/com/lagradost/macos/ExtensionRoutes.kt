@@ -226,11 +226,8 @@ internal fun Route.extensionRoutes() {
             }
             DaemonRuntime.policy.requireRepository(DaemonState.DEVELOPER_SOURCE, userInitiated = false)
             DaemonRuntime.policy.requireTier(DaemonState.TrustTier.DEVELOPER)
-            val path = java.nio.file.Path.of(request.path)
-            require(path.isAbsolute && path.fileName?.toString()?.endsWith(".cs3") == true) { "Choose a .cs3 extension file." }
-            require(java.nio.file.Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "The file does not exist or is not a regular file." }
-            require(java.nio.file.Files.size(path) <= RepositoryTransport.MAX_ARTIFACT_BYTES) { "The file is larger than 32 MiB." }
-            val record = manager.installDeveloper(java.nio.file.Files.readAllBytes(path), path.fileName.toString())
+            val bytes = ExtensionPreflight.readFile(request.path)
+            val record = manager.installDeveloper(bytes, java.nio.file.Path.of(request.path).fileName.toString())
             call.respond(requireNotNull(RepositoryService.installedPlugin(record.id)))
         }
     }
