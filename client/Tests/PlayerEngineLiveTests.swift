@@ -626,6 +626,14 @@ final class PlayerEngineLiveTests: XCTestCase {
         XCTAssertGreaterThan(restarts, before)
         XCTAssertEqual(server.requests().filter { $0["_path"] == "/next.m3u8" }.count, 1, "what was opened ahead is used, not opened again")
         XCTAssertEqual(server.requests().filter { $0["_path"] == "/next.m3u8" }.first?["Referer"], "https://next.example/")
+
+        // A subtitle that comes while another episode is queued still belongs to this one.
+        try "WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nLate\n".write(to: directory.appendingPathComponent("late.vtt"), atomically: true, encoding: .utf8)
+        view.queueNext(url: "\(base)/master.m3u8", headers: ["Referer": "https://ref.example/"], isFile: false)
+        view.addSubtitles([try .remote(SubtitleDto(url: "\(base)/late.vtt", language: "en", label: "Late", mimeType: "text/vtt"))])
+        func late() -> [String: String]? { server.requests().first { $0["_path"] == "/late.vtt" } }
+        try await waitUntil(timeout: 5) { late() != nil }
+        XCTAssertEqual(late()?["Referer"], "https://next.example/")
     }
 
     /// The fixture as HLS, in a folder the caller removes.

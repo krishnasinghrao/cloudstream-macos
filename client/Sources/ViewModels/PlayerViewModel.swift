@@ -570,6 +570,7 @@ final class PlayerViewModel {
         localMediaURL: URL? = nil,
         activates: Bool = true,
     ) async {
+        noteLoadEnded(shown: false)
         // The prefetch already resolved this episode (and mpv may hold its
         // first seconds): use that instead of resolving it again.
         let prepared = nextEpisodeLinks.flatMap { prepared in
@@ -2099,7 +2100,8 @@ final class PlayerViewModel {
     private func loadFields(_ more: [String: String]) -> [String: String] {
         var fields = more
         fields["mirror"] = session.map { String($0.selectedLinkIndex + 1) }
-        fields["said"] = videoView?.complaints
+        // Until the player has this load, its words are about the one before.
+        if loadRequest?.id == loadRequestCounter { fields["said"] = videoView?.complaints }
         if let link = activeLink {
             fields["source"] = LogRedactor.siteCode(Self.mirrorName(link))
             fields["site"] = LogRedactor.siteCode(SourceLearning.host(of: link))

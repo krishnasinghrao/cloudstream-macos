@@ -553,6 +553,8 @@ struct PlayerComplaints: Equatable, Sendable {
 
     mutating func add(_ message: String) {
         let text = String(LogRedactor.redact(message)
+            // A file on this Mac, spaces included: the account and the title.
+            .replacingOccurrences(of: #"(?<![:/\w])(/[^/'"\n:]+){2,}"#, with: "…", options: .regularExpression)
             .replacingOccurrences(of: #"[A-Za-z][A-Za-z0-9+.-]*:(//|base64,|[a-z]+/)[^\s'"]*"#, with: "…", options: .regularExpression)
             // A name or number that stands alone, as in "Failed to resolve hostname …".
             .replacingOccurrences(of: #"\b(([\w-]+\.)+[a-zA-Z][\w-]+|([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*)(:[0-9]+)?\b"#, with: "…", options: .regularExpression)

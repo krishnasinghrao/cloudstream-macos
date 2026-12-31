@@ -617,9 +617,8 @@ final class MetalVideoView: NSView {
             watch(loaders.advance())
             // The queued entry was opened (and buffered) ahead of time with
             // these same headers; switching to it keeps that work.
+            requestOptions = RequestOptions(for: resource.url, split: split, userAgent: userAgent)
             core.enqueueLoad { mpv in
-                Self.setStringListAsync(mpv, "http-header-fields", split.fields)
-                Self.setStringAsync(mpv, "user-agent", userAgent)
                 Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
                 Self.setPauseWait(mpv, careful: false)
                 Self.commandAsync(mpv, ["playlist-next", "force"], tag: loadTag)
@@ -658,21 +657,18 @@ final class MetalVideoView: NSView {
         let demuxer = Self.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent, decryption: decryption, cookies: ladder?.cookies)
         if !fileOptions.isEmpty { args += ["-1", fileOptions.joined(separator: ",")] }
         let loadArgs = args
-        let httpOptions = Self.httpStreamOptions(for: resource.url)
+        let options = RequestOptions(for: resource.url, split: split, userAgent: userAgent, demuxer: demuxer, format: format)
+        requestOptions = options
         // Credential headers never get here: such streams play through the
         // engine relay. The rest go both to mpv's own HTTP
         // stream and, per file above, to FFmpeg's demuxer.
         // Submitted together on the event queue, behind the outgoing file's
         // remaining events (MpvCore.enqueueLoad).
         core.enqueueLoad { mpv in
-            Self.setStringListAsync(mpv, "http-header-fields", split.fields)
-            Self.setStringAsync(mpv, "user-agent", userAgent)
+            Self.apply(options, to: mpv)
             // A preload has its own cap (queueNext); the playing file gets the full buffer.
             Self.applyBufferPlan(mpv, plan, onDisk: onDisk)
             Self.setPauseWait(mpv, careful: false)
-            Self.setStringAsync(mpv, "stream-lavf-o", httpOptions)
-            Self.setStringAsync(mpv, "demuxer-lavf-o", demuxer)
-            Self.setStringAsync(mpv, "demuxer-lavf-format", format)
             // HLS: the variant this connection can carry (`max` until it is measured).
             Self.setStringAsync(mpv, "hls-bitrate", hlsBitrate.map(String.init) ?? "max")
             Self.setStringAsync(mpv, "alang", languages.audio.joined(separator: ","))
@@ -925,6 +921,35 @@ final class MetalVideoView: NSView {
         ])
     }
 
+    /// How the player asks for a stream. In force for everything it opens until
+    /// the next one is set, a sound track or subtitle that comes late included.
+    private struct RequestOptions: Sendable {
+        let fields: [String]
+        let userAgent: String
+        let stream: String
+        let demuxer: String
+        let format: String
+
+        init(for url: String, split: (fields: [String], userAgent: String?), userAgent: String, demuxer: String? = nil, format: String = "") {
+            fields = split.fields
+            self.userAgent = userAgent
+            stream = MetalVideoView.httpStreamOptions(for: url)
+            self.demuxer = demuxer ?? MetalVideoView.demuxerOptions(headers: split, defaultUserAgent: userAgent, decryption: nil)
+            self.format = format
+        }
+    }
+
+    /// The playing file's.
+    private var requestOptions: RequestOptions?
+
+    nonisolated private static func apply(_ options: RequestOptions, to mpv: OpaquePointer) {
+        setStringListAsync(mpv, "http-header-fields", options.fields)
+        setStringAsync(mpv, "user-agent", options.userAgent)
+        setStringAsync(mpv, "stream-lavf-o", options.stream)
+        setStringAsync(mpv, "demuxer-lavf-o", options.demuxer)
+        setStringAsync(mpv, "demuxer-lavf-format", options.format)
+    }
+
     /// Section 7 preload: appends the next episode so mpv opens it and buffers
     /// its first seconds once the current file is fully read. Only the
     /// appended entry gets `preloadBufferBytes`, as a file-local option: the
@@ -941,11 +966,7 @@ final class MetalVideoView: NSView {
         Self.commandAsync(mpv, ["playlist-clear"])
         let split = Self.splitHeaders(headers)
         let userAgent = split.userAgent ?? defaultUserAgent ?? ""
-        Self.setStringListAsync(mpv, "http-header-fields", split.fields)
-        Self.setStringAsync(mpv, "user-agent", userAgent)
-        Self.setStringAsync(mpv, "stream-lavf-o", Self.httpStreamOptions(for: url))
-        Self.setStringAsync(mpv, "demuxer-lavf-o", Self.demuxerOptions(headers: split, defaultUserAgent: defaultUserAgent, decryption: nil))
-        Self.setStringAsync(mpv, "demuxer-lavf-format", "")
+        Self.apply(RequestOptions(for: url, split: split, userAgent: userAgent), to: mpv)
         var next: MediaLoaderSlot.Entry?
         if isFile, readsThroughLoader, let resource = try? PlaybackResource.remote(url) {
             next = loaders.setNext(MediaLoader.make(for: resource, headers: headers, userAgent: userAgent, moreConnections: moreConnections))
@@ -954,12 +975,15 @@ final class MetalVideoView: NSView {
                                 "demuxer-max-bytes=\(Self.preloadBufferBytes),cache-secs=\(Self.preloadSeconds)" + (isFile ? "" : ",cache-on-disk=no")])
     }
 
-    /// Drops a queued next episode (seek back, a different episode, close).
+    /// Drops a queued next episode (seek back, a different episode, close, or
+    /// something more to open for the playing one, which wants its own headers).
     func cancelQueuedNext() {
+        guard queuedNextURL != nil else { return }
         queuedNextURL = nil
         _ = loaders.setNext(nil)
         guard let mpv = mpvHandle else { return }
         Self.commandAsync(mpv, ["playlist-clear"])
+        if let requestOptions { Self.apply(requestOptions, to: mpv) }
         Self.applyBufferPlan(mpv, bufferPlan, onDisk: diskBudget != nil)
     }
 
@@ -1008,6 +1032,7 @@ final class MetalVideoView: NSView {
     /// Opens what it is given: how many that is was decided by `SubtitleSelection`.
     private func attachSubtitles(_ subtitles: [PlaybackSubtitle]) {
         guard let mpv = mpvHandle else { return }
+        if !subtitles.isEmpty { cancelQueuedNext() }
         for sub in subtitles {
             guard addedSubtitleURLs.insert(sub.resource.url).inserted else { continue }
             let title = sub.dto.label ?? sub.dto.language
@@ -1863,6 +1888,8 @@ final class MetalVideoView: NSView {
         if id <= 0 {
             Self.setStringAsync(mpv, "aid", "no")
         } else {
+            // A sound track of its own address is opened only now.
+            cancelQueuedNext()
             Self.setInt64Async(mpv, "aid", id)
         }
     }

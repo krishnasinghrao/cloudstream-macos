@@ -92,6 +92,9 @@ final class PlayerLifetimeTests: XCTestCase {
         var named = PlayerComplaints()
         named.add("tls: certificate for edge-7.video.example does not match 203.0.113.9:8443 (mpv 0.42)")
         XCTAssertEqual(named.summary, "tls: certificate for … does not match … (mpv 0.42)")
+        named = PlayerComplaints()
+        named.add("Cannot open file '/Users/anna/Movies/CloudStream/The Long Show/S01E02 Pilot.mkv': No such file or directory")
+        XCTAssertEqual(named.summary, "Cannot open file '…': No such file or directory")
         XCTAssertLessThan(said.summary?.count ?? .max, 600)
     }
 

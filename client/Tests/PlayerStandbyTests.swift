@@ -238,6 +238,13 @@ final class PlayerStandbyTests: XCTestCase {
         XCTAssertNotNil(vm.lastLoadNote?.fields["ms"].flatMap(Int.init))
     }
 
+    func testASourceLeftForAnotherTitleIsLogged() async {
+        let (vm, _) = start([link("a")])
+        defer { vm.close() }
+        await vm.play(details: series(), episode: episode, preferences: .shared, localMediaURL: URL(fileURLWithPath: "/tmp/no-such-video.mp4"))
+        XCTAssertEqual(vm.lastLoadNote?.event, "player.left_waiting")
+    }
+
     func testASourcePickedByHandGetsNoCompany() async {
         let (vm, stage) = start([link("a"), link("b"), link("c")], companionAfter: .milliseconds(40))
         defer { vm.close() }
