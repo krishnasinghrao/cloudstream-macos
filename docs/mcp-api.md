@@ -185,7 +185,7 @@ Before the library, page, note and gallery tools added in 1.5.0 change anything 
 | `gallery_capture_frame` | `boardId?`, `tags?`, `note?`. Saves the frame the open player shows and returns `stillId` and the still with its `filePath` |
 | `library_reassign_or_merge` | `action` (`merge`, `reassign`), `itemIds`, `providerId` for `reassign`. A merge keeps the title played last in front, or the one changed last when none was played (one whose extension is gone only when all are): the preview names it, and the result carries its `itemId` |
 | `extension_set_enabled` | `installationId`, `enabled`; warns past the worker budget |
-| `player_control` | `action` (`toggle_play_pause`, `seek_by`, `seek_to`, `next_episode`, `previous_episode`, `close`), `seconds?`. `unavailable` when no player is open or there is no such episode |
+| `player_control` | `action` (`toggle_play_pause`, `seek_by`, `seek_to`, `next_episode`, `previous_episode`, `close`), `seconds?`. `unavailable` when no player is open, there is no such episode, or the video can't be moved to another position |
 
 ### Tier 3: high-trust actions
 

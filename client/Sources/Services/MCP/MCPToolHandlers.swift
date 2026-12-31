@@ -53,6 +53,11 @@ struct MCPDependencies: Sendable {
         throw MCPToolError.unavailable("No player is open.")
     }
 
+    @MainActor
+    private static func requireSeeking(_ player: PlayerViewModel) throws {
+        guard player.allowsSeeking else { throw MCPToolError.unavailable("This video can't be moved to another position.") }
+    }
+
     static func live() -> MCPDependencies {
         MCPDependencies(
             libraryStore: { LibraryStore.shared },
@@ -137,12 +142,14 @@ struct MCPDependencies: Sendable {
                     return "Toggled play/pause."
                 case "seek_by":
                     guard let seconds else { throw MCPToolError.invalidArguments("seconds is required for seek_by.") }
+                    try requireSeeking(player)
                     player.seek(by: seconds)
                     return "Seeked by \(seconds) seconds."
                 case "seek_to":
                     guard let seconds, seconds >= 0 else {
                         throw MCPToolError.invalidArguments("non-negative seconds is required for seek_to.")
                     }
+                    try requireSeeking(player)
                     player.seek(to: seconds)
                     return "Seeked to \(seconds) seconds."
                 case "next_episode":
