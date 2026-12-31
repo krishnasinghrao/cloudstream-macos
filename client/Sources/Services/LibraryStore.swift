@@ -29,7 +29,6 @@ struct NewDownloadRecord: Sendable {
 @Observable
 final class LibraryStore {
     static let shared = LibraryStore(storeDirectory: AppEnvironment.crashFixtureStoreDirectory)
-    nonisolated(unsafe) static var defaultStoreDirectory: URL?
 
     /// The app-wide store: download records plus the default profile's
     /// library (the original single-user database, unchanged on disk).
@@ -196,7 +195,6 @@ final class LibraryStore {
          }) {
         self.inMemory = inMemory || (AppEnvironment.isIsolated() && storeDirectory == nil)
         self.storeDirectory = storeDirectory
-        Self.defaultStoreDirectory = storeDirectory
         galleryFiles = GalleryFiles(root: GalleryFiles.defaultRoot(storeDirectory: storeDirectory))
         customPosterFiles = CustomPosterFiles(root: CustomPosterFiles.defaultRoot(storeDirectory: storeDirectory))
         self.containerFactory = containerFactory
@@ -414,29 +412,31 @@ final class LibraryStore {
         }
     }
 
-    /// Deletes a (non-active, non-default) profile's store files.
-    nonisolated static func deleteProfileStore(named storeName: String, in directory: URL? = nil) {
-        guard storeName != defaultStoreName, !AppEnvironment.isIsolated() else { return }
-        let targetDirectory = directory ?? defaultStoreDirectory
-        let baseURL: URL
-        if let targetDirectory {
-            baseURL = targetDirectory.appendingPathComponent(storeName + ".store")
-        } else {
-            baseURL = ModelConfiguration(storeName).url
-        }
-        for suffix in ["", "-wal", "-shm"] {
-            try? FileManager.default.removeItem(at: URL(fileURLWithPath: baseURL.path + suffix))
-        }
-        // The profile's saved stills go with its store (ADR-0024).
-        GalleryFiles(root: GalleryFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
-        // And its chosen posters (ADR-0025).
-        CustomPosterFiles(root: CustomPosterFiles.defaultRoot(storeDirectory: targetDirectory)).removeFolder(storeName: storeName)
-        removeRecoveryCopies(ofStoreAt: baseURL)
+    /// Deletes a (non-active, non-default) profile's store, and what is kept
+    /// for it: its stills (ADR-0024), its chosen posters (ADR-0025), its
+    /// subtitles and the copies of its library.
+    func deleteProfileStore(named storeName: String) {
+        guard storeName != Self.defaultStoreName, !inMemory,
+              let url = try? configuration(named: storeName, schema: Schema(Self.profileModelTypes)).url else { return }
+        for suffix in Self.databaseSuffixes { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        galleryFiles.removeFolder(storeName: storeName)
+        customPosterFiles.removeFolder(storeName: storeName)
+        removeSubtitles(storeName: storeName)
+        Self.removeRecoveryCopies(ofStoreAt: url)
+    }
+
+    /// A SQLite database and the two files beside it that belong to it.
+    private static let databaseSuffixes = ["", "-wal", "-shm"]
+
+    /// The names of a profile's subtitle files say what was watched.
+    private func removeSubtitles(storeName: String) {
+        guard !inMemory, storeDirectory == nil else { return }
+        SubtitleFiles.removeFolder(storeName: storeName)
     }
 
     /// The whole-library copies made before upgrades and AI-client changes go
     /// with a deleted profile too.
-    nonisolated static func removeRecoveryCopies(ofStoreAt url: URL) {
+    private static func removeRecoveryCopies(ofStoreAt url: URL) {
         SQLiteRecoverySnapshot.prune(directory: url.deletingLastPathComponent().appendingPathComponent("IdentityRecovery", isDirectory: true),
                                      sourceStore: url.lastPathComponent, reasonPrefix: "", keep: 0)
     }
@@ -2017,7 +2017,7 @@ final class LibraryStore {
     }
 
     /// Wipes all episode history and every resume position (Settings ▸ Privacy),
-    /// with the record of which title pages were opened.
+    /// with the record of which title pages were opened and the subtitles fetched.
     func clearAllWatchHistory() throws {
         let waiting = try withMutation(shared: false) { context -> RetainedProgressKeys in
             let waiting = retainedProgress(in: context) { _, _ in true }
@@ -2032,6 +2032,7 @@ final class LibraryStore {
             return waiting
         }
         dropRetainedProgress(waiting)
+        removeSubtitles(storeName: activeProfileStoreName)
     }
 
     struct WatchStats: Equatable {
@@ -2965,14 +2966,22 @@ final class LibraryStore {
     /// The TMDB question for the captured row as it stands now (after any
     /// provider facts just absorbed); nil when the row is gone or TMDB does
     /// not catalogue its kind of media.
-    func tmdbQuery(itemID: String) throws -> TMDbTitleQuery? {
+    /// - Parameter hasEpisodes: what the title's page said, when it was just
+    ///   loaded; otherwise what the library knows, if anything.
+    func tmdbQuery(itemID: String, hasEpisodes: Bool? = nil) throws -> TMDbTitleQuery? {
         guard let context else { throw ImportError.storeUnavailable }
         try persistenceFault?(.queryRead)
         guard let item = try context.fetch(FetchDescriptor<StoredMediaItem>(predicate: #Predicate { $0.id == itemID })).first else {
             return nil
         }
+        var hasEpisodes = hasEpisodes
+        if hasEpisodes == nil {
+            let film = EpisodeProgress.key(itemID: itemID, episodeData: EpisodeProgress.moviePlaybackData)
+            if item.knownEpisodeCount > 0 || item.lastEpisodeData?.isEmpty == false { hasEpisodes = true }
+            else if try context.fetchCount(FetchDescriptor<EpisodeProgress>(predicate: #Predicate { $0.id == film })) > 0 { hasEpisodes = false }
+        }
         return TMDbTitleQuery(title: item.title, mediaType: item.mediaType, year: item.releaseYear,
-                              tmdbID: item.tmdbID, imdbID: item.imdbID)
+                              tmdbID: item.tmdbID, imdbID: item.imdbID, hasEpisodes: hasEpisodes)
     }
 
     /// Fills provider facts into the captured row from a background details
@@ -5444,7 +5453,8 @@ extension LibraryStore {
             $0.providerURL == url && $0.providerName == name && $0.mediaType != "Download"
         })).first
         return TMDbTitleQuery(title: still.title, mediaType: still.mediaType, year: still.year ?? item?.releaseYear,
-                              tmdbID: item?.tmdbID, imdbID: item?.imdbID)
+                              tmdbID: item?.tmdbID, imdbID: item?.imdbID,
+                              hasEpisodes: still.episode != nil ? true : still.season == nil ? false : nil)
     }
 
     /// Asks TMDB once, in builds with a key, who directed and who shot the
@@ -5499,7 +5509,16 @@ extension LibraryStore {
     }
 
     func customPoster(for details: DetailsDto) -> String? {
-        customPoster(forItemID: Self.itemID(for: details))
+        if let poster = customPoster(forItemID: Self.itemID(for: details)) { return poster }
+        // Saved from another mirror, or before its provider was known.
+        return customPosterMap().isEmpty ? nil : savedItem(for: details).flatMap { customPoster(forItemID: $0.id) }
+    }
+
+    /// The row a title was saved under, whatever its provider's address is now.
+    private func savedItem(for details: DetailsDto) -> StoredMediaItem? {
+        guard let context else { return nil }
+        let id = (try? resolvedItemID(for: details, in: context)) ?? Self.itemID(for: details)
+        return try? mutationItem(id: id, in: context)
     }
 
     /// What cards show for a saved title: the chosen poster, else the
@@ -5628,7 +5647,7 @@ extension LibraryStore {
 
     /// The public address the chosen poster was taken from whole, if any.
     func customPosterSource(for details: DetailsDto) -> String? {
-        guard let context, let row = try? mutationItem(id: Self.itemID(for: details), in: context) else { return nil }
+        guard let context, let row = savedItem(for: details) else { return nil }
         if row.customPosterRef != nil { return row.customPosterSourceURL }
         guard let primaryID = row.mergedIntoID, let primary = try? mutationItem(id: primaryID, in: context) else { return nil }
         return primary.customPosterSourceURL
@@ -5661,14 +5680,17 @@ extension LibraryStore {
         var year = details.year
         var tmdbID = ids.tmdb
         var imdbID = ids.imdb
-        if let context, let row = try? mutationItem(id: Self.itemID(for: details), in: context) {
+        if let context, let row = savedItem(for: details) {
             var item = row
             if let primaryID = row.mergedIntoID, let primary = try? mutationItem(id: primaryID, in: context) { item = primary }
             year = year ?? item.releaseYear
             tmdbID = tmdbID ?? item.tmdbID
             imdbID = imdbID ?? item.imdbID
         }
-        return TMDbTitleQuery(title: details.name, mediaType: details.type, year: year, tmdbID: tmdbID, imdbID: imdbID)
+        // A preview from the library has neither episodes nor a film's data.
+        let hasEpisodes = details.isSeries ? true : details.movieData.map { _ in false }
+        return TMDbTitleQuery(title: details.name, mediaType: details.type, year: year, tmdbID: tmdbID, imdbID: imdbID,
+                              hasEpisodes: hasEpisodes)
     }
 
     /// What subtitles are searched by (ADR-0032). A downloaded video keeps only
@@ -5691,7 +5713,7 @@ extension LibraryStore {
     /// The default posters of a title's other sources (ADR-0020), for the
     /// poster picker: each source's poster and backdrop, once each.
     func sourceArtwork(for details: DetailsDto) -> [String] {
-        guard let context, let row = try? mutationItem(id: Self.itemID(for: details), in: context) else {
+        guard let context, let row = savedItem(for: details) else {
             return [details.posterUrl, details.backgroundPosterUrl].compactMap { $0 }.filter { !$0.isEmpty }
         }
         let primaryID = row.mergedIntoID ?? row.id

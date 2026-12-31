@@ -539,7 +539,9 @@ final class IdentityMigrationTests: XCTestCase {
         let deleted = try copies(of: "profile-1", ["mcp-note", "provider-identity-v2"])
         // Another profile whose name only starts the same.
         let kept = try copies(of: "profile-12", ["mcp-note"])
-        LibraryStore.removeRecoveryCopies(ofStoreAt: root.appendingPathComponent("profile-1.store"))
+        LibraryStore(storeDirectory: root).deleteProfileStore(named: "profile-1")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("profile-1.store").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("profile-12.store").path))
         XCTAssertTrue(deleted.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
         XCTAssertTrue(kept.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
