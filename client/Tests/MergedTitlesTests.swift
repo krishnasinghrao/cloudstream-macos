@@ -203,9 +203,10 @@ final class MergedTitlesTests: XCTestCase {
             var unknown = title
             unknown.year = nil
             try store.upsertLibraryEntry(details: unknown, watchType: .watching)
-            try XCTUnwrap(store.item(id: id(title))).releaseYear = title.year
+            let item = try XCTUnwrap(store.item(id: id(title)))
+            item.releaseYear = title.year
+            try XCTUnwrap(item.modelContext).save() // the store refuses to write beside an unsaved change
         }
-        try XCTUnwrap(store.item(id: id(titles[0]))?.modelContext).save()
     }
 
     func testTitlesAreMergedOnlyOnceTheInstalledExtensionsAreKnown() throws {
@@ -227,8 +228,8 @@ final class MergedTitlesTests: XCTestCase {
         store.mutationClock = { clock }
         func show(_ provider: String) -> DetailsDto {
             var show = details(provider: provider)
-            show.episodes = (1...3).map {
-                EpisodeDto(data: "\(provider)-\($0)", name: nil, season: 1, episode: $0, posterUrl: nil, description: nil, score: nil,
+            show.episodes = (1...3).map { (number: Int) in
+                EpisodeDto(data: "\(provider)-\(number)", name: nil, season: 1, episode: number, posterUrl: nil, description: nil, score: nil,
                            date: nil, runTimeMinutes: nil, audio: nil)
             }
             return show
@@ -242,11 +243,12 @@ final class MergedTitlesTests: XCTestCase {
         try store.upsertLibraryEntry(details: other, watchType: .watching)
         XCTAssertEqual(try store.titleSources(details: a).first?.id, id(a))
 
+        let lastUsed = try store.titleSources(details: a).map(\.lastUpdated).max()
         try store.migrateProviderIdentities(providers: [.init(id: "b", name: "B")])
         let front = try XCTUnwrap(store.continueWatching.first)
         XCTAssertEqual(try store.continueWatching.map(\.id), [LibraryIdentity.remote(providerID: "b", url: b.url)], "still in Continue Watching")
         XCTAssertEqual(front.progressSeconds, 600)
-        XCTAssertLessThan(front.lastUpdated, clock, "not moved to the front: nobody played it")
+        XCTAssertEqual(front.lastUpdated, lastUsed, "not moved to the front: nobody played it")
         let request = try store.resumeRequest(for: front)
         XCTAssertEqual(try LibraryStore.resumeEpisode(in: b, data: request.episodeData, season: request.season, episode: request.episode).data, "B-2")
         XCTAssertEqual(try store.item(id: id(other))?.mergedIntoID, nil, "a title without another source stays")
@@ -277,8 +279,8 @@ final class MergedTitlesTests: XCTestCase {
         let store = LibraryStore(inMemory: true)
         store.autoUpdateLibraryStatusOverride = true
         func show(_ provider: String) -> DetailsDto {
-            let episodes = (1...2).map {
-                EpisodeDto(data: "\(provider)-\($0)", name: nil, season: 1, episode: $0, posterUrl: nil, description: nil, score: nil,
+            let episodes = (1...2).map { (number: Int) in
+                EpisodeDto(data: "\(provider)-\(number)", name: nil, season: 1, episode: number, posterUrl: nil, description: nil, score: nil,
                            date: nil, runTimeMinutes: nil, audio: nil)
             }
             return DetailsDto(provider: provider, url: "https://\(provider).invalid/show", name: "Show", type: "TvSeries", posterUrl: nil,
