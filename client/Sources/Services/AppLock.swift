@@ -123,8 +123,10 @@ final class AppLock {
     func unlock() async {
         guard isLocked, !isAuthenticating else { return }
         isAuthenticating = true
-        defer { isAuthenticating = false }
-        switch await authenticator("unlock CloudStream") {
+        let answer = await authenticator("unlock CloudStream")
+        // Not held while the engine is told: a lock in that second must be answered too.
+        isAuthenticating = false
+        switch answer {
         case .success:
             isLocked = false
             lastError = nil
