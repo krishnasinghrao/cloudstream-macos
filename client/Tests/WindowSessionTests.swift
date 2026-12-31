@@ -189,6 +189,21 @@ final class WindowSessionTests: XCTestCase {
         XCTAssertNil(AppState.shared.noticeUndo)
     }
 
+    func testALockDuringTheSwitchPromptKeepsTheProfile() async {
+        let required = UserPreferences.shared.requireUnlock
+        UserPreferences.shared.requireUnlock = true
+        defer { UserPreferences.shared.requireUnlock = required }
+        let lock = AppLock(), before = ProfileStore.shared.activeID
+        lock.authenticator = { _ in
+            lock.lockIfEnabled(reason: "test")
+            return .success(())
+        }
+        let other = ViewerProfile(id: UUID(), name: "Other", symbol: "person", requiresUnlock: true)
+        let switched = await lock.switchProfile(to: other)
+        XCTAssertFalse(switched)
+        XCTAssertEqual(ProfileStore.shared.activeID, before)
+    }
+
     /// A page pushed over another appears before the covered one disappears.
     func testAPageThatClosesLeavesTheNextPagesEditsInPlace() {
         let registry = WindowSessionRegistry()
