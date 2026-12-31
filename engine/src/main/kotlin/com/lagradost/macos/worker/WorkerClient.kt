@@ -140,7 +140,10 @@ internal class WorkerClient(
             onFailure = { kill("Protocol write failed: ${it.javaClass.simpleName}") })
         Thread({ readLoop() }, "worker-out-${installationId.take(8)}").apply { isDaemon = true }.start()
         stderrPump = Thread({ pumpStderr() }, "worker-err-${installationId.take(8)}").apply { isDaemon = true; start() }
-        process.onExit().thenAccept { handleExit() }
+        // On a thread of its own: it waits for the last lines, and the pool that
+        // reports exits has few threads. Held up there, the calls of another worker
+        // that ended would wait with it.
+        process.onExit().thenRun { Thread({ handleExit() }, "worker-exit-${installationId.take(8)}").apply { isDaemon = true }.start() }
     }
 
     /**
