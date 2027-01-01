@@ -27,6 +27,7 @@ or its first step. **Mac** means that only a real Mac with real sources can prov
 | 11 | **Player pictures in the README, and TMDB's logo in About** (Mac) | The README has no picture of the player, because the old ones showed films that aren't free. TMDB asks for its logo beside the notice that About already shows | Play an openly licensed film (Big Buck Bunny, Sintel) and take two pictures for `docs/screenshots/`. Use one of TMDB's approved logos, smaller than the app's own |
 | 12 | **Subtitles that need their own headers** | The engine passes on the headers a subtitle's host asks for. The player still loads the subtitle with the video's | `headers` in the subtitle's DTO, `MetalVideoView`. Done when a test server that refuses other headers gets the right ones |
 | 13 | **Silence at the start of some resumed DASH links** | The picture runs before the sound begins | FFmpeg's DASH demuxer, so with the next build of the player's libraries (`scripts/build_media_stack.sh`) |
+| 14 | **Sources that offer 4K but play in 720p** (Mac) | Reported for several extensions with 1.7.0 ([issue 130](https://github.com/krishnasinghrao/cloudstream-macos/issues/130)). The player itself plays 4K. Not known: whether the extension gets a 4K link at all, or the app starts a lower quality | First step: play one such title in 1.8.0 and compare **Quality of This Source** with what the Android app lists. Missing there: look at the link the extension gets. There but not started: `HLSLadder` and the measured speed |
 
 ## New features, only when the maintainer asks
 
@@ -109,6 +110,7 @@ After weeks or months away, in this order:
    | "Advisories for the packed dependency versions" | A new advisory was published. Update the library or record a decision in `engine/advisory-triage.json` ([Dependency-Review](Dependency-Review.md)) |
    | "Build media stack" takes 20 minutes | Normal: GitHub drops caches after 7 days without use. If a source can't be fetched, take the same tag and commit from another copy (`scripts/build_media_stack.sh`) |
    | An update test says "mountFailed" | GitHub's Mac was busy. Run the failed job again |
+   | The player test set says only that `hevc-4k60-hdr10.mkv` shows fewer pictures a second | GitHub's Macs reach 6 to 7 with every version, and now and then 10 or more by luck. If "before" had the lucky number, run its job once more |
 
 3. Switch library updates on again: both limits in `.github/dependabot.yml` from 0
    to 5. Take the ones for GitHub's own actions first.
